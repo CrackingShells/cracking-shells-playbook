@@ -11,7 +11,7 @@
 - ⬜ After a plugin update the new server version starts with no manual step
 - ⬜ With no network, an installed binary of the same major version starts with a warning; otherwise the failure names the exact install command
 - ⬜ `tools/check_plugin.py` passes with the MCP manifests of `managing-roadmaps`, and the drift job is green
-**References**: [R01 §Launch and distribution](../../../../../../../__design__/rdm/architecture.md) — the publication order and the self-provisioning launch
+**References**: [R01 §Launch and distribution](../../../../../../../../../../../__design__/rdm/architecture.md) — the publication order and the self-provisioning launch
 
 ## Step 1: Plan the milestone
 
@@ -37,6 +37,6 @@ Execute the campaign on `feat/m7-distribution`, then land it on `main` through t
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
 Write a knowledge-transfer report under `__reports__/m7-distribution/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M7` complete; `skills-rdm-M8` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
-**Deliverables**: `__reports__/m7-distribution/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/interchange/consumers/delivery/README.md`
-**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/interchange/consumers/delivery/` (expected: PASS)
+**Deliverables**: `__reports__/m7-distribution/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/delivery/README.md`
+**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/delivery/` (expected: PASS)
 **Commit**: `docs(reports): close the m7-distribution milestone`

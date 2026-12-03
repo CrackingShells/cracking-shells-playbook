@@ -1,7 +1,7 @@
 # Delivery
 
 ## Context
-Depth 5. Runs after the consumers. M6 (the graph view) needs only M4; M7 (publication and launch) needs M4 and M5. They are independent and run in parallel.
+Depth 9. Runs after the consumers. M6 (the graph view) needs only M4; M7 (publication and launch) needs M4 and M5. They are independent and run in parallel.
 
 ## Goal
 The server shows the roadmap as a graph and reaches consumers as a published, self-updating binary.

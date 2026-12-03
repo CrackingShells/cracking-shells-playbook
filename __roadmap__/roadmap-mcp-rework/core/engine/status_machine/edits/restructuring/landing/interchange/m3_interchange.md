@@ -9,7 +9,7 @@
 - ⬜ Every campaign under `__roadmap__/` that the current `dirtree-rdm validate` accepts imports, pass validation and export with no loss of content, compared as parsed models
 - ⬜ `__roadmap__/create-reporting-skill/`, invalid by design, imports to a fixed list of diagnostics and writes nothing
 - ⬜ An import into a non-empty target is refused, and a dry-run writes nothing
-**References**: [R01 §Data Model, §Key Flows, §Deliberately open](../../../../../__design__/rdm/architecture.md) — what is stored and what is derived, and the migrate flow
+**References**: [R01 §Data Model, §Key Flows, §Deliberately open](../../../../../../../../../__design__/rdm/architecture.md) — what is stored and what is derived, and the migrate flow
 
 ## Step 1: Plan the milestone
 
@@ -35,6 +35,6 @@ Execute the campaign on `feat/m3-interchange`, then land it on `main` through th
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
 Write a knowledge-transfer report under `__reports__/m3-interchange/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M3` complete; `skills-rdm-M4`, `skills-rdm-M5` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
-**Deliverables**: `__reports__/m3-interchange/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/interchange/README.md`
-**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/interchange/` (expected: PASS)
+**Deliverables**: `__reports__/m3-interchange/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/README.md`
+**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/` (expected: PASS)
 **Commit**: `docs(reports): close the m3-interchange milestone`

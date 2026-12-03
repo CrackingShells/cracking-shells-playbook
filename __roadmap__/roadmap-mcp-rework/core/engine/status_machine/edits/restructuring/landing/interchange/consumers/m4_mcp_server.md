@@ -10,7 +10,7 @@
 - ⬜ An author, execute, amend cycle on a campaign runs from an agent session with no shell call
 - ⬜ Every tool handler maps to one core call (I2), and every call names its campaign (I10)
 - ⬜ Tool results stay within a stated size budget on the largest existing campaign
-**References**: [R01 §Tool surface (suggestion), §Contracts & Invariants](../../../../../../__design__/rdm/architecture.md) — the suggested tools and the constraints that are fixed; [M0 spike knowledge transfer](../../../../../../__reports__/m0-feasibility-spike/01-knowledge_transfer_v0.md) — the throwaway `crates/rdm-mcp` was deleted at M1; the `rmcp` 3.10 stdio wiring can be read back with `git show 58a4a30:crates/rdm-mcp/…`; [M1 knowledge transfer](../../../../../../__reports__/m1-core-foundation/04-knowledge_transfer_v0.md) — the items M1 carried to M4 (§Carried forward)
+**References**: [R01 §Tool surface (suggestion), §Contracts & Invariants](../../../../../../../../../../__design__/rdm/architecture.md) — the suggested tools and the constraints that are fixed; [M0 spike knowledge transfer](../../../../../../../../../../__reports__/m0-feasibility-spike/01-knowledge_transfer_v0.md) — the throwaway `crates/rdm-mcp` was deleted at M1; the `rmcp` 3.10 stdio wiring can be read back with `git show 58a4a30:crates/rdm-mcp/…`; [M1 knowledge transfer](../../../../../../../../../../__reports__/m1-core-foundation/04-knowledge_transfer_v0.md) — the items M1 carried to M4 (§Carried forward)
 
 ## Step 1: Plan the milestone
 
@@ -36,6 +36,6 @@ Execute the campaign on `feat/m4-mcp-server`, then land it on `main` through the
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
 Write a knowledge-transfer report under `__reports__/m4-mcp-server/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M4` complete; `skills-rdm-M6`, `skills-rdm-M7` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
-**Deliverables**: `__reports__/m4-mcp-server/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/interchange/consumers/README.md`
-**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/interchange/consumers/` (expected: PASS)
+**Deliverables**: `__reports__/m4-mcp-server/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/README.md`
+**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/` (expected: PASS)
 **Commit**: `docs(reports): close the m4-mcp-server milestone`

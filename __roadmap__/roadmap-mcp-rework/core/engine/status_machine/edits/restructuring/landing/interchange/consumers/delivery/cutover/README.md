@@ -1,7 +1,7 @@
 # Cutover
 
 ## Context
-Depth 6, the last level. Runs once the server is published and the view exists. M8 switches the skill to the tools and removes the old script.
+Depth 10, the last level. Runs once the server is published and the view exists. M8 switches the skill to the tools and removes the old script.
 
 ## Goal
 The plugin ships with the MCP server, the skill teaches it, and `dirtree-rdm` is gone.
