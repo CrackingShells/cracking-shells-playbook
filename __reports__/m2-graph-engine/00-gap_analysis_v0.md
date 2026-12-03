@@ -108,3 +108,7 @@ it plans:
 6. **Reminders:** split `skills-rdm-M2` into `skills-rdm-M2a` to `M2d`, estimated at 150, 150, 240 and 180 minutes,
    each `after:` the one before it. M2a is also `after:` the read-path work, and `skills-rdm-M2` stays as the
    landing reminder.
+
+Applied on 2026-12-03 with two changes from Eliott. `skills-rdm-M2` became the planning item for this session and
+was completed. The landing went to a new reminder, `skills-rdm-M2-land`, which M3 now waits on. The read-path
+redesign got its own reminder, `skills-rdm-read-path`, which M2a waits on.

@@ -3,7 +3,7 @@
 **Goal**: `rdm-engine` applies every create, read, update and delete operation, singly or as an atomic batch, with amendments recorded.
 **Pre-conditions**:
 - [ ] `../m2b_status_machine.md` is `done`
-- [ ] Reminder `skills-rdm-M2c` read (`skills-rdm-M2` if the reminder split A3 proposes was not made)
+- [ ] Reminder `skills-rdm-M2c` read
 **Success Gates**:
 - ⬜ Property tests: random trees under random sequences of primitive operations stay valid, keep ids unique and conserve leaves except on delete
 - ⬜ Every content or structure edit writes exactly one amendment with a non-empty description; status and progress write none (I5)

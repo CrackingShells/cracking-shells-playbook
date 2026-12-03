@@ -3,8 +3,8 @@
 **Goal**: `rdm-engine` validates a whole campaign and computes its order, and the read-model projections of `rdm-schema` are computed by one set of functions in `rdm-engine`.
 **Pre-conditions**:
 - [ ] `../m1_core_foundation.md` is `done`
-- [ ] The read-path redesign (`__reports__/rdm_read_path_efficiency/`) is merged into `main` (Eliott, 2026-12-03)
-- [ ] Reminder `skills-rdm-M2a` read (`skills-rdm-M2` if the reminder split A3 proposes was not made)
+- [ ] The read-path redesign (`__reports__/rdm_read_path_efficiency/`) is merged into `main` (Eliott, 2026-12-03; reminder `skills-rdm-read-path`)
+- [ ] Reminder `skills-rdm-M2a` read
 **Success Gates**:
 - ⬜ Whole-campaign validation returns diagnostics with stable codes, and a golden test pins the wave semantics (the ordering rule M0b fixes, `statuses.md` §Ready set)
 - ⬜ The read-model projections of `rdm-schema` are computed by one set of functions in `rdm-engine`, and a golden test pins each against the worked examples of `read-model.md`

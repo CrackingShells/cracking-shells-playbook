@@ -3,7 +3,7 @@
 **Goal**: `rdm-engine` validates a whole campaign, computes its order, enforces the status machine and applies every create, read, update, delete and restructuring operation, singly or as an atomic batch, with amendments recorded. Built in four slices (amendment A3), it lands on `main` here, once.
 **Pre-conditions**:
 - [ ] `../m2d_graph_restructuring.md` is `done`, and with it every slice above it
-- [ ] Reminder `skills-rdm-M2` read
+- [ ] Reminder `skills-rdm-M2-land` read
 **Success Gates**:
 - ⬜ Whole-campaign validation returns diagnostics with stable codes, and a golden test pins the ready and wave semantics (the scoped rule of `statuses.md` §Ready set; the legacy rule is in `skills/managing-roadmaps/references/graph-model.md` §Edge Semantics)
 - ⬜ The read-model projections of `rdm-schema` are computed by one set of functions in `rdm-engine`, and a golden test pins each against the worked examples of M0b
@@ -27,7 +27,7 @@ Land `feat/m2-graph-engine` on `main` through the lane the `writing-release` ski
 
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
-Write a knowledge-transfer report under `__reports__/m2-graph-engine/` that draws on the four slice reports. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M2` complete; `skills-rdm-M3` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
+Write a knowledge-transfer report under `__reports__/m2-graph-engine/` that draws on the four slice reports. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M2-land` complete; `skills-rdm-M3` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
 **Deliverables**: `__reports__/m2-graph-engine/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/README.md`
 **Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/` (expected: PASS)
 **Commit**: `docs(reports): close the m2-graph-engine milestone`

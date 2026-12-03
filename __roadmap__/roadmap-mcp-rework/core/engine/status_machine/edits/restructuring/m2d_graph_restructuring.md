@@ -3,7 +3,7 @@
 **Goal**: `rdm-engine` applies every restructuring operation, singly or in an atomic batch, with amendments recorded.
 **Pre-conditions**:
 - [ ] `../m2c_graph_edits.md` is `done`
-- [ ] Reminder `skills-rdm-M2d` read (`skills-rdm-M2` if the reminder split A3 proposes was not made)
+- [ ] Reminder `skills-rdm-M2d` read
 **Success Gates**:
 - ⬜ Property tests: random trees under random sequences of operations, the composites included, stay valid, keep ids unique and conserve leaves except on delete
 - ⬜ Integrity: every new module, type or helper was searched for first and extends what exists where it can; the slice leaves no duplicated logic, one convention per concern and no code its gates do not need; lines added and removed are reported at close
@@ -31,7 +31,7 @@ Execute the campaign on `feat/m2-graph-engine`; nothing lands on `main` before `
 
 **Goal**: The slice is recorded and M2 can land.
 **Implementation Logic**:
-Write a knowledge-transfer report under `__reports__/m2d-graph-restructuring/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M2d` complete; `skills-rdm-M2` (the landing) startable. Apply only on his yes, through the scheduling-work writer.
+Write a knowledge-transfer report under `__reports__/m2d-graph-restructuring/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M2d` complete; `skills-rdm-M2-land` (the landing) startable. Apply only on his yes, through the scheduling-work writer.
 **Deliverables**: `__reports__/m2d-graph-restructuring/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/README.md`
 **Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/` (expected: PASS)
 **Commit**: `docs(reports): close the m2d-graph-restructuring slice`

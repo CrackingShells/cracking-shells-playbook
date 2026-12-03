@@ -3,7 +3,7 @@
 **Goal**: `rdm-engine` enforces the status machine.
 **Pre-conditions**:
 - [ ] `../m2a_graph_read_side.md` is `done`
-- [ ] Reminder `skills-rdm-M2b` read (`skills-rdm-M2` if the reminder split A3 proposes was not made)
+- [ ] Reminder `skills-rdm-M2b` read
 **Success Gates**:
 - ⬜ Every status move follows the transitions of `statuses.md`, as `MOVES` encodes them
 - ⬜ `done` is refused while a step lacks its commit (I8)
