@@ -183,6 +183,96 @@ fn with_retry<T>(
     }
 }
 
+/// Rename `from` over `to`: the whole replace, as one step a concurrent opener of `to` cannot see
+/// half done (`store.md` §Windows).
+#[cfg(not(windows))]
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// As above. `std::fs::rename` first tries `MoveFileExW`, which refuses a target a reader has
+/// open, and only then renames with POSIX semantics: the two steps are separate calls, and on
+/// Windows Server 2025 (build 26100) a reader opening the target between them was seen failing
+/// with `ERROR_ACCESS_DENIED` about once in a thousand replaces at four readers. A rename with
+/// POSIX semantics is the one step that replaces a target that is open with delete sharing, and
+/// every later open of the name gets the new file. So that is the first and only attempt, and
+/// `std::fs::rename` remains for a volume that does not support it.
+#[cfg(windows)]
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    match windows_rename::posix(from, to) {
+        Err(err) if windows_rename::is_unsupported(&err) => std::fs::rename(from, to),
+        other => other,
+    }
+}
+
+#[cfg(windows)]
+mod windows_rename {
+    use std::io;
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
+        FileRenameInfoEx, SetFileInformationByHandle,
+    };
+
+    /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS` and `FILE_RENAME_FLAG_POSIX_SEMANTICS` (documented
+    /// under `FILE_RENAME_INFORMATION`; `windows-sys` does not bind them).
+    const REPLACE_IF_EXISTS: u32 = 0x1;
+    const POSIX_SEMANTICS: u32 = 0x2;
+
+    /// `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`, `ERROR_INVALID_PARAMETER` and
+    /// `ERROR_CALL_NOT_IMPLEMENTED`: a volume or system that does not know rename with POSIX
+    /// semantics (before Windows 10 1607, or a file system that lacks it).
+    pub(super) fn is_unsupported(err: &io::Error) -> bool {
+        matches!(err.raw_os_error(), Some(1 | 50 | 87 | 120))
+    }
+
+    /// Rename `from` over `to` with `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | POSIX_SEMANTICS`.
+    pub(super) fn posix(from: &Path, to: &Path) -> io::Result<()> {
+        let to = std::path::absolute(to)?;
+        let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+        let name_bytes = name.len() * size_of::<u16>();
+        // The info is a header followed by the new name; a `u64` buffer gives it the alignment
+        // of the header, whose pointer fields need 8.
+        let total = offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + size_of::<u16>();
+        let mut buffer = vec![0u64; total.div_ceil(size_of::<u64>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        let file = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(from)?;
+        // SAFETY: `buffer` holds at least `total` zeroed bytes, aligned for `FILE_RENAME_INFO`,
+        // so every field written lies inside it, and the name is copied into the space after
+        // `FileName`'s offset that `total` reserved, with its terminating zero already there.
+        // The handle is open for the whole call and `buffer` outlives it.
+        let ok = unsafe {
+            (*info).Anonymous.Flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS;
+            (*info).FileNameLength = u32::try_from(name_bytes).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "the target path is too long")
+            })?;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+                name.len(),
+            );
+            SetFileInformationByHandle(
+                file.as_raw_handle().cast(),
+                FileRenameInfoEx,
+                info.cast(),
+                u32::try_from(total).unwrap_or(u32::MAX),
+            )
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// The real file system.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RealFs;
@@ -233,7 +323,7 @@ impl Fs for RealFs {
             to,
             is_sharing_violation,
             std::thread::sleep,
-            || std::fs::rename(from, to),
+            || rename_over(from, to),
         )
     }
 
