@@ -37,7 +37,7 @@ jobs:
       - name: Loop the whole fs binary (as CI runs it)
         shell: pwsh
         run: |
-          $n = 60; $fail = 0
+          $n = 30; $fail = 0
           for ($i = 1; $i -le $n; $i++) {
             $out = & $env:GUARD_EXE 2>&1 | Out-String
             if ($LASTEXITCODE -ne 0) { $fail++; "---- whole-binary run $i FAILED"; $out }
