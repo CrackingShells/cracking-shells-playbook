@@ -26,6 +26,7 @@ Level 5 of the `rdm-read-path` campaign. The findings report is the first readin
   - "Today's cost" beside each P3 ceiling is `figures.TODAY` (at 16k, profile-on build, same history): the list, list+stat and no-revalidate ceilings against `warm_read_nochange`; the decode and digest ceilings against `cold_open`; the two `rev` ceilings against `tree_rev`. Accepted by the coordinator at the merge (a6546ad), to be rechecked against `bench_cells`' ceiling cells at `seams`. On the simulations the ceilings sit above today's paths because the simulator does not tie them; that is not a finding about rdm.
   - `run_battery` reports reads/s at T = 30 and P = 30 only; the throughput figure calls `battery.throughput_bound` per cell for the whole sweep.
   - The unattributed stage share is not clamped: a negative one makes a stack taller than 1, and the figure marks `!` where closure fails. On real data that mark is a closure finding, never a drawing bug.
+- **From level 2, `seams`, for `findings_report`:** P1 shares and P3 ceilings are read on the profile-on build and carry the span cost: subtract hits × the host's measured open + close cost (about 37 ns per span on the M3, 2 spans per file on a warm read, +5.04% [4.37, 5.56] on `warm_read_nochange` at 500 aged) per path before reading a share against the 10% line or a ceiling against 2×. Report the whole-build negative control as measured, red where it is, beside the ruling (manifest evolution log, 2026-12-05).
 
 ## Status
 ```mermaid

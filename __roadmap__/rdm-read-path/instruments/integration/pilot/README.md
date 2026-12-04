@@ -28,6 +28,13 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
   - The run copy costs about 24 s per 208k files (3× the design estimate), about half of the 8 h matrix at 16k × 10× and n = 10 on the Mac. `clonefile` would cut it but starts with a cold page cache, which changes what `cold_open` means: not built.
   - 16k aged is 208 000 files (13 per node: R01's "176k records" left out the 32 000 comments); 16k fresh is 32 000.
   - Generated records are small and uniform (479 B average, one 20-ary breadth-first tree for every seed): `seed` is no replicate for depth- or fan-out-dependent effects, and byte-proportional stages (P1 shares, P3 digest MB/s) are read at that record size.
+- **From level 2, `seams` (report `__reports__/rdm_read_path_efficiency/leaves/seams/01-report.md`), for `pilot` and every run:**
+  - The negative control is split (manifest evolution log, coordinator ruling at 9e1c0b6, open to Eliott's veto): the build overhead, the profile build with every track off against the off build, is held to 3% on each host by rerunning `cargo test -p rdm-bench --features profile --test seams --locked` there (the `on_none` arm lives only in that test; `measure()` has no track mask). The span overhead is reported per path as hits × the host's open + close cost; the whole-build comparison is reported and may stay red.
+  - `seams.py --data` needs a window cell (`conc_*`, or `throughput.csv` is empty and the contract refuses it) and at least two sizes of a build-off path; `check_inputs` names what is missing. One dataset per host merges the profile-on and profile-off rows under distinct `--run-id`s.
+  - `check_units` skips window cells and `check_calls` skips runs that wrote: wall-time closure and the stat-hit tie hold for single-thread read runs only. Closure per thread was checked only with the threads serialised; no parallel run was measured.
+  - Write cells need a fresh campaign, and a master is usable about 3 s after `generate` (the racy window is 2 s).
+  - **Fidelity note, mechanism unknown:** a campaign written by `generate --dest` reads `warm_read_nochange` at about 2.9 ms where the master copy reads at 1.54 ms (500 aged, Mac). Runs read the master copy, as designed; never compare a number taken on a `--dest` campaign with one taken on a copy.
+  - The quiet gate is implemented three times (`seams.py`, `tests/seams.rs`, `matrix.rs`); a change to the load threshold changes all three.
 
 ## Status
 ```mermaid

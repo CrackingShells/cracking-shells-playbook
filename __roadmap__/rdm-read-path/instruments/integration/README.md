@@ -15,7 +15,7 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
 
 ## Success Gates
 - ✅ `uv run crates/rdm-bench/study/seams.py` passes, run by the `seams` verifier on data it produced itself
-- ✅ The three controls (planted `stat` delay, profiler off against on, closure) pass on the Mac
+- ✅ The three controls (planted `stat` delay, profiler off against on, closure) pass on the Mac — the off-against-on control is met as split by the ruling at 9e1c0b6 (build overhead ≤ 3%, span overhead corrected per path); the whole-build comparison stays reported red
 - ✅ The four planned figure files exist under `crates/rdm-bench/study/figures/`, rendered from the simulated datasets
 - ✅ P5 is answered in `__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/01-report.md`, attacked by its verifier, and its code is deleted
 - ✅ `uv run crates/rdm-bench/study/hygiene.py <leaf>` passes for `seams`, `analysis_figures` and `probe_amendment_rewrites`
@@ -45,7 +45,7 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
 ## Status
 ```mermaid
 graph TD
-    seams[Seams]:::planned
+    seams[Seams]:::done
     analysis_figures[Analysis figures]:::done
     pilot[Pilot]:::planned
     probe_amendment_rewrites[Probe P5: amendment rewrites]:::done
@@ -60,7 +60,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `seams.md` | 📄 Leaf Task | ⬜ Planned |
+| `seams.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_figures.md` | 📄 Leaf Task | ✅ Done |
 | `pilot/` | 📁 Directory | ⬜ Planned |
 | `probe_amendment_rewrites.md` | 📄 Leaf Task | ✅ Done |
