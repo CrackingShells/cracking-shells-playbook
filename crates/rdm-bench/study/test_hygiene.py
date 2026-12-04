@@ -107,6 +107,7 @@ CASES = [
     ("mutant: a stray scratch.py", add("crates/rdm-bench/study/scratch.py", "print('x')\n"), "filenames"),
     ("extra: an added todo!", append("crates/rdm-bench/src/lib.rs", "\npub fn later() {\n    todo!()\n}\n"), "markers"),
     ("extra: an added allow(dead_code)", append("crates/rdm-bench/src/lib.rs", "\n#[allow(dead_code)]\nfn quiet() {}\n"), "markers"),
+    ("extra: allow(dead_code) inside cfg_attr", append("crates/rdm-bench/src/lib.rs", "\n#[cfg_attr(not(feature = \"profile\"), allow(dead_code))]\nfn quiet() {}\n"), "markers"),
     ("extra: an unused import in a changed .py", add("crates/rdm-bench/study/imp.py", "import os\n"), "python"),
 ]
 
