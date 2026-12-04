@@ -801,6 +801,12 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
         "a throughput cell has no latency"
     );
     assert_ne!(window["reads_per_s"], "NA");
+    let window_ns: f64 = window["window_ns"].parse().expect("a window");
+    assert!(
+        window_ns > 3e9 && window_ns < 3.5e9,
+        "the window is the measured one, a little over the 3 s asked: {window_ns}"
+    );
+    assert_eq!(window["wall_ns"], window["window_ns"]);
 
     // The other two datasets belong to kept runs only, and the writer's wait is in the stages.
     let kept: BTreeSet<&str> = runs
