@@ -77,6 +77,22 @@
       "reason": "Eliott's ruling on the measurement plan (R01) before any run: C is not worth building, and a store always holds at least the amendment its create wrote, so 0x describes no campaign the store can write.",
       "agreed_by": "Eliott Jacopin",
       "effect_on_claim": "Nothing was confirmatory yet. SQ1 to SQ3 and their lines are unchanged; every history comparison is between 1x and 10x."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "Eliott Jacopin",
+      "change": "Each CI OS runs 9 dispatches of 1 run each, instead of the 3 dispatches of 3 runs that R01 named as a starting point. Hosts stay at 10 runs per cell.",
+      "reason": "With 3 clusters a cluster bootstrap undercovers. Measured coverage of the median interval at nominal 95% over 1 000 simulations (dispatch effect sd 0.10, within-run sd 0.15): 3 x 3 covers 0.735 under normal noise and 0.756 under t3 noise; 9 x 1 covers 0.963 and 0.940. The 9 runs cost the same.",
+      "effect_on_claim": "Nothing was confirmatory yet. CI cells keep the same lines; the cluster is the dispatch, and it equals the run on CI as on a host."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "Eliott Jacopin",
+      "change": "SQ3 is read, per host and OS, on all four 30-reader cells at 16k nodes and 10x history: conc_threads_t30_w0, conc_threads_t30_w1, conc_procs_p30_w0 and conc_procs_p30_w1 (one shared handle and own handles, each without and with one concurrent writer).",
+      "reason": "R01 names the claim (30 concurrent readers) but not the cell. The strictest reading is chosen before any data, so that the conjunction is not narrowed after the results are seen.",
+      "effect_on_claim": "Nothing was confirmatory yet. The intersection-union conjunction of SQ3 includes all four cells per host; the line (300 reads/s) is unchanged."
     }
   ]
 }
