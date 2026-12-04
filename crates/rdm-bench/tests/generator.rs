@@ -485,7 +485,10 @@ fn master_is_keyed_renamed_and_read_only() {
     let (seen_temp, at_first_sight) = std::thread::scope(|scope| {
         let watcher = scope.spawn(|| {
             let (mut temp, mut master) = (false, None);
-            while master.is_none() && !done.load(Ordering::SeqCst) {
+            loop {
+                // `finished` is read before the pass, so a pass that starts after the generator
+                // returned still runs: the rename and the return are microseconds apart.
+                let finished = done.load(Ordering::SeqCst);
                 for entry in fs::read_dir(&masters).into_iter().flatten().flatten() {
                     let seen = entry.file_name().to_string_lossy().into_owned();
                     temp |= seen.starts_with(&format!(".tmp-{name}-"));
@@ -495,6 +498,9 @@ fn master_is_keyed_renamed_and_read_only() {
                         let readonly = entry.metadata().expect("metadata").permissions().readonly();
                         master = Some((files, readonly));
                     }
+                }
+                if master.is_some() || finished {
+                    break;
                 }
             }
             (temp, master)
