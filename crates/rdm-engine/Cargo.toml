@@ -11,6 +11,9 @@ publish = false
 [features]
 # The recording file system and its replay, which the crash tests drive the store with.
 test-support = []
+# Spans around the stages of a read and a write, through `span.rs`. Off by default: the product
+# build has no `stichotrope-rs` (G1).
+profile = ["dep:stichotrope-rs"]
 
 [dependencies]
 rdm-schema = { path = "../rdm-schema" }
@@ -19,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11.1"
 getrandom = "0.4.3"
+stichotrope-rs = { path = "../stichotrope-rs", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }

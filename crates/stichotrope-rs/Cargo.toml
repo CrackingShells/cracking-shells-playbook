@@ -1,0 +1,15 @@
+[package]
+name = "stichotrope-rs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A block profiler in the CppProfiler / Stichotrope family: tracks, blocks, exclusive time and bytes"
+publish = false
+
+[lib]
+name = "stichotrope"
+
+# No dependencies, by contract: `check_default_build.py` (G1) fails if one is added.
+[dependencies]
