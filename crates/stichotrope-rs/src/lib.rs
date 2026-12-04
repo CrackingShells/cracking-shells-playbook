@@ -13,6 +13,7 @@
 mod accum;
 mod registry;
 
+use std::borrow::Cow;
 use std::io;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -377,12 +378,63 @@ pub fn set_track_enabled(track: u8, enabled: bool) {
 
 /// Write `results` as CSV: the header [`CSV_COLUMNS`], then one row per block.
 ///
+/// The first nine columns are Stichotrope's: the track index, the block name, the hits, the inclusive
+/// time as `Total Time`, its average, minimum and maximum per hit, then `% Track` and `% Total`. Both
+/// percentages are shares of **exclusive** time, so the rows of a track add up to 100 and the tracks
+/// add up to 100: `% Track` against the block's track, `% Total` against every track. The last four
+/// are this port's: `Exclusive Time (ns)`, `Bytes`, `File` and `Line`. A field with a comma, a quote
+/// or a line break is quoted, with quotes doubled.
+///
 /// # Errors
 ///
 /// Returns the error of the first failed write to `out`.
 pub fn write_csv<W: io::Write>(results: &ProfilerResults, out: &mut W) -> io::Result<()> {
     writeln!(out, "{}", CSV_COLUMNS.join(","))?;
-    // Stub body: the rows are `profiler_crate`'s.
-    std::hint::black_box(results);
+    let total = results
+        .tracks
+        .iter()
+        .fold(0_u64, |sum, t| sum.saturating_add(t.exclusive_ns));
+    for b in &results.blocks {
+        let track = results
+            .tracks
+            .iter()
+            .find(|t| t.track == b.track)
+            .map_or(0, |t| t.exclusive_ns);
+        writeln!(
+            out,
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            b.track,
+            csv_field(b.name),
+            b.hits,
+            b.inclusive_ns,
+            b.inclusive_ns / b.hits.max(1),
+            b.min_ns,
+            b.max_ns,
+            percent(b.exclusive_ns, track),
+            percent(b.exclusive_ns, total),
+            b.exclusive_ns,
+            b.bytes,
+            csv_field(b.file),
+            b.line,
+        )?;
+    }
     Ok(())
+}
+
+/// `part` as a percentage of `whole`, with two decimals; `0.00` when `whole` is zero.
+fn percent(part: u64, whole: u64) -> String {
+    if whole == 0 {
+        return String::from("0.00");
+    }
+    // CAST: u64 -> f64, nanosecond sums lose precision only past 2^53, far below a percentage's needs.
+    format!("{:.2}", part as f64 * 100.0 / whole as f64)
+}
+
+/// `text` as one CSV field: quoted, with quotes doubled, if it holds a comma, a quote or a line break.
+fn csv_field(text: &str) -> Cow<'_, str> {
+    if text.contains([',', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", text.replace('"', "\"\"")))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
