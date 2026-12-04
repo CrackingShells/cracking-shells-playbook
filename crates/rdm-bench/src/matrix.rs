@@ -839,6 +839,20 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
 /// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
     let rows = selected(args)?;
+    let facts = Facts::probe(&args.host);
+    if args.origin == "real" {
+        // A real row that cannot say what built it or what ran it is worth nothing to the analysis.
+        for (name, value) in [("harness_sha", &facts.harness_sha), ("rustc", &facts.rustc)] {
+            if value == "unknown" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "--origin real needs a known {name}: set RDM_BENCH_SHA and RDM_BENCH_RUSTC, or run from the repository"
+                    ),
+                ));
+            }
+        }
+    }
     let mut jobs: Vec<Job> = rows
         .iter()
         .flat_map(|row| (0..args.runs).map(|_| Job { row: row.clone() }))
@@ -875,7 +889,7 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
 
     let mut matrix = Matrix {
         args,
-        facts: Facts::probe(&args.host),
+        facts,
         masters,
         out: Outputs::create(&args.out)?,
         refused: BTreeMap::new(),

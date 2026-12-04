@@ -20,8 +20,16 @@
 //! master. `reader` is the child of a window cell with processes. `matrix` is the load-gated
 //! randomized run of the host's grid of `cells_expected.csv`, `--runs` times (10), one child process
 //! of `cell` per run, writing `runs.csv`, `stages.csv` and `throughput.csv` to `--out`; `--nodes`
-//! and `--history` narrow it (as `--cells`, a grid of one's own), `--skip` writes the rows of a cell it drops as excluded with the
-//! reason that follows it.
+//! and `--history` narrow it (as `--cells`, a grid of one's own), `--skip` writes the rows of a cell it
+//! drops as excluded with the reason that follows it. `matrix` always uses the study's seed.
+//!
+//! **Environment.** `RDM_BENCH_HOME` is where masters, run copies and scratch live (`.rdm-bench` in
+//! the working directory when unset). `RDM_BENCH_SHA` and `RDM_BENCH_RUSTC` are the `harness_sha` and
+//! `rustc` of every row, for a build step that knows them; when unset they come from `git rev-parse`
+//! in the working directory and `rustc --version`, and from nowhere else, so a run from a directory
+//! outside the repository records `unknown`, which `matrix --origin real` refuses. Every host's
+//! matrix call passes `--filesystem` and `--av-state` (and `--run-location` on CI): their defaults,
+//! `unknown`, `na` and `default`, are written to the rows as they are.
 
 mod cells;
 mod countingfs;
@@ -44,6 +52,29 @@ use matrix::{
 
 /// Runs of every cell of the grid: R01's 10.
 const DEFAULT_RUNS: u32 = 10;
+
+/// What `--help` prints: the subcommands, and the environment the bench reads.
+const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags]
+
+  generate --nodes N --history H [--seed S] [--dest DIR]
+  cells
+  cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
+           [--warmup W] [--k K] [--window-s S] [--run-id ID]
+  reader   --campaign DIR --window-s S
+  matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
+           [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
+           [--run-location L] [--filesystem FS] [--av-state S]
+           [--gate-limit X] [--gate-attempts N] [--gate-wait-s S]
+           [--warmup W] [--k K] [--window-s S]
+
+environment:
+  RDM_BENCH_HOME   where masters, run copies and scratch live (default .rdm-bench here)
+  RDM_BENCH_SHA    the harness_sha of every row (default: git rev-parse here, else unknown)
+  RDM_BENCH_RUSTC  the rustc of every row (default: rustc --version, else unknown)
+
+Every host's matrix call passes --filesystem and --av-state (and --run-location on CI): the
+defaults unknown, na and default are written to the rows as they are. `matrix --origin real`
+refuses an unknown harness_sha or rustc, and matrix has no --seed (it uses the study's).";
 
 /// The parsed command line: every flag of every subcommand, the subcommand picking what it reads.
 #[derive(Debug, Default)]
@@ -295,6 +326,10 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
                 .ok_or_else(|| io::Error::other("reader needs --campaign"))?;
             reader_main(dir, args.window_s.unwrap_or(0))
         }
+        "matrix" if args.seed != SEED => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "matrix has no --seed: it runs the study's masters and order",
+        )),
         "matrix" => run_matrix(&MatrixArgs {
             host: args.host.clone(),
             cell: args.cell.clone(),
@@ -329,9 +364,15 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some((subcommand, flags)) = argv.split_first() else {
-        eprintln!("usage: rdm-bench <generate|cells|cell|reader|matrix> [flags]");
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if matches!(subcommand.as_str(), "--help" | "-h" | "help")
+        || flags.iter().any(|f| f == "--help")
+    {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let args = match parse(flags) {
         Ok(args) => args,
         Err(message) => {

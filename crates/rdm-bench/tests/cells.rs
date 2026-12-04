@@ -1524,3 +1524,81 @@ fn check_coverage_warns_about_a_writer_that_wrote_nothing_and_does_not_fail() {
         "a writer that wrote once is not starved"
     );
 }
+
+#[test]
+fn help_names_the_environment_the_bench_reads() {
+    let home = Home::new();
+    let help = bench(home.path(), &["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let text = String::from_utf8_lossy(&help.stdout);
+    for name in [
+        "RDM_BENCH_HOME",
+        "RDM_BENCH_SHA",
+        "RDM_BENCH_RUSTC",
+        "--filesystem",
+        "--av-state",
+    ] {
+        assert!(text.contains(name), "--help does not say {name}: {text}");
+    }
+    let matrix_line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("matrix "))
+        .expect("a matrix line");
+    assert!(
+        !matrix_line.contains("--seed"),
+        "matrix has no --seed: {matrix_line}"
+    );
+}
+
+#[test]
+fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_ignores() {
+    let home = Home::new();
+    let scratch = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let run = |sha: Option<&str>, origin: &str, extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rdm-bench"));
+        command
+            .current_dir(scratch.path())
+            .env("RDM_BENCH_HOME", home.path())
+            .env_remove("RDM_BENCH_SHA")
+            .args([
+                "matrix", "--host", "macos", "--runs", "1", "--origin", origin,
+            ])
+            .args(["--k", "5", "--warmup", "1", "--out"])
+            .arg(&out)
+            .arg("--cells")
+            .arg(&grid)
+            .args(extra);
+        if let Some(sha) = sha {
+            command.env("RDM_BENCH_SHA", sha);
+        }
+        command.output().expect("the bench runs")
+    };
+
+    // From a directory that is no repository: the sha is unknown, and a real run says so at once.
+    let refused = run(None, "real", &[]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("harness_sha"),
+        "{refused:?}"
+    );
+    assert!(!out.exists(), "nothing was written before the refusal");
+    // The same call with the sha given, and as a pilot without it, runs.
+    assert!(run(Some("abc123"), "real", &[]).status.success());
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs[0]["harness_sha"], "abc123");
+    let pilot = run(None, "pilot", &[]);
+    assert!(pilot.status.success(), "{pilot:?}");
+    assert_eq!(read_csv(&out.join("runs.csv"))[0]["harness_sha"], "unknown");
+
+    let seeded = run(Some("abc123"), "pilot", &["--seed", "5"]);
+    assert!(
+        !seeded.status.success(),
+        "a flag that is ignored is refused"
+    );
+    assert!(
+        String::from_utf8_lossy(&seeded.stderr).contains("--seed"),
+        "{seeded:?}"
+    );
+}
