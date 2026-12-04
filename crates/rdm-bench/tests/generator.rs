@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::store::Options;
@@ -414,12 +415,176 @@ fn a_mirrored_and_a_plain_campaign_are_the_same_bytes() {
     assert_eq!(direct.slug, generator::SLUG);
 }
 
-#[test]
-fn a_master_lives_under_the_bench_home() {
-    let spec = generator::Spec {
+/// A fresh campaign of 160 nodes: a master that takes a second or two to write.
+const fn small(seed: u64) -> generator::Spec {
+    generator::Spec {
         nodes: 160,
-        history: 10,
-        seed: SEED,
+        history: 1,
+        seed,
+    }
+}
+
+/// Every file and directory under `path`, itself included, with its metadata.
+fn walk(path: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) {
+    out.push((path.to_path_buf(), fs::metadata(path).expect("metadata")));
+    if path.is_dir() {
+        for entry in fs::read_dir(path).expect("a directory").flatten() {
+            walk(&entry.path(), out);
+        }
+    }
+}
+
+/// The key of a master is `(nodes, history, seed, generator SHA)`, the master is written in a
+/// temporary sibling and appears under its name only whole, it is read-only and old enough for the
+/// store's cache, and a second request with the same key writes nothing.
+#[test]
+fn master_is_keyed_renamed_and_read_only() {
+    use generator::{Spec, generator_sha, master_name, master_path};
+
+    // The key: each of its four parts changes the name, and the name is the path of the master.
+    let base = small(SEED);
+    let sha = generator_sha();
+    let others = [
+        Spec { nodes: 161, ..base },
+        Spec {
+            history: 10,
+            ..base
+        },
+        Spec {
+            seed: SEED + 1,
+            ..base
+        },
+    ];
+    let names: BTreeSet<String> = others
+        .iter()
+        .map(|spec| master_name(spec, &sha))
+        .chain([
+            master_name(&base, &sha),
+            master_name(&base, "another-generator"),
+        ])
+        .collect();
+    assert_eq!(
+        names.len(),
+        5,
+        "nodes, history, seed and generator SHA each key the master"
+    );
+    assert!(master_name(&base, &sha).ends_with(&format!("-g{sha}")));
+    assert!(master_path(&base).ends_with(master_name(&base, &sha)));
+    assert!(master_path(&base).starts_with(generator::bench_home()));
+    let refused = generator::generate_master(&Spec { nodes: 0, ..base }).expect_err("no nodes");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+
+    let home = Scratch::new();
+    let masters = home.path().join("masters");
+    let name = master_name(&base, &sha);
+
+    // Written in a temporary sibling, renamed whole: watch the masters directory while the
+    // generator works. The temporary directory is seen, and the master, the moment it is seen, is
+    // already complete and read-only.
+    let done = AtomicBool::new(false);
+    let (seen_temp, at_first_sight) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let (mut temp, mut master) = (false, None);
+            while master.is_none() && !done.load(Ordering::SeqCst) {
+                for entry in fs::read_dir(&masters).into_iter().flatten().flatten() {
+                    let seen = entry.file_name().to_string_lossy().into_owned();
+                    temp |= seen.starts_with(&format!(".tmp-{name}-"));
+                    if seen == name {
+                        let files = record_files(&entry.path(), "nodes").len()
+                            + record_files(&entry.path(), "_amendments").len();
+                        let readonly = entry.metadata().expect("metadata").permissions().readonly();
+                        master = Some((files, readonly));
+                    }
+                }
+            }
+            (temp, master)
+        });
+        let generated = generator::generate_master_in(home.path(), &base);
+        done.store(true, Ordering::SeqCst);
+        let seen = watcher.join().expect("the watcher");
+        generated.expect("a master");
+        seen
+    });
+    assert!(seen_temp, "the master was written in a temporary sibling");
+    assert_eq!(
+        at_first_sight,
+        Some((2 * 160, true)),
+        "the master appeared whole and read-only"
+    );
+
+    let (path, meta) = generator::generate_master_in(home.path(), &base).expect("a master");
+    assert_eq!(path, masters.join(&name));
+
+    // Read-only, all of it; no scratch of the writer; no file young enough to be racy.
+    let mut all = Vec::new();
+    walk(&path, &mut all);
+    let writable: Vec<&PathBuf> = all
+        .iter()
+        .filter(|(_, m)| !m.permissions().readonly())
+        .map(|(p, _)| p)
+        .collect();
+    assert!(writable.is_empty(), "writable: {writable:?}");
+    let entries: BTreeSet<String> = fs::read_dir(&path)
+        .expect("the master")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert!(
+        entries.iter().all(|n| RECORD_DIRS.contains(&n.as_str())),
+        "{entries:?}"
+    );
+    let youngest = all
+        .iter()
+        .filter(|(_, m)| m.is_file())
+        .map(|(_, m)| {
+            m.modified()
+                .expect("an mtime")
+                .elapsed()
+                .unwrap_or_default()
+        })
+        .min()
+        .expect("files");
+    assert!(
+        youngest >= std::time::Duration::from_secs(2),
+        "a file is only {youngest:?} old"
+    );
+
+    // The second request, and the one that follows with the same key, wrote nothing: every size
+    // and mtime is the one before, there is no leftover, and the Meta is the one recounted.
+    let before = |tree: &Path| {
+        let mut all = Vec::new();
+        walk(tree, &mut all);
+        all.iter()
+            .map(|(p, m)| (p.clone(), m.len(), m.modified().expect("an mtime")))
+            .collect::<Vec<_>>()
     };
-    assert!(generator::master_path(&spec).starts_with(generator::bench_home()));
+    let (tree, root) = (before(&path), before(&masters));
+    let (again, meta_again) = generator::generate_master_in(home.path(), &base).expect("a master");
+    assert_eq!(again, path);
+    assert_eq!(before(&path), tree, "the master was written to");
+    assert_eq!(
+        before(&masters),
+        root,
+        "the masters directory was written to"
+    );
+    assert_eq!(meta_again.master_hash, meta.master_hash);
+    assert_eq!(
+        (
+            meta_again.nodes,
+            meta_again.amendments,
+            meta_again.files,
+            &meta_again.slug
+        ),
+        (160, 160, 320, &String::from(generator::SLUG))
+    );
+
+    // Another seed is another master, next to the first.
+    let (other, _) =
+        generator::generate_master_in(home.path(), &small(SEED + 1)).expect("a master");
+    assert_ne!(other, path);
+    assert!(other.is_dir() && path.is_dir());
 }

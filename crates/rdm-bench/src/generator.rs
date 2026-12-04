@@ -54,6 +54,11 @@ const CLOCK_START_SECS: u64 = 1_796_342_400;
 /// How old `GenFs` says every file is.
 const MIRROR_AGE: Duration = Duration::from_secs(3600);
 
+/// A master is published only when its newest file is this old: the store's cache reads again every
+/// file younger than its racily-clean window (2 s, `RACY_WINDOW` in `rdm-engine`'s `cache.rs`), so
+/// a cell that copied a younger master would measure that, not its path.
+const SETTLE: Duration = Duration::from_secs(3);
+
 /// The replace rounds after which a comment is written, in an aged campaign.
 const COMMENT_ROUNDS: [u32; 2] = [3, 7];
 
@@ -772,15 +777,25 @@ pub(crate) fn generate_with(
         Err(e) => return Err(e),
     }
     let tree = hash_tree(dest)?;
-    let (nodes, amendments, comments) = expected_counts(spec);
-    if (tree.nodes, tree.amendments, tree.comments) != (nodes, amendments, comments) {
-        return Err(invalid_data(format!(
-            "the campaign holds {} nodes, {} amendments and {} comments, not {nodes}, {amendments} and {comments}",
-            tree.nodes, tree.amendments, tree.comments
-        )));
-    }
+    check_counts(spec, &tree)?;
     open_cold(dest)?;
-    let meta = Meta {
+    Ok((meta_of(spec, tree, started), written))
+}
+
+/// The recount of a campaign must be the cell's counts.
+fn check_counts(spec: &Spec, tree: &Tree) -> io::Result<()> {
+    let (nodes, amendments, comments) = expected_counts(spec);
+    if (tree.nodes, tree.amendments, tree.comments) == (nodes, amendments, comments) {
+        return Ok(());
+    }
+    Err(invalid_data(format!(
+        "the campaign holds {} nodes, {} amendments and {} comments, not {nodes}, {amendments} and {comments}",
+        tree.nodes, tree.amendments, tree.comments
+    )))
+}
+
+fn meta_of(spec: &Spec, tree: Tree, started: Instant) -> Meta {
+    Meta {
         spec: *spec,
         nodes: tree.nodes,
         amendments: tree.amendments,
@@ -790,8 +805,7 @@ pub(crate) fn generate_with(
         generator_sha: generator_sha(),
         slug: String::from(SLUG),
         elapsed_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-    };
-    Ok((meta, written))
+    }
 }
 
 /// Write the campaign `spec` describes into `dest`, through the store only.
@@ -816,13 +830,115 @@ pub fn bench_home() -> PathBuf {
     std::env::var_os("RDM_BENCH_HOME").map_or_else(|| PathBuf::from(".rdm-bench"), PathBuf::from)
 }
 
-/// Where the master of `spec` lives. `bench_generator` appends the generator SHA to the name, so a
-/// changed generator never reuses an old master.
+/// The directory name of a master: the whole key, `(nodes, history, seed, generator SHA)`.
+pub(crate) fn master_name(spec: &Spec, sha: &str) -> String {
+    format!("n{}-h{}-s{}-g{sha}", spec.nodes, spec.history, spec.seed)
+}
+
+/// Where the master of `spec` lives under `home`.
+pub(crate) fn master_path_in(home: &Path, spec: &Spec) -> PathBuf {
+    home.join("masters")
+        .join(master_name(spec, &generator_sha()))
+}
+
+/// Where the master of `spec` lives: one directory per key under the masters of `bench_home`. The
+/// name ends with the generator SHA, so a changed generator never reuses an old master.
 #[must_use]
 pub fn master_path(spec: &Spec) -> PathBuf {
-    bench_home()
-        .join("masters")
-        .join(format!("n{}-h{}-s{}", spec.nodes, spec.history, spec.seed))
+    master_path_in(&bench_home(), spec)
+}
+
+/// Makes every file and directory under `root`, and `root`, read-only: no write bit on Unix, the
+/// read-only attribute on Windows. Children first, so that listing a directory is never denied.
+///
+/// # Errors
+///
+/// The error of the first entry that cannot be listed or changed.
+pub fn make_read_only(root: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            make_read_only(&entry.path())?;
+        } else {
+            set_read_only(&entry.path())?;
+        }
+    }
+    set_read_only(root)
+}
+
+fn set_read_only(path: &Path) -> io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions)
+}
+
+/// The master of `spec` under `home`, generated once and then reused.
+///
+/// A master is built in a temporary sibling (`.tmp-<name>-<pid>`), made read-only there, left until
+/// its newest file is [`SETTLE`] old, and only then renamed to its final name: it is never visible
+/// half-written and never writable. The next call with the same key finds the directory, writes
+/// nothing, and recounts and rehashes the files it holds: the returned `Meta` is recomputed from
+/// the files and its `elapsed_ns` is that recount. One generator per key at a time.
+pub(crate) fn generate_master_in(home: &Path, spec: &Spec) -> io::Result<(PathBuf, Meta)> {
+    check_spec(spec)?;
+    let name = master_name(spec, &generator_sha());
+    let masters = home.join("masters");
+    let master = masters.join(&name);
+    if master.is_dir() {
+        let started = Instant::now();
+        let tree = hash_tree(&master)?;
+        check_counts(spec, &tree).map_err(|e| {
+            invalid_data(format!(
+                "{} is not the master of its key ({e}): delete it and generate again",
+                master.display()
+            ))
+        })?;
+        return Ok((master, meta_of(spec, tree, started)));
+    }
+    std::fs::create_dir_all(&masters)?;
+    let stale = format!(".tmp-{name}-");
+    for entry in std::fs::read_dir(&masters)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&stale) {
+            // A leftover of a generator that was killed: only this key's, never another's.
+            std::fs::remove_dir_all(entry.path()).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "cannot remove the leftover {} ({e}); if it is read-only, `chmod -R u+w` it first",
+                        entry.path().display()
+                    ),
+                )
+            })?;
+        }
+    }
+    let temp = masters.join(format!("{stale}{}", std::process::id()));
+    let built = generate_with(spec, &temp, true).and_then(|(meta, written)| {
+        make_read_only(&temp)?;
+        std::thread::sleep(SETTLE.saturating_sub(written.elapsed()));
+        std::fs::rename(&temp, &master)?;
+        Ok(meta)
+    });
+    match built {
+        Ok(meta) => Ok((master, meta)),
+        Err(e) => {
+            // Best effort: a temporary that is read-only already cannot be removed here, and the
+            // next generation of this key removes it.
+            let _ = std::fs::remove_dir_all(&temp);
+            Err(e)
+        }
+    }
+}
+
+/// The master of `spec` under `bench_home`: see [`generate_master_in`]. Returns where it is and
+/// its `Meta`, whether it was just written or already there.
+///
+/// # Errors
+///
+/// `InvalidInput` for a spec outside the study, `InvalidData` for a directory under the master's
+/// name that does not hold the cell's counts, and the errors of `generate`.
+pub fn generate_master(spec: &Spec) -> io::Result<(PathBuf, Meta)> {
+    generate_master_in(&bench_home(), spec)
 }
 
 #[cfg(test)]
