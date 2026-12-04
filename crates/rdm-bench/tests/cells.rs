@@ -969,19 +969,21 @@ fn write_manifest(out: &Path) -> PathBuf {
 }
 
 /// `check_coverage.py` on the data in `data` against the grid at `cells`.
-fn coverage(host: &str, data: &Path, cells: &Path) -> Output {
-    run_script(
-        &study_dir().join("check_coverage.py"),
-        &[
-            "--host",
-            host,
-            "--data",
-            data.to_str().expect("UTF-8 path"),
-            "--cells",
-            cells.to_str().expect("UTF-8 path"),
-        ],
-    )
+fn coverage(host: &str, data: &Path, cells: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "--host",
+        host,
+        "--data",
+        data.to_str().expect("UTF-8 path"),
+        "--cells",
+        cells.to_str().expect("UTF-8 path"),
+    ];
+    args.extend_from_slice(extra);
+    run_script(&study_dir().join("check_coverage.py"), &args)
 }
+
+/// The one cell of the small grids that is never measured, and the flag that accepts it.
+const UNSUPPORTED_OK: [&str; 2] = ["--allow-unsupported", "ceiling_decode_typed"];
 
 #[test]
 fn small_matrix_is_complete_and_conforms() {
@@ -1004,7 +1006,7 @@ fn small_matrix_is_complete_and_conforms() {
     );
     assert!(ran.status.success(), "{ran:?}");
 
-    let checked = coverage("macos", &out, &grid);
+    let checked = coverage("macos", &out, &grid, &UNSUPPORTED_OK);
     assert!(
         checked.status.success(),
         "every cell is in runs.csv, each exclusion has its reason: {checked:?}"
@@ -1076,7 +1078,7 @@ impl Data {
     /// Write the table to its directory and run the coverage check against `grid`.
     fn check(&self, host: &str, grid: &Path) -> Output {
         write_table(&self.dir.join("runs.csv"), &self.header, &self.rows);
-        coverage(host, &self.dir, grid)
+        coverage(host, &self.dir, grid, &UNSUPPORTED_OK)
     }
 
     /// Set a column on every row for which `which` holds.
@@ -1337,5 +1339,188 @@ fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k
     assert!(
         calls.is_empty(),
         "the revalidating read is left out of the counts, so the loop shows no call: {calls:?}"
+    );
+}
+
+/// A copy of the baseline data of a small matrix, to edit.
+fn baseline(home: &Path, grid_cells: &[(&str, u32, u32)], extra: &[&str]) -> (PathBuf, Data) {
+    let out = home.join("out");
+    let grid = write_grid(home, "macos", grid_cells);
+    let ran = matrix(home, "macos", &grid, &out, extra);
+    assert!(ran.status.success(), "{ran:?}");
+    let (header, rows) = read_table(&out.join("runs.csv"));
+    (
+        grid,
+        Data {
+            dir: out,
+            header,
+            rows,
+        },
+    )
+}
+
+#[test]
+fn check_coverage_fails_on_a_cell_that_was_never_measured() {
+    let home = Home::new();
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("tree_rev", 160, 1),
+        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_list_only", 160, 1),
+    ];
+    let (grid, mut data) = baseline(
+        home.path(),
+        &cells,
+        &[
+            "--runs",
+            "2",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "a budget",
+        ],
+    );
+    let path = data.column("path");
+    let excluded = data.column("excluded");
+    let check = |data: &Data, extra: &[&str]| {
+        write_table(&data.dir.join("runs.csv"), &data.header, &data.rows);
+        coverage("macos", &data.dir, &grid, extra)
+    };
+    let original = data.rows.clone();
+
+    // The unsupported ceiling is never measured: a failure naming it, until it is accepted by name.
+    let refused = check(&data, &[]);
+    assert!(!refused.status.success());
+    assert!(
+        problems(&refused).contains("never measured: ceiling_decode_typed"),
+        "{}",
+        problems(&refused)
+    );
+    let accepted = check(&data, &UNSUPPORTED_OK);
+    assert!(
+        accepted.status.success(),
+        "a skip that says why and a named unsupported cell hold: {accepted:?}"
+    );
+
+    // `--runs`: every measured cell has 2 kept rows, not 3; the skipped cells are exempt.
+    assert!(
+        check(
+            &data,
+            &["--runs", "2", "--allow-unsupported", "ceiling_decode_typed"]
+        )
+        .status
+        .success()
+    );
+    let few = check(
+        &data,
+        &["--runs", "3", "--allow-unsupported", "ceiling_decode_typed"],
+    );
+    assert!(!few.status.success());
+    assert!(
+        problems(&few).contains("2 kept rows of 3: warm_read_nochange"),
+        "{}",
+        problems(&few)
+    );
+
+    // One kept row of two: a cell that lost a run.
+    let first = data
+        .rows
+        .iter()
+        .position(|r| r[path] == "tree_rev")
+        .expect("a row");
+    data.rows[first][excluded] = "1".to_owned();
+    data.set("exclusion_reason", "load_gate", |r| {
+        r[excluded] == "1" && r[path] == "tree_rev"
+    });
+    let lost = check(
+        &data,
+        &["--runs", "2", "--allow-unsupported", "ceiling_decode_typed"],
+    );
+    assert!(!lost.status.success());
+    assert!(
+        problems(&lost).contains("1 kept rows of 2: tree_rev"),
+        "{}",
+        problems(&lost)
+    );
+    data.rows = original.clone();
+
+    // Every run of a cell shut out by the gate: never measured, whatever the reason said.
+    data.set("excluded", "1", |r| r[path] == "tree_rev");
+    data.set("exclusion_reason", "load_gate", |r| r[path] == "tree_rev");
+    data.set("signature_ok", "NA", |r| r[path] == "tree_rev");
+    let gated = check(&data, &UNSUPPORTED_OK);
+    assert!(!gated.status.success());
+    assert!(
+        problems(&gated).contains("never measured: tree_rev"),
+        "{}",
+        problems(&gated)
+    );
+    for fault in ["signature_mismatch", "child_failed: it broke"] {
+        data.set("exclusion_reason", fault, |r| r[path] == "tree_rev");
+        assert!(!check(&data, &UNSUPPORTED_OK).status.success(), "{fault}");
+    }
+    data.set("exclusion_reason", "memory: the handles do not fit", |r| {
+        r[path] == "tree_rev"
+    });
+    assert!(
+        check(&data, &UNSUPPORTED_OK).status.success(),
+        "a memory refusal is declared"
+    );
+    data.rows = original.clone();
+
+    // `excluded` is 0 or 1, and a blank reason is no reason.
+    data.set("excluded", "2", |r| r[path] == "warm_read_nochange");
+    let two = check(&data, &UNSUPPORTED_OK);
+    assert!(!two.status.success());
+    assert!(problems(&two).contains("not 0 or 1"), "{}", problems(&two));
+    data.rows = original;
+    data.set("exclusion_reason", "   ", |r| {
+        r[path] == "ceiling_list_only"
+    });
+    let blank = check(&data, &UNSUPPORTED_OK);
+    assert!(!blank.status.success());
+    assert!(
+        problems(&blank).contains("without a reason"),
+        "{}",
+        problems(&blank)
+    );
+}
+
+#[test]
+fn check_coverage_warns_about_a_writer_that_wrote_nothing_and_does_not_fail() {
+    let home = Home::new();
+    let (grid, data) = baseline(
+        home.path(),
+        &[("conc_threads_t4_w1", 160, 1)],
+        &["--runs", "1"],
+    );
+    let throughput = data.dir.join("throughput.csv");
+    let (header, mut rows) = read_table(&throughput);
+    let writes = header
+        .iter()
+        .position(|c| c == "writes")
+        .expect("a writes column");
+    let run = |dir: &Path| coverage("macos", dir, &grid, &[]);
+
+    for row in &mut rows {
+        row[writes] = "0".to_owned();
+    }
+    write_table(&throughput, &header, &rows);
+    let starved = run(&data.dir);
+    assert!(
+        starved.status.success(),
+        "a starved writer is data, not a failure: {starved:?}"
+    );
+    assert!(
+        problems(&starved).contains("the writer wrote nothing in conc_threads_t4_w1"),
+        "{}",
+        problems(&starved)
+    );
+
+    rows[0][writes] = "1".to_owned();
+    write_table(&throughput, &header, &rows);
+    assert!(
+        !problems(&run(&data.dir)).contains("wrote nothing"),
+        "a writer that wrote once is not starved"
     );
 }
