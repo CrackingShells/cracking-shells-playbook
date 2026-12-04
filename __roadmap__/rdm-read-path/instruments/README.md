@@ -11,8 +11,8 @@ Level 1 of the `rdm-read-path` campaign. It builds every instrument the study ne
 The profiler, the engine spans, the bench harness and the analysis package each exist in their final form, with their guards seen red before green, so that `integration/` can join them and the pilot can measure.
 
 ## Pre-conditions
-- [ ] `scaffold` is merged into `feat/rdm-read-path` and its gates pass
-- [ ] `df -h /System/Volumes/Data` was checked before the sessions started, and at most four level-1 sessions build at once on the Mac, each in its own worktree
+- [x] `scaffold` is merged into `feat/rdm-read-path` and its gates pass
+- [x] `df -h /System/Volumes/Data` was checked (171 GiB free, 2026-12-04) before the sessions started, and at most four level-1 sessions build at once on the Mac, each in its own worktree
 
 ## Success Gates
 - ✅ `uv run crates/rdm-bench/study/hygiene.py <leaf>` passes for each of the eight leaves, rerun by the coordinator at each merge
