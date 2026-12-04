@@ -4,14 +4,14 @@
 **Pre-conditions**:
 - [ ] `feat/rdm-read-path` is at 8a0abbd plus the roadmap commit, and `cargo test --workspace --locked` passes on it
 **Success Gates**:
-- ⬜ [run] `cargo test --workspace --locked` and `cargo test -p rdm-engine --features profile --locked` pass
-- ⬜ [run] `cargo +1.88 check --workspace --locked` passes
-- ⬜ [run] `cargo clippy --workspace --all-targets --locked -- -D warnings` passes, and again with `--features rdm-bench/profile`
-- ⬜ [run] `uv run crates/rdm-bench/study/check_default_build.py` passes (G1), and was seen red against a mutant in which `rdm-bench` depends on `rdm-engine` with `features = ["profile"]`
-- ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` on the sample dataset (`<designing-tests>` is the designing-tests skill's base directory)
-- ⬜ [run] `uv run crates/rdm-bench/study/test_hygiene.py` passes: a clean diff passes `hygiene.py`, and each of its four mutants (an unused function, a file outside the leaf's globs, an added dependency, a stray `scratch.py`) turns it red
-- ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py --check-ownership` passes: the globs of `owned_paths.toml` are pairwise disjoint within each level, and every leaf of `__roadmap__/rdm-read-path/` has an entry
-- ⬜ [static] The coordinator has reviewed the frozen interfaces below as an integration duty before level 1 is dispatched
+- ✅ [run] `cargo test --workspace --locked` and `cargo test -p rdm-engine --features profile --locked` pass
+- ✅ [run] `cargo +1.88 check --workspace --locked` passes
+- ✅ [run] `cargo clippy --workspace --all-targets --locked -- -D warnings` passes, and again with `--features rdm-bench/profile`
+- ✅ [run] `uv run crates/rdm-bench/study/check_default_build.py` passes (G1), and was seen red against a mutant in which `rdm-bench` depends on `rdm-engine` with `features = ["profile"]`
+- ✅ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` on the sample dataset (`<designing-tests>` is the designing-tests skill's base directory)
+- ✅ [run] `uv run crates/rdm-bench/study/test_hygiene.py` passes: a clean diff passes `hygiene.py`, and each of its four mutants (an unused function, a file outside the leaf's globs, an added dependency, a stray `scratch.py`) turns it red
+- ✅ [run] `uv run crates/rdm-bench/study/hygiene.py --check-ownership` passes: the globs of `owned_paths.toml` are pairwise disjoint within each level, and every leaf of `__roadmap__/rdm-read-path/` has an entry
+- ✅ [static] The coordinator has reviewed the frozen interfaces below as an integration duty before level 1 is dispatched
 **References**: [R01 Part 3, "Interfaces frozen by scaffold" and "Sane work"](../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the list this leaf implements; [R01 Part 2, feature map](../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the profiler's public names; `crates/rdm-engine/src/fs.rs` — the `Fs` trait and the `RecordingFs<F>` wrapper shape
 
 ## Step 1: Profiler stub and the engine's profile feature
