@@ -5,12 +5,12 @@
 - [ ] Every level-1 leaf is merged into `feat/rdm-read-path`, so the loader, the battery and the simulator exist
 - [ ] The simulated datasets are written: `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.simulate --out crates/rdm-bench/study/data/simulated`
 **Success Gates**:
-- ⬜ [run] `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.figures --origin simulated --out crates/rdm-bench/study/figures` writes `latency_loglog.png`, `reads_per_s.png`, `stage_shares_16k.png` and `option_ceilings.png`, and each exists and is non-empty
-- ⬜ [run] `uv run --project crates/rdm-bench/analysis --with pytest pytest crates/rdm-bench/analysis/tests/test_figures.py` passes: the log-log figure draws the *b* = 0.1 reference slope (the drawn line's slope in axes data equals 0.1), the throughput figure draws the 300 reads/s line, and every pre-specified cell of `cells_expected.csv` has a drawn series or an explicit "no data" marker, in each figure
-- ⬜ [run] The "every cell shown" test seen red against a mutant that filters a null cell out of the log-log figure
-- ⬜ [static] The figures read their data only through `load.load_dataset` and `battery.run_battery` (no second loader), and `figures.py` shares no state with the simulator
-- ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py analysis_figures` passes
-- ⬜ [static] Its consumers (`findings_report`) can use the output as it is
+- ✅ [run] `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.figures --origin simulated --out crates/rdm-bench/study/figures` writes `latency_loglog.png`, `reads_per_s.png`, `stage_shares_16k.png` and `option_ceilings.png`, and each exists and is non-empty
+- ✅ [run] `uv run --project crates/rdm-bench/analysis --with pytest pytest crates/rdm-bench/analysis/tests/test_figures.py` passes: the log-log figure draws the *b* = 0.1 reference slope (the drawn line's slope in axes data equals 0.1), the throughput figure draws the 300 reads/s line, and every pre-specified cell of `cells_expected.csv` has a drawn series or an explicit "no data" marker, in each figure
+- ✅ [run] The "every cell shown" test seen red against a mutant that filters a null cell out of the log-log figure
+- ✅ [static] The figures read their data only through `load.load_dataset` and `battery.run_battery` (no second loader), and `figures.py` shares no state with the simulator
+- ✅ [run] `uv run crates/rdm-bench/study/hygiene.py analysis_figures` passes
+- ✅ [static] Its consumers (`findings_report`) can use the output as it is
 **References**: [R01 Part 1, "Study contract, figures and evolution log"](../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the four planned figures and the rule that every pre-specified cell is shown, nulls included; [R01 Part 1, SQ1 to SQ3 and P1, P3, P4](../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — what each figure answers
 
 ## Step 1: Figure tests first

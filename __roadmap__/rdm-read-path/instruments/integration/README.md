@@ -33,12 +33,13 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
   - The simulated stage names, files and lines are placeholders, so `seams.py`'s "every stage in `stages.csv` has an engine site" runs on real data only (the small Mac matrix, then the pilot).
   - The simulator writes stage rows for profile-on runs only. Whether profile-off runs carry system-call rows in `stages.csv` is `bench_cells`' answer; `seams` checks that the two agree.
   - `analysis_figures` reads through the one loader (`load.load_dataset`, `load.from_columns`) and draws from `battery.run_battery`'s `BatteryResult` (`rows`, `shares`, `pattern`). The simulated datasets regenerate with the `analysis_simulator` gate's command (about 10.4k runs per scenario); the battery reads one scenario in under 1 s at B = 2 000 on the M3.
+- **From level 2, `analysis_figures`, for `seams`:** check `figures.TODAY` (which path is "today's cost" beside each P3 ceiling) against the ceiling cells `bench_cells` defines, and correct it through the coordinator if a ceiling targets another path.
 
 ## Status
 ```mermaid
 graph TD
     seams[Seams]:::planned
-    analysis_figures[Analysis figures]:::planned
+    analysis_figures[Analysis figures]:::done
     pilot[Pilot]:::planned
     probe_amendment_rewrites[Probe P5: amendment rewrites]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -52,7 +53,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `seams.md` | 📄 Leaf Task | ⬜ Planned |
-| `analysis_figures.md` | 📄 Leaf Task | ⬜ Planned |
+| `analysis_figures.md` | 📄 Leaf Task | ✅ Done |
 | `pilot/` | 📁 Directory | ⬜ Planned |
 | `probe_amendment_rewrites.md` | 📄 Leaf Task | ⬜ Planned |
 
