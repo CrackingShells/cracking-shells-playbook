@@ -358,12 +358,12 @@ fn registry_names_equal_cells_expected() {
     assert_eq!(distinct.len(), 45);
 }
 
-/// The two ceilings that cannot be measured with what the engine and `Cargo.toml` expose, and what
-/// the reason each gives must name.
-const UNSUPPORTED: [(&str, &str); 2] = [
-    ("ceiling_decode_typed", "serde_json"),
-    ("ceiling_digest", "digest"),
-];
+/// The cells that cannot be measured in this build, and what the reason each gives must name. The
+/// digest ceiling needs the engine's profile feature, so only a profile-off build has one.
+#[cfg(feature = "profile")]
+const UNSUPPORTED: [(&str, &str); 0] = [];
+#[cfg(not(feature = "profile"))]
+const UNSUPPORTED: [(&str, &str); 1] = [("ceiling_digest", "profile")];
 
 #[test]
 fn signature_of_every_cell_holds_on_a_small_campaign() {
@@ -692,7 +692,7 @@ const SMALL: [(&str, u32, u32); 5] = [
     ("warm_read_nochange", 160, 1),
     ("write_comment_process", 160, 1),
     ("conc_threads_t4_w1", 160, 1),
-    ("ceiling_decode_typed", 160, 1),
+    ("ceiling_digest", 160, 1),
     ("ceiling_list_only", 160, 1),
 ];
 
@@ -772,11 +772,17 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
         reasons("ceiling_list_only"),
         BTreeSet::from(["ci_budget".to_owned()])
     );
-    let unsupported = reasons("ceiling_decode_typed");
+    let unsupported = reasons("ceiling_digest");
     assert!(
         unsupported
             .iter()
-            .all(|r| r.starts_with("unsupported: ") && r.contains("serde_json")),
+            .all(|r| r.starts_with("unsupported: ") && r.contains("profile")),
+        "{unsupported:?}"
+    );
+    // A profile build measures it: the unsupported reason is the profile-off build's alone.
+    assert_eq!(
+        unsupported.is_empty(),
+        cfg!(feature = "profile"),
         "{unsupported:?}"
     );
     for kept in [
@@ -988,8 +994,9 @@ fn coverage(host: &str, data: &Path, cells: &Path, extra: &[&str]) -> Output {
     run_script(&study_dir().join("check_coverage.py"), &args)
 }
 
-/// The one cell of the small grids that is never measured, and the flag that accepts it.
-const UNSUPPORTED_OK: [&str; 2] = ["--allow-unsupported", "ceiling_decode_typed"];
+/// The one cell of the small grids that a profile-off build never measures, and the flag that
+/// accepts it. A profile build measures it, and the flag then accepts nothing.
+const UNSUPPORTED_OK: [&str; 2] = ["--allow-unsupported", "ceiling_digest"];
 
 #[test]
 fn small_matrix_is_complete_and_conforms() {
@@ -1107,7 +1114,7 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
     let cells = [
         ("warm_read_nochange", 160, 1),
         ("tree_rev", 160, 1),
-        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_digest", 160, 1),
         ("ceiling_list_only", 160, 1),
     ];
     let grid = write_grid(home.path(), "mac", &cells);
@@ -1348,6 +1355,123 @@ fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k
     );
 }
 
+/// Every `syscall=` line of a cell's output that made a call.
+fn calls_made(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| l.starts_with("syscall=") && !l.contains(" calls=0 "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The rows of `runs.csv` of a one-cell matrix on a small aged campaign.
+fn one_cell_runs(home: &Path, cell: &str) -> Vec<BTreeMap<String, String>> {
+    let out = home.join("out");
+    let grid = write_grid(home, "macos", &[(cell, 160, 10)]);
+    let ran = matrix(home, "macos", &grid, &out, &["--runs", "2"]);
+    assert!(ran.status.success(), "{ran:?}");
+    read_csv(&out.join("runs.csv"))
+}
+
+/// `prepare` of the typed ceiling decodes the sample once and holds the records to the engine's
+/// decode of the same bytes, so a run that reports means the two ceilings of option D compared
+/// equal records; a cell that stopped making them (decoding into `Value` and dropping it) fails
+/// the run instead of reporting a faster time.
+#[test]
+fn ceiling_decode_typed_matches_value_decode() {
+    let home = Home::new();
+    for cell in ["ceiling_decode_typed", "ceiling_decode_value"] {
+        let ran = small_cell(
+            home.path(),
+            cell,
+            "160",
+            "10",
+            &["--warmup", "1", "--k", "5"],
+        );
+        assert!(ran.status.success(), "{cell}: {ran:?}");
+        let said = key_values(&ran);
+        assert!(!said.contains_key("unsupported"), "{cell}: {said:?}");
+        assert_eq!(said["signature_ok"], "1", "{cell}");
+        assert_eq!(said["k"], "5", "{cell}");
+        assert!(
+            calls_made(&ran).is_empty(),
+            "{cell}: no store call in the timed region: {:?}",
+            calls_made(&ran)
+        );
+    }
+    let runs = one_cell_runs(home.path(), "ceiling_decode_typed");
+    assert_eq!(runs.len(), 2);
+    for row in &runs {
+        assert_eq!(row["excluded"], "0", "a kept row: {row:?}");
+        assert_eq!(row["signature_ok"], "1");
+        assert_eq!(row["ceiling_mode"], "decode_typed");
+        assert_ne!(row["median_ns"], "NA");
+    }
+}
+
+/// The digest ceiling reports the bytes it hashed, on the span the profile turns into MB/s.
+#[cfg(feature = "profile")]
+#[test]
+fn ceiling_digest_reports_bytes() {
+    let home = Home::new();
+    let master = bench(
+        home.path(),
+        &["generate", "--nodes", "160", "--history", "10"],
+    );
+    assert!(master.status.success(), "{master:?}");
+    let nodes_dir = master_path_of(&master).join("nodes");
+    let sample: u64 = std::fs::read_dir(nodes_dir)
+        .expect("the nodes")
+        .map(|e| e.expect("an entry").metadata().expect("metadata").len())
+        .sum();
+
+    let ran = small_cell(
+        home.path(),
+        "ceiling_digest",
+        "160",
+        "10",
+        &["--warmup", "1", "--k", "5"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let said = key_values(&ran);
+    assert!(!said.contains_key("unsupported"), "{said:?}");
+    assert_eq!(said["signature_ok"], "1");
+    assert!(
+        calls_made(&ran).is_empty(),
+        "no store call in the timed region: {:?}",
+        calls_made(&ran)
+    );
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    let span: Vec<&str> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("span="))
+        .find(|l| l.split('|').nth(1) == Some("ceiling.digest"))
+        .expect("the digest span")
+        .split('|')
+        .collect();
+    let hits: u64 = span[4].parse().expect("hits");
+    assert_eq!(hits, 5, "one span per timed iteration");
+    let bytes: u64 = span[9].parse().expect("the digest row has bytes, not NA");
+    assert_eq!(bytes, hits * sample, "every byte of the sample, each time");
+    let mb_per_s: f64 = span[10].parse().expect("MB/s, not NA");
+    assert!(mb_per_s > 0.0, "{mb_per_s}");
+
+    for row in one_cell_runs(home.path(), "ceiling_digest") {
+        assert_eq!(row["excluded"], "0", "a kept row, not unsupported: {row:?}");
+        assert_eq!(row["ceiling_mode"], "digest");
+    }
+}
+
+/// Without the profile feature the digest ceiling still says why it cannot be measured.
+#[cfg(not(feature = "profile"))]
+#[test]
+fn ceiling_digest_is_unsupported_without_the_profile_feature() {
+    let home = Home::new();
+    let ran = small_cell(home.path(), "ceiling_digest", "160", "10", &[]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(key_values(&ran)["unsupported"].contains("profile"));
+}
+
 /// A copy of the baseline data of a small matrix, to edit.
 fn baseline(home: &Path, grid_cells: &[(&str, u32, u32)], extra: &[&str]) -> (PathBuf, Data) {
     let out = home.join("out");
@@ -1371,7 +1495,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     let cells = [
         ("warm_read_nochange", 160, 1),
         ("tree_rev", 160, 1),
-        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_digest", 160, 1),
         ("ceiling_list_only", 160, 1),
     ];
     let (grid, mut data) = baseline(
@@ -1394,14 +1518,19 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     };
     let original = data.rows.clone();
 
-    // The unsupported ceiling is never measured: a failure naming it, until it is accepted by name.
+    // Without the profile feature the digest ceiling is never measured: a failure naming it, until
+    // it is accepted by name. With it every cell of the grid is measured, and nothing is refused.
     let refused = check(&data, &[]);
-    assert!(!refused.status.success());
-    assert!(
-        problems(&refused).contains("never measured: ceiling_decode_typed"),
-        "{}",
-        problems(&refused)
-    );
+    if cfg!(feature = "profile") {
+        assert!(refused.status.success(), "{refused:?}");
+    } else {
+        assert!(!refused.status.success());
+        assert!(
+            problems(&refused).contains("never measured: ceiling_digest"),
+            "{}",
+            problems(&refused)
+        );
+    }
     let accepted = check(&data, &UNSUPPORTED_OK);
     assert!(
         accepted.status.success(),
@@ -1412,14 +1541,14 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     assert!(
         check(
             &data,
-            &["--runs", "2", "--allow-unsupported", "ceiling_decode_typed"]
+            &["--runs", "2", "--allow-unsupported", "ceiling_digest"]
         )
         .status
         .success()
     );
     let few = check(
         &data,
-        &["--runs", "3", "--allow-unsupported", "ceiling_decode_typed"],
+        &["--runs", "3", "--allow-unsupported", "ceiling_digest"],
     );
     assert!(!few.status.success());
     assert!(
@@ -1440,7 +1569,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     });
     let lost = check(
         &data,
-        &["--runs", "2", "--allow-unsupported", "ceiling_decode_typed"],
+        &["--runs", "2", "--allow-unsupported", "ceiling_digest"],
     );
     assert!(!lost.status.success());
     assert!(

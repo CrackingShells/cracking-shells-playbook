@@ -19,7 +19,8 @@ committed diff plus the working tree and untracked files:
                 (`probes/**` has its own workspaces and is exempt)
   clippy        `cargo clippy --workspace --all-targets --locked -- -D warnings`, without and with
                 `--features rdm-bench/profile`
-  markers       no added allow(dead_code), allow(unused..), todo!(, unimplemented!(, dbg!(, TODO
+  markers       no added allow or expect of dead_code or unused.. (cfg_attr included), todo!(,
+                unimplemented!(, dbg!(, TODO
                 or FIXME in added lines of source files (a stub of the scaffold predates every
                 leaf, so only added lines count)
   python        `uvx ruff check --select F` on the changed .py files, with no config file
@@ -43,8 +44,9 @@ DEFAULT_BASE = "feat/rdm-read-path"
 ROADMAP = "__roadmap__/rdm-read-path"
 
 MARKERS = [
-    r"#\[allow\(dead_code\)\]",
-    r"#\[allow\(unused",
+    # Also inside cfg_attr and as expect: a lint silenced only in one build is still silenced.
+    r"\b(?:allow|expect)\(\s*dead_code\b",
+    r"\b(?:allow|expect)\(\s*unused",
     r"\btodo!\(",
     r"\bunimplemented!\(",
     r"\bdbg!\(",
