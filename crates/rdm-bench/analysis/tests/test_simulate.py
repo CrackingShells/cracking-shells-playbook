@@ -19,7 +19,7 @@ from rdm_analysis import simulate
 STUDY = Path(__file__).resolve().parents[2] / "study"
 SIMULATE_PY = Path(simulate.__file__)
 SQ_PATHS = ("single_node_read", "warm_read_nochange", "write_replace_process")
-SCENARIOS = ("sim_null", "sim_effect")
+SCENARIOS = ("sim_null", "sim_effect", "sim_robust")
 
 
 def read_csv(path):
@@ -52,7 +52,8 @@ def written(tmp_path_factory, planted):
     out = {}
     for scenario in SCENARIOS:
         spec = planted["scenarios"][scenario]
-        tables = simulate.simulate_dataset(spec, None, seed=SCENARIOS.index(scenario) + 1)
+        make = simulate.simulate_robustness if spec["generator"] == "robustness" else simulate.simulate_dataset
+        tables = make(spec, None, seed=SCENARIOS.index(scenario) + 1)
         paths = {name: root / scenario / f"{name}.csv" for name in tables}
         simulate.write_dataset(tables, paths)
         out[scenario] = {name: read_csv(path) for name, path in paths.items()}
@@ -65,7 +66,7 @@ def kept_latency(runs, profile="off"):
     return (runs["excluded"] == "0") & ~np.isnan(median) & (runs["build_profile"] == profile)
 
 
-@pytest.mark.parametrize("scenario", ["sim_null", "sim_effect"])
+@pytest.mark.parametrize("scenario", ["sim_null", "sim_effect", "sim_robust"])
 def test_planted_slope_is_recovered_by_plain_ols(written, planted, scenario):
     runs = written[scenario]["runs"]
     median = numeric(runs["median_ns"])
@@ -93,6 +94,7 @@ def test_planted_slopes_sit_on_each_side_of_the_line(planted):
     for path in SQ_PATHS:
         assert planted["scenarios"]["sim_null"]["slope"]["by_path"][path] >= line
         assert planted["scenarios"]["sim_effect"]["slope"]["by_path"][path] < line
+        assert planted["scenarios"]["sim_robust"]["slope"]["by_path"][path] < line
 
 
 def test_files_follow_the_history_ladder(written, planted):
@@ -153,7 +155,7 @@ def test_inclusive_covers_exclusive_and_mb_per_s_is_bytes_over_seconds(written):
 def test_throughput_on_each_side_of_300(written, planted):
     line = planted["lines"]["reads_per_s"]
     assert line == 300
-    for scenario, side in (("sim_null", -1), ("sim_effect", 1)):
+    for scenario, side in (("sim_null", -1), ("sim_effect", 1), ("sim_robust", 1)):
         runs = written[scenario]["runs"]
         rate = numeric(runs["reads_per_s"])
         kept = runs["excluded"] == "0"
@@ -256,3 +258,62 @@ def test_headers_equal_the_dictionaries():
 
 def test_planted_json_is_what_the_code_plants(planted):
     assert planted == json.loads(json.dumps(simulate.default_planted()))
+
+
+def test_robustness_case_has_run_level_drift(written, planted):
+    def lag1(scenario):
+        runs = written[scenario]["runs"]
+        spec = planted["scenarios"][scenario]
+        out = []
+        for host in ("mac", "dlb2", "bicmsi"):
+            sel = kept_latency(runs) & (runs["host"] == host)
+            order = numeric(runs["order_index"])[sel]
+            expected = np.array([math.log(spec["base_ns"][p] * spec["host_factor"][host])
+                                 + spec["slope"]["by_path"][p] * math.log(f / spec["ref_files"])
+                                 for p, f in zip(runs["path"][sel], numeric(runs["files"])[sel])])
+            resid = np.log(numeric(runs["median_ns"])[sel]) - expected
+            resid = resid[np.argsort(order)]
+            resid = resid - resid.mean()
+            out.append(float((resid[:-1] * resid[1:]).sum() / (resid * resid).sum()))
+        return min(out)
+
+    robust = planted["scenarios"]["sim_robust"]
+    assert robust["generator"] == "robustness"
+    assert robust["noise"]["family"] == "lognormal"
+    assert robust["drift"]["sd"] > 0
+    assert planted["scenarios"]["sim_null"]["drift"]["sd"] == 0
+    assert lag1("sim_robust") > 0.3, "the robust case should drift along the run order"
+    assert abs(lag1("sim_null")) < 0.15
+
+
+def test_robustness_noise_is_lognormal_not_heavy_tailed(written, planted):
+    spec = planted["scenarios"]["sim_robust"]
+    # runs of one cell on one host differ by noise plus drift only: no heavy tail, the fitted case has one
+    def excess_kurtosis(scenario):
+        r = written[scenario]["runs"]
+        sel = kept_latency(r) & (r["host"] == "mac")
+        y = np.log(numeric(r["median_ns"])[sel])
+        cell = np.char.add(np.char.add(r["path"][sel], r["nodes"][sel]), r["history"][sel])
+        _, inverse = np.unique(cell, return_inverse=True)
+        resid = y - (np.bincount(inverse, y) / np.bincount(inverse))[inverse]
+        z = resid / resid.std()
+        return float((z ** 4).mean() - 3)
+
+    assert excess_kurtosis("sim_robust") < 1.5 < excess_kurtosis("sim_null")
+    assert spec["noise"]["df"] is None
+
+
+def test_main_writes_every_dataset_the_manifests_declare(tmp_path):
+    out = tmp_path / "data" / "simulated"
+    simulate.main(["--out", str(out), "--runs-per-cell", "2", "--dispatches", "2", "--runs-per-dispatch", "1"])
+    manifests = sorted(STUDY.glob("manifest.sim_*.json"))
+    assert len(manifests) == 3
+    for manifest in manifests:
+        declared = json.loads(manifest.read_text())["datasets"]
+        scenario = manifest.name.split(".")[1]
+        for entry in declared:
+            assert (out / scenario / f"{entry['id']}.csv").is_file(), (manifest.name, entry["id"])
+        # the seed is the manifest's, not the code's: the same call again gives the same bytes
+        first = {e["id"]: (out / scenario / f"{e['id']}.csv").read_bytes() for e in declared}
+        simulate.main(["--out", str(out), "--runs-per-cell", "2", "--dispatches", "2", "--runs-per-dispatch", "1"])
+        assert first == {e["id"]: (out / scenario / f"{e['id']}.csv").read_bytes() for e in declared}
