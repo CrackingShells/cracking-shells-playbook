@@ -134,23 +134,33 @@ impl Meta {
 /// digits. `master_hash` feeds, for each record file in ascending bytewise order of its relative
 /// path (`/` separators, directories `_amendments`, `_comments`, `nodes`): the path, one zero byte,
 /// the length of the file as 8 bytes little-endian, the bytes. `generator_sha` feeds the bytes of
-/// this source file.
-struct Fnv1a(u64);
+/// this source file. Any other part of the study that needs to hash bytes uses this type, so that
+/// there is one algorithm of record: `Fnv1a::new()`, `write` each piece, then `finish` for the
+/// 64-bit value or `hex` for its 16 digits.
+pub(crate) struct Fnv1a(u64);
 
 impl Fnv1a {
-    const fn new() -> Self {
+    /// The state before any byte.
+    pub(crate) const fn new() -> Self {
         Self(0xcbf2_9ce4_8422_2325)
     }
 
-    fn write(&mut self, bytes: &[u8]) {
+    /// Feeds `bytes`.
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.0 ^= u64::from(*byte);
             self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
     }
 
-    fn hex(&self) -> String {
-        format!("{:016x}", self.0)
+    /// The 64-bit value of what was fed so far.
+    pub(crate) const fn finish(&self) -> u64 {
+        self.0
+    }
+
+    /// The value as 16 lowercase hexadecimal digits.
+    pub(crate) fn hex(&self) -> String {
+        format!("{:016x}", self.finish())
     }
 }
 
@@ -1344,6 +1354,9 @@ mod tests {
         assert_eq!(hex(""), "cbf29ce484222325");
         assert_eq!(hex("a"), "af63dc4c8601ec8c");
         assert_eq!(hex("foobar"), "85944171f73967e8");
+        let mut hash = Fnv1a::new();
+        hash.write(b"foobar");
+        assert_eq!(hash.finish(), 0x8594_4171_f739_67e8);
     }
 
     #[test]
