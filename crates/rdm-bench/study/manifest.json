@@ -125,6 +125,14 @@
       "change": "No separate racy warm-read cell is built, although R01 Part 1 lists 'warm read (aged, racy, after one external change)'. The racy state is measured where agents meet it: warm_read_after_change reads a file written just before the read, so that file is racy and is read again until it is 2 s old, and the write cells measure a writer's steady state, re-reading the files the previous 2 s wrote.",
       "reason": "cells_expected.csv never had a racy cell (spec defect C2 of the rdm-bench session). A campaign whose every file is racy is not a state the store reaches: the cache's racily-clean window is 2 s, and a master is published only when its newest file is 3 s old. A cell that touched every file before each read would measure a cold re-read under another name.",
       "effect_on_claim": "None on SQ1 to SQ3 (no racy cell was in the battery). P1 reads the racy cost from warm_read_after_change and the write cells."
+    },
+    {
+      "date": "2026-12-05",
+      "stage": "before any real data (seams, level 2)",
+      "agreed_by": "coordinator (at the seams verification, under Eliott's instruction to proceed autonomously; open to his veto)",
+      "change": "The negative control is split in two. Build overhead: the profile build with every track disabled (on_none) against the profile-off build must differ by 3% or less in wall time. Span overhead: reported per path as span hits times the measured open + close cost, and subtracted from P1 shares and P3 ceilings. The whole-build comparison (on_all against off) is still measured and reported, and stays red where it exceeds 3%.",
+      "reason": "On the Mac (warm_read_nochange, 500 aged) on_all/off measured +5.76% [5.24, 6.54], which decomposes into on_none/off +0.62% [-0.33, 1.04] and on_all/on_none +5.04% [4.37, 5.56], about 37 ns per span at 2 spans per file. The 3% line tested whether the profiled build distorts what it measures; the build itself does not, and the span cost is known per hit, so it is corrected rather than hidden.",
+      "effect_on_claim": "None on SQ1 to SQ3, which run on the profile-off build. P1 and P3 carry a per-path span correction. The pilot reruns the on_none arm (tests/seams.rs) on each host."
     }
   ]
 }

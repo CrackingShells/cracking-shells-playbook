@@ -21,7 +21,7 @@
       "name": "stage",
       "type": "string",
       "role": "id",
-      "description": "The block's name, the Fs method's name, or unattributed. The harness adds two span rows of its own: harness.over_coverage, whose inclusive_ns is how far the spans' exclusive time exceeded the wall (the amount clamped off the unattributed row, so the closure control sees it), and harness.writer_lock_wait, whose hits are the writer's lock acquisitions and whose inclusive_ns is the time it waited."
+      "description": "The block's name, the Fs method's name, or unattributed. The harness adds two span rows of its own: harness.over_coverage, whose inclusive_ns is how far the spans' exclusive time exceeded the wall (the amount clamped off the unattributed row, so the closure control sees it), and harness.writer_lock_wait, whose hits are the writer's lock acquisitions and whose inclusive_ns is the time it waited. Ceiling cells add bench-side sites of their own, such as ceiling.digest (the cache digest over the ceiling's bytes, profile builds only); they are not engine sites."
     },
     {
       "name": "track",
