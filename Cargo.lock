@@ -269,6 +269,15 @@ dependencies = [
 [[package]]
 name = "rdm-bench"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "rdm-engine",
+ "rdm-schema",
+ "serde_json",
+ "stichotrope-rs",
+ "tempfile",
+ "windows-sys",
+]
 
 [[package]]
 name = "rdm-engine"
