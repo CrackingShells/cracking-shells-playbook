@@ -15,8 +15,8 @@ mod registry;
 
 use std::io;
 use std::marker::PhantomData;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 #[doc(hidden)]
@@ -125,6 +125,37 @@ static TRACK_MASK: AtomicU32 = AtomicU32::new((1 << TRACKS) - 1);
 fn epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
+}
+
+/// Where the current wall-clock window began, in ns after [`epoch`].
+static WINDOW_START_NS: AtomicU64 = AtomicU64::new(0);
+
+/// Start a new window and return the length in ns of the one that just ended.
+fn restart_window() -> u64 {
+    let now = u64::try_from(epoch().elapsed().as_nanos()).unwrap_or(u64::MAX);
+    now.saturating_sub(WINDOW_START_NS.swap(now, Ordering::Relaxed))
+}
+
+/// The longest track name, in bytes.
+const TRACK_NAME_BYTES: usize = 32;
+
+/// The name given by [`set_name`].
+static NAME: Mutex<String> = Mutex::new(String::new());
+
+/// The names given by [`set_track_name`], by track.
+static TRACK_NAMES: Mutex<[String; TRACKS]> = Mutex::new([const { String::new() }; TRACKS]);
+
+/// Lock `mutex`, taking over a poisoned one: these hold plain strings, which a panic cannot leave
+/// half written.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn track_name(track: u8) -> String {
+    lock(&TRACK_NAMES)
+        .get(usize::from(track))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The name of a function from the `type_name` of a nested `fn f`. Used by [`function!`].
@@ -236,7 +267,8 @@ impl ProfileBlock {
 pub struct ProfilerResults {
     /// The name given by [`set_name`].
     pub name: String,
-    /// Wall time from the last [`reset`] (or the start) to [`take`], in ns.
+    /// Wall time of the window this result closes, in ns: from the last [`take`] or [`reset`], or from
+    /// the first use of the profiler, to this [`take`].
     pub wall_ns: u64,
     /// The tracks that have hits.
     pub tracks: Vec<ProfileTrack>,
@@ -244,13 +276,16 @@ pub struct ProfilerResults {
     pub blocks: Vec<ProfileBlock>,
 }
 
-/// Merge every thread's accumulators into one result and zero them. The site registry is kept.
+/// Merge every thread's accumulators into one result and zero them. The site registry is kept. It also
+/// restarts the wall clock, so successive calls report successive windows, and
+/// [`ProfilerResults::wall_ns`] is the length of the window the sums cover.
 ///
 /// Call it once the threads under measurement have finished: a thread still closing guards can lose
 /// or double a count at the boundary, and nothing worse. A thread that ended before `take()` is still
 /// counted, once.
 #[must_use]
 pub fn take() -> ProfilerResults {
+    let wall_ns = restart_window();
     let totals = accum::drain();
     let entries = registry::snapshot();
     let mut per_track = [(0_u64, 0_u64); TRACKS];
@@ -284,30 +319,43 @@ pub fn take() -> ProfilerResults {
         .filter(|&(_, (_, hits))| hits > 0)
         .map(|(track, (exclusive_ns, hits))| ProfileTrack {
             track,
-            name: String::new(),
+            name: track_name(track),
             exclusive_ns,
             hits,
         })
         .collect();
     ProfilerResults {
-        name: String::new(),
-        wall_ns: 0,
+        name: lock(&NAME).clone(),
+        wall_ns,
         tracks,
         blocks,
     }
 }
 
-/// Zero every accumulator and restart the wall clock. The site registry is kept.
-pub fn reset() {}
+/// Zero every accumulator and restart the wall clock, as [`take`] does, without building results.
+/// The site registry is kept.
+pub fn reset() {
+    let _ = restart_window();
+    let _ = accum::drain();
+}
 
 /// Name the process-wide profiler, for [`ProfilerResults::name`].
 pub fn set_name(name: &str) {
-    let _ = name;
+    name.clone_into(&mut lock(&NAME));
 }
 
-/// Name `track`, truncated to 32 bytes.
+/// Name `track`, truncated to 32 bytes (at a character boundary). A `track` of [`TRACKS`] or more is
+/// ignored.
 pub fn set_track_name(track: u8, name: &str) {
-    let _ = (track, name);
+    let mut names = lock(&TRACK_NAMES);
+    if let Some(slot) = names.get_mut(usize::from(track)) {
+        let cut = (0..=name.len().min(TRACK_NAME_BYTES))
+            .rev()
+            .find(|&at| name.is_char_boundary(at))
+            .unwrap_or(0);
+        // INDEX: `cut` is a char boundary at or below `name.len()`, found just above.
+        name[..cut].clone_into(slot);
+    }
 }
 
 /// Switch `track` on or off at run time: one relaxed load at each open. A disabled track records
