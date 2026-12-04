@@ -43,6 +43,7 @@ pub fn rev(node: &Node) -> Rev {
 /// bytewise order of id.
 #[must_use]
 pub fn tree_rev(revs: &BTreeMap<NodeId, Rev>) -> TreeRev {
+    crate::span!(crate::span::COMPUTE, "rev.tree_rev");
     TreeRev::new(lines("rdm-tree", revs.iter()))
 }
 
