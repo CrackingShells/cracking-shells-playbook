@@ -4,14 +4,14 @@
 **Pre-conditions**:
 - [ ] `scaffold` is merged into `feat/rdm-read-path`, so `rdm-engine` has the `profile` feature and `src/span.rs` (`span!`, `NoSpan`, `CALL`, `IO`, `COMPUTE`)
 **Success Gates**:
-- ⬜ [run] `cargo test -p rdm-engine --features profile --locked` passes (G2) and `cargo test --workspace --locked` passes with no features
-- ⬜ [run] G2 seen red against two named mutants, recorded with the failing test in `__reports__/rdm_read_path_efficiency/leaves/engine_spans/01-report.md`: a `load_file` stat span that wraps a second `fs.stat` call (an expression evaluated twice, caught by the engine's effect-count rows in `tests/cache.rs`); a `WriterLock::acquire` span whose block swallows the `?` error (a control-flow change, caught by `tests/lock.rs`)
-- ⬜ [run] `cargo test -p rdm-engine --features profile --locked span_sites_cover_the_stage_list` passes: every block name in the list of Step 2 and Step 3 occurs inside a `span!(` call in the named source file, on the named track
-- ⬜ [run] `uv run crates/rdm-bench/study/check_default_build.py` passes (G1) and `cargo clippy --workspace --all-targets --locked -- -D warnings` passes with and without `--features rdm-bench/profile`
-- ⬜ [static] G2 passes on macOS, Linux and Windows: the Mac locally, the other two through the G2 step the scaffold already placed in `rust.yml`, on the coordinator's push (Eliott's word); the run's URL is recorded in the leaf report
-- ⬜ [static] The sub-coordinator's sanity read of the diff finds no span inside an expression that changes evaluation order, no helper that duplicates `span.rs`, and no edit to `span.rs`
-- ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py engine_spans` passes
-- ⬜ [static] Its consumers (`bench_cells`, `seams`, P1, every later change to the engine) can use the output as it is
+- ✅ [run] `cargo test -p rdm-engine --features profile --locked` passes (G2) and `cargo test --workspace --locked` passes with no features
+- ✅ [run] G2 seen red against two named mutants, recorded with the failing test in `__reports__/rdm_read_path_efficiency/leaves/engine_spans/01-report.md`: a `load_file` stat span that wraps a second `fs.stat` call (an expression evaluated twice, caught by the engine's effect-count rows in `tests/cache.rs`); a `WriterLock::acquire` span whose block swallows the `?` error (a control-flow change, caught by `tests/lock.rs`)
+- ✅ [run] `cargo test -p rdm-engine --features profile --locked span_sites_cover_the_stage_list` passes: every block name in the list of Step 2 and Step 3 occurs inside a `span!(` call in the named source file, on the named track
+- ✅ [run] `uv run crates/rdm-bench/study/check_default_build.py` passes (G1) and `cargo clippy --workspace --all-targets --locked -- -D warnings` passes with and without `--features rdm-bench/profile`
+- ✅ [static] G2 passes on macOS, Linux and Windows: the Mac locally, the other two through the G2 step the scaffold already placed in `rust.yml`, on the coordinator's push (Eliott's word); the run's URL is recorded in the leaf report
+- ✅ [static] The sub-coordinator's sanity read of the diff finds no span inside an expression that changes evaluation order, no helper that duplicates `span.rs`, and no edit to `span.rs`
+- ✅ [run] `uv run crates/rdm-bench/study/hygiene.py engine_spans` passes
+- ✅ [static] Its consumers (`bench_cells`, `seams`, P1, every later change to the engine) can use the output as it is
 **References**: [R01 Part 2, "Spans in rdm-engine" and G2](../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the span list and the guard; `crates/rdm-engine/src/span.rs` — the frozen wrapper, not to be edited; `crates/rdm-engine/src/cache.rs`, `write.rs`, `lock.rs`, `store.rs`, `rev.rs` — where the sites go
 
 ## Step 1: Site list test, first

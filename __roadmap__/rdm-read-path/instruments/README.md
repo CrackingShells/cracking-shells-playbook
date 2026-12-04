@@ -28,8 +28,8 @@ The profiler, the engine spans, the bench harness and the analysis package each 
 ## Status
 ```mermaid
 graph TD
-    profiler_crate[Profiler crate (stichotrope-rs)]:::planned
-    engine_spans[Engine spans]:::planned
+    profiler_crate[Profiler crate (stichotrope-rs)]:::done
+    engine_spans[Engine spans]:::done
     bench_generator[Bench generator]:::planned
     bench_cells[Bench cells]:::planned
     analysis_battery[Analysis battery]:::planned
@@ -46,8 +46,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `profiler_crate.md` | 📄 Leaf Task | ⬜ Planned |
-| `engine_spans.md` | 📄 Leaf Task | ⬜ Planned |
+| `profiler_crate.md` | 📄 Leaf Task | ✅ Done |
+| `engine_spans.md` | 📄 Leaf Task | ✅ Done |
 | `bench_generator.md` | 📄 Leaf Task | ⬜ Planned |
 | `bench_cells.md` | 📄 Leaf Task | ⬜ Planned |
 | `analysis_battery.md` | 📄 Leaf Task | ⬜ Planned |

@@ -23,6 +23,12 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
 ## Gotchas
 - The coordinator keeps all three leaves: `seams` and `analysis_figures` are the seams, where judgement across leaves is needed, and P5 needs the merged generator.
 - Nothing builds on the Mac while the controls time anything; the controls and the load gate need a quiet machine.
+- **From level 1, `rdm-profiler` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-profiler.md`), for `seams` and `pilot`:**
+  - `seams.py` sums by (stage, track): `apply_plan.intent` has two span sites and `run.tree_rev` three. List, fsync and dir sync have no span; they sit in the exclusive time of `sync_kind`, `apply_plan.intent` and `apply_plan.publish`, and `CountingFs` times them at the `Fs` boundary.
+  - `take()` is called only after the threads join (a live `take()` over-counts, measured +6.7%), and between waves of threads. It restarts the wall clock, so successive takes are windows. Rows come in registration order; sort them before a diff.
+  - Open + close costs about 44 ns on the M3 Pro (clock tick 41.7 ns), so no block should time under about 1 µs: `seams` checks `load_file.rev`, which the spec mandates and which is probably under it. A warm read opens 2 spans per file (about 1.6% at 16k × 10×), a cold read 6; the 3% budget runs out near 650k spans per measured call.
+  - The overflow block is one `<overflow>` row per track, with file `""` and line 0, which `bench_cells` maps to `NA`.
+  - A `bytes = expr` argument and an `add_bytes(expr)` argument must be pure; `span.rs` does not say so yet.
 
 ## Status
 ```mermaid
