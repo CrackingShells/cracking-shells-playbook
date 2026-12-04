@@ -28,6 +28,8 @@ pub mod order;
 pub(crate) mod publish;
 pub mod rev;
 pub mod span;
+#[cfg(all(test, feature = "profile"))]
+mod span_sites;
 pub mod store;
 pub mod version;
 pub mod write;

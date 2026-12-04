@@ -206,6 +206,7 @@ impl Store {
     /// `(file, rule, detail)`.
     #[must_use]
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        crate::span!(crate::span::COMPUTE, "store.diagnostics");
         let mut all: Vec<Diagnostic> = self.state.file_diags.values().flatten().cloned().collect();
         all.extend(self.state.campaign.diagnostics().iter().cloned());
         all.extend(self.mark_diagnostics());

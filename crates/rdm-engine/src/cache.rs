@@ -187,11 +187,15 @@ fn load_file<T: Stored, A>(
     read_at: SystemTime,
     force: bool,
 ) -> Result<Loaded<T, A>, StoreError> {
+    crate::span!(crate::span::CALL, "load_file");
     let file = kind.record.logical_of_file(name);
-    let stat = match fs.stat(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
-        Err(e) => return Err(io_error(&file, &e)),
+    let stat = {
+        crate::span!(crate::span::IO, "load_file.stat");
+        match fs.stat(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
+            Err(e) => return Err(io_error(&file, &e)),
+        }
     };
     if !force
         && let Some(e) = prev
@@ -200,17 +204,36 @@ fn load_file<T: Stored, A>(
     {
         return Ok(Loaded::Kept);
     }
-    let bytes = match fs.read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
-        Err(e) => return Err(io_error(&file, &e)),
+    let bytes = {
+        crate::span!(let mut read = crate::span::IO, "load_file.read");
+        let bytes = match fs.read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
+            Err(e) => return Err(io_error(&file, &e)),
+        };
+        read.add_bytes(bytes.len());
+        bytes
     };
-    let sum = digest(&bytes);
+    let sum = {
+        crate::span!(
+            crate::span::COMPUTE,
+            "load_file.digest",
+            bytes = bytes.len()
+        );
+        digest(&bytes)
+    };
     let racy = is_racy(stat.mtime, read_at);
     if prev.is_some_and(|e| e.digest == sum) {
         return Ok(Loaded::Same(stat, racy));
     }
-    let decoded = decode::<T>(&file, &bytes)?;
+    let decoded = {
+        crate::span!(
+            crate::span::COMPUTE,
+            "load_file.decode",
+            bytes = bytes.len()
+        );
+        decode::<T>(&file, &bytes)?
+    };
     let stem = RecordKind::id_of_file(name).unwrap_or(name);
     let held = (kind.id_of)(&decoded.value);
     if held != stem {
@@ -220,7 +243,10 @@ fn load_file<T: Stored, A>(
             format!("the file is named {stem} and holds the id {held}"),
         ));
     }
-    let aux = (kind.aux_of)(&decoded.value);
+    let aux = {
+        crate::span!(crate::span::COMPUTE, "load_file.rev");
+        (kind.aux_of)(&decoded.value)
+    };
     Ok(Loaded::New(Entry {
         record: decoded.value,
         aux,
@@ -241,6 +267,7 @@ fn sync_kind<T: Stored, A>(
     read_at: SystemTime,
     table: &mut Table<T, A>,
 ) -> Result<bool, StoreError> {
+    crate::span!(crate::span::IO, "sync_kind");
     let names = listed(fs, root, kind.record, kind.keep)?;
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
@@ -312,6 +339,7 @@ impl Entries {
     /// On an error the entries that were read stay, the one that failed is dropped, and the
     /// generation is bumped, so the next call starts from the files again.
     pub(crate) fn revalidate(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        crate::span!(crate::span::CALL, "entries.revalidate");
         // One instant for the whole pass, taken before the first stat.
         let read_at = SystemTime::now();
         let mut changed = false;
@@ -402,53 +430,74 @@ impl Entries {
     /// Builds the derived views from the entries: the campaign, its revisions, the reverse index,
     /// the op index and the diagnostics of the files.
     pub(crate) fn build(&mut self, slug: &Name) -> Result<State, StoreError> {
-        let opened = Campaign::open(
+        crate::span!(crate::span::COMPUTE, "entries.build");
+        let opened = {
+            crate::span!(crate::span::COMPUTE, "entries.build.campaign");
+            Campaign::open(
+                self.nodes
+                    .values()
+                    .map(|e| e.record.clone())
+                    .collect::<Vec<_>>(),
+                slug,
+            )?
+        };
+        let campaign = opened.campaign;
+        let revs = {
+            crate::span!(crate::span::COMPUTE, "entries.build.revs");
             self.nodes
                 .values()
-                .map(|e| e.record.clone())
-                .collect::<Vec<_>>(),
-            slug,
-        )?;
-        let campaign = opened.campaign;
-        let revs = self
-            .nodes
-            .values()
-            .map(|e| (e.record.id().clone(), e.aux.clone()))
-            .collect();
-        let comments: BTreeMap<CommentId, Comment> = self
-            .comments
-            .values()
-            .map(|e| (e.record.id.clone(), e.record.clone()))
-            .collect();
-        let amendments: BTreeMap<AmendmentId, Amendment> = self
-            .amendments
-            .values()
-            .map(|e| (e.record.id.clone(), e.record.clone()))
-            .collect();
-        let mut file_diags: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
-        let all = self
-            .nodes
-            .values()
-            .flat_map(|e| &e.diags)
-            .chain(self.comments.values().flat_map(|e| &e.diags))
-            .chain(self.amendments.values().flat_map(|e| &e.diags));
-        for d in all {
+                .map(|e| (e.record.id().clone(), e.aux.clone()))
+                .collect()
+        };
+        let comments: BTreeMap<CommentId, Comment> = {
+            crate::span!(crate::span::COMPUTE, "entries.build.comments");
+            self.comments
+                .values()
+                .map(|e| (e.record.id.clone(), e.record.clone()))
+                .collect()
+        };
+        let amendments: BTreeMap<AmendmentId, Amendment> = {
+            crate::span!(crate::span::COMPUTE, "entries.build.amendments");
+            self.amendments
+                .values()
+                .map(|e| (e.record.id.clone(), e.record.clone()))
+                .collect()
+        };
+        let file_diags = {
+            crate::span!(crate::span::COMPUTE, "entries.build.file_diags");
+            let mut file_diags: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
+            let all = self
+                .nodes
+                .values()
+                .flat_map(|e| &e.diags)
+                .chain(self.comments.values().flat_map(|e| &e.diags))
+                .chain(self.amendments.values().flat_map(|e| &e.diags));
+            for d in all {
+                file_diags
+                    .entry(d.file.clone())
+                    .or_default()
+                    .push(d.clone());
+            }
             file_diags
-                .entry(d.file.clone())
-                .or_default()
-                .push(d.clone());
-        }
-        let reverse = ReverseIndex::build(
-            &campaign,
-            &comments.values().cloned().collect::<Vec<_>>(),
-            &amendments.values().cloned().collect::<Vec<_>>(),
-        );
-        let mut ops = OpIndex::default();
-        amendments.values().for_each(|a| ops.add_amendment(a));
-        comments.values().for_each(|c| ops.add_comment(c));
-        campaign
-            .nodes()
-            .for_each(|n| ops.replace_node(n.id(), Some(n)));
+        };
+        let reverse = {
+            crate::span!(crate::span::COMPUTE, "entries.build.reverse");
+            ReverseIndex::build(
+                &campaign,
+                &comments.values().cloned().collect::<Vec<_>>(),
+                &amendments.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        let ops = {
+            crate::span!(crate::span::COMPUTE, "entries.build.ops");
+            let mut ops = OpIndex::default();
+            amendments.values().for_each(|a| ops.add_amendment(a));
+            comments.values().for_each(|c| ops.add_comment(c));
+            campaign
+                .nodes()
+                .for_each(|n| ops.replace_node(n.id(), Some(n)));
+            ops
+        };
         self.built = self.generation;
         Ok(State {
             campaign,
@@ -593,6 +642,7 @@ impl CachedCampaign {
         slug: &Name,
         options: Options,
     ) -> Result<Self, StoreError> {
+        crate::span!(crate::span::CALL, "cached.open");
         Ok(Self {
             store: Store::open(root, slug, options)?,
         })
@@ -606,6 +656,7 @@ impl CachedCampaign {
     /// # Errors
     /// As [`CachedCampaign::open`].
     pub fn read(&mut self) -> Result<&Store, StoreError> {
+        crate::span!(crate::span::CALL, "cached.read");
         self.store.refresh()?;
         Ok(&self.store)
     }
@@ -624,6 +675,7 @@ impl CachedCampaign {
     /// `Locked`, `NewerFormat` for an intent record newer than this binary, `Invalid` when a
     /// create finds other bytes where it must create a file, `Io`.
     pub fn recover(&mut self) -> Result<Recovered, StoreError> {
+        crate::span!(crate::span::CALL, "cached.recover");
         self.store.recover()
     }
 
@@ -633,6 +685,7 @@ impl CachedCampaign {
     /// # Errors
     /// `Stale`, `Locked`, `NotFound`, `Invalid` with the rule that is broken, `Io`.
     pub fn replace(&mut self, req: Request<ReplaceOp>) -> Result<Receipt<Written>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.replace");
         self.store.replace(req)
     }
 
@@ -645,6 +698,7 @@ impl CachedCampaign {
     /// `parent_not_directory`, `name_collision`, `root_count`, `root_name_mismatch`,
     /// `unvalidated_node`, `position_not_sibling`, `note_required`, a shape rule), `Io`.
     pub fn create(&mut self, req: Request<CreateOp>) -> Result<Receipt<Written>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.create");
         self.store.create(req)
     }
 
@@ -655,6 +709,7 @@ impl CachedCampaign {
     /// `parent_not_directory`, `cycle`, `name_collision`, `position_not_sibling`,
     /// `root_delete_or_move`, `unvalidated_node`, `note_required`), `Io`.
     pub fn move_node(&mut self, req: Request<RelocateOp>) -> Result<Receipt<Written>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.move_node");
         self.store.move_node(req)
     }
 
@@ -668,6 +723,7 @@ impl CachedCampaign {
         &mut self,
         req: Request<DeleteOp>,
     ) -> Result<Receipt<Deleted>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.delete_subtree");
         self.store.delete_subtree(req)
     }
 
@@ -676,6 +732,7 @@ impl CachedCampaign {
     /// # Errors
     /// `Locked`, `NotFound` for a missing node, `Invalid` (`note_forbidden`), `Io`.
     pub fn comment(&mut self, req: Request<CommentOp>) -> Result<Receipt<Commented>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.comment");
         self.store.comment(req)
     }
 
@@ -687,6 +744,7 @@ impl CachedCampaign {
     /// The first failing op as `InBatch { index, source }`; `Stale` for a stale
     /// `expected_tree_rev`; `Locked`; `Io`.
     pub fn batch(&mut self, req: Request<BatchOp>) -> Result<Receipt<Vec<OpResult>>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.batch");
         self.store.batch(req)
     }
 }
