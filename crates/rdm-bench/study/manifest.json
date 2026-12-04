@@ -93,6 +93,14 @@
       "change": "SQ3 is read, per host and OS, on all four 30-reader cells at 16k nodes and 10x history: conc_threads_t30_w0, conc_threads_t30_w1, conc_procs_p30_w0 and conc_procs_p30_w1 (one shared handle and own handles, each without and with one concurrent writer).",
       "reason": "R01 names the claim (30 concurrent readers) but not the cell. The strictest reading is chosen before any data, so that the conjunction is not narrowed after the results are seen.",
       "effect_on_claim": "Nothing was confirmatory yet. The intersection-union conjunction of SQ3 includes all four cells per host; the line (300 reads/s) is unchanged."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "coordinator (editorial, at the rdm-analysis merge)",
+      "change": "dictionary.json: cluster_id's description now says what the cluster is on each kind of host (the run on a host, the dispatch on CI, one run per dispatch in the 9 x 1 shape). manifest.sim_*.json: provenance names the simulator's merge (1e33108) and the command that writes the data, instead of the scaffold commit and a note that the files did not exist yet.",
+      "reason": "Both texts were written at the scaffold, before the simulator and the 9 x 1 CI shape existed; a reader would have had to guess.",
+      "effect_on_claim": "None: no column, unit, code or line changes."
     }
   ]
 }

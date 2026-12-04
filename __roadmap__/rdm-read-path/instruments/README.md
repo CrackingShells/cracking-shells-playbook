@@ -32,8 +32,8 @@ graph TD
     engine_spans[Engine spans]:::done
     bench_generator[Bench generator]:::planned
     bench_cells[Bench cells]:::planned
-    analysis_battery[Analysis battery]:::planned
-    analysis_simulator[Analysis simulator]:::planned
+    analysis_battery[Analysis battery]:::done
+    analysis_simulator[Analysis simulator]:::done
     probe_notifications[Probe P6: change notifications]:::done
     integration[Integration]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -50,8 +50,8 @@ graph TD
 | `engine_spans.md` | 📄 Leaf Task | ✅ Done |
 | `bench_generator.md` | 📄 Leaf Task | ⬜ Planned |
 | `bench_cells.md` | 📄 Leaf Task | ⬜ Planned |
-| `analysis_battery.md` | 📄 Leaf Task | ⬜ Planned |
-| `analysis_simulator.md` | 📄 Leaf Task | ⬜ Planned |
+| `analysis_battery.md` | 📄 Leaf Task | ✅ Done |
+| `analysis_simulator.md` | 📄 Leaf Task | ✅ Done |
 | `probe_notifications.md` | 📄 Leaf Task | ✅ Done |
 | `integration/` | 📁 Directory | ⬜ Planned |
 

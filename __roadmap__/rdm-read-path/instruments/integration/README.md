@@ -29,6 +29,10 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
   - Open + close costs about 44 ns on the M3 Pro (clock tick 41.7 ns), so no block should time under about 1 µs: `seams` checks `load_file.rev`, which the spec mandates and which is probably under it. A warm read opens 2 spans per file (about 1.6% at 16k × 10×), a cold read 6; the 3% budget runs out near 650k spans per measured call.
   - The overflow block is one `<overflow>` row per track, with file `""` and line 0, which `bench_cells` maps to `NA`.
   - A `bytes = expr` argument and an `add_bytes(expr)` argument must be pure; `span.rs` does not say so yet.
+- **From level 1, `rdm-analysis` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-analysis.md`), for `seams` and `analysis_figures`:**
+  - The simulated stage names, files and lines are placeholders, so `seams.py`'s "every stage in `stages.csv` has an engine site" runs on real data only (the small Mac matrix, then the pilot).
+  - The simulator writes stage rows for profile-on runs only. Whether profile-off runs carry system-call rows in `stages.csv` is `bench_cells`' answer; `seams` checks that the two agree.
+  - `analysis_figures` reads through the one loader (`load.load_dataset`, `load.from_columns`) and draws from `battery.run_battery`'s `BatteryResult` (`rows`, `shares`, `pattern`). The simulated datasets regenerate with the `analysis_simulator` gate's command (about 10.4k runs per scenario); the battery reads one scenario in under 1 s at B = 2 000 on the M3.
 
 ## Status
 ```mermaid

@@ -10,7 +10,7 @@
       "name": "cluster_id",
       "type": "string",
       "role": "covariate",
-      "description": "The run on a host, the dispatch on CI: the unit the bootstrap resamples."
+      "description": "The unit the bootstrap resamples: on a host the run itself (equal to run_id); on CI the dispatch, shared by that dispatch's runs within a cell (one run per dispatch in the 9 x 1 shape)."
     },
     {
       "name": "host",

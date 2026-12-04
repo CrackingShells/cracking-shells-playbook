@@ -20,11 +20,11 @@
       "dictionary": "dictionary.json",
       "unit": "run_id",
       "provenance": {
-        "code_commit": "e897b19",
+        "code_commit": "1e33108",
         "seeds": [
           1
         ],
-        "instrument": "rdm_analysis.simulate (analysis_simulator); the file exists only once that leaf writes it, under the gitignored data/simulated/",
+        "instrument": "rdm_analysis.simulate (analysis_simulator), written by `python -m rdm_analysis.simulate --out <data/simulated>` under the gitignored data/simulated/; same seed, same bytes",
         "dates": {
           "start": "2026-12-04",
           "end": "2026-12-04"
@@ -39,11 +39,11 @@
       "dictionary": "dictionary.stages.json",
       "unit": "run_id",
       "provenance": {
-        "code_commit": "e897b19",
+        "code_commit": "1e33108",
         "seeds": [
           1
         ],
-        "instrument": "rdm_analysis.simulate (analysis_simulator); the file exists only once that leaf writes it, under the gitignored data/simulated/",
+        "instrument": "rdm_analysis.simulate (analysis_simulator), written by `python -m rdm_analysis.simulate --out <data/simulated>` under the gitignored data/simulated/; same seed, same bytes",
         "dates": {
           "start": "2026-12-04",
           "end": "2026-12-04"
@@ -58,11 +58,11 @@
       "dictionary": "dictionary.throughput.json",
       "unit": "run_id",
       "provenance": {
-        "code_commit": "e897b19",
+        "code_commit": "1e33108",
         "seeds": [
           1
         ],
-        "instrument": "rdm_analysis.simulate (analysis_simulator); the file exists only once that leaf writes it, under the gitignored data/simulated/",
+        "instrument": "rdm_analysis.simulate (analysis_simulator), written by `python -m rdm_analysis.simulate --out <data/simulated>` under the gitignored data/simulated/; same seed, same bytes",
         "dates": {
           "start": "2026-12-04",
           "end": "2026-12-04"

@@ -22,6 +22,14 @@ Every pre-specified cell of the matrix is measured on each host and CI OS at n =
 ## Gotchas
 - The Mac's load gate means no other session builds while `run_mac` runs; the coordinator schedules it when the machine is quiet. `rdm-run-dlb2` and `rdm-run-bicmsi` are detached sessions that supervise their host over ssh.
 - G7 is never run on a host mid-matrix. It runs in CI through `run_ci`'s step, with a reduced simulation count locally for the mutants.
+- **From level 1, `rdm-analysis` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-analysis.md`), for `analysis_truth`, `run_ci` and the reports:**
+  - **G7's mutants.** With one run per dispatch, resampling runs and resampling clusters are the same operation, so the cluster-unit mutant changes nothing on the default 9 × 1 CI data. `analysis_truth` adds one 3 × 3 CI-shaped dataset (`--dispatches 3 --runs-per-dispatch 3`, in a directory of its own). "Excluded runs left in" shows as a raised error, not a shifted estimate, because excluded rows carry NA by contract. A flipped sign shows only on `sim_null`. The dropped-cell mutant needs G7's own cell list, independent of the battery's reading of `cells_expected.csv`.
+  - **B and power (coordinator, 2026-12-04).** B = 2 000 for G7's 1 000 simulations and the mutants (about 8 min on one core; B = 10 000 would take 25 to 33 min); B = 10 000 for the real analysis. `power = 0.80` shapes only the reported minimum detectable slope and the sensitivity curve, because n comes from the half-width rule; Eliott agrees it together with the pilot's n.
+  - **Coverage with few clusters** (the verifier's measurements, 90% nominal): host 10 × 1 0.924; CI 3 × 3 0.866; the median CI at K = 10 under t3 noise 0.929 ± 0.008, right at the 93% BCa trigger. G7's robustness case decides on BCa. The battery flags `low_k` below 5 clusters and never reads below 3; the planted Windows 16k × 10× partial exclusion leaves K = 8.
+  - SQ3's coverage of the planted host factor was 21/24 (null) and 14/24 (effect) in one draw on 3 × 3 data, which `analysis_truth` measures properly. The simulator's invented spread (0.15, cluster sd 0.08, drift sd 0.15) is rerun at the pilot's spread through `spread=`.
+  - **`run_ci`:** 9 dispatches × 1 run per OS (Eliott, 2026-12-04, in the evolution log) costs about three times the fixed job overhead and master generation of 3 × 3, which weighs on whether the 16k × 10× cell stays in CI.
+  - SQ3's evidence-against reading uses the one-sided 95% upper bound; R01 names only the lower one.
+  - R01's steady-state check on the per-second series is not built, for lack of an agreed threshold. `Dataset.series` carries the data; `findings_report` either agrees a threshold or shows the series.
 
 ## Status
 ```mermaid
