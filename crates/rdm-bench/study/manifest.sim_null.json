@@ -1,0 +1,73 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "data/simulated/sim_null/runs.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          1
+        ],
+        "instrument": "rdm_analysis.simulate (analysis_simulator); the file exists only once that leaf writes it, under the gitignored data/simulated/",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "data/simulated/sim_null/stages.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          1
+        ],
+        "instrument": "rdm_analysis.simulate (analysis_simulator); the file exists only once that leaf writes it, under the gitignored data/simulated/",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "data/simulated/sim_null/throughput.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          1
+        ],
+        "instrument": "rdm_analysis.simulate (analysis_simulator); the file exists only once that leaf writes it, under the gitignored data/simulated/",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    }
+  ]
+}

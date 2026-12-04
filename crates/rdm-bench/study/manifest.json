@@ -1,0 +1,82 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "data/sample/runs.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          0
+        ],
+        "instrument": "hand-written one-row sample of the contract's shape (scaffold leaf); not a measurement",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "data/sample/stages.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          0
+        ],
+        "instrument": "hand-written one-row sample of the contract's shape (scaffold leaf); not a measurement",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "data/sample/throughput.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          0
+        ],
+        "instrument": "hand-written one-row sample of the contract's shape (scaffold leaf); not a measurement",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    }
+  ],
+  "evolution_log": [
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "change": "Option C is dropped from the options the architecture report weighs (A, B and D remain). The history ladder's lowest level moves from 0x (no amendments) to 1x (one amendment per node); its levels are now 1x and 10x.",
+      "reason": "Eliott's ruling on the measurement plan (R01) before any run: C is not worth building, and a store always holds at least the amendment its create wrote, so 0x describes no campaign the store can write.",
+      "agreed_by": "Eliott Jacopin",
+      "effect_on_claim": "Nothing was confirmatory yet. SQ1 to SQ3 and their lines are unchanged; every history comparison is between 1x and 10x."
+    }
+  ]
+}

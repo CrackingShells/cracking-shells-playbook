@@ -333,3 +333,62 @@ pub fn write_throughput(out: &mut impl Write, rows: &[ThroughputRow]) -> io::Res
         rows.iter().map(ThroughputRow::cells),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variable names of a dictionary file, in order.
+    fn dictionary_names(file: &str) -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("study")
+            .join(file);
+        let text = std::fs::read_to_string(&path).expect("the dictionary file exists");
+        let json: serde_json::Value = serde_json::from_str(&text).expect("the dictionary is JSON");
+        json["variables"]
+            .as_array()
+            .expect("variables is an array")
+            .iter()
+            .map(|v| {
+                v["name"]
+                    .as_str()
+                    .expect("a variable has a name")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn headers_equal_the_dictionaries() {
+        assert_eq!(dictionary_names("dictionary.json"), RUNS_HEADER);
+        assert_eq!(dictionary_names("dictionary.stages.json"), STAGES_HEADER);
+        assert_eq!(
+            dictionary_names("dictionary.throughput.json"),
+            THROUGHPUT_HEADER
+        );
+    }
+
+    #[test]
+    fn a_row_has_one_cell_per_header_column() {
+        assert_eq!(RunRow::default().cells().len(), RUNS_HEADER.len());
+        assert_eq!(StageRow::default().cells().len(), STAGES_HEADER.len());
+        assert_eq!(
+            ThroughputRow::default().cells().len(),
+            THROUGHPUT_HEADER.len()
+        );
+    }
+
+    #[test]
+    fn missing_values_are_written_na_and_commas_are_quoted() {
+        let row = StageRow {
+            stage: "a,b".to_owned(),
+            ..StageRow::default()
+        };
+        let mut out = Vec::new();
+        write_stages(&mut out, &[row]).expect("writes to a Vec");
+        let text = String::from_utf8(out).expect("UTF-8");
+        let line = text.lines().nth(1).expect("a data row");
+        assert!(line.contains("\"a,b\""), "{line}");
+        assert!(line.contains(",NA,"), "{line}");
+    }
+}
