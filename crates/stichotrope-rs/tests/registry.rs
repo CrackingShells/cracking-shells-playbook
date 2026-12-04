@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::sync::Barrier;
+use std::panic::catch_unwind;
+use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -236,4 +237,31 @@ fn take_zeroes_every_counter_of_the_window() {
             "one hit: the total, the minimum and the maximum are all that hit's time"
         );
     }
+}
+
+fn name_that_panics() -> &'static str {
+    panic!("a name expression that panics")
+}
+
+fn open_site_with_a_panicking_name() {
+    block!(0, name_that_panics());
+}
+
+#[test]
+fn a_site_whose_name_panics_does_not_hang_its_next_use() {
+    let _turn = fresh();
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        // Both uses panic, on the name. The second must get as far as panicking again: a first use
+        // that left the site claimed would make it wait for ever for a slot nobody publishes.
+        let first = catch_unwind(open_site_with_a_panicking_name).is_err();
+        let second = catch_unwind(open_site_with_a_panicking_name).is_err();
+        let _ = done.send((first, second));
+    });
+    let outcome = finished.recv_timeout(Duration::from_secs(10));
+    assert_eq!(
+        outcome,
+        Ok((true, true)),
+        "the second use of the site must return, not hang"
+    );
 }

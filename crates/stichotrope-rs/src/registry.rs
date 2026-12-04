@@ -105,6 +105,10 @@ impl Site {
 fn register(site: &'static Site) -> u16 {
     // The wall clock of `take()` starts at the first use of the profiler, whichever call that is.
     let _ = crate::epoch();
+    // The one call that runs code the macro's user wrote (a `block!` name is any constant expression, and
+    // `function!` computes its name), so it runs before the claim: if it panics, the site is still
+    // `UNSET` and the next use tries again, instead of waiting for ever on a claim nobody publishes.
+    let name = (site.name)();
     let won = site
         .index
         .compare_exchange(UNSET, CLAIMING, Ordering::AcqRel, Ordering::Acquire)
@@ -119,7 +123,7 @@ fn register(site: &'static Site) -> u16 {
             Some(slot) => {
                 let entry = Entry {
                     track: site.track,
-                    name: (site.name)(),
+                    name,
                     file: site.file,
                     line: site.line,
                 };

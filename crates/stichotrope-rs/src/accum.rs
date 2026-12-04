@@ -162,9 +162,11 @@ pub(crate) fn close(slot: u16, inclusive_ns: u64, saved_child_ns: u64, bytes: u6
 }
 
 /// Merge every thread's slots into one array, by slot, and zero them. An accumulator whose thread has
-/// ended (only the list still holds it) is merged one last time and dropped, so nothing is lost and
-/// the list does not grow with thread churn. The contract is that writers have stopped: a thread
-/// still closing guards can lose or double a count at the boundary, and nothing worse.
+/// ended (only the list still holds it) is merged one last time and dropped, so nothing is lost. Until
+/// that `take()` the ended thread's accumulator (about 66 KB) stays in the list, so a program that
+/// starts many threads should call `take()` between waves of them. The contract is that writers
+/// have stopped: a thread still closing guards can lose or double a count at the boundary, and
+/// nothing worse.
 pub(crate) fn drain() -> Vec<Totals> {
     let mut merged = vec![Totals::EMPTY; SLOTS];
     let mut accums = ACCUMS.lock().unwrap_or_else(PoisonError::into_inner);
