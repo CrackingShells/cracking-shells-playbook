@@ -469,3 +469,118 @@ fn atomic_replace_writes_only_under_tmp_and_syncs_before_publishing() {
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"new");
 }
+
+// ---- probe only: log every rename attempt and what the target looks like right after a failure.
+
+static ATTEMPTS: std::sync::Mutex<Vec<(u64, u64, i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// std's rename with the store's retry, logging (start, end, code, target state after) per attempt.
+/// `target state` is 0 when the target can be stat-ed right after a failed attempt, else the code.
+fn logged_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let waits = [5u64, 10, 20, 40, 80, 100, 100, 100, 100];
+    let mut n = 0;
+    loop {
+        let t0 = micros();
+        let r = std::fs::rename(from, to);
+        let t1 = micros();
+        let code = match &r {
+            Ok(()) => 0,
+            Err(e) => e.raw_os_error().unwrap_or(-1),
+        };
+        let after = if r.is_err() {
+            std::fs::metadata(to).map_or_else(|e| e.raw_os_error().unwrap_or(-1), |_| 0)
+        } else {
+            0
+        };
+        ATTEMPTS.lock().unwrap().push((t0, t1, code, after));
+        match r {
+            Ok(()) => return Ok(()),
+            Err(_) if matches!(code, 5 | 32) && n < 9 => {
+                std::thread::sleep(Duration::from_millis(waits[n]));
+                n += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[test]
+fn probe_attempt_log() {
+    if let Some((role, dir)) = child_role() {
+        assert_eq!(role, "reader");
+        return reader_child(&dir);
+    }
+    let load = Load {
+        readers: 4,
+        tier: Durability::Process,
+        replaces: 3000,
+    };
+    let (result, _, _) = replace_under_reader(&Spy::with(logged_retry), "probe_attempt_log", &load);
+    let attempts = ATTEMPTS.lock().unwrap().clone();
+    // Publish groups: attempts up to and including the one that succeeded.
+    let mut groups: Vec<Vec<(u64, u64, i32, i32)>> = vec![Vec::new()];
+    for a in &attempts {
+        groups.last_mut().unwrap().push(*a);
+        if a.2 == 0 {
+            groups.push(Vec::new());
+        }
+    }
+    let failing: Vec<_> = groups
+        .iter()
+        .filter(|g| g.iter().any(|a| a.2 != 0))
+        .collect();
+    let mut codes = std::collections::BTreeMap::new();
+    let mut after = std::collections::BTreeMap::new();
+    for a in attempts.iter().filter(|a| a.2 != 0) {
+        *codes.entry(a.2).or_insert(0u32) += 1;
+        *after.entry(a.3).or_insert(0u32) += 1;
+    }
+    eprintln!(
+        "PROBE publishes={} publishes_with_failed_attempts={} failed_attempt_codes={codes:?} target_state_after_failed_attempt={after:?}",
+        groups.len() - 1,
+        failing.len()
+    );
+    let gaps = result.split(" gaps=").nth(1).unwrap_or("");
+    let (mut in_failing, mut in_clean, mut outside) = (0, 0, 0);
+    for gap in gaps.split(';').filter(|g| !g.is_empty()) {
+        let (kind, span) = gap.split_once(':').unwrap_or(("?", "0-0"));
+        let (a, b) = span.split_once('-').unwrap_or(("0", "0"));
+        let (a, b): (u64, u64) = (a.parse().unwrap_or(0), b.parse().unwrap_or(0));
+        let hit = |g: &Vec<(u64, u64, i32, i32)>| {
+            let (s, e) = (g.first().unwrap().0, g.last().unwrap().1);
+            s <= b && a <= e
+        };
+        if let Some(g) = failing.iter().find(|g| hit(g)) {
+            in_failing += 1;
+            if in_failing <= 8 {
+                let rel: Vec<_> = g
+                    .iter()
+                    .map(|x| {
+                        format!(
+                            "[{}us +{}us code={} after={}]",
+                            x.0 as i64 - a as i64,
+                            x.1 - x.0,
+                            x.2,
+                            x.3
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "PROBE bad run {kind} {}us inside a failing publish; attempts rel. to run start: {}",
+                    b - a,
+                    rel.join(" ")
+                );
+            }
+        } else if groups.iter().filter(|g| !g.is_empty()).any(|g| {
+            let (s, e) = (g.first().unwrap().0, g.last().unwrap().1);
+            s <= b && a <= e
+        }) {
+            in_clean += 1;
+        } else {
+            outside += 1;
+        }
+    }
+    eprintln!(
+        "PROBE bad runs logged: in a publish with failed attempts={in_failing}, in a publish that succeeded first try={in_clean}, outside any publish={outside}"
+    );
+}

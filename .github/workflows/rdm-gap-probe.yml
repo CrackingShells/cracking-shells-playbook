@@ -37,7 +37,7 @@ jobs:
       - name: Loop the whole fs binary (as CI runs it)
         shell: pwsh
         run: |
-          $n = 30; $fail = 0
+          $n = 3; $fail = 0
           for ($i = 1; $i -le $n; $i++) {
             $out = & $env:GUARD_EXE 2>&1 | Out-String
             if ($LASTEXITCODE -ne 0) { $fail++; "---- whole-binary run $i FAILED"; $out }
@@ -52,6 +52,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $fail++; "---- single run $i FAILED"; $out }
           }
           "SINGLE GUARD FAILURES: $fail / $n"
+      - name: Attempt log
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 8; $i++) {
+            "---- attempt-log run $i"
+            & $env:GUARD_EXE probe_attempt_log --exact --test-threads=1 --nocapture 2>&1 | Select-String "PROBE"
+          }
       - name: Loop the hammer
         shell: pwsh
         run: |
