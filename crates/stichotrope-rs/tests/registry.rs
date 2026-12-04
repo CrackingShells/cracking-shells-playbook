@@ -203,3 +203,37 @@ fn wall_ns_restarts_at_take() {
         second.wall_ns
     );
 }
+
+fn windowed(bytes: usize, ms: u64) {
+    block!(0, "windowed", bytes = bytes);
+    thread::sleep(Duration::from_millis(ms));
+}
+
+#[test]
+fn take_zeroes_every_counter_of_the_window() {
+    let _turn = fresh();
+    // The same site, three windows of one hit each: long, short, long. A counter that `take()` left
+    // behind shows in a later window: the total, the exclusive time and the bytes grow, a stale maximum
+    // outlives the short window, and a stale minimum outlives the last long one.
+    for (bytes, ms) in [(100_usize, 20_u64), (1, 1), (7, 20)] {
+        windowed(bytes, ms);
+        let r = stichotrope::take();
+        let b = find(&r, "windowed");
+        assert_eq!(b.hits, 1);
+        assert_eq!(
+            b.bytes,
+            u64::try_from(bytes).expect("small"),
+            "bytes are exactly this window's"
+        );
+        assert!(b.inclusive_ns >= ms * 1_000_000);
+        assert_eq!(
+            b.exclusive_ns, b.inclusive_ns,
+            "a leaf: exclusive is this window's inclusive"
+        );
+        assert_eq!(
+            (b.min_ns, b.max_ns),
+            (b.inclusive_ns, b.inclusive_ns),
+            "one hit: the total, the minimum and the maximum are all that hit's time"
+        );
+    }
+}

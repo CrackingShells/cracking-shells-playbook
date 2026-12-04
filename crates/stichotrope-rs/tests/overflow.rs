@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 use common::{block as find, fresh};
 use stichotrope::{BLOCKS, ProfilerResults, block};
 
-/// 1 100 sites on track 0, then 3 on track 1, each hit once: the first `BLOCKS` get a slot.
+/// 1 103 sites, each hit once. The first `BLOCKS` (on track 0) get a slot. The next is on track 1,
+/// so the boundary site is told apart from an overflow of track 0; then two more on track 1, and 76
+/// more on track 0.
 fn workload() {
     repeat10! {
         repeat10! {
@@ -21,20 +23,88 @@ fn workload() {
         }
     }
     repeat10! {
-        repeat10! {
-            {
-                block!(0, "s");
-            }
+        {
+            block!(0, "s");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "s");
         }
     }
     {
-        block!(1, "t");
+        block!(0, "s");
+    }
+    {
+        block!(0, "s");
+    }
+    {
+        block!(0, "s");
+    }
+    {
+        block!(0, "s");
     }
     {
         block!(1, "t");
     }
     {
         block!(1, "t");
+    }
+    {
+        block!(1, "t");
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    repeat10! {
+        {
+            block!(0, "late");
+        }
+    }
+    {
+        block!(0, "late");
+    }
+    {
+        block!(0, "late");
+    }
+    {
+        block!(0, "late");
+    }
+    {
+        block!(0, "late");
+    }
+    {
+        block!(0, "late");
+    }
+    {
+        block!(0, "late");
     }
 }
 
@@ -71,7 +141,7 @@ fn overflow_slot_is_reported() {
             .iter()
             .map(|b| (b.track, b.hits))
             .collect::<Vec<_>>(),
-        [(0, 1_100 - BLOCKS as u64), (1, 3)],
+        [(0, 76), (1, 3)],
         "one overflow block per track, with the hits of the sites that did not fit"
     );
     assert_eq!(find(r, "<overflow>").track, 0);

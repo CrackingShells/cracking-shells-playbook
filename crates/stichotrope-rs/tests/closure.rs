@@ -308,3 +308,74 @@ fn track_toggled_after_open_still_records() {
         "the switch is read at open only"
     );
 }
+
+#[test]
+fn disabled_child_after_an_enabled_child_leaves_the_parents_total() {
+    let _turn = fresh();
+    stichotrope::set_track_enabled(1, false);
+    {
+        block!(0, "mixed_parent");
+        pause(1);
+        {
+            block!(0, "enabled_child");
+            pause(2);
+        }
+        {
+            block!(1, "disabled_child_after");
+            pause(1);
+        }
+    }
+    let r = stichotrope::take();
+    let (parent, child) = (find(&r, "mixed_parent"), find(&r, "enabled_child"));
+    assert!(r.blocks.iter().all(|b| b.name != "disabled_child_after"));
+    assert_eq!(
+        parent.exclusive_ns,
+        parent.inclusive_ns - child.inclusive_ns,
+        "a disabled guard must not reset the child total the enabled child just added"
+    );
+}
+
+#[test]
+fn mb_per_s_is_none_without_bytes_or_without_time() {
+    let no_bytes = ProfileBlock {
+        inclusive_ns: 1_000_000_000,
+        ..ProfileBlock::default()
+    };
+    let no_time = ProfileBlock {
+        bytes: 5,
+        ..ProfileBlock::default()
+    };
+    assert_eq!(no_bytes.mb_per_s(), None, "no bytes, no rate");
+    assert_eq!(no_time.mb_per_s(), None, "no time, no rate (not infinity)");
+}
+
+fn outer_with_child(child_ms: u64) {
+    block!(0, "outer_mm");
+    {
+        block!(0, "inner_mm");
+        pause(child_ms);
+    }
+}
+
+#[test]
+fn min_and_max_are_inclusive_times() {
+    let _turn = fresh();
+    outer_with_child(1);
+    outer_with_child(10);
+    let r = stichotrope::take();
+    let outer = find(&r, "outer_mm");
+    assert_eq!(outer.hits, 2);
+    assert!(
+        outer.exclusive_ns < outer.inclusive_ns,
+        "a non-leaf block, so the two differ"
+    );
+    assert!(
+        outer.min_ns >= MS && outer.max_ns >= 10 * MS,
+        "min and max are inclusive: {outer:?}"
+    );
+    assert_eq!(
+        outer.min_ns + outer.max_ns,
+        outer.inclusive_ns,
+        "with two hits, the total is the minimum plus the maximum"
+    );
+}
