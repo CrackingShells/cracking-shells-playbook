@@ -5,13 +5,13 @@
 - [ ] `scaffold` is merged into `feat/rdm-read-path`, so `probes/notifications/` has its own `Cargo.toml` with `[workspace]` and its own lock
 - [ ] Eliott has answered the Phase 0 asks for the hosts: rustup on dlb2 (stable and 1.88), `.cargo\bin` on bic-msi's ssh PATH. Nothing is installed or changed on a host without that answer; the Mac case can run first
 **Success Gates**:
-- ⬜ [run] The results table in `__reports__/rdm_read_path_efficiency/leaves/probe_notifications/01-report.md` has one row per host and case with its expected and its seen columns and no empty cell: `python3 -c` over the table exits 0 (the command of Step 2)
-- ⬜ [static] The cases are `git checkout` bursts of 10, 1 000 and 16 000 files, rename-over, in-place edits, and same-tick edits, each run on the Mac (FSEvents), dlb2 (inotify) and bic-msi (ReadDirectoryChangesW)
-- ⬜ [static] The "expected" column is written from the platform's documentation before the run, and the "seen" column from the run, so a surprise is visible as a difference
-- ⬜ [static] `notify` lives only in the probe's own lock: `cargo metadata --no-deps --format-version 1` from the repository root lists no package under `probes/`, and the root `Cargo.lock` is unchanged
-- ⬜ [static] The report states what option B's fallback must cover (for example an overflow or a coalesced burst) in one paragraph, and the probe's code is deleted in the last step with each host's scratch directory removed
-- ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py probe_notifications` passes
-- ⬜ [static] Its consumers (`architecture_report`) can use the output as it is
+- ✅ [run] The results table in `__reports__/rdm_read_path_efficiency/leaves/probe_notifications/01-report.md` has one row per host and case with its expected and its seen columns and no empty cell: `python3 -c` over the table exits 0 (the command of Step 2)
+- ✅ [static] The cases are `git checkout` bursts of 10, 1 000 and 16 000 files, rename-over, in-place edits, and same-tick edits, each run on the Mac (FSEvents), dlb2 (inotify) and bic-msi (ReadDirectoryChangesW)
+- ✅ [static] The "expected" column is written from the platform's documentation before the run, and the "seen" column from the run, so a surprise is visible as a difference
+- ✅ [static] `notify` lives only in the probe's own lock: `cargo metadata --no-deps --format-version 1` from the repository root lists no package under `probes/`, and the root `Cargo.lock` is unchanged
+- ✅ [static] The report states what option B's fallback must cover (for example an overflow or a coalesced burst) in one paragraph, and the probe's code is deleted in the last step with each host's scratch directory removed
+- ✅ [run] `uv run crates/rdm-bench/study/hygiene.py probe_notifications` passes
+- ✅ [static] Its consumers (`architecture_report`) can use the output as it is
 **References**: [R01 Part 1, P6](../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the question and what it decides; [R01 Part 2, "Probes"](../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — scratch code outside the workspace, own lock; `probes/notifications/README.md` — the scaffold's statement of the question
 
 ## Step 1: The probe program

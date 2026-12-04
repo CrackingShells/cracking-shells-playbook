@@ -34,7 +34,7 @@ graph TD
     bench_cells[Bench cells]:::planned
     analysis_battery[Analysis battery]:::planned
     analysis_simulator[Analysis simulator]:::planned
-    probe_notifications[Probe P6: change notifications]:::planned
+    probe_notifications[Probe P6: change notifications]:::done
     integration[Integration]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -52,7 +52,7 @@ graph TD
 | `bench_cells.md` | 📄 Leaf Task | ⬜ Planned |
 | `analysis_battery.md` | 📄 Leaf Task | ⬜ Planned |
 | `analysis_simulator.md` | 📄 Leaf Task | ⬜ Planned |
-| `probe_notifications.md` | 📄 Leaf Task | ⬜ Planned |
+| `probe_notifications.md` | 📄 Leaf Task | ✅ Done |
 | `integration/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

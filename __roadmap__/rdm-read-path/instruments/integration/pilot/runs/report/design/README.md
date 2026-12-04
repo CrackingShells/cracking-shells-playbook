@@ -20,6 +20,11 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
 
 ## Gotchas
 - The redesign itself is not planned here. A rejected report goes back to its author, not to an amendment.
+- **From P6 (`rdm-probes` hand-off, 2026-12-04), for option B:**
+  - inotify loses files written into just-created directories, with no overflow flag, so on Linux option B needs a walk of every newly reported directory.
+  - `notify` 8 (`notify-types` 2.3.1) needs rustc 1.91 or newer, against the 1.88 MSRV that `cargo +1.88 check` holds. Adopting it in the engine means raising the MSRV, an older `notify`, or another crate. Say which, and why.
+  - Overflow on Windows is untested: `notify` 8.2.2 cannot report one, and `git checkout` was too slow to provoke one. If the report needs Windows decided, a small follow-up probe with a faster writer comes first.
+  - The store stages a replace in `.rdm/tmp/`, not the target's directory; P6 ran both rename variants and labels them.
 
 ## Status
 ```mermaid
