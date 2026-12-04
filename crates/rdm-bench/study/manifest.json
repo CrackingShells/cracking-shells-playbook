@@ -117,6 +117,14 @@
       "change": "dictionary.stages.json: kind, stage, inclusive_ns and hits now say what the unattributed row holds (its time in inclusive_ns, clamped at 0, hits 0, the other columns NA) and name the two harness span rows bench_cells writes (harness.over_coverage, harness.writer_lock_wait).",
       "reason": "The harness writes these rows since the bench_cells merge; the scaffold's text did not describe them, and a reader of stages.csv would have had to guess where the unattributed time sits.",
       "effect_on_claim": "None: no column, unit, code or line changes."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "coordinator (at the rdm-bench merge, under Eliott's instruction to proceed autonomously; open to his veto)",
+      "change": "No separate racy warm-read cell is built, although R01 Part 1 lists 'warm read (aged, racy, after one external change)'. The racy state is measured where agents meet it: warm_read_after_change reads a file written just before the read, so that file is racy and is read again until it is 2 s old, and the write cells measure a writer's steady state, re-reading the files the previous 2 s wrote.",
+      "reason": "cells_expected.csv never had a racy cell (spec defect C2 of the rdm-bench session). A campaign whose every file is racy is not a state the store reaches: the cache's racily-clean window is 2 s, and a master is published only when its newest file is 3 s old. A cell that touched every file before each read would measure a cold re-read under another name.",
+      "effect_on_claim": "None on SQ1 to SQ3 (no racy cell was in the battery). P1 reads the racy cost from warm_read_after_change and the write cells."
     }
   ]
 }

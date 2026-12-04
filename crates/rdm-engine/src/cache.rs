@@ -52,6 +52,15 @@ pub(crate) fn digest(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
+/// [`digest`], exposed to `rdm-bench`'s digest ceiling (P3) in profile builds only, so the ceiling
+/// times the cache's own hash rather than a copy that could diverge. The default build's surface is
+/// unchanged.
+#[cfg(feature = "profile")]
+#[must_use]
+pub fn digest_for_bench(bytes: &[u8]) -> u64 {
+    digest(bytes)
+}
+
 /// One decoded file and what a revalidation compares it with.
 #[derive(Debug, Clone)]
 pub(crate) struct Entry<T, A = ()> {

@@ -134,6 +134,15 @@ globs = [
     "__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/**",
 ]
 
+[owner.cells_ceilings]
+kind = "leaf"
+level = 2
+globs = [
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/cells_ceilings/**",
+]
+
 [owner.pilot]
 kind = "leaf"
 level = 3
