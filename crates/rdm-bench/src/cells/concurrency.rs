@@ -12,7 +12,7 @@ use std::hint::black_box;
 use std::io::{self, BufRead, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -168,18 +168,17 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let node = window.node.clone();
     let shared = Mutex::new(handle_of(window)?);
     let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
-    // The writer asks for the handle by raising this flag, and the readers wait their turn while it
-    // is up: a write waits for the read in flight, not for a mutex that eight hot readers keep.
-    let writer_waiting = AtomicBool::new(false);
+    // The plain lock the engine documents ("a server shares the handle behind a mutex"): no
+    // priority for the writer. When the readers keep the mutex, the writer's wait and its missing
+    // writes are the measurement, so both are recorded.
+    let writer_wait_ns = AtomicU64::new(0);
+    let writer_locks = AtomicU64::new(0);
     let start = Instant::now();
     let (reads, writes) = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..def.threads)
             .map(|_| {
                 scope.spawn(|| {
                     read_loop(start, seconds, || {
-                        while writer_waiting.load(Ordering::Acquire) {
-                            std::thread::yield_now();
-                        }
                         black_box(lock().read().map_err(store_error)?);
                         Ok(())
                     })
@@ -189,10 +188,12 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         let writer = def.writer.then(|| {
             scope.spawn(|| {
                 write_loop(start, seconds, &node, |node, tick| {
-                    writer_waiting.store(true, Ordering::Release);
-                    let written = comment(&mut lock(), node, tick);
-                    writer_waiting.store(false, Ordering::Release);
-                    written
+                    let asked = Instant::now();
+                    let mut guard = lock();
+                    let waited = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    writer_wait_ns.fetch_add(waited, Ordering::Relaxed);
+                    writer_locks.fetch_add(1, Ordering::Relaxed);
+                    comment(&mut guard, node, tick)
                 })
             })
         });
@@ -206,7 +207,12 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
         None => vec![0; seconds],
     };
-    window.series = Some(Series { reads, writes });
+    window.series = Some(Series {
+        reads,
+        writes,
+        writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
+        writer_locks: writer_locks.load(Ordering::Relaxed),
+    });
     Ok(())
 }
 
@@ -348,6 +354,8 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     window.series = Some(Series {
         reads: summed(&reads?, seconds),
         writes,
+        writer_wait_ns: None,
+        writer_locks: 0,
     });
     Ok(())
 }

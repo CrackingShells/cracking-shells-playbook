@@ -6,7 +6,11 @@
 //! rdm-bench cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
 //!                    [--warmup W] [--k K] [--window-s S] [--run-id ID]
 //! rdm-bench reader   --campaign DIR --window-s S
-//! rdm-bench matrix   --host HOST [--cell FILTER] [--run-id ID] [--out DIR]
+//! rdm-bench matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R] [--run-id ID]
+//!                    [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
+//!                    [--run-location L] [--filesystem FS] [--av-state S]
+//!                    [--gate-limit X] [--gate-attempts N] [--gate-wait-s S]
+//!                    [--warmup W] [--k K] [--window-s S]
 //! ```
 //!
 //! `cell` runs one cell in this process and prints `key=value` lines. With `--campaign` it runs on
@@ -14,7 +18,10 @@
 //! it generates or finds the master, makes its own run copy, runs on it and removes it, unless
 //! `--keep`. `generate --dest` writes a plain campaign of one's own where `generate` alone makes the
 //! master. `reader` is the child of a window cell with processes. `matrix` is the load-gated
-//! randomized run of the whole grid.
+//! randomized run of the host's grid of `cells_expected.csv`, `--runs` times (10), one child process
+//! of `cell` per run, writing `runs.csv`, `stages.csv` and `throughput.csv` to `--out`; `--nodes`
+//! and `--history` narrow it (as `--cells`, a grid of one's own), `--skip` writes the rows of a cell it drops as excluded with the
+//! reason that follows it.
 
 mod cells;
 mod countingfs;
@@ -31,15 +38,12 @@ use std::time::Duration;
 use cells::{Measured, PathDef, Tuning, measure, reader_main, registry};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
-use matrix::{MatrixArgs, SEED, copy_preserving_mtimes, host, run_matrix};
+use matrix::{
+    GATE_ATTEMPTS, GATE_WAIT_S, MatrixArgs, SEED, copy_preserving_mtimes, host, run_matrix,
+};
 
-/// The error every stub returns, naming the leaf that owns the body.
-pub(crate) fn not_implemented(owner: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("not implemented: {owner}"),
-    )
-}
+/// Runs of every cell of the grid: R01's 10.
+const DEFAULT_RUNS: u32 = 10;
 
 /// The parsed command line: every flag of every subcommand, the subcommand picking what it reads.
 #[derive(Debug, Default)]
@@ -49,6 +53,7 @@ struct Args {
     run_id: String,
     out: PathBuf,
     campaign: Option<PathBuf>,
+    grid: Option<PathBuf>,
     dest: Option<PathBuf>,
     keep: bool,
     nodes: u32,
@@ -57,6 +62,15 @@ struct Args {
     warmup: Option<u32>,
     k: Option<u32>,
     window_s: Option<u32>,
+    runs: Option<u32>,
+    skips: Vec<(String, String)>,
+    run_location: Option<String>,
+    filesystem: Option<String>,
+    av_state: Option<String>,
+    origin: Option<String>,
+    gate_limit: Option<f64>,
+    gate_attempts: Option<u32>,
+    gate_wait_s: Option<u64>,
 }
 
 fn parse(flags: &[String]) -> Result<Args, String> {
@@ -80,6 +94,7 @@ fn parse(flags: &[String]) -> Result<Args, String> {
             "--run-id" => args.run_id.clone_from(value),
             "--out" => args.out = PathBuf::from(value),
             "--campaign" => args.campaign = Some(PathBuf::from(value)),
+            "--cells" => args.grid = Some(PathBuf::from(value)),
             "--dest" => args.dest = Some(PathBuf::from(value)),
             "--nodes" => args.nodes = value.parse().map_err(number)?,
             "--history" => args.history = value.parse().map_err(number)?,
@@ -87,6 +102,24 @@ fn parse(flags: &[String]) -> Result<Args, String> {
             "--warmup" => args.warmup = Some(value.parse().map_err(number)?),
             "--k" => args.k = Some(value.parse().map_err(number)?),
             "--window-s" => args.window_s = Some(value.parse().map_err(number)?),
+            "--runs" => args.runs = Some(value.parse().map_err(number)?),
+            "--skip" => args.skips.push((value.clone(), String::new())),
+            "--reason" => {
+                let last = args
+                    .skips
+                    .last_mut()
+                    .ok_or("--reason must follow a --skip")?;
+                value.clone_into(&mut last.1);
+            }
+            "--run-location" => args.run_location = Some(value.clone()),
+            "--filesystem" => args.filesystem = Some(value.clone()),
+            "--av-state" => args.av_state = Some(value.clone()),
+            "--origin" => args.origin = Some(value.clone()),
+            "--gate-limit" => {
+                args.gate_limit = Some(value.parse().map_err(|e| format!("{flag}: {e}"))?);
+            }
+            "--gate-attempts" => args.gate_attempts = Some(value.parse().map_err(number)?),
+            "--gate-wait-s" => args.gate_wait_s = Some(value.parse().map_err(number)?),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -135,6 +168,10 @@ fn report(def: &PathDef, measured: &Measured, copy_method: Option<&str>) {
             let writes = series.writes.get(second).copied().unwrap_or(0);
             println!("second={second} reads={reads} writes={writes}");
         }
+        if let Some(wait) = series.writer_wait_ns {
+            println!("writer_wait_ns={wait}");
+            println!("writer_locks={}", series.writer_locks);
+        }
     }
     for (method, count) in measured.counts.rows() {
         println!(
@@ -145,20 +182,8 @@ fn report(def: &PathDef, measured: &Measured, copy_method: Option<&str>) {
     #[cfg(feature = "profile")]
     if let Some(profile) = &measured.profile {
         println!("profile_wall_ns={}", profile.wall_ns);
-        for block in &profile.blocks {
-            println!(
-                "span={}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                block.track,
-                block.name,
-                block.file,
-                block.line,
-                block.hits,
-                block.inclusive_ns,
-                block.exclusive_ns,
-                block.min_ns,
-                block.max_ns,
-                block.bytes
-            );
+        for row in csv::span_rows(profile) {
+            println!("span={}", csv::span_line(&row));
         }
     }
 }
@@ -214,6 +239,22 @@ fn run_cell(args: &Args) -> io::Result<()> {
     Ok(())
 }
 
+/// A campaign of one's own is never written where masters live: they are read-only, keyed and
+/// shared by every run, and a plain campaign among them would be taken for one.
+fn refuse_masters(dest: &std::path::Path) -> io::Result<()> {
+    let masters = std::path::absolute(bench_home().join("masters"))?;
+    if std::path::absolute(dest)?.starts_with(&masters) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "--dest is inside the masters directory {}",
+                masters.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn run(subcommand: &str, args: &Args) -> io::Result<()> {
     match subcommand {
         "generate" => {
@@ -225,7 +266,10 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
             // Without --dest the master of the key, generated once and read-only; with it, a plain
             // campaign written there, for whoever needs one that is theirs to change.
             let (path, meta) = match &args.dest {
-                Some(dest) => (dest.clone(), generate(&spec, dest)?),
+                Some(dest) => {
+                    refuse_masters(dest)?;
+                    (dest.clone(), generate(&spec, dest)?)
+                }
                 None => generate_master(&spec)?,
             };
             println!("path={} {}", path.display(), meta.summary());
@@ -248,8 +292,29 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
         "matrix" => run_matrix(&MatrixArgs {
             host: args.host.clone(),
             cell: args.cell.clone(),
+            grid: args.grid.clone(),
+            nodes: args.nodes,
+            history: args.history,
+            runs: args.runs.unwrap_or(DEFAULT_RUNS),
             run_id: args.run_id.clone(),
             out: args.out.clone(),
+            skips: args.skips.clone(),
+            run_location: args
+                .run_location
+                .clone()
+                .unwrap_or_else(|| "default".to_owned()),
+            filesystem: args
+                .filesystem
+                .clone()
+                .unwrap_or_else(|| "unknown".to_owned()),
+            av_state: args.av_state.clone().unwrap_or_else(|| "na".to_owned()),
+            origin: args.origin.clone().unwrap_or_else(|| "pilot".to_owned()),
+            gate_limit: args.gate_limit,
+            gate_attempts: args.gate_attempts.unwrap_or(GATE_ATTEMPTS),
+            gate_wait_s: args.gate_wait_s.unwrap_or(GATE_WAIT_S),
+            warmup: args.warmup,
+            k: args.k,
+            window_s: args.window_s,
         }),
         other => Err(io::Error::other(format!("unknown subcommand {other}"))),
     }

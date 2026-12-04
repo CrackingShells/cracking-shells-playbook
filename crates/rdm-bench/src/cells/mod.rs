@@ -572,6 +572,12 @@ pub struct Series {
     pub reads: Vec<u64>,
     /// Writes completed in second `i` by the concurrent writer.
     pub writes: Vec<u64>,
+    /// Time the concurrent writer spent waiting for the handle's lock, when the readers share one
+    /// handle behind a mutex; `None` where the writer has a handle of its own.
+    pub writer_wait_ns: Option<u64>,
+    /// Times the writer got the lock, after the wait of `writer_wait_ns` (a write blocked past the
+    /// window still counts: it got the lock when the readers stopped).
+    pub writer_locks: u64,
 }
 
 /// The one struct behind every cell: a row of [`PATHS`] and the state of its run.

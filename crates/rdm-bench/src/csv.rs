@@ -89,12 +89,11 @@ fn quote(cell: &str) -> String {
     }
 }
 
-fn write_rows(
-    out: &mut impl Write,
-    header: &[&str],
-    rows: impl Iterator<Item = Vec<String>>,
-) -> io::Result<()> {
-    writeln!(out, "{}", header.join(","))?;
+fn write_header(out: &mut impl Write, header: &[&str]) -> io::Result<()> {
+    writeln!(out, "{}", header.join(","))
+}
+
+fn write_rows(out: &mut impl Write, rows: impl Iterator<Item = Vec<String>>) -> io::Result<()> {
     for cells in rows {
         let line: Vec<String> = cells.iter().map(|c| quote(c)).collect();
         writeln!(out, "{}", line.join(","))?;
@@ -147,10 +146,10 @@ pub struct RunRow {
     pub concurrent_writer: u8,
     /// The P3 ceiling, or none.
     pub ceiling_mode: String,
-    /// Hash of the master the run copied.
-    pub master_hash: String,
-    /// How the run copy kept the master's mtimes.
-    pub copy_method: String,
+    /// Hash of the master the run copied; `NA` when the run did not start.
+    pub master_hash: Option<String>,
+    /// How the run copy kept the master's mtimes; `NA` when the run did not start.
+    pub copy_method: Option<String>,
     /// Where the run copy lived: default, workspace or runner_temp.
     pub run_location: String,
     /// Position of the run in the host's randomized order.
@@ -207,8 +206,8 @@ impl RunRow {
             self.processes.to_string(),
             self.concurrent_writer.to_string(),
             self.ceiling_mode.clone(),
-            self.master_hash.clone(),
-            self.copy_method.clone(),
+            opt(&self.master_hash),
+            opt(&self.copy_method),
             self.run_location.clone(),
             self.order_index.to_string(),
             self.warmup.to_string(),
@@ -309,7 +308,18 @@ impl ThroughputRow {
 ///
 /// Returns the error of the first failed write to `out`.
 pub fn write_runs(out: &mut impl Write, rows: &[RunRow]) -> io::Result<()> {
-    write_rows(out, &RUNS_HEADER, rows.iter().map(RunRow::cells))
+    write_header(out, &RUNS_HEADER)?;
+    append_runs(out, rows)
+}
+
+/// Append `rows` to a `runs.csv` whose header is already written: a matrix writes as it goes, so a
+/// run that dies keeps what it measured.
+///
+/// # Errors
+///
+/// Returns the error of the first failed write to `out`.
+pub fn append_runs(out: &mut impl Write, rows: &[RunRow]) -> io::Result<()> {
+    write_rows(out, rows.iter().map(RunRow::cells))
 }
 
 /// Write `rows` as `stages.csv`, header first.
@@ -318,7 +328,17 @@ pub fn write_runs(out: &mut impl Write, rows: &[RunRow]) -> io::Result<()> {
 ///
 /// Returns the error of the first failed write to `out`.
 pub fn write_stages(out: &mut impl Write, rows: &[StageRow]) -> io::Result<()> {
-    write_rows(out, &STAGES_HEADER, rows.iter().map(StageRow::cells))
+    write_header(out, &STAGES_HEADER)?;
+    append_stages(out, rows)
+}
+
+/// Append `rows` to a `stages.csv` whose header is already written.
+///
+/// # Errors
+///
+/// Returns the error of the first failed write to `out`.
+pub fn append_stages(out: &mut impl Write, rows: &[StageRow]) -> io::Result<()> {
+    write_rows(out, rows.iter().map(StageRow::cells))
 }
 
 /// Write `rows` as `throughput.csv`, header first.
@@ -327,11 +347,337 @@ pub fn write_stages(out: &mut impl Write, rows: &[StageRow]) -> io::Result<()> {
 ///
 /// Returns the error of the first failed write to `out`.
 pub fn write_throughput(out: &mut impl Write, rows: &[ThroughputRow]) -> io::Result<()> {
-    write_rows(
-        out,
-        &THROUGHPUT_HEADER,
-        rows.iter().map(ThroughputRow::cells),
-    )
+    write_header(out, &THROUGHPUT_HEADER)?;
+    append_throughput(out, rows)
+}
+
+/// Append `rows` to a `throughput.csv` whose header is already written.
+///
+/// # Errors
+///
+/// Returns the error of the first failed write to `out`.
+pub fn append_throughput(out: &mut impl Write, rows: &[ThroughputRow]) -> io::Result<()> {
+    write_rows(out, rows.iter().map(ThroughputRow::cells))
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a run of one cell reports, and how it becomes rows
+
+/// The calls, time and bytes of one `Fs` method, as a run reports them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyscallLine {
+    /// The method's name.
+    pub method: String,
+    /// Calls made.
+    pub calls: u64,
+    /// Time in the calls, in ns.
+    pub ns: u64,
+    /// Bytes the calls handled.
+    pub bytes: u64,
+}
+
+/// The stage of the row that holds the time a concurrent writer waited for the lock of the handle
+/// its readers shared (P4's threads): not a block of the profiler, so no track and no site.
+pub const WRITER_LOCK_WAIT: &str = "harness.writer_lock_wait";
+
+/// What the child process of a run printed, parsed. The child is the process the run was measured
+/// in, so its page faults and peak resident size are the run's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Why the cell cannot be measured yet, when it cannot.
+    pub unsupported: Option<String>,
+    /// Whether the first iteration made the cell's calls; `None` when it never ran.
+    pub signature_ok: Option<bool>,
+    /// The calls that differed, when they did.
+    pub signature_diff: String,
+    /// Iterations discarded.
+    pub warmup: u32,
+    /// Iterations summarised, a quotient cell counting its lookups.
+    pub k: u64,
+    /// Median of the iterations, in ns.
+    pub median_ns: Option<u64>,
+    /// 95th percentile of the iterations, in ns.
+    pub p95_ns: Option<u64>,
+    /// Wall time of the measured section, in ns.
+    pub wall_ns: u64,
+    /// Page faults of the process.
+    pub page_faults: Option<u64>,
+    /// Seconds of a window discarded as warm-up.
+    pub discard_s: u32,
+    /// Reads and writes completed in each second of a window, from its start.
+    pub seconds: Vec<(u64, u64)>,
+    /// Time the writer waited for the lock of a handle its readers shared.
+    pub writer_wait_ns: Option<u64>,
+    /// Times the writer got that lock.
+    pub writer_locks: u64,
+    /// Every `Fs` method that was called.
+    pub syscalls: Vec<SyscallLine>,
+    /// The span rows of a profile build, with an empty `run_id`.
+    pub spans: Vec<StageRow>,
+}
+
+/// The value of a `name=value` token of a line.
+fn token<'a>(line: &'a str, name: &str) -> Result<&'a str, String> {
+    line.split(' ')
+        .find_map(|t| t.strip_prefix(name).and_then(|r| r.strip_prefix('=')))
+        .ok_or_else(|| format!("no {name}= in {line:?}"))
+}
+
+fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, String>
+where
+    T::Err: Display,
+{
+    text.parse()
+        .map_err(|e| format!("{what}: {text:?} is not a number: {e}"))
+}
+
+impl Report {
+    /// Parse the `key=value` lines `rdm-bench cell` prints.
+    ///
+    /// # Errors
+    ///
+    /// A line of a known key whose value is not what the key holds.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut report = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key {
+                "unsupported" => report.unsupported = Some(value.to_owned()),
+                "signature_ok" => report.signature_ok = Some(value == "1"),
+                "signature_diff" => value.clone_into(&mut report.signature_diff),
+                "warmup" => report.warmup = number(value, key)?,
+                "k" => report.k = number(value, key)?,
+                "median_ns" => report.median_ns = Some(number(value, key)?),
+                "p95_ns" => report.p95_ns = Some(number(value, key)?),
+                "wall_ns" => report.wall_ns = number(value, key)?,
+                "page_faults" => report.page_faults = Some(number(value, key)?),
+                "discard_s" => report.discard_s = number(value, key)?,
+                "writer_wait_ns" => report.writer_wait_ns = Some(number(value, key)?),
+                "writer_locks" => report.writer_locks = number(value, key)?,
+                "second" => {
+                    let second: usize = number(value.split(' ').next().unwrap_or(""), key)?;
+                    let reads = number(token(line, "reads")?, "reads")?;
+                    let writes = number(token(line, "writes")?, "writes")?;
+                    if second != report.seconds.len() {
+                        return Err(format!("second {second} is out of order"));
+                    }
+                    report.seconds.push((reads, writes));
+                }
+                "syscall" => report.syscalls.push(SyscallLine {
+                    method: value.split(' ').next().unwrap_or("").to_owned(),
+                    calls: number(token(line, "calls")?, "calls")?,
+                    ns: number(token(line, "ns")?, "ns")?,
+                    bytes: number(token(line, "bytes")?, "bytes")?,
+                }),
+                "span" => report.spans.push(parse_span(value)?),
+                _ => {}
+            }
+        }
+        Ok(report)
+    }
+
+    /// The rows of `stages.csv` of this run: its spans, one per system call that was made, the wait
+    /// of a writer that shared its readers' lock, and the share nothing accounts for.
+    ///
+    /// With spans (the profile build) the unattributed share is the wall time less the exclusive
+    /// time of every span, which partition the time inside spans. Without them it is the wall time
+    /// less the time in system calls. Either is clamped at 0: threads that run together add up to
+    /// more than the wall.
+    #[must_use]
+    pub fn stage_rows(&self, run_id: &str) -> Vec<StageRow> {
+        let mut rows: Vec<StageRow> = self
+            .spans
+            .iter()
+            .map(|span| StageRow {
+                run_id: run_id.to_owned(),
+                ..span.clone()
+            })
+            .collect();
+        for call in self.syscalls.iter().filter(|c| c.calls > 0) {
+            rows.push(StageRow {
+                run_id: run_id.to_owned(),
+                kind: "syscall".to_owned(),
+                stage: call.method.clone(),
+                hits: call.calls,
+                inclusive_ns: to_f64(call.ns),
+                bytes: (call.bytes > 0).then_some(call.bytes),
+                ..StageRow::default()
+            });
+        }
+        // The harness's own wait for a lock it shares with its readers: a span of its own, with no
+        // site and no track, that the profiler's blocks do not include.
+        if let Some(wait) = self.writer_wait_ns {
+            rows.push(StageRow {
+                run_id: run_id.to_owned(),
+                kind: "span".to_owned(),
+                stage: WRITER_LOCK_WAIT.to_owned(),
+                hits: self.writer_locks,
+                inclusive_ns: to_f64(wait),
+                exclusive_ns: Some(to_f64(wait)),
+                ..StageRow::default()
+            });
+        }
+        let attributed: f64 = if self.spans.is_empty() {
+            self.syscalls.iter().map(|c| to_f64(c.ns)).sum()
+        } else {
+            self.spans.iter().filter_map(|s| s.exclusive_ns).sum()
+        };
+        rows.push(StageRow {
+            run_id: run_id.to_owned(),
+            kind: "unattributed".to_owned(),
+            stage: "unattributed".to_owned(),
+            inclusive_ns: (to_f64(self.wall_ns) - attributed).max(0.0),
+            ..StageRow::default()
+        });
+        rows
+    }
+
+    /// The rows of `throughput.csv` of this run: the seconds of its measurement window, from 0,
+    /// after the warm-up seconds were dropped.
+    #[must_use]
+    pub fn throughput_rows(&self, run_id: &str) -> Vec<ThroughputRow> {
+        let dropped = usize::try_from(self.discard_s).unwrap_or(usize::MAX);
+        self.seconds
+            .iter()
+            .skip(dropped)
+            .zip(0u32..)
+            .map(|(&(reads, writes), second)| ThroughputRow {
+                run_id: run_id.to_owned(),
+                second,
+                reads,
+                writes,
+            })
+            .collect()
+    }
+
+    /// Reads completed in the measurement window.
+    #[must_use]
+    pub fn reads_completed(&self) -> u64 {
+        let dropped = usize::try_from(self.discard_s).unwrap_or(usize::MAX);
+        self.seconds
+            .iter()
+            .skip(dropped)
+            .map(|&(reads, _)| reads)
+            .sum()
+    }
+}
+
+fn to_f64(ns: u64) -> f64 {
+    // CAST: u64 -> f64; a time in ns loses precision only past 2^53 ns, about 104 days.
+    ns as f64
+}
+
+/// One span row as `track|name|file|line|hits|inclusive|exclusive|min|max|bytes|mb_per_s`, `NA`
+/// for a missing value: the form a profile build's child prints and the matrix parses.
+#[cfg(feature = "profile")]
+#[must_use]
+pub fn span_line(row: &StageRow) -> String {
+    let columns = [
+        opt(&row.track),
+        row.stage.clone(),
+        opt(&row.file),
+        opt(&row.line),
+        row.hits.to_string(),
+        row.inclusive_ns.to_string(),
+        opt(&row.exclusive_ns),
+        opt(&row.min_ns),
+        opt(&row.max_ns),
+        opt(&row.bytes),
+        opt(&row.mb_per_s),
+    ];
+    columns.join("|")
+}
+
+fn parse_span(text: &str) -> Result<StageRow, String> {
+    let columns: Vec<&str> = text.split('|').collect();
+    let [
+        track,
+        stage,
+        file,
+        line,
+        hits,
+        inclusive,
+        exclusive,
+        min,
+        max,
+        bytes,
+        mb,
+    ] = columns[..]
+    else {
+        return Err(format!("a span line has 11 columns: {text:?}"));
+    };
+    let some = |v: &str| (v != NA).then(|| v.to_owned());
+    let parsed = |v: &str, what: &str| -> Result<Option<f64>, String> {
+        some(v).map(|v| number(&v, what)).transpose()
+    };
+    Ok(StageRow {
+        run_id: String::new(),
+        kind: "span".to_owned(),
+        stage: stage.to_owned(),
+        track: some(track).map(|v| number(&v, "track")).transpose()?,
+        file: some(file),
+        line: some(line).map(|v| number(&v, "line")).transpose()?,
+        hits: number(hits, "hits")?,
+        inclusive_ns: number(inclusive, "inclusive_ns")?,
+        exclusive_ns: parsed(exclusive, "exclusive_ns")?,
+        min_ns: parsed(min, "min_ns")?,
+        max_ns: parsed(max, "max_ns")?,
+        bytes: some(bytes).map(|v| number(&v, "bytes")).transpose()?,
+        mb_per_s: parsed(mb, "mb_per_s")?,
+    })
+}
+
+/// The span rows of a profile build's results, blocks of one name on one track summed into one row.
+///
+/// Two sites may carry the same name on a track (a function entered from two places), and the
+/// dictionary keys a stage by its name; the sums keep the share. The site file and line are kept
+/// when one site made the row and are `NA` otherwise, as they are for the profiler's overflow
+/// slot, whose site is empty. `mb_per_s` is `ProfileBlock::mb_per_s` of the summed block, its one
+/// definition.
+#[cfg(feature = "profile")]
+#[must_use]
+pub fn span_rows(results: &stichotrope::ProfilerResults) -> Vec<StageRow> {
+    let mut merged: Vec<(stichotrope::ProfileBlock, bool)> = Vec::new();
+    for block in &results.blocks {
+        let found = merged
+            .iter_mut()
+            .find(|(m, _)| m.track == block.track && m.name == block.name);
+        match found {
+            Some((m, one_site)) => {
+                *one_site &= m.file == block.file && m.line == block.line;
+                m.hits = m.hits.saturating_add(block.hits);
+                m.inclusive_ns = m.inclusive_ns.saturating_add(block.inclusive_ns);
+                m.exclusive_ns = m.exclusive_ns.saturating_add(block.exclusive_ns);
+                m.min_ns = m.min_ns.min(block.min_ns);
+                m.max_ns = m.max_ns.max(block.max_ns);
+                m.bytes = m.bytes.saturating_add(block.bytes);
+            }
+            None => merged.push((block.clone(), true)),
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(block, one_site)| {
+            let sited = one_site && !block.file.is_empty() && block.line > 0;
+            StageRow {
+                run_id: String::new(),
+                kind: "span".to_owned(),
+                stage: block.name.to_owned(),
+                track: Some(block.track),
+                file: sited.then(|| block.file.to_owned()),
+                line: sited.then_some(block.line),
+                hits: block.hits,
+                inclusive_ns: to_f64(block.inclusive_ns),
+                exclusive_ns: Some(to_f64(block.exclusive_ns)),
+                min_ns: Some(to_f64(block.min_ns)),
+                max_ns: Some(to_f64(block.max_ns)),
+                bytes: (block.bytes > 0).then_some(block.bytes),
+                mb_per_s: block.mb_per_s(),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -390,5 +736,148 @@ mod tests {
         let line = text.lines().nth(1).expect("a data row");
         assert!(line.contains("\"a,b\""), "{line}");
         assert!(line.contains(",NA,"), "{line}");
+    }
+
+    const CHILD: &str = "cell=warm_read_nochange\nsignature_ok=1\nwarmup=2\nk=10\nmedian_ns=900\n\
+        p95_ns=1000\nwall_ns=10000\npage_faults=7\nsyscall=stat calls=30 ns=4000 bytes=0\n\
+        syscall=read calls=0 ns=0 bytes=0\nsyscall=list_dir calls=3 ns=500 bytes=0\n";
+
+    #[test]
+    fn a_report_parses_what_the_child_prints() {
+        let report = Report::parse(CHILD).expect("parses");
+        assert_eq!(report.signature_ok, Some(true));
+        assert_eq!((report.warmup, report.k), (2, 10));
+        assert_eq!((report.median_ns, report.p95_ns), (Some(900), Some(1000)));
+        assert_eq!(report.page_faults, Some(7));
+        assert_eq!(report.syscalls.len(), 3);
+        assert!(
+            Report::parse("k=ten").is_err(),
+            "a bad number is an error, not a zero"
+        );
+    }
+
+    #[test]
+    fn stage_rows_are_the_calls_made_and_the_share_no_span_covers() {
+        let rows = Report::parse(CHILD).expect("parses").stage_rows("r");
+        let kinds: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r.kind.as_str(), r.stage.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("syscall", "stat"),
+                ("syscall", "list_dir"),
+                ("unattributed", "unattributed")
+            ],
+            "a method that was never called has no row"
+        );
+        let unattributed = rows.last().expect("a last row");
+        assert!(
+            (unattributed.inclusive_ns - 5500.0).abs() < f64::EPSILON,
+            "wall less call time"
+        );
+        assert_eq!(unattributed.hits, 0);
+        assert_eq!(unattributed.exclusive_ns, None);
+    }
+
+    #[test]
+    fn spans_make_the_unattributed_share_their_exclusive_time_not_the_calls() {
+        let text = format!("{CHILD}span=1|io.stat|a.rs|9|30|3000|2500|10|900|NA|NA\n");
+        let rows = Report::parse(&text).expect("parses").stage_rows("r");
+        let unattributed = rows.last().expect("a last row");
+        assert!(
+            (unattributed.inclusive_ns - 7500.0).abs() < f64::EPSILON,
+            "{unattributed:?}"
+        );
+        assert_eq!(rows.first().map(|r| r.kind.as_str()), Some("span"));
+        assert_eq!(rows.first().map(|r| r.track), Some(Some(1)));
+    }
+
+    #[test]
+    fn the_unattributed_share_is_never_negative() {
+        let text = "wall_ns=100\nsyscall=stat calls=1 ns=900 bytes=0\n";
+        let rows = Report::parse(text).expect("parses").stage_rows("r");
+        assert!(rows.last().is_some_and(|r| r.inclusive_ns == 0.0));
+    }
+
+    #[test]
+    fn a_window_keeps_its_measurement_seconds_numbered_from_zero() {
+        let text = "discard_s=2\nsecond=0 reads=1 writes=0\nsecond=1 reads=2 writes=0\n\
+            second=2 reads=30 writes=1\nsecond=3 reads=40 writes=0\n";
+        let report = Report::parse(text).expect("parses");
+        let rows = report.throughput_rows("r");
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.second, r.reads, r.writes))
+                .collect::<Vec<_>>(),
+            [(0, 30, 1), (1, 40, 0)]
+        );
+        assert_eq!(report.reads_completed(), 70);
+        assert!(
+            Report::parse("second=1 reads=1 writes=0\n").is_err(),
+            "seconds come in order"
+        );
+    }
+
+    #[test]
+    fn the_writers_wait_is_a_span_without_site_or_track_and_not_an_attributed_share() {
+        let text = "wall_ns=1000\nwriter_wait_ns=400\nwriter_locks=1\n";
+        let rows = Report::parse(text).expect("parses").stage_rows("r");
+        let wait = rows
+            .iter()
+            .find(|r| r.stage == WRITER_LOCK_WAIT)
+            .expect("a wait row");
+        assert_eq!(
+            (wait.kind.as_str(), wait.track, wait.hits),
+            ("span", None, 1)
+        );
+        assert!((wait.inclusive_ns - 400.0).abs() < f64::EPSILON);
+        let unattributed = rows.last().expect("a last row");
+        assert!((unattributed.inclusive_ns - 1000.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_span_line_has_the_columns_of_a_span() {
+        assert!(parse_span("1|a|b.rs|3").is_err());
+        let row = parse_span("NA|<overflow>|NA|NA|2|10|9|1|8|NA|NA").expect("parses");
+        assert_eq!((row.track, row.file, row.line), (None, None, None));
+    }
+
+    #[cfg(feature = "profile")]
+    #[test]
+    fn blocks_of_one_name_on_one_track_are_summed_and_mb_per_s_is_the_blocks() {
+        let block = |file: &'static str, line, hits, ns, bytes| stichotrope::ProfileBlock {
+            track: 1,
+            name: "io.read",
+            file,
+            line,
+            hits,
+            inclusive_ns: ns,
+            exclusive_ns: ns,
+            min_ns: ns / hits,
+            max_ns: ns,
+            bytes,
+        };
+        let results = stichotrope::ProfilerResults {
+            blocks: vec![
+                block("a.rs", 1, 2, 1000, 500),
+                block("b.rs", 9, 3, 3000, 1500),
+            ],
+            ..stichotrope::ProfilerResults::default()
+        };
+        let rows = span_rows(&results);
+        assert_eq!(rows.len(), 1, "summed into one row");
+        let row = rows.first().expect("a row");
+        assert_eq!((row.hits, row.bytes), (5, Some(2000)));
+        assert_eq!(
+            (row.file.as_deref(), row.line),
+            (None, None),
+            "two sites have no one site"
+        );
+        let summed = block("a.rs", 1, 5, 4000, 2000);
+        assert_eq!(row.mb_per_s, summed.mb_per_s());
+        let line = span_line(row);
+        assert_eq!(parse_span(&line).expect("round trip").stage, "io.read");
     }
 }

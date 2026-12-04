@@ -198,6 +198,62 @@ fn counts_are_exact_across_threads() {
 // ---------------------------------------------------------------------------------------------
 // The cells, driven through the built binary: the path the matrix takes.
 
+/// The scratch home of one test. Masters are read-only, which `TempDir` cannot remove, so the guard
+/// gives write permission back to the tree before it deletes it.
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        Self(
+            tempfile::Builder::new()
+                .prefix("rdm-bench-test-")
+                .tempdir()
+                .expect("a temp dir")
+                .keep(),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Give the owner write permission on `path`, which a read-only master took away.
+#[cfg(unix)]
+fn make_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut permissions = meta.permissions();
+        permissions.set_mode(permissions.mode() | 0o200);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+}
+
+/// `remove_dir_all` of the standard library removes read-only files on Windows by itself.
+#[cfg(windows)]
+fn make_writable(_: &Path) {}
+
+fn make_tree_writable(dir: &Path) {
+    make_writable(dir);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            make_tree_writable(&entry.path());
+        } else {
+            make_writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        make_tree_writable(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Run `rdm-bench` with its scratch under `home`.
 fn bench(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rdm-bench"))
@@ -244,7 +300,7 @@ fn expected_paths() -> BTreeSet<String> {
 
 #[test]
 fn registry_names_equal_cells_expected() {
-    let home = tempfile::tempdir().expect("a temp dir");
+    let home = Home::new();
     let output = bench(home.path(), &["cells"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout);
@@ -271,7 +327,7 @@ const UNSUPPORTED: [(&str, &str); 2] = [
 
 #[test]
 fn signature_of_every_cell_holds_on_a_small_campaign() {
-    let home = tempfile::tempdir().expect("a temp dir");
+    let home = Home::new();
     let master = bench(
         home.path(),
         &["generate", "--nodes", "160", "--history", "10"],
@@ -349,7 +405,7 @@ fn files_under(dir: &Path, base: &Path, into: &mut Vec<PathBuf>) {
 
 #[test]
 fn run_copy_preserves_mtimes() {
-    let home = tempfile::tempdir().expect("a temp dir");
+    let home = Home::new();
     let master = bench(
         home.path(),
         &["generate", "--nodes", "160", "--history", "1"],
@@ -419,4 +475,361 @@ fn run_copy_preserves_mtimes() {
     let first = copy.join(&files[0]);
     std::fs::write(&first, b"changed").expect("a writer changes the copy");
     std::fs::remove_dir_all(&copy).expect("the copy is deletable");
+}
+
+#[test]
+fn generate_dest_writes_a_plain_campaign_and_never_inside_masters() {
+    let home = Home::new();
+    let dest = home.path().join("mine");
+    let made = bench(
+        home.path(),
+        &[
+            "generate",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--dest",
+            dest.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(made.status.success(), "{made:?}");
+    assert!(
+        dest.join("nodes").is_dir(),
+        "the campaign is written at --dest"
+    );
+    assert!(
+        !home.path().join("masters").exists(),
+        "a campaign of one's own makes no master"
+    );
+
+    let inside = home.path().join("masters").join("anything");
+    let refused = bench(
+        home.path(),
+        &[
+            "generate",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--dest",
+            inside.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("masters"),
+        "{refused:?}"
+    );
+    assert!(!inside.exists(), "nothing was written inside masters/");
+}
+
+#[test]
+fn a_thread_cell_with_a_writer_reports_what_the_writer_waited() {
+    let home = Home::new();
+    let with_writer = bench(
+        home.path(),
+        &[
+            "cell",
+            "--cell",
+            "conc_threads_t4_w1",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--window-s",
+            "3",
+        ],
+    );
+    assert!(with_writer.status.success(), "{with_writer:?}");
+    let said = key_values(&with_writer);
+    assert!(
+        said.contains_key("writer_wait_ns"),
+        "a writer sharing the lock reports its wait: {said:?}"
+    );
+    let without = bench(
+        home.path(),
+        &[
+            "cell",
+            "--cell",
+            "conc_threads_t4_w0",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--window-s",
+            "3",
+        ],
+    );
+    assert!(without.status.success(), "{without:?}");
+    assert!(
+        !key_values(&without).contains_key("writer_wait_ns"),
+        "no writer, no wait"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The matrix: rows of the three datasets from a small grid of one's own.
+
+/// One CSV line as cells, with quotes honoured.
+fn csv_cells(line: &str) -> Vec<String> {
+    let (mut cells, mut cell, mut quoted) = (Vec::new(), String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => cells.push(std::mem::take(&mut cell)),
+            (c, _) => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    cells
+}
+
+/// The rows of a CSV file, each a map from column to value.
+fn read_csv(path: &Path) -> Vec<BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(path).expect("the file was written");
+    let mut lines = text.lines();
+    let header = csv_cells(lines.next().expect("a header"));
+    lines
+        .map(|line| {
+            let cells = csv_cells(line);
+            assert_eq!(cells.len(), header.len(), "{line}");
+            header.iter().cloned().zip(cells).collect()
+        })
+        .collect()
+}
+
+/// A grid of one's own in the form of `cells_expected.csv`: `(path, nodes, history)` of one host.
+fn write_grid(dir: &Path, host: &str, cells: &[(&str, u32, u32)]) -> PathBuf {
+    let build = if cfg!(feature = "profile") {
+        "on"
+    } else {
+        "off"
+    };
+    let mut text = String::from("host,nodes,history,path,build_profile\n");
+    for (path, nodes, history) in cells {
+        text.push_str(&format!("{host},{nodes},{history},{path},{build}\n"));
+    }
+    let file = dir.join("grid.csv");
+    std::fs::write(&file, text).expect("a grid is written");
+    file
+}
+
+/// Run a matrix of the grid at `grid` with the small settings the tests use.
+fn matrix(home: &Path, host: &str, grid: &Path, out: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "matrix",
+        "--host",
+        host,
+        "--cells",
+        grid.to_str().expect("UTF-8 path"),
+        "--out",
+        out.to_str().expect("UTF-8 path"),
+        "--k",
+        "5",
+        "--warmup",
+        "1",
+        "--window-s",
+        "3",
+        "--run-id",
+        "m",
+    ];
+    args.extend_from_slice(extra);
+    bench(home, &args)
+}
+
+/// The grid of `small_matrix`: one path of each kind that a row can be.
+const SMALL: [(&str, u32, u32); 5] = [
+    ("warm_read_nochange", 160, 1),
+    ("write_comment_process", 160, 1),
+    ("conc_threads_t4_w1", 160, 1),
+    ("ceiling_decode_typed", 160, 1),
+    ("ceiling_list_only", 160, 1),
+];
+
+#[test]
+fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &SMALL);
+    let ran = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "2",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "ci_budget",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), SMALL.len() * 2, "one row per run of each cell");
+    let mut orders: Vec<u32> = runs
+        .iter()
+        .map(|r| r["order_index"].parse().expect("an order"))
+        .collect();
+    orders.sort_unstable();
+    assert_eq!(orders, (0..10).collect::<Vec<u32>>(), "a position each");
+    let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), runs.len(), "run_id is unique");
+
+    for row in &runs {
+        let cell = &row["path"];
+        if row["excluded"] == "0" {
+            assert_eq!(
+                row["signature_ok"], "1",
+                "{cell}: a kept row held its signature"
+            );
+            assert_ne!(row["master_hash"], "NA", "{cell}");
+            assert_eq!(row["copy_method"], "set_modified", "{cell}");
+            assert_ne!(row["wall_ns"], "NA", "{cell}");
+        } else {
+            let reason = &row["exclusion_reason"];
+            assert!(
+                !reason.is_empty() && reason != "NA",
+                "{cell}: an exclusion says why"
+            );
+        }
+    }
+    let reasons = |path: &str| -> BTreeSet<String> {
+        runs.iter()
+            .filter(|r| r["path"] == path && r["excluded"] == "1")
+            .map(|r| r["exclusion_reason"].clone())
+            .collect()
+    };
+    assert_eq!(
+        reasons("ceiling_list_only"),
+        BTreeSet::from(["ci_budget".to_owned()])
+    );
+    let unsupported = reasons("ceiling_decode_typed");
+    assert!(
+        unsupported
+            .iter()
+            .all(|r| r.starts_with("unsupported: ") && r.contains("serde_json")),
+        "{unsupported:?}"
+    );
+    for kept in [
+        "warm_read_nochange",
+        "write_comment_process",
+        "conc_threads_t4_w1",
+    ] {
+        let rows: Vec<_> = runs.iter().filter(|r| r["path"] == kept).collect();
+        assert!(
+            rows.iter().all(|r| r["excluded"] == "0"),
+            "{kept} ran on both repeats"
+        );
+    }
+    let window = runs
+        .iter()
+        .find(|r| r["path"] == "conc_threads_t4_w1")
+        .expect("a window row");
+    assert_eq!(window["threads"], "4");
+    assert_eq!(window["concurrent_writer"], "1");
+    assert_eq!(
+        window["median_ns"], "NA",
+        "a throughput cell has no latency"
+    );
+    assert_ne!(window["reads_per_s"], "NA");
+
+    // The other two datasets belong to kept runs only, and the writer's wait is in the stages.
+    let kept: BTreeSet<&str> = runs
+        .iter()
+        .filter(|r| r["excluded"] == "0")
+        .map(|r| r["run_id"].as_str())
+        .collect();
+    let stages = read_csv(&out.join("stages.csv"));
+    assert!(stages.iter().all(|r| kept.contains(r["run_id"].as_str())));
+    let waits: Vec<_> = stages
+        .iter()
+        .filter(|r| r["stage"] == "harness.writer_lock_wait")
+        .collect();
+    assert_eq!(
+        waits.len(),
+        2,
+        "each repeat of the cell with a writer says what it waited"
+    );
+    let throughput = read_csv(&out.join("throughput.csv"));
+    assert_eq!(
+        throughput.len(),
+        6,
+        "3 seconds of each of the 2 window runs"
+    );
+    assert!(
+        throughput
+            .iter()
+            .all(|r| kept.contains(r["run_id"].as_str()))
+    );
+    for run in &runs {
+        let has =
+            |rows: &[BTreeMap<String, String>]| rows.iter().any(|r| r["run_id"] == run["run_id"]);
+        assert_eq!(
+            has(&stages),
+            run["excluded"] == "0",
+            "{}: stages",
+            run["path"]
+        );
+    }
+
+    // No run copy is left behind.
+    let leftovers = std::fs::read_dir(home.path().join("runs"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(leftovers, 0, "every run copy was removed");
+}
+
+#[test]
+fn a_shut_gate_excludes_each_attempt_and_copies_nothing() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "mac", &[("warm_read_nochange", 160, 1)]);
+    let ran = matrix(
+        home.path(),
+        "mac",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "1",
+            "--gate-limit",
+            "0",
+            "--gate-attempts",
+            "3",
+            "--gate-wait-s",
+            "0",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(
+        runs.len(),
+        3,
+        "an excluded row for each attempt, new run_id each"
+    );
+    let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), 3);
+    for row in &runs {
+        assert_eq!(row["excluded"], "1");
+        assert_eq!(row["exclusion_reason"], "load_gate");
+        assert_eq!(row["master_hash"], "NA", "the run never started");
+        assert_eq!(row["copy_method"], "NA");
+        assert_eq!(row["order_index"], "0");
+        if cfg!(unix) {
+            assert_ne!(
+                row["load_avg_1m"], "NA",
+                "the load that shut the gate is recorded"
+            );
+        }
+    }
+    assert!(!home.path().join("runs").exists(), "nothing was copied");
 }

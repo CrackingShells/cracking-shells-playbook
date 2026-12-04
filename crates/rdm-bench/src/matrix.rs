@@ -1,25 +1,43 @@
-//! The matrix: randomized cell order, the load gate, and the run copy that keeps mtimes.
+//! The matrix: the grid of `cells_expected.csv` as randomized, load-gated process runs on run
+//! copies that keep the master's mtimes, written as the three contract CSVs.
 //! Owner: `bench_cells`.
+//!
+//! One run is one child process (`rdm-bench cell --campaign <run copy>`) on a fresh copy of the
+//! master of its campaign, so no run shares a page-cache-warm handle, an open file or a racy entry
+//! with another. The parent owns what is not a measurement: the order, the gate, the copy, the host
+//! facts and the rows. A run that is not measured is still a row, with `excluded` 1 and a reason, so
+//! that attrition is data and a missing cell is a defect `check_coverage.py` can see.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{self, Write};
-use std::path::Path;
-use std::sync::Arc;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::cells::registry;
-use crate::countingfs::CountingFs;
-use crate::csv::{RunRow, StageRow, ThroughputRow, write_runs, write_stages, write_throughput};
-use crate::generator::{Spec, bench_home, master_path};
-use crate::not_implemented;
+use crate::csv::{
+    Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages, append_throughput,
+    write_runs, write_stages, write_throughput,
+};
+use crate::generator::{Meta, Spec, bench_home, generate_master, master_path};
 
-const OWNER: &str = "bench_cells";
-
-/// The five campaign sizes of the study, in nodes (R01 Part 1).
-pub const SIZES: [u32; 5] = [160, 500, 1600, 5000, 16000];
-/// The two history levels: fresh (1) and aged (10).
-pub const HISTORIES: [u32; 2] = [1, 10];
 /// The seed of every master the study generates.
 pub const SEED: u64 = 20_261_204;
+
+/// The hosts of `cells_expected.csv`: three machines and three CI runners.
+pub const HOSTS: [&str; 6] = ["mac", "dlb2", "bicmsi", "ubuntu", "macos", "windows"];
+
+/// The values of `origin` a matrix may write.
+pub const ORIGINS: [&str; 4] = ["simulated-null", "simulated-effect", "pilot", "real"];
+
+/// The expected cells of every host and build: `check_coverage.py` reads the same file.
+const EXPECTED: &str = include_str!("../study/cells_expected.csv");
+
+/// Attempts a run gets at an open gate, and the wait between them: 20 attempts of 30 s (R01).
+pub const GATE_ATTEMPTS: u32 = 20;
+/// The wait between two attempts at the gate, in seconds.
+pub const GATE_WAIT_S: u64 = 30;
 
 /// What a matrix run was asked for.
 #[derive(Clone, Debug, Default)]
@@ -28,21 +46,228 @@ pub struct MatrixArgs {
     pub host: String,
     /// Run only the cells whose name contains this text.
     pub cell: Option<String>,
-    /// Identifier of this matrix run, also the name of its run-copy directory and the CI `cluster_id`.
+    /// The grid to run, in the form of `cells_expected.csv`; the study's own when `None`.
+    pub grid: Option<PathBuf>,
+    /// Run only campaigns of this many nodes; 0 for every size.
+    pub nodes: u32,
+    /// Run only this history multiplier; 0 for both.
+    pub history: u32,
+    /// Runs of every cell of the grid.
+    pub runs: u32,
+    /// Identifier of this matrix run: the `cluster_id` of its rows and the start of every `run_id`.
     pub run_id: String,
     /// Directory the three CSVs are written to.
-    pub out: std::path::PathBuf,
+    pub out: PathBuf,
+    /// Cells not run, each with the reason its rows carry (a CI budget, for one).
+    pub skips: Vec<(String, String)>,
+    /// Where the run copy lives: `default`, `workspace` or `runner_temp`.
+    pub run_location: String,
+    /// The file system of the run copy, as the OS names it.
+    pub filesystem: String,
+    /// Windows Defender real-time protection: `on`, `off` or `na`.
+    pub av_state: String,
+    /// `simulated-null`, `simulated-effect`, `pilot` or `real`.
+    pub origin: String,
+    /// Replaces the limit of the host's gate: a test of the gate sets it below any load.
+    pub gate_limit: Option<f64>,
+    /// Attempts at an open gate.
+    pub gate_attempts: u32,
+    /// Seconds between two attempts.
+    pub gate_wait_s: u64,
+    /// Passed to every child: iterations discarded.
+    pub warmup: Option<u32>,
+    /// Passed to every child: iterations summarised.
+    pub k: Option<u32>,
+    /// Passed to every child: seconds of a window.
+    pub window_s: Option<u32>,
 }
 
-/// The load of the machine now, and whether it is below the host's gate (1.5 on the Mac, 1.0 on
-/// dlb2 and CPU below 10% on bic-msi).
+// ---------------------------------------------------------------------------------------------
+// The grid
+
+/// One row of `cells_expected.csv`: a cell of one host's build at one campaign size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expected {
+    pub host: String,
+    pub nodes: u32,
+    pub history: u32,
+    pub path: String,
+    pub build_profile: String,
+}
+
+/// Parse the text of `cells_expected.csv`.
 ///
 /// # Errors
 ///
-/// Returns the error of reading the load.
-pub fn load_gate(host: &str) -> io::Result<bool> {
-    let _ = host;
-    Err(not_implemented(OWNER))
+/// `InvalidData` for a missing column or a number that is not one.
+pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
+    let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().unwrap_or("").split(',').collect();
+    let column = |name: &str| {
+        header
+            .iter()
+            .position(|c| *c == name)
+            .ok_or_else(|| bad(format!("cells_expected.csv has no {name} column")))
+    };
+    let (host, nodes, history, path, build) = (
+        column("host")?,
+        column("nodes")?,
+        column("history")?,
+        column("path")?,
+        column("build_profile")?,
+    );
+    let mut rows = Vec::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        let cells: Vec<&str> = line.split(',').collect();
+        let at = |i: usize| {
+            cells
+                .get(i)
+                .copied()
+                .ok_or_else(|| bad(format!("short row {line:?}")))
+        };
+        let number = |i: usize| -> io::Result<u32> {
+            at(i)?.parse().map_err(|e| bad(format!("{line:?}: {e}")))
+        };
+        rows.push(Expected {
+            host: at(host)?.to_owned(),
+            nodes: number(nodes)?,
+            history: number(history)?,
+            path: at(path)?.to_owned(),
+            build_profile: at(build)?.to_owned(),
+        });
+    }
+    Ok(rows)
+}
+
+/// The profile this binary was built with, as `build_profile` of the grid.
+#[must_use]
+pub const fn build_profile() -> &'static str {
+    if cfg!(feature = "profile") {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The order
+
+/// SplitMix64: the generator of the order, specified here because the order is recorded as
+/// `order_index` and must be the same for the same seed on every host and release.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// FNV-1a of a host name, so that each host has an order of its own from one study seed.
+fn host_hash(host: &str) -> u64 {
+    host.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The seed of a host's order.
+#[must_use]
+pub fn order_seed(host: &str) -> u64 {
+    SEED ^ host_hash(host)
+}
+
+/// Shuffle `items` in place, Fisher-Yates over SplitMix64 seeded with `seed`. The modulo bias of
+/// one draw is below 2^-50 for any list the matrix has.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut rng = SplitMix64(seed);
+    for i in (1..items.len()).rev() {
+        let draw = rng.next() % (i as u64 + 1);
+        // CAST: u64 -> usize; the draw is at most `i`, which is a usize.
+        items.swap(i, draw as usize);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The gate
+
+/// What a host is gated on before a run starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gate {
+    /// CI runners: the load is recorded and does not gate.
+    None,
+    /// The 1-minute load average must be below the limit (the Mac, dlb2).
+    LoadBelow(f64),
+    /// The CPU busy share over one second must be below the limit, in percent (bic-msi).
+    CpuBelow(f64),
+}
+
+/// The load of the machine at a moment: the one the host can read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Load {
+    /// 1-minute load average (Unix).
+    pub avg_1m: Option<f64>,
+    /// CPU busy percentage over one second (Windows).
+    pub cpu_busy_pct: Option<f64>,
+}
+
+/// The gate of a host: 1.5 on the Mac, 1.0 on dlb2, 10% CPU on bic-msi, none on CI.
+#[must_use]
+pub fn gate_of(host: &str) -> Gate {
+    match host {
+        "mac" => Gate::LoadBelow(1.5),
+        "dlb2" => Gate::LoadBelow(1.0),
+        "bicmsi" => Gate::CpuBelow(10.0),
+        _ => Gate::None,
+    }
+}
+
+impl Gate {
+    /// The gate with its limit replaced, for a gated host.
+    #[must_use]
+    pub const fn with_limit(self, limit: Option<f64>) -> Self {
+        match (self, limit) {
+            (Self::LoadBelow(_), Some(l)) => Self::LoadBelow(l),
+            (Self::CpuBelow(_), Some(l)) => Self::CpuBelow(l),
+            _ => self,
+        }
+    }
+
+    /// Whether `load` is below the gate. A load the host could not read keeps a gated host shut.
+    #[must_use]
+    pub fn open(self, load: &Load) -> bool {
+        match self {
+            Self::None => true,
+            Self::LoadBelow(limit) => load.avg_1m.is_some_and(|l| l < limit),
+            Self::CpuBelow(limit) => load.cpu_busy_pct.is_some_and(|c| c < limit),
+        }
+    }
+}
+
+/// Read the load of this machine, and say whether the gate of `host` is open.
+///
+/// `limit` replaces the limit of the host's gate (see [`MatrixArgs::gate_limit`]).
+///
+/// # Errors
+///
+/// `InvalidInput` for a host that is not one of [`HOSTS`].
+pub fn load_gate(host: &str, limit: Option<f64>) -> io::Result<(bool, Load)> {
+    if !HOSTS.contains(&host) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{host} is not a host of the study: {HOSTS:?}"),
+        ));
+    }
+    let gate = gate_of(host).with_limit(limit);
+    // Each system has the number it has: the CPU share takes a second to read on Windows.
+    let load = Load {
+        avg_1m: host::load_average(),
+        cpu_busy_pct: host::cpu_busy_percent(),
+    };
+    Ok((gate.open(&load), load))
 }
 
 /// How the run copy keeps the master's mtimes: each file is read, written to a new file, and given
@@ -171,51 +396,591 @@ pub mod host {
     pub fn physical_memory_bytes() -> Option<u64> {
         None
     }
+
+    /// The 1-minute load average of the machine, `None` where the system has no such number.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn load_average() -> Option<f64> {
+        let mut averages = [0.0_f64; 3];
+        // SAFETY: `getloadavg` writes at most 3 doubles through the pointer, which is valid for the
+        // 3 of the array and aligned; the count passed is 3.
+        let samples = unsafe { libc::getloadavg(averages.as_mut_ptr(), 3) };
+        let [one, _, _] = averages;
+        (samples >= 1).then_some(one)
+    }
+
+    /// Windows has no load average.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn load_average() -> Option<f64> {
+        None
+    }
+
+    /// Unix hosts are gated on the load average, not on a CPU share.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn cpu_busy_percent() -> Option<f64> {
+        None
+    }
+
+    /// The share of CPU time the whole machine was busy over one second, from two reads of
+    /// `GetSystemTimes` a second apart.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn cpu_busy_percent() -> Option<f64> {
+        let before = system_times()?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let after = system_times()?;
+        let idle = after.0.checked_sub(before.0)?;
+        // Kernel time includes idle time, so the total is kernel plus user.
+        let total = after
+            .1
+            .checked_sub(before.1)?
+            .checked_add(after.2.checked_sub(before.2)?)?;
+        if total == 0 {
+            return None;
+        }
+        // CAST: u64 -> f64; 100-ns tick counts over one second are far below 2^53.
+        Some(100.0 * (1.0 - idle as f64 / total as f64))
+    }
+
+    /// Idle, kernel and user times of the machine, in 100-ns ticks.
+    #[cfg(windows)]
+    fn system_times() -> Option<(u64, u64, u64)> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetSystemTimes;
+
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+        // SAFETY: the three pointers are valid, aligned `FILETIME`s that the call fills.
+        let status = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        (status != 0).then(|| (ticks(idle), ticks(kernel), ticks(user)))
+    }
 }
 
-/// Run every selected cell of the grid, gated and in randomized order, and write the three CSVs.
+// ---------------------------------------------------------------------------------------------
+// The run of the grid
+
+/// What the machine and the build are, the same on every row of a matrix.
+struct Facts {
+    host: String,
+    os: &'static str,
+    cpu: String,
+    rustc: String,
+    harness_sha: String,
+}
+
+/// The trimmed standard output of a command, `None` when it cannot run or fails.
+fn command_output(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn cpu_model() -> Option<String> {
+    match std::env::consts::OS {
+        "macos" => command_output("sysctl", &["-n", "machdep.cpu.brand_string"]),
+        "linux" => std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix("model name"))
+                    .and_then(|l| l.split_once(':'))
+                    .map(|(_, model)| model.trim().to_owned())
+            }),
+        "windows" => std::env::var("PROCESSOR_IDENTIFIER").ok(),
+        _ => None,
+    }
+}
+
+impl Facts {
+    /// The compiler and the harness commit come from `RDM_BENCH_RUSTC` and `RDM_BENCH_SHA` when the
+    /// build step set them (the toolchain that runs the bench need not be the one that built it),
+    /// else from `rustc --version` and `git rev-parse`.
+    fn probe(host: &str) -> Self {
+        let known = |var: &str, fallback: Option<String>| {
+            std::env::var(var)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .or(fallback)
+                .unwrap_or_else(|| "unknown".to_owned())
+        };
+        Self {
+            host: host.to_owned(),
+            os: std::env::consts::OS,
+            cpu: cpu_model().unwrap_or_else(|| "unknown".to_owned()),
+            rustc: known("RDM_BENCH_RUSTC", command_output("rustc", &["--version"])),
+            harness_sha: known(
+                "RDM_BENCH_SHA",
+                command_output("git", &["rev-parse", "--short=12", "HEAD"]),
+            ),
+        }
+    }
+}
+
+/// One run to make: a row of the grid, and which of its repeats.
+struct Job {
+    row: Expected,
+}
+
+/// The writers of the three CSVs, flushed after every job so that a matrix that dies keeps what it
+/// measured.
+struct Outputs {
+    runs: BufWriter<File>,
+    stages: BufWriter<File>,
+    throughput: BufWriter<File>,
+}
+
+impl Outputs {
+    fn create(dir: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let open = |name: &str| -> io::Result<BufWriter<File>> {
+            Ok(BufWriter::new(File::create(dir.join(name))?))
+        };
+        let mut out = Self {
+            runs: open("runs.csv")?,
+            stages: open("stages.csv")?,
+            throughput: open("throughput.csv")?,
+        };
+        // Each file starts with its header, which an empty set of rows writes.
+        write_runs(&mut out.runs, &[])?;
+        write_stages(&mut out.stages, &[])?;
+        write_throughput(&mut out.throughput, &[])?;
+        Ok(out)
+    }
+
+    fn append(
+        &mut self,
+        run: &RunRow,
+        stages: &[StageRow],
+        throughput: &[ThroughputRow],
+    ) -> io::Result<()> {
+        append_runs(&mut self.runs, std::slice::from_ref(run))?;
+        append_stages(&mut self.stages, stages)?;
+        append_throughput(&mut self.throughput, throughput)?;
+        self.runs.flush()?;
+        self.stages.flush()?;
+        self.throughput.flush()
+    }
+}
+
+/// The master a spec's runs copy, and what its generator counted.
+type Masters = HashMap<(u32, u32), (PathBuf, Meta)>;
+
+struct Matrix<'a> {
+    args: &'a MatrixArgs,
+    facts: Facts,
+    masters: Masters,
+    out: Outputs,
+    /// Cells that said `Unsupported`, or did not fit in memory, at one campaign: the same answer
+    /// for their other runs without a copy of the master.
+    refused: BTreeMap<(String, u32, u32), String>,
+    /// Runs that failed in a way that is a defect, not attrition.
+    failures: u32,
+}
+
+/// The reason a row carries for a cell that said `Unsupported`: `memory` keeps its own word.
+fn unsupported_reason(message: &str) -> String {
+    if message.starts_with("memory") {
+        message.to_owned()
+    } else {
+        format!("unsupported: {message}")
+    }
+}
+
+impl Matrix<'_> {
+    /// The row every run of this matrix shares, with the outcome of the run still to fill.
+    fn base_row(&self, job: &Job, order: u32, run_id: &str, load: &Load) -> RunRow {
+        let args = self.args;
+        let def = registry()
+            .into_iter()
+            .map(|c| c.def())
+            .find(|d| d.name == job.row.path);
+        let master = self.masters.get(&(job.row.nodes, job.row.history));
+        RunRow {
+            run_id: run_id.to_owned(),
+            cluster_id: args.run_id.clone(),
+            host: self.facts.host.clone(),
+            os: self.facts.os.to_owned(),
+            filesystem: args.filesystem.clone(),
+            cpu: self.facts.cpu.clone(),
+            av_state: args.av_state.clone(),
+            rustc: self.facts.rustc.clone(),
+            harness_sha: self.facts.harness_sha.clone(),
+            load_avg_1m: load.avg_1m,
+            cpu_busy_pct: load.cpu_busy_pct,
+            path: job.row.path.clone(),
+            nodes: job.row.nodes,
+            files: master.map_or(0, |(_, meta)| meta.files),
+            history: job.row.history,
+            build_profile: build_profile().to_owned(),
+            durability: def.map_or("na", |d| d.durability_name()).to_owned(),
+            threads: def.map_or(1, |d| d.threads),
+            processes: def.map_or(1, |d| d.processes),
+            concurrent_writer: def.map_or(0, |d| u8::from(d.writer)),
+            ceiling_mode: def.map_or("none", |d| d.ceiling.mode()).to_owned(),
+            master_hash: None,
+            copy_method: None,
+            run_location: args.run_location.clone(),
+            order_index: order,
+            origin: args.origin.clone(),
+            ..RunRow::default()
+        }
+    }
+
+    /// Write an excluded row: the run was not measured, and says why.
+    fn exclude(&mut self, mut row: RunRow, reason: &str) -> io::Result<()> {
+        row.excluded = 1;
+        row.exclusion_reason = Some(reason.to_owned());
+        self.out.append(&row, &[], &[])
+    }
+
+    /// Run one job: wait at the gate, copy the master, run the cell in a child, write what came back.
+    fn run_job(&mut self, job: &Job, order: u32) -> io::Result<()> {
+        let args = self.args;
+        let key = (job.row.path.clone(), job.row.nodes, job.row.history);
+        if let Some((_, reason)) = args.skips.iter().find(|(name, _)| *name == job.row.path) {
+            let row = self.base_row(
+                job,
+                order,
+                &format!("{}-{order:05}-0", args.run_id),
+                &Load::default(),
+            );
+            return self.exclude(row, reason);
+        }
+        if let Some(reason) = self.refused.get(&key).cloned() {
+            let row = self.base_row(
+                job,
+                order,
+                &format!("{}-{order:05}-0", args.run_id),
+                &Load::default(),
+            );
+            return self.exclude(row, &reason);
+        }
+        for attempt in 0..args.gate_attempts {
+            let run_id = format!("{}-{order:05}-{attempt}", args.run_id);
+            let (open, load) = load_gate(&self.facts.host, args.gate_limit)?;
+            let row = self.base_row(job, order, &run_id, &load);
+            if open {
+                return self.run_once(job, row, &key);
+            }
+            self.exclude(row, "load_gate")?;
+            if attempt + 1 < args.gate_attempts {
+                std::thread::sleep(Duration::from_secs(args.gate_wait_s));
+            }
+        }
+        Ok(())
+    }
+
+    fn run_once(&mut self, job: &Job, mut row: RunRow, key: &(String, u32, u32)) -> io::Result<()> {
+        let (master, meta) = self
+            .masters
+            .get(&(job.row.nodes, job.row.history))
+            .ok_or_else(|| io::Error::other("a job has no master"))?;
+        row.master_hash = Some(meta.master_hash.clone());
+        let run_dir = bench_home().join("runs").join(&row.run_id);
+        let outcome = copy_preserving_mtimes(master, &run_dir).and_then(|method| {
+            row.copy_method = Some(method.to_owned());
+            self.child(&job.row.path, &run_dir, &row.run_id)
+        });
+        // The run copy is a copy: given back whatever the run did.
+        let removed = if run_dir.exists() {
+            std::fs::remove_dir_all(&run_dir)
+        } else {
+            Ok(())
+        };
+        let outcome = outcome?;
+        removed?;
+        self.record(row, outcome, key)
+    }
+
+    /// Run the cell in a child process on the run copy and parse what it printed.
+    fn child(
+        &self,
+        cell: &str,
+        run_dir: &Path,
+        run_id: &str,
+    ) -> io::Result<Result<Report, String>> {
+        let args = self.args;
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args(["cell", "--cell", cell, "--run-id", run_id, "--campaign"])
+            .arg(run_dir);
+        for (flag, value) in [
+            ("--warmup", args.warmup),
+            ("--k", args.k),
+            ("--window-s", args.window_s),
+        ] {
+            if let Some(value) = value {
+                command.arg(flag).arg(value.to_string());
+            }
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let said = stderr.lines().last().unwrap_or("no message").to_owned();
+            return Ok(Err(format!("child_failed: {said}")));
+        }
+        Ok(Report::parse(&String::from_utf8_lossy(&output.stdout))
+            .map_err(|e| format!("child_failed: {e}")))
+    }
+
+    /// Write the rows of a run that started: kept, or excluded for what the child said.
+    fn record(
+        &mut self,
+        mut row: RunRow,
+        outcome: Result<Report, String>,
+        key: &(String, u32, u32),
+    ) -> io::Result<()> {
+        let report = match outcome {
+            Ok(report) => report,
+            Err(reason) => {
+                eprintln!("rdm-bench: {} {}: {reason}", row.path, row.run_id);
+                self.failures += 1;
+                return self.exclude(row, &reason);
+            }
+        };
+        if let Some(message) = &report.unsupported {
+            let reason = unsupported_reason(message);
+            self.refused.insert(key.clone(), reason.clone());
+            return self.exclude(row, &reason);
+        }
+        if report.signature_ok != Some(true) {
+            eprintln!(
+                "rdm-bench: {} {}: the system-call signature differs ({})",
+                row.path, row.run_id, report.signature_diff
+            );
+            self.failures += 1;
+            row.signature_ok = Some(0);
+            return self.exclude(row, "signature_mismatch");
+        }
+        row.warmup = report.warmup;
+        row.k = u32::try_from(report.k).map_err(io::Error::other)?;
+        row.signature_ok = Some(1);
+        row.median_ns = report.median_ns.map(to_f64);
+        row.p95_ns = report.p95_ns.map(to_f64);
+        row.wall_ns = Some(to_f64(report.wall_ns));
+        row.page_faults = report.page_faults;
+        if !report.seconds.is_empty() {
+            let kept = report
+                .seconds
+                .len()
+                .saturating_sub(report.discard_s as usize);
+            let window_ns = kept as f64 * 1e9;
+            let reads = report.reads_completed();
+            row.reads_completed = Some(reads);
+            row.window_ns = Some(window_ns);
+            row.reads_per_s = Some(to_f64(reads) / (window_ns / 1e9));
+        }
+        let stages = report.stage_rows(&row.run_id);
+        let throughput = report.throughput_rows(&row.run_id);
+        self.out.append(&row, &stages, &throughput)
+    }
+}
+
+fn to_f64(n: u64) -> f64 {
+    // CAST: u64 -> f64; a time or a count loses precision only past 2^53.
+    n as f64
+}
+
+/// Check what a matrix was asked for, and the cells it will run.
+fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
+    let invalid = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
+    if !HOSTS.contains(&args.host.as_str()) {
+        return Err(invalid(format!("--host must be one of {HOSTS:?}")));
+    }
+    if !ORIGINS.contains(&args.origin.as_str()) {
+        return Err(invalid(format!("--origin must be one of {ORIGINS:?}")));
+    }
+    if args.runs == 0 {
+        return Err(invalid("--runs must be at least 1".to_owned()));
+    }
+    let names: Vec<&str> = registry().iter().map(|c| c.name()).collect();
+    for (name, reason) in &args.skips {
+        if !names.contains(&name.as_str()) {
+            return Err(invalid(format!("--skip {name}: no cell has that name")));
+        }
+        if reason.trim().is_empty() {
+            return Err(invalid(format!("--skip {name} needs a --reason")));
+        }
+    }
+    let grid = match &args.grid {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => EXPECTED.to_owned(),
+    };
+    let rows: Vec<Expected> = parse_expected(&grid)?
+        .into_iter()
+        .filter(|r| r.host == args.host && r.build_profile == build_profile())
+        .filter(|r| args.cell.as_deref().is_none_or(|f| r.path.contains(f)))
+        .filter(|r| args.nodes == 0 || r.nodes == args.nodes)
+        .filter(|r| args.history == 0 || r.history == args.history)
+        .collect();
+    if rows.is_empty() {
+        return Err(invalid(format!(
+            "no cell of {} on the {} build matches the filters",
+            args.host,
+            build_profile()
+        )));
+    }
+    Ok(rows)
+}
+
+/// Run every selected cell of the grid, gated and in randomized order, and write the three CSVs to
+/// `args.out`.
+///
+/// Every row of the host's grid is run `args.runs` times in one shuffled order (seeded by the
+/// host and recorded as `order_index`); each run waits for the gate, copies the master, and runs in
+/// a child process. A run that is not measured is an excluded row with its reason. Masters are made
+/// first, once, so that no generation falls between two measurements.
 ///
 /// # Errors
 ///
-/// Returns the first error of a run. Until `bench_cells` fills the registry, it fails and names
-/// that leaf.
+/// Returns the error of a bad flag, of generating a master, of a copy, or of writing a file. A
+/// child that failed, or whose signature did not hold, is a row and then an error at the end: the
+/// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
-    let mut cells: Vec<_> = registry()
-        .into_iter()
-        .filter(|c| args.cell.as_deref().is_none_or(|f| c.name().contains(f)))
+    let rows = selected(args)?;
+    let mut jobs: Vec<Job> = rows
+        .iter()
+        .flat_map(|row| (0..args.runs).map(|_| Job { row: row.clone() }))
         .collect();
-    if cells.is_empty() {
-        return Err(not_implemented(OWNER));
+    shuffle(&mut jobs, order_seed(&args.host));
+
+    let mut masters = Masters::new();
+    for job in &jobs {
+        let skipped = args.skips.iter().any(|(name, _)| *name == job.row.path);
+        let key = (job.row.nodes, job.row.history);
+        if skipped || masters.contains_key(&key) {
+            continue;
+        }
+        let spec = Spec {
+            nodes: key.0,
+            history: key.1,
+            seed: SEED,
+        };
+        eprintln!(
+            "rdm-bench: master of {} nodes, history {}",
+            spec.nodes, spec.history
+        );
+        let (path, meta) = generate_master(&spec)?;
+        // The master is where the key says it is, or the generator's two answers have drifted.
+        if path != master_path(&spec) {
+            return Err(io::Error::other(format!(
+                "the master of {key:?} is at {}, not at {}",
+                path.display(),
+                master_path(&spec).display()
+            )));
+        }
+        masters.insert(key, (path, meta));
     }
-    let runs: Vec<RunRow> = Vec::new();
-    let stages: Vec<StageRow> = Vec::new();
-    let series: Vec<ThroughputRow> = Vec::new();
-    for nodes in SIZES {
-        for history in HISTORIES {
-            let spec = Spec {
-                nodes,
-                history,
-                seed: SEED,
-            };
-            for cell in &mut cells {
-                if !load_gate(&args.host)? {
-                    continue;
-                }
-                let run_dir = bench_home().join("runs").join(&args.run_id);
-                copy_preserving_mtimes(&master_path(&spec), &run_dir)?;
-                let fs = Arc::new(CountingFs::new());
-                cell.prepare(&run_dir, Arc::clone(&fs))?;
-                cell.iterate()?;
-                if fs.snapshot() != cell.signature() {
-                    return Err(io::Error::other(format!(
-                        "{}: the system-call signature differs",
-                        cell.name()
-                    )));
-                }
-            }
+
+    let mut matrix = Matrix {
+        args,
+        facts: Facts::probe(&args.host),
+        masters,
+        out: Outputs::create(&args.out)?,
+        refused: BTreeMap::new(),
+        failures: 0,
+    };
+    for (order, job) in (0u32..).zip(&jobs) {
+        matrix.run_job(job, order)?;
+    }
+    println!(
+        "jobs={} host={} build_profile={} failures={}",
+        jobs.len(),
+        args.host,
+        build_profile(),
+        matrix.failures
+    );
+    if matrix.failures > 0 {
+        return Err(io::Error::other(format!(
+            "{} runs failed or broke their signature: see the excluded rows",
+            matrix.failures
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_has_178_cells_per_host_and_build() {
+        let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
+        for host in HOSTS {
+            let n = rows.iter().filter(|r| r.host == host).count();
+            assert_eq!(n, 178, "{host}");
         }
     }
-    write_runs(&mut File::create(args.out.join("runs.csv"))?, &runs)?;
-    write_stages(&mut File::create(args.out.join("stages.csv"))?, &stages)?;
-    write_throughput(&mut File::create(args.out.join("throughput.csv"))?, &series)
+
+    #[test]
+    fn splitmix64_matches_its_published_vectors() {
+        let mut rng = SplitMix64(0);
+        assert_eq!(rng.next(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(rng.next(), 0x6E78_9E6A_A1B9_65F4);
+    }
+
+    #[test]
+    fn a_shuffle_is_a_permutation_that_repeats_for_a_seed_and_differs_by_host() {
+        let ordered: Vec<u32> = (0..200).collect();
+        let (mut a, mut b, mut c) = (ordered.clone(), ordered.clone(), ordered.clone());
+        shuffle(&mut a, order_seed("mac"));
+        shuffle(&mut b, order_seed("mac"));
+        shuffle(&mut c, order_seed("dlb2"));
+        assert_eq!(a, b, "the same seed gives the same order");
+        assert_ne!(a, c, "another host has an order of its own");
+        assert_ne!(a, ordered, "the order is shuffled");
+        let mut sorted = a;
+        sorted.sort_unstable();
+        assert_eq!(sorted, ordered, "a shuffle keeps every element once");
+    }
+
+    #[test]
+    fn each_gate_opens_below_its_limit_only() {
+        let load = |avg, cpu| Load {
+            avg_1m: avg,
+            cpu_busy_pct: cpu,
+        };
+        assert!(gate_of("mac").open(&load(Some(1.49), None)));
+        assert!(
+            !gate_of("mac").open(&load(Some(1.5), None)),
+            "at the limit is shut"
+        );
+        assert!(!gate_of("dlb2").open(&load(Some(1.0), None)));
+        assert!(gate_of("dlb2").open(&load(Some(0.99), None)));
+        assert!(gate_of("bicmsi").open(&load(None, Some(9.9))));
+        assert!(!gate_of("bicmsi").open(&load(None, Some(10.0))));
+        assert!(
+            !gate_of("mac").open(&load(None, None)),
+            "a load that cannot be read keeps a gated host shut"
+        );
+        for runner in ["ubuntu", "macos", "windows"] {
+            assert!(
+                gate_of(runner).open(&load(Some(99.0), Some(99.0))),
+                "{runner}"
+            );
+        }
+        assert!(
+            !gate_of("mac")
+                .with_limit(Some(0.0))
+                .open(&load(Some(0.0), None))
+        );
+    }
+
+    #[test]
+    fn an_unsupported_cell_keeps_its_reason_and_memory_keeps_its_word() {
+        assert_eq!(unsupported_reason("memory: 9 MB"), "memory: 9 MB");
+        assert_eq!(
+            unsupported_reason("needs serde_json"),
+            "unsupported: needs serde_json"
+        );
+    }
 }
