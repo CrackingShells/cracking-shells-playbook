@@ -37,7 +37,7 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
 - **From level 1, `rdm-bench` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md`), for `seams`:**
   - Profile-off runs DO write `kind=syscall` rows (one per `Fs` method, `CountingFs` is armed in both builds); span rows exist on profile-on runs only; `unattributed` is written in both, clamped at 0, with a `harness.over_coverage` span row carrying the clamped amount (the dictionary says so since the merge). `seams.py` checks that the simulator's stage rows and these agree.
   - Signatures: a warm read makes 3 lists (one per record directory) and a cold open 4, not the "1 list" of R01 and the leaf (spec defect S1). `seams.py` checks against the asserted signatures, not R01's text.
-  - **Carried from `bench_cells`' cell-coverage gate, decided by the coordinator at the merge (amendment A1):** the racy warm-read cell is ruled out (`warm_read_after_change` and the write cells measure the racy state; manifest evolution log), and the two D ceilings are built by `cells_ceilings`. Until it merges, a small matrix needs `check_coverage.py --allow-unsupported ceiling_decode_typed,ceiling_digest`; after it, `seams` drops that flag.
+  - **Carried from `bench_cells`' cell-coverage gate, decided by the coordinator at the merge (amendment A1):** the racy warm-read cell is ruled out (`warm_read_after_change` and the write cells measure the racy state; manifest evolution log), and the two D ceilings are built by `cells_ceilings`. It merged at 6206ea8: `check_coverage.py` passes without `--allow-unsupported`, and `seams` drops that flag. `ceiling_digest` is measured in profile builds only (every ceiling cell is a `build_profile = on` row).
   - `ceiling_read_no_revalidate` is a quotient loop with 1 ns resolution (about 10% of a 10 ns lookup), because `CachedCampaign` has no public accessor that skips revalidation.
   - The negative control measured +5.4% (3.9 to 6.7% per pair, wall +3.3%) on `warm_read_nochange` at 500 aged, against the 3% line: expect it red on the Mac. It is a finding for the profiler and the spans, not a bench bug; `seams` measures it properly and says which spans cost it.
   - `figures.TODAY` is checked against the ceiling cells now in `crates/rdm-bench/src/cells/`.
@@ -49,7 +49,7 @@ graph TD
     analysis_figures[Analysis figures]:::done
     pilot[Pilot]:::planned
     probe_amendment_rewrites[Probe P5: amendment rewrites]:::planned
-    cells_ceilings[Cells: the two D ceilings]:::amendment
+    cells_ceilings[Cells: the two D ceilings]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -64,7 +64,7 @@ graph TD
 | `analysis_figures.md` | 📄 Leaf Task | ✅ Done |
 | `pilot/` | 📁 Directory | ⬜ Planned |
 | `probe_amendment_rewrites.md` | 📄 Leaf Task | ⬜ Planned |
-| `cells_ceilings.md` | 📄 Leaf Task | 🔵 Amendment |
+| `cells_ceilings.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

@@ -25,6 +25,10 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
   - `notify` 8 (`notify-types` 2.3.1) needs rustc 1.91 or newer, against the 1.88 MSRV that `cargo +1.88 check` holds. Adopting it in the engine means raising the MSRV, an older `notify`, or another crate. Say which, and why.
   - Overflow on Windows is untested: `notify` 8.2.2 cannot report one, and `git checkout` was too slow to provoke one. If the report needs Windows decided, a small follow-up probe with a faster writer comes first.
   - The store stages a replace in `.rdm/tmp/`, not the target's directory; P6 ran both rename variants and labels them.
+- **From level 2, `cells_ceilings` (report `__reports__/rdm_read_path_efficiency/leaves/cells_ceilings/01-report.md`), for option D:**
+  - `ceiling_decode_typed` decodes into `Leaf` and falls back to `Directory`, because `Node` has no `Deserialize`. It is the cheapest correct ordering, not a measured tagged enum: adopting typed decode means giving the engine a tagged form, which the report costs separately.
+  - The typed ceiling leaves out the engine's unknown-key scan, and includes pushing each record into a kept `Vec` and dropping the previous iteration's records.
+  - First numbers (1.6k × 10×, profile-on, Mac at load about 5, orders of magnitude only): typed decode about 4× faster than the `Value` decode; the digest 4.2 GB/s, about 2% of the `Value` decode of the same bytes. Read the real ones from the runs.
 
 ## Status
 ```mermaid
