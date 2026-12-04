@@ -833,3 +833,372 @@ fn a_shut_gate_excludes_each_attempt_and_copies_nothing() {
     }
     assert!(!home.path().join("runs").exists(), "nothing was copied");
 }
+
+// ---------------------------------------------------------------------------------------------
+// G6: the datasets conform to the contract, every expected cell is there, and the checks are shown
+// to see what they are for.
+
+fn study_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("study")
+}
+
+/// Run a Python script with `uv`, or with the interpreter when there is no `uv`.
+fn run_script(script: &Path, args: &[&str]) -> Output {
+    let launchers: [(&str, &[&str]); 3] = [("uv", &["run"]), ("python3", &[]), ("python", &[])];
+    for (program, prefix) in launchers {
+        match Command::new(program)
+            .args(prefix)
+            .arg(script)
+            .args(args)
+            .output()
+        {
+            Ok(output) => return output,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("{program} could not run: {e}"),
+        }
+    }
+    panic!("neither uv nor python is installed");
+}
+
+/// The contract checker of the `designing-tests` skill: `STUDY_CONTRACT_PY`, else the plugin cache.
+fn study_contract() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("STUDY_CONTRACT_PY") {
+        return Some(PathBuf::from(path));
+    }
+    let cache = PathBuf::from(std::env::var_os("HOME")?).join(".claude/plugins/cache");
+    let dirs = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    for vendor in dirs(&cache) {
+        for version in dirs(&vendor.join("designing-tests")) {
+            let script = version.join("skills/designing-tests/scripts/study_contract.py");
+            if script.is_file() {
+                return Some(script);
+            }
+        }
+    }
+    None
+}
+
+/// A manifest in `out` that points at the three datasets written there, with the study's own
+/// dictionaries and the origin the rows really have.
+fn write_manifest(out: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(study_dir().join("manifest.json")).expect("the manifest");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&text).expect("the manifest is JSON");
+    for dataset in manifest["datasets"].as_array_mut().expect("datasets") {
+        let id = dataset["id"].as_str().expect("an id").to_owned();
+        let (file, dictionary) = match id.as_str() {
+            "runs" => ("runs.csv", "dictionary.json"),
+            "stages" => ("stages.csv", "dictionary.stages.json"),
+            _ => ("throughput.csv", "dictionary.throughput.json"),
+        };
+        dataset["path"] = file.into();
+        dataset["dictionary"] = study_dir().join(dictionary).to_str().expect("UTF-8").into();
+        dataset["origin"] = "pilot".into();
+    }
+    let file = out.join("manifest.json");
+    std::fs::write(
+        &file,
+        serde_json::to_string_pretty(&manifest).expect("JSON"),
+    )
+    .expect("written");
+    file
+}
+
+/// `check_coverage.py` on the data in `data` against the grid at `cells`.
+fn coverage(host: &str, data: &Path, cells: &Path) -> Output {
+    run_script(
+        &study_dir().join("check_coverage.py"),
+        &[
+            "--host",
+            host,
+            "--data",
+            data.to_str().expect("UTF-8 path"),
+            "--cells",
+            cells.to_str().expect("UTF-8 path"),
+        ],
+    )
+}
+
+#[test]
+fn small_matrix_is_complete_and_conforms() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &SMALL);
+    let ran = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "2",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "ci_budget",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+
+    let checked = coverage("macos", &out, &grid);
+    assert!(
+        checked.status.success(),
+        "every cell is in runs.csv, each exclusion has its reason: {checked:?}"
+    );
+
+    match study_contract() {
+        Some(script) => {
+            let manifest = write_manifest(&out);
+            let contract = run_script(&script, &["check", manifest.to_str().expect("UTF-8 path")]);
+            assert!(
+                contract.status.success(),
+                "the three datasets do not fit the contract: {}",
+                String::from_utf8_lossy(&contract.stdout)
+            );
+        }
+        None => assert!(
+            std::env::var_os("RDM_REQUIRE_CONTRACT_CHECK").is_none(),
+            "study_contract.py is not found; set STUDY_CONTRACT_PY"
+        ),
+    }
+}
+
+/// The cells of a CSV file, header first, in file order.
+fn read_table(path: &Path) -> (Vec<String>, Vec<Vec<String>>) {
+    let text = std::fs::read_to_string(path).expect("the file was written");
+    let mut lines = text.lines().map(csv_cells);
+    let header = lines.next().expect("a header");
+    (header, lines.collect())
+}
+
+fn write_table(path: &Path, header: &[String], rows: &[Vec<String>]) {
+    let line = |cells: &[String]| {
+        cells
+            .iter()
+            .map(|c| {
+                if c.contains([',', '"']) {
+                    format!("\"{}\"", c.replace('"', "\"\""))
+                } else {
+                    c.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut text = line(header);
+    for row in rows {
+        text.push('\n');
+        text.push_str(&line(row));
+    }
+    text.push('\n');
+    std::fs::write(path, text).expect("written");
+}
+
+/// The data of a run, editable: `runs.csv` as a table, in a directory of its own.
+struct Data {
+    dir: PathBuf,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+impl Data {
+    fn column(&self, name: &str) -> usize {
+        self.header
+            .iter()
+            .position(|c| c == name)
+            .expect("a column")
+    }
+
+    /// Write the table to its directory and run the coverage check against `grid`.
+    fn check(&self, host: &str, grid: &Path) -> Output {
+        write_table(&self.dir.join("runs.csv"), &self.header, &self.rows);
+        coverage(host, &self.dir, grid)
+    }
+
+    /// Set a column on every row for which `which` holds.
+    fn set(&mut self, name: &str, value: &str, which: impl Fn(&[String]) -> bool) {
+        let at = self.column(name);
+        for row in self.rows.iter_mut().filter(|r| which(r)) {
+            row[at] = value.to_owned();
+        }
+    }
+}
+
+fn problems(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn check_coverage_fails_on_each_thing_it_is_for() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("tree_rev", 160, 1),
+        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_list_only", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "mac", &cells);
+    let ran = matrix(
+        home.path(),
+        "mac",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "1",
+            "--gate-limit",
+            "1000",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "ci_budget",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let (header, rows) = read_table(&out.join("runs.csv"));
+    let mut data = Data {
+        dir: out.clone(),
+        header,
+        rows,
+    };
+    let path_is = |name: &'static str| move |r: &[String]| r.get(11).is_some_and(|p| p == name);
+    let kept = |r: &[String]| r.get(27).is_some_and(|e| e == "0");
+    // The columns the closures above read are the contract's: `path` and `excluded`.
+    assert_eq!(data.column("path"), 11);
+    assert_eq!(data.column("excluded"), 27);
+    // A load under the gate on every kept row: the machine's own may be above 1.5.
+    data.set("load_avg_1m", "0.5", kept);
+    let baseline = data.check("mac", &grid);
+    assert!(
+        baseline.status.success(),
+        "the baseline holds: {baseline:?}"
+    );
+
+    // A cell that was never run is absent.
+    let all = data.rows.clone();
+    data.rows.retain(|r| !path_is("tree_rev")(r));
+    let absent = data.check("mac", &grid);
+    assert!(!absent.status.success());
+    assert!(
+        problems(&absent).contains("absent: tree_rev"),
+        "{}",
+        problems(&absent)
+    );
+    data.rows = all.clone();
+
+    // An exclusion with no reason.
+    data.set("exclusion_reason", "NA", path_is("ceiling_list_only"));
+    let blank = data.check("mac", &grid);
+    assert!(!blank.status.success());
+    assert!(
+        problems(&blank).contains("without a reason"),
+        "{}",
+        problems(&blank)
+    );
+    data.rows = all.clone();
+
+    // A load at the gate, and the same row just under it.
+    data.set("load_avg_1m", "1.49", path_is("tree_rev"));
+    assert!(
+        data.check("mac", &grid).status.success(),
+        "1.49 is under the gate of the Mac"
+    );
+    data.set("load_avg_1m", "1.5", path_is("tree_rev"));
+    let loaded = data.check("mac", &grid);
+    assert!(!loaded.status.success());
+    assert!(
+        problems(&loaded).contains("at or above the gate"),
+        "{}",
+        problems(&loaded)
+    );
+    data.rows = all.clone();
+
+    // A load that was not read on a gated host.
+    data.set("load_avg_1m", "NA", path_is("tree_rev"));
+    assert!(!data.check("mac", &grid).status.success());
+    data.rows = all.clone();
+
+    // A kept row that did not hold its signature.
+    data.set("signature_ok", "0", |r| path_is("tree_rev")(r) && kept(r));
+    let sig = data.check("mac", &grid);
+    assert!(!sig.status.success());
+    assert!(
+        problems(&sig).contains("signature_ok"),
+        "{}",
+        problems(&sig)
+    );
+    data.rows = all;
+
+    // bic-msi is gated on the CPU share, not on the load.
+    data.set("host", "bicmsi", |_| true);
+    let bic_grid = write_grid(home.path(), "bicmsi", &cells);
+    data.set("cpu_busy_pct", "9.9", kept);
+    data.set("load_avg_1m", "NA", |_| true);
+    assert!(
+        data.check("bicmsi", &bic_grid).status.success(),
+        "{}",
+        problems(&data.check("bicmsi", &bic_grid))
+    );
+    data.set("cpu_busy_pct", "10.0", path_is("tree_rev"));
+    assert!(!data.check("bicmsi", &bic_grid).status.success());
+}
+
+#[test]
+fn a_windows_host_needs_both_of_its_passes() {
+    let home = Home::new();
+    let cells = [("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)];
+    let grid = write_grid(home.path(), "windows", &cells);
+    let pass = |location: &str| {
+        let out = home.path().join(location);
+        let ran = matrix(
+            home.path(),
+            "windows",
+            &grid,
+            &out,
+            &["--runs", "1", "--run-location", location],
+        );
+        assert!(ran.status.success(), "{ran:?}");
+        out
+    };
+    let (temp, workspace) = (pass("runner_temp"), pass("workspace"));
+    let (header, mut rows) = read_table(&temp.join("runs.csv"));
+    let (_, workspace_rows) = read_table(&workspace.join("runs.csv"));
+    let both = home.path().join("both");
+    std::fs::create_dir_all(&both).expect("a directory");
+    let mut data = Data {
+        dir: both,
+        header,
+        rows: Vec::new(),
+    };
+    rows.extend(workspace_rows);
+    data.rows = rows;
+    let ok = data.check("windows", &grid);
+    assert!(ok.status.success(), "two passes hold: {ok:?}");
+
+    let at = data.column("run_location");
+    let both_rows = data.rows.clone();
+    data.rows.retain(|r| r[at] != "workspace");
+    let missing = data.check("windows", &grid);
+    assert!(
+        !missing.status.success(),
+        "a Windows matrix without its workspace pass is incomplete"
+    );
+    assert!(
+        problems(&missing).contains("no workspace pass"),
+        "{}",
+        problems(&missing)
+    );
+
+    data.rows = both_rows;
+    data.set("run_location", "default", |r| r[at] == "workspace");
+    let wrong = data.check("windows", &grid);
+    assert!(
+        !wrong.status.success(),
+        "a pass in the default place is not the workspace pass"
+    );
+}
