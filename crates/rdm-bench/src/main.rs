@@ -1,13 +1,20 @@
 //! `rdm-bench`: generate campaigns, run one cell, or run the matrix.
 //!
 //! ```text
-//! rdm-bench generate --nodes N --history H [--seed S]
-//! rdm-bench cell     --cell NAME --nodes N --history H [--seed S] [--stat-delay-us US] [--host HOST] [--run-id ID] [--out DIR]
+//! rdm-bench generate --nodes N --history H [--seed S] [--dest DIR]
+//! rdm-bench cells
+//! rdm-bench cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
+//!                    [--warmup W] [--k K] [--window-s S] [--run-id ID]
+//! rdm-bench reader   --campaign DIR --window-s S
 //! rdm-bench matrix   --host HOST [--cell FILTER] [--run-id ID] [--out DIR]
 //! ```
 //!
-//! Each subcommand calls the module that owns it. The modules fail with "not implemented: <leaf>"
-//! until that leaf fills them in.
+//! `cell` runs one cell in this process and prints `key=value` lines. With `--campaign` it runs on
+//! that run copy (what the matrix does, one child process per run); with `--nodes` and `--history`
+//! it generates or finds the master, makes its own run copy, runs on it and removes it, unless
+//! `--keep`. `generate --dest` writes a plain campaign of one's own where `generate` alone makes the
+//! master. `reader` is the child of a window cell with processes. `matrix` is the load-gated
+//! randomized run of the whole grid.
 
 mod cells;
 mod countingfs;
@@ -21,9 +28,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cells::{Measured, PathDef, Tuning, measure, reader_main, registry};
 use countingfs::CountingFs;
-use generator::{Spec, generate, master_path};
-use matrix::{MatrixArgs, SEED, run_matrix};
+use generator::{Spec, bench_home, generate, generate_master};
+use matrix::{MatrixArgs, SEED, copy_preserving_mtimes, host, run_matrix};
 
 /// The error every stub returns, naming the leaf that owns the body.
 pub(crate) fn not_implemented(owner: &str) -> io::Error {
@@ -40,11 +48,15 @@ struct Args {
     host: String,
     run_id: String,
     out: PathBuf,
+    campaign: Option<PathBuf>,
+    dest: Option<PathBuf>,
+    keep: bool,
     nodes: u32,
     history: u32,
     seed: u64,
-    /// Delay planted on every `stat` (the positive control), in µs; 0 plants none.
-    stat_delay_us: u64,
+    warmup: Option<u32>,
+    k: Option<u32>,
+    window_s: Option<u32>,
 }
 
 fn parse(flags: &[String]) -> Result<Args, String> {
@@ -56,65 +68,182 @@ fn parse(flags: &[String]) -> Result<Args, String> {
     };
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
+        if flag == "--keep" {
+            args.keep = true;
+            continue;
+        }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        let number = |e: std::num::ParseIntError| format!("{flag}: {e}");
         match flag.as_str() {
             "--cell" => args.cell = Some(value.clone()),
             "--host" => args.host.clone_from(value),
             "--run-id" => args.run_id.clone_from(value),
             "--out" => args.out = PathBuf::from(value),
-            "--nodes" => args.nodes = value.parse().map_err(|e| format!("--nodes: {e}"))?,
-            "--history" => args.history = value.parse().map_err(|e| format!("--history: {e}"))?,
-            "--seed" => args.seed = value.parse().map_err(|e| format!("--seed: {e}"))?,
-            "--stat-delay-us" => {
-                args.stat_delay_us = value.parse().map_err(|e| format!("--stat-delay-us: {e}"))?;
-            }
+            "--campaign" => args.campaign = Some(PathBuf::from(value)),
+            "--dest" => args.dest = Some(PathBuf::from(value)),
+            "--nodes" => args.nodes = value.parse().map_err(number)?,
+            "--history" => args.history = value.parse().map_err(number)?,
+            "--seed" => args.seed = value.parse().map_err(number)?,
+            "--warmup" => args.warmup = Some(value.parse().map_err(number)?),
+            "--k" => args.k = Some(value.parse().map_err(number)?),
+            "--window-s" => args.window_s = Some(value.parse().map_err(number)?),
             other => return Err(format!("unknown flag {other}")),
         }
     }
     Ok(args)
 }
 
-fn run(subcommand: &str, args: &Args) -> io::Result<()> {
-    let spec = Spec {
-        nodes: args.nodes,
-        history: args.history,
-        seed: args.seed,
+/// Print what one run of a cell measured as `key=value` lines: the parameters of its row first, so
+/// whoever reads the output needs nothing else, then the outcome.
+fn report(def: &PathDef, measured: &Measured, copy_method: Option<&str>) {
+    println!("cell={}", def.name);
+    println!("family={:?}", def.family);
+    println!("durability={}", def.durability_name());
+    println!("threads={}", def.threads);
+    println!("processes={}", def.processes);
+    println!("concurrent_writer={}", u8::from(def.writer));
+    println!("ceiling_mode={}", def.ceiling.mode());
+    if let Some(method) = copy_method {
+        println!("copy_method={method}");
+    }
+    if let Some(reason) = &measured.unsupported {
+        println!("unsupported={reason}");
+        return;
+    }
+    println!("signature_ok={}", u8::from(measured.signature_ok));
+    if !measured.signature_ok {
+        println!("signature_diff={}", measured.signature_diff);
+    }
+    println!("warmup={}", measured.warmup);
+    println!("k={}", measured.k);
+    if let Some(median) = measured.median_ns() {
+        println!("median_ns={median}");
+    }
+    if let Some(p95) = measured.p95_ns() {
+        println!("p95_ns={p95}");
+    }
+    println!("wall_ns={}", measured.wall_ns);
+    if let Some(faults) = host::page_faults() {
+        println!("page_faults={faults}");
+    }
+    if let Some(rss) = host::max_rss_bytes() {
+        println!("max_rss_bytes={rss}");
+    }
+    if let Some(series) = &measured.series {
+        println!("discard_s={}", measured.discard_s);
+        for (second, reads) in series.reads.iter().enumerate() {
+            let writes = series.writes.get(second).copied().unwrap_or(0);
+            println!("second={second} reads={reads} writes={writes}");
+        }
+    }
+    for (method, count) in measured.counts.rows() {
+        println!(
+            "syscall={method} calls={} ns={} bytes={}",
+            count.calls, count.ns, count.bytes
+        );
+    }
+    #[cfg(feature = "profile")]
+    if let Some(profile) = &measured.profile {
+        println!("profile_wall_ns={}", profile.wall_ns);
+        for block in &profile.blocks {
+            println!(
+                "span={}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                block.track,
+                block.name,
+                block.file,
+                block.line,
+                block.hits,
+                block.inclusive_ns,
+                block.exclusive_ns,
+                block.min_ns,
+                block.max_ns,
+                block.bytes
+            );
+        }
+    }
+}
+
+fn run_cell(args: &Args) -> io::Result<()> {
+    let name = args
+        .cell
+        .as_deref()
+        .ok_or_else(|| io::Error::other("cell needs --cell"))?;
+    let mut cell = registry()
+        .into_iter()
+        .find(|c| c.name() == name)
+        .ok_or_else(|| io::Error::other(format!("no cell is named {name}")))?;
+    let def = cell.def();
+    // Without --campaign the run makes its own copy of the master: the same copy a matrix run makes.
+    let own_copy = match &args.campaign {
+        Some(_) => None,
+        None => {
+            let spec = Spec {
+                nodes: args.nodes,
+                history: args.history,
+                seed: args.seed,
+            };
+            let (master, _) = generate_master(&spec)?;
+            let run_dir = bench_home().join("runs").join(&args.run_id);
+            let method = copy_preserving_mtimes(&master, &run_dir)?;
+            Some((run_dir, method))
+        }
     };
+    let dir = match (&args.campaign, &own_copy) {
+        (Some(dir), _) | (None, Some((dir, _))) => dir.clone(),
+        (None, None) => return Err(io::Error::other("no campaign to run on")),
+    };
+    let fs = Arc::new(
+        CountingFs::new().with_stat_delay(Duration::from_micros(u64::from(def.stat_delay_us))),
+    );
+    let tuning = Tuning {
+        warmup: args.warmup,
+        k: args.k,
+        window_s: args.window_s,
+    };
+    let result = measure(&mut *cell, &fs, &dir, &tuning);
+    // The run copy is a copy of a master: give it back as soon as the run is over.
+    drop(cell);
+    if let Some((run_dir, _)) = &own_copy {
+        if args.keep {
+            println!("run_copy={}", run_dir.display());
+        } else {
+            std::fs::remove_dir_all(run_dir)?;
+        }
+    }
+    report(def, &result?, own_copy.as_ref().map(|(_, method)| *method));
+    Ok(())
+}
+
+fn run(subcommand: &str, args: &Args) -> io::Result<()> {
     match subcommand {
         "generate" => {
-            let meta = generate(&spec, &master_path(&spec))?;
-            println!("{}", meta.summary());
+            let spec = Spec {
+                nodes: args.nodes,
+                history: args.history,
+                seed: args.seed,
+            };
+            // Without --dest the master of the key, generated once and read-only; with it, a plain
+            // campaign written there, for whoever needs one that is theirs to change.
+            let (path, meta) = match &args.dest {
+                Some(dest) => (dest.clone(), generate(&spec, dest)?),
+                None => generate_master(&spec)?,
+            };
+            println!("path={} {}", path.display(), meta.summary());
             Ok(())
         }
-        "cell" => {
-            let name = args
-                .cell
-                .as_deref()
-                .ok_or_else(|| io::Error::other("cell needs --cell"))?;
-            let mut cell = cells::registry()
-                .into_iter()
-                .find(|c| c.name() == name)
-                .ok_or_else(|| not_implemented("bench_cells"))?;
-            let fs = Arc::new(
-                CountingFs::new().with_stat_delay(Duration::from_micros(args.stat_delay_us)),
-            );
-            cell.prepare(&master_path(&spec), Arc::clone(&fs))?;
-            // What `prepare` did is not the path: the first iteration is counted from here.
-            fs.reset();
-            cell.iterate()?;
-            let counts = fs.snapshot();
-            println!(
-                "{} signature_ok={}",
-                cell.name(),
-                counts == cell.signature()
-            );
-            for (method, count) in counts.rows() {
-                println!(
-                    "{method} calls={} ns={} bytes={}",
-                    count.calls, count.ns, count.bytes
-                );
+        "cells" => {
+            for cell in registry() {
+                println!("{} {:?}", cell.name(), cell.def().family);
             }
             Ok(())
+        }
+        "cell" => run_cell(args),
+        "reader" => {
+            let dir = args
+                .campaign
+                .as_deref()
+                .ok_or_else(|| io::Error::other("reader needs --campaign"))?;
+            reader_main(dir, args.window_s.unwrap_or(0))
         }
         "matrix" => run_matrix(&MatrixArgs {
             host: args.host.clone(),
@@ -129,7 +258,7 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some((subcommand, flags)) = argv.split_first() else {
-        eprintln!("usage: rdm-bench <generate|cell|matrix> [flags]");
+        eprintln!("usage: rdm-bench <generate|cells|cell|reader|matrix> [flags]");
         return ExitCode::from(2);
     };
     let args = match parse(flags) {

@@ -1,7 +1,9 @@
 //! Guards of the bench cells leaf (`bench_cells`): what the cells and their instruments are relied
 //! on to do. `rdm-bench` is a binary crate, so a test reaches a module by including its source.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -191,4 +193,230 @@ fn counts_are_exact_across_threads() {
     });
 
     assert_eq!(called(&fs), vec![("stat", 1000)]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cells, driven through the built binary: the path the matrix takes.
+
+/// Run `rdm-bench` with its scratch under `home`.
+fn bench(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rdm-bench"))
+        .env("RDM_BENCH_HOME", home)
+        .args(args)
+        .output()
+        .expect("the bench binary runs")
+}
+
+/// The first value of each `key=value` line of a run's output.
+fn key_values(output: &Output) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            found
+                .entry(key.to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
+    }
+    found
+}
+
+/// Where `generate` says the master is: the first word of its `path=` line.
+fn master_path_of(generate: &Output) -> PathBuf {
+    let said = key_values(generate);
+    let line = said.get("path").expect("generate prints its path");
+    PathBuf::from(line.split(' ').next().expect("a path"))
+}
+
+/// The distinct `path` values of `cells_expected.csv`.
+fn expected_paths() -> BTreeSet<String> {
+    let csv = Path::new(env!("CARGO_MANIFEST_DIR")).join("study/cells_expected.csv");
+    let text = std::fs::read_to_string(csv).expect("cells_expected.csv");
+    let mut lines = text.lines();
+    let column = lines
+        .next()
+        .and_then(|header| header.split(',').position(|c| c == "path"))
+        .expect("a path column");
+    lines
+        .filter_map(|line| line.split(',').nth(column))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn registry_names_equal_cells_expected() {
+    let home = tempfile::tempdir().expect("a temp dir");
+    let output = bench(home.path(), &["cells"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    let distinct: BTreeSet<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    assert_eq!(
+        names.len(),
+        distinct.len(),
+        "a name is in the registry twice"
+    );
+    assert_eq!(distinct, expected_paths());
+    assert_eq!(distinct.len(), 45);
+}
+
+/// The two ceilings that cannot be measured with what the engine and `Cargo.toml` expose, and what
+/// the reason each gives must name.
+const UNSUPPORTED: [(&str, &str); 2] = [
+    ("ceiling_decode_typed", "serde_json"),
+    ("ceiling_digest", "digest"),
+];
+
+#[test]
+fn signature_of_every_cell_holds_on_a_small_campaign() {
+    let home = tempfile::tempdir().expect("a temp dir");
+    let master = bench(
+        home.path(),
+        &["generate", "--nodes", "160", "--history", "10"],
+    );
+    assert!(master.status.success(), "{master:?}");
+    let path = master_path_of(&master);
+    // The record directories the ceilings list are spelled in the cells as literals: they must be
+    // the directories a generated campaign really has.
+    let mut dirs: Vec<String> = std::fs::read_dir(&path)
+        .expect("the master")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs, ["_amendments", "_comments", "nodes"]);
+
+    let mut failures = Vec::new();
+    for name in expected_paths() {
+        let run = bench(
+            home.path(),
+            &[
+                "cell",
+                "--cell",
+                &name,
+                "--nodes",
+                "160",
+                "--history",
+                "10",
+                "--window-s",
+                "2",
+                "--run-id",
+                "signature",
+            ],
+        );
+        let said = key_values(&run);
+        if !run.status.success() {
+            failures.push(format!(
+                "{name}: failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            ));
+        } else if let Some((_, needle)) = UNSUPPORTED.iter().find(|(n, _)| *n == name) {
+            let reason = said.get("unsupported").cloned().unwrap_or_default();
+            if !reason.contains(needle) {
+                failures.push(format!("{name}: unsupported with {reason:?}"));
+            }
+        } else if said.get("signature_ok").map(String::as_str) != Some("1") {
+            let diff = said.get("signature_diff").cloned().unwrap_or_default();
+            failures.push(format!("{name}: signature differs: {diff}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every file under `dir`, as a path relative to it.
+fn files_under(dir: &Path, base: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let entry = entry.expect("an entry");
+        if entry.file_type().expect("a file type").is_dir() {
+            files_under(&entry.path(), base, into);
+        } else {
+            into.push(
+                entry
+                    .path()
+                    .strip_prefix(base)
+                    .expect("under base")
+                    .to_path_buf(),
+            );
+        }
+    }
+}
+
+#[test]
+fn run_copy_preserves_mtimes() {
+    let home = tempfile::tempdir().expect("a temp dir");
+    let master = bench(
+        home.path(),
+        &["generate", "--nodes", "160", "--history", "1"],
+    );
+    assert!(master.status.success(), "{master:?}");
+    let master = master_path_of(&master);
+
+    let run = bench(
+        home.path(),
+        &[
+            "cell",
+            "--cell",
+            "ceiling_list_only",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--keep",
+            "--run-id",
+            "mtimes",
+        ],
+    );
+    assert!(run.status.success(), "{run:?}");
+    let said = key_values(&run);
+    assert_eq!(
+        said["copy_method"], "set_modified",
+        "the copy method is recorded"
+    );
+    let copy = PathBuf::from(&said["run_copy"]);
+
+    let mut files = Vec::new();
+    files_under(&master, &master, &mut files);
+    assert!(
+        files.len() >= 320,
+        "a fresh campaign of 160 nodes has 320 files"
+    );
+    for file in &files {
+        let (from, to) = (master.join(file), copy.join(file));
+        let mtime = |p: &Path| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .expect("an mtime")
+        };
+        assert_eq!(
+            mtime(&from),
+            mtime(&to),
+            "{} lost its mtime",
+            file.display()
+        );
+        assert!(
+            !std::fs::metadata(&to)
+                .expect("a copied file")
+                .permissions()
+                .readonly(),
+            "{} is not writable",
+            file.display()
+        );
+    }
+    assert!(
+        std::fs::metadata(&master)
+            .expect("the master")
+            .permissions()
+            .readonly(),
+        "the master stays read-only"
+    );
+    // A writer can change the copy, and it can be deleted.
+    let first = copy.join(&files[0]);
+    std::fs::write(&first, b"changed").expect("a writer changes the copy");
+    std::fs::remove_dir_all(&copy).expect("the copy is deletable");
 }
