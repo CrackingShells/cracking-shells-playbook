@@ -645,12 +645,15 @@ fn callers_of_one_key_generate_once() {
             })
             .collect();
         barrier.wait();
-        let results: Vec<_> = workers
-            .into_iter()
-            .map(|w| w.join().expect("a caller").expect("a master"))
-            .collect();
+        // The watcher is told to stop whether or not the callers succeeded.
+        let joined: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
         done.store(true, Ordering::SeqCst);
-        (results, watcher.join().expect("the watcher"))
+        let sightings = watcher.join().expect("the watcher");
+        let results: Vec<_> = joined
+            .into_iter()
+            .map(|j| j.expect("a caller").expect("a master"))
+            .collect();
+        (results, sightings)
     });
     let generated = generator::GENERATED
         .lock()
