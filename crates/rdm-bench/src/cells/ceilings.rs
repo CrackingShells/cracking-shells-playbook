@@ -52,10 +52,10 @@ pub struct Bytes {
     typed: Vec<Node>,
     /// What the digest produced in its last iteration, one hash per file of the sample. Read only
     /// by the profile build's digest cell.
-    #[cfg_attr(not(feature = "profile"), allow(dead_code))]
+    #[cfg(feature = "profile")]
     digests: Vec<u64>,
     /// Bytes of the sample: what one digest iteration hashes, for its MB/s.
-    #[cfg_attr(not(feature = "profile"), allow(dead_code))]
+    #[cfg(feature = "profile")]
     total: usize,
 }
 
@@ -103,10 +103,13 @@ fn prepare_bytes(
 }
 
 fn bytes_of(files: Vec<(String, Vec<u8>)>, nodes: Vec<Node>) -> Bytes {
+    #[cfg(feature = "profile")]
     let total = files.iter().map(|(_, bytes)| bytes.len()).sum();
     Bytes {
         typed: Vec::with_capacity(files.len()),
+        #[cfg(feature = "profile")]
         digests: vec![0; files.len()],
+        #[cfg(feature = "profile")]
         total,
         files,
         nodes,
