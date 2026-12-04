@@ -1,0 +1,1282 @@
+{
+  "schema_version": 1,
+  "lines": {
+    "slope": 0.1,
+    "reads_per_s": 300
+  },
+  "scenarios": {
+    "sim_null": {
+      "origin": "simulated-null",
+      "generator": "fitted",
+      "ref_files": 3200,
+      "files_per_node": {
+        "1": 2,
+        "10": 13
+      },
+      "truth": {
+        "SQ1": "H0 true: b >= 0.1",
+        "SQ2": "H0 true: b >= 0.1",
+        "SQ3": "H0 true: below 300 reads/s"
+      },
+      "noise": {
+        "spread": 0.15,
+        "family": "student_t",
+        "df": 4,
+        "cluster_sd": 0.08
+      },
+      "drift": {
+        "model": "none",
+        "window": 0,
+        "sd": 0.0
+      },
+      "host_factor": {
+        "mac": 1.0,
+        "dlb2": 0.8,
+        "bicmsi": 1.5,
+        "ubuntu": 1.0,
+        "macos": 1.25,
+        "windows": 1.9
+      },
+      "slope": {
+        "by_path": {
+          "cold_open": 1.0,
+          "warm_read_nochange": 1.0,
+          "warm_read_after_change": 1.0,
+          "single_node_read": 1.0,
+          "diagnostics": 1.0,
+          "tree_rev": 1.0,
+          "write_create_process": 1.0,
+          "write_create_fsync": 1.0,
+          "write_replace_process": 1.0,
+          "write_replace_fsync": 1.0,
+          "write_move_process": 1.0,
+          "write_move_fsync": 1.0,
+          "write_comment_process": 1.0,
+          "write_comment_fsync": 1.0,
+          "write_delete_subtree_10_process": 1.0,
+          "write_delete_subtree_10_fsync": 1.0,
+          "write_batch_10_process": 1.0,
+          "write_batch_10_fsync": 1.0,
+          "ceiling_list_only": 1.0,
+          "ceiling_list_stat_nodes": 1.0,
+          "ceiling_read_no_revalidate": 0.05,
+          "ceiling_decode_typed": 1.0,
+          "ceiling_decode_value": 1.0,
+          "ceiling_rev_one_encode": 1.0,
+          "ceiling_rev_two_encodes": 1.0,
+          "ceiling_digest": 1.0,
+          "control_planted_stat": 1.0,
+          "control_closure": 1.0,
+          "control_overhead": 1.0
+        }
+      },
+      "base_ns": {
+        "cold_open": 80000000.0,
+        "warm_read_nochange": 3500000.0,
+        "warm_read_after_change": 4200000.0,
+        "single_node_read": 3600000.0,
+        "diagnostics": 8500000.0,
+        "tree_rev": 1400000.0,
+        "write_create_process": 9000000.0,
+        "write_create_fsync": 13500000.0,
+        "write_replace_process": 8000000.0,
+        "write_replace_fsync": 12000000.0,
+        "write_move_process": 10000000.0,
+        "write_move_fsync": 15000000.0,
+        "write_comment_process": 7500000.0,
+        "write_comment_fsync": 11250000.0,
+        "write_delete_subtree_10_process": 22000000.0,
+        "write_delete_subtree_10_fsync": 33000000.0,
+        "write_batch_10_process": 35000000.0,
+        "write_batch_10_fsync": 52500000.0,
+        "ceiling_list_only": 400000.0,
+        "ceiling_list_stat_nodes": 2400000.0,
+        "ceiling_read_no_revalidate": 50000.0,
+        "ceiling_decode_typed": 3000000.0,
+        "ceiling_decode_value": 7500000.0,
+        "ceiling_rev_one_encode": 2100000.0,
+        "ceiling_rev_two_encodes": 4200000.0,
+        "ceiling_digest": 3400000.0,
+        "control_planted_stat": 3500000.0,
+        "control_closure": 3500000.0,
+        "control_overhead": 3500000.0
+      },
+      "profile_overhead": 0.01,
+      "planted_stat_ns": 50000,
+      "closure": 0.98,
+      "closure_sd": 0.004,
+      "stage_shares": {
+        "cold_open": {
+          "cached_campaign.read": 0.0196,
+          "entries.build": 0.098,
+          "entries.build.op_index": 0.0294,
+          "entries.build.reverse_index": 0.0588,
+          "entries.list": 0.0196,
+          "entries.revalidate": 0.0294,
+          "load_file.decode": 0.2842,
+          "load_file.digest": 0.1176,
+          "load_file.read": 0.2156,
+          "load_file.rev": 0.0588,
+          "load_file.stat": 0.049
+        },
+        "warm_read_nochange": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        },
+        "warm_read_after_change": {
+          "cached_campaign.read": 0.0294,
+          "entries.build": 0.0098,
+          "entries.list": 0.1176,
+          "entries.revalidate": 0.0392,
+          "load_file.decode": 0.0392,
+          "load_file.digest": 0.0392,
+          "load_file.read": 0.0392,
+          "load_file.rev": 0.0196,
+          "load_file.stat": 0.6468
+        },
+        "single_node_read": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        },
+        "diagnostics": {
+          "cached_campaign.read": 0.0196,
+          "diagnostics": 0.5586,
+          "entries.list": 0.0588,
+          "entries.revalidate": 0.0294,
+          "load_file.stat": 0.3136
+        },
+        "tree_rev": {
+          "cached_campaign.read": 0.0196,
+          "entries.list": 0.098,
+          "entries.revalidate": 0.0294,
+          "load_file.stat": 0.539,
+          "rev.tree_rev": 0.294
+        },
+        "write_create_process": {
+          "entries.list": 0.081667,
+          "entries.revalidate": 0.030625,
+          "load_file.stat": 0.408332,
+          "lock.acquire": 0.020417,
+          "rev.tree_rev": 0.081667,
+          "run.apply": 0.020417,
+          "run.check_whole": 0.06125,
+          "run.clone": 0.132708,
+          "run.encode": 0.06125,
+          "run.plan": 0.020417,
+          "run.write_through": 0.040833,
+          "store.run": 0.020417
+        },
+        "write_create_fsync": {
+          "entries.list": 0.051042,
+          "entries.revalidate": 0.019141,
+          "load_file.stat": 0.255208,
+          "lock.acquire": 0.01276,
+          "rev.tree_rev": 0.051042,
+          "run.apply": 0.01276,
+          "run.check_whole": 0.038281,
+          "run.clone": 0.082943,
+          "run.encode": 0.038281,
+          "run.plan": 0.01276,
+          "run.write_through": 0.025521,
+          "store.run": 0.01276,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_replace_process": {
+          "entries.list": 0.081667,
+          "entries.revalidate": 0.030625,
+          "load_file.stat": 0.408332,
+          "lock.acquire": 0.020417,
+          "rev.tree_rev": 0.081667,
+          "run.apply": 0.020417,
+          "run.check_whole": 0.06125,
+          "run.clone": 0.132708,
+          "run.encode": 0.06125,
+          "run.plan": 0.020417,
+          "run.write_through": 0.040833,
+          "store.run": 0.020417
+        },
+        "write_replace_fsync": {
+          "entries.list": 0.051042,
+          "entries.revalidate": 0.019141,
+          "load_file.stat": 0.255208,
+          "lock.acquire": 0.01276,
+          "rev.tree_rev": 0.051042,
+          "run.apply": 0.01276,
+          "run.check_whole": 0.038281,
+          "run.clone": 0.082943,
+          "run.encode": 0.038281,
+          "run.plan": 0.01276,
+          "run.write_through": 0.025521,
+          "store.run": 0.01276,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_move_process": {
+          "entries.list": 0.077624,
+          "entries.revalidate": 0.029109,
+          "load_file.stat": 0.388117,
+          "lock.acquire": 0.019406,
+          "rev.tree_rev": 0.077624,
+          "run.apply": 0.029109,
+          "run.check_whole": 0.058218,
+          "run.clone": 0.126139,
+          "run.encode": 0.087327,
+          "run.plan": 0.029109,
+          "run.write_through": 0.038812,
+          "store.run": 0.019406
+        },
+        "write_move_fsync": {
+          "entries.list": 0.048515,
+          "entries.revalidate": 0.018193,
+          "load_file.stat": 0.242574,
+          "lock.acquire": 0.012129,
+          "rev.tree_rev": 0.048515,
+          "run.apply": 0.018193,
+          "run.check_whole": 0.036386,
+          "run.clone": 0.078837,
+          "run.encode": 0.054579,
+          "run.plan": 0.018193,
+          "run.write_through": 0.024257,
+          "store.run": 0.012129,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275625
+        },
+        "write_comment_process": {
+          "entries.list": 0.083404,
+          "entries.revalidate": 0.031277,
+          "load_file.stat": 0.417021,
+          "lock.acquire": 0.020851,
+          "rev.tree_rev": 0.083404,
+          "run.apply": 0.016681,
+          "run.check_whole": 0.062553,
+          "run.clone": 0.135532,
+          "run.encode": 0.050043,
+          "run.plan": 0.016681,
+          "run.write_through": 0.041702,
+          "store.run": 0.020851
+        },
+        "write_comment_fsync": {
+          "entries.list": 0.052128,
+          "entries.revalidate": 0.019548,
+          "load_file.stat": 0.260638,
+          "lock.acquire": 0.013032,
+          "rev.tree_rev": 0.052128,
+          "run.apply": 0.010426,
+          "run.check_whole": 0.039096,
+          "run.clone": 0.084707,
+          "run.encode": 0.031277,
+          "run.plan": 0.010426,
+          "run.write_through": 0.026064,
+          "store.run": 0.013032,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275623
+        },
+        "write_delete_subtree_10_process": {
+          "entries.list": 0.067586,
+          "entries.revalidate": 0.025345,
+          "load_file.stat": 0.337929,
+          "lock.acquire": 0.016897,
+          "rev.tree_rev": 0.067586,
+          "run.apply": 0.05069,
+          "run.check_whole": 0.05069,
+          "run.clone": 0.109828,
+          "run.encode": 0.152069,
+          "run.plan": 0.05069,
+          "run.write_through": 0.033793,
+          "store.run": 0.016897
+        },
+        "write_delete_subtree_10_fsync": {
+          "entries.list": 0.042241,
+          "entries.revalidate": 0.015841,
+          "load_file.stat": 0.211207,
+          "lock.acquire": 0.01056,
+          "rev.tree_rev": 0.042241,
+          "run.apply": 0.031681,
+          "run.check_whole": 0.031681,
+          "run.clone": 0.068642,
+          "run.encode": 0.095043,
+          "run.plan": 0.031681,
+          "run.write_through": 0.021121,
+          "store.run": 0.01056,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_batch_10_process": {
+          "entries.list": 0.062222,
+          "entries.revalidate": 0.023333,
+          "load_file.stat": 0.311111,
+          "lock.acquire": 0.015556,
+          "rev.tree_rev": 0.062222,
+          "run.apply": 0.062222,
+          "run.check_whole": 0.046667,
+          "run.clone": 0.101111,
+          "run.encode": 0.186667,
+          "run.plan": 0.062222,
+          "run.write_through": 0.031111,
+          "store.run": 0.015556
+        },
+        "write_batch_10_fsync": {
+          "entries.list": 0.038889,
+          "entries.revalidate": 0.014583,
+          "load_file.stat": 0.194444,
+          "lock.acquire": 0.009722,
+          "rev.tree_rev": 0.038889,
+          "run.apply": 0.038889,
+          "run.check_whole": 0.029167,
+          "run.clone": 0.063194,
+          "run.encode": 0.116667,
+          "run.plan": 0.038889,
+          "run.write_through": 0.019444,
+          "store.run": 0.009722,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "ceiling_list_only": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.9506
+        },
+        "ceiling_list_stat_nodes": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.1176,
+          "load_file.stat": 0.833
+        },
+        "ceiling_read_no_revalidate": {
+          "cached_campaign.read": 0.98
+        },
+        "ceiling_decode_typed": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
+        "ceiling_decode_value": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
+        "ceiling_rev_one_encode": {
+          "cached_campaign.read": 0.049,
+          "load_file.rev": 0.931
+        },
+        "ceiling_rev_two_encodes": {
+          "cached_campaign.read": 0.049,
+          "load_file.rev": 0.931
+        },
+        "ceiling_digest": {
+          "cached_campaign.read": 0.049,
+          "load_file.digest": 0.931
+        },
+        "control_planted_stat": {
+          "cached_campaign.read": 0.0098,
+          "entries.list": 0.0196,
+          "entries.revalidate": 0.0098,
+          "load_file.stat": 0.9408
+        },
+        "control_closure": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        },
+        "control_overhead": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        }
+      },
+      "reads_per_s": {
+        "conc_threads_t1_w0": 18.01,
+        "conc_procs_p1_w0": 10.39,
+        "conc_threads_t1_w1": 16.21,
+        "conc_procs_p1_w1": 9.355,
+        "conc_threads_t4_w0": 22.17,
+        "conc_procs_p4_w0": 23.88,
+        "conc_threads_t4_w1": 19.96,
+        "conc_procs_p4_w1": 21.49,
+        "conc_threads_t16_w0": 27.3,
+        "conc_procs_p16_w0": 54.86,
+        "conc_threads_t16_w1": 24.57,
+        "conc_procs_p16_w1": 49.38,
+        "conc_threads_t30_w0": 30.0,
+        "conc_procs_p30_w0": 80.0,
+        "conc_threads_t30_w1": 27.0,
+        "conc_procs_p30_w1": 72.0
+      },
+      "throughput": {
+        "window_s": 10,
+        "writer_rate_per_s": 5.0
+      },
+      "exclusions": {
+        "load_gate_rate": {
+          "mac": 0.08,
+          "dlb2": 0.03,
+          "bicmsi": 0.03,
+          "ubuntu": 0.0,
+          "macos": 0.0,
+          "windows": 0.0
+        },
+        "ci_budget": [
+          {
+            "host": "windows",
+            "nodes": 16000,
+            "history": 10,
+            "dispatch": 9
+          }
+        ]
+      }
+    },
+    "sim_effect": {
+      "origin": "simulated-effect",
+      "generator": "fitted",
+      "ref_files": 3200,
+      "files_per_node": {
+        "1": 2,
+        "10": 13
+      },
+      "truth": {
+        "SQ1": "H1 true: b < 0.1",
+        "SQ2": "H1 true: b < 0.1",
+        "SQ3": "H1 true: at least 300 reads/s"
+      },
+      "noise": {
+        "spread": 0.15,
+        "family": "student_t",
+        "df": 4,
+        "cluster_sd": 0.08
+      },
+      "drift": {
+        "model": "none",
+        "window": 0,
+        "sd": 0.0
+      },
+      "host_factor": {
+        "mac": 1.0,
+        "dlb2": 0.8,
+        "bicmsi": 1.5,
+        "ubuntu": 1.0,
+        "macos": 1.25,
+        "windows": 1.9
+      },
+      "slope": {
+        "by_path": {
+          "cold_open": 1.0,
+          "warm_read_nochange": 0.05,
+          "warm_read_after_change": 0.05,
+          "single_node_read": 0.05,
+          "diagnostics": 1.0,
+          "tree_rev": 1.0,
+          "write_create_process": 0.05,
+          "write_create_fsync": 0.05,
+          "write_replace_process": 0.05,
+          "write_replace_fsync": 0.05,
+          "write_move_process": 0.05,
+          "write_move_fsync": 0.05,
+          "write_comment_process": 0.05,
+          "write_comment_fsync": 0.05,
+          "write_delete_subtree_10_process": 0.05,
+          "write_delete_subtree_10_fsync": 0.05,
+          "write_batch_10_process": 0.05,
+          "write_batch_10_fsync": 0.05,
+          "ceiling_list_only": 1.0,
+          "ceiling_list_stat_nodes": 1.0,
+          "ceiling_read_no_revalidate": 0.05,
+          "ceiling_decode_typed": 1.0,
+          "ceiling_decode_value": 1.0,
+          "ceiling_rev_one_encode": 1.0,
+          "ceiling_rev_two_encodes": 1.0,
+          "ceiling_digest": 1.0,
+          "control_planted_stat": 1.0,
+          "control_closure": 1.0,
+          "control_overhead": 1.0
+        }
+      },
+      "base_ns": {
+        "cold_open": 80000000.0,
+        "warm_read_nochange": 90000.0,
+        "warm_read_after_change": 160000.0,
+        "single_node_read": 60000.0,
+        "diagnostics": 8500000.0,
+        "tree_rev": 1400000.0,
+        "write_create_process": 350000.0,
+        "write_create_fsync": 1050000.0,
+        "write_replace_process": 300000.0,
+        "write_replace_fsync": 900000.0,
+        "write_move_process": 400000.0,
+        "write_move_fsync": 1200000.0,
+        "write_comment_process": 280000.0,
+        "write_comment_fsync": 840000.0,
+        "write_delete_subtree_10_process": 900000.0,
+        "write_delete_subtree_10_fsync": 2700000.0,
+        "write_batch_10_process": 1400000.0,
+        "write_batch_10_fsync": 4200000.0,
+        "ceiling_list_only": 400000.0,
+        "ceiling_list_stat_nodes": 2400000.0,
+        "ceiling_read_no_revalidate": 50000.0,
+        "ceiling_decode_typed": 3000000.0,
+        "ceiling_decode_value": 7500000.0,
+        "ceiling_rev_one_encode": 2100000.0,
+        "ceiling_rev_two_encodes": 4200000.0,
+        "ceiling_digest": 3400000.0,
+        "control_planted_stat": 3500000.0,
+        "control_closure": 3500000.0,
+        "control_overhead": 3500000.0
+      },
+      "profile_overhead": 0.01,
+      "planted_stat_ns": 50000,
+      "closure": 0.98,
+      "closure_sd": 0.004,
+      "stage_shares": {
+        "cold_open": {
+          "cached_campaign.read": 0.0196,
+          "entries.build": 0.098,
+          "entries.build.op_index": 0.0294,
+          "entries.build.reverse_index": 0.0588,
+          "entries.list": 0.0196,
+          "entries.revalidate": 0.0294,
+          "load_file.decode": 0.2842,
+          "load_file.digest": 0.1176,
+          "load_file.read": 0.2156,
+          "load_file.rev": 0.0588,
+          "load_file.stat": 0.049
+        },
+        "warm_read_nochange": {
+          "cached_campaign.read": 0.245,
+          "entries.list": 0.441,
+          "entries.revalidate": 0.147,
+          "load_file.stat": 0.147
+        },
+        "warm_read_after_change": {
+          "cached_campaign.read": 0.196,
+          "entries.list": 0.343,
+          "entries.revalidate": 0.098,
+          "load_file.decode": 0.0784,
+          "load_file.digest": 0.0686,
+          "load_file.read": 0.0784,
+          "load_file.rev": 0.0196,
+          "load_file.stat": 0.098
+        },
+        "single_node_read": {
+          "cached_campaign.read": 0.294,
+          "entries.list": 0.294,
+          "entries.revalidate": 0.098,
+          "load_file.decode": 0.0588,
+          "load_file.digest": 0.0588,
+          "load_file.read": 0.0784,
+          "load_file.stat": 0.098
+        },
+        "diagnostics": {
+          "cached_campaign.read": 0.0196,
+          "diagnostics": 0.5586,
+          "entries.list": 0.0588,
+          "entries.revalidate": 0.0294,
+          "load_file.stat": 0.3136
+        },
+        "tree_rev": {
+          "cached_campaign.read": 0.0196,
+          "entries.list": 0.098,
+          "entries.revalidate": 0.0294,
+          "load_file.stat": 0.539,
+          "rev.tree_rev": 0.294
+        },
+        "write_create_process": {
+          "entries.list": 0.130667,
+          "entries.revalidate": 0.0392,
+          "load_file.stat": 0.104533,
+          "lock.acquire": 0.065333,
+          "rev.tree_rev": 0.130667,
+          "run.apply": 0.0392,
+          "run.check_whole": 0.052267,
+          "run.clone": 0.026133,
+          "run.encode": 0.156801,
+          "run.plan": 0.065333,
+          "run.write_through": 0.104533,
+          "store.run": 0.065333
+        },
+        "write_create_fsync": {
+          "entries.list": 0.081667,
+          "entries.revalidate": 0.0245,
+          "load_file.stat": 0.065333,
+          "lock.acquire": 0.040833,
+          "rev.tree_rev": 0.081667,
+          "run.apply": 0.0245,
+          "run.check_whole": 0.032667,
+          "run.clone": 0.016333,
+          "run.encode": 0.098,
+          "run.plan": 0.040833,
+          "run.write_through": 0.065333,
+          "store.run": 0.040833,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_replace_process": {
+          "entries.list": 0.130667,
+          "entries.revalidate": 0.0392,
+          "load_file.stat": 0.104533,
+          "lock.acquire": 0.065333,
+          "rev.tree_rev": 0.130667,
+          "run.apply": 0.0392,
+          "run.check_whole": 0.052267,
+          "run.clone": 0.026133,
+          "run.encode": 0.156801,
+          "run.plan": 0.065333,
+          "run.write_through": 0.104533,
+          "store.run": 0.065333
+        },
+        "write_replace_fsync": {
+          "entries.list": 0.081667,
+          "entries.revalidate": 0.0245,
+          "load_file.stat": 0.065333,
+          "lock.acquire": 0.040833,
+          "rev.tree_rev": 0.081667,
+          "run.apply": 0.0245,
+          "run.check_whole": 0.032667,
+          "run.clone": 0.016333,
+          "run.encode": 0.098,
+          "run.plan": 0.040833,
+          "run.write_through": 0.065333,
+          "store.run": 0.040833,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_move_process": {
+          "entries.list": 0.115294,
+          "entries.revalidate": 0.034588,
+          "load_file.stat": 0.092235,
+          "lock.acquire": 0.057647,
+          "rev.tree_rev": 0.115294,
+          "run.apply": 0.051882,
+          "run.check_whole": 0.046118,
+          "run.clone": 0.023059,
+          "run.encode": 0.20753,
+          "run.plan": 0.086471,
+          "run.write_through": 0.092235,
+          "store.run": 0.057647
+        },
+        "write_move_fsync": {
+          "entries.list": 0.072059,
+          "entries.revalidate": 0.021618,
+          "load_file.stat": 0.057647,
+          "lock.acquire": 0.036029,
+          "rev.tree_rev": 0.072059,
+          "run.apply": 0.032426,
+          "run.check_whole": 0.028824,
+          "run.clone": 0.014412,
+          "run.encode": 0.129706,
+          "run.plan": 0.054044,
+          "run.write_through": 0.057647,
+          "store.run": 0.036029,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275625
+        },
+        "write_comment_process": {
+          "entries.list": 0.138028,
+          "entries.revalidate": 0.041408,
+          "load_file.stat": 0.110423,
+          "lock.acquire": 0.069014,
+          "rev.tree_rev": 0.138028,
+          "run.apply": 0.033127,
+          "run.check_whole": 0.055211,
+          "run.clone": 0.027606,
+          "run.encode": 0.132507,
+          "run.plan": 0.055211,
+          "run.write_through": 0.110423,
+          "store.run": 0.069014
+        },
+        "write_comment_fsync": {
+          "entries.list": 0.086268,
+          "entries.revalidate": 0.02588,
+          "load_file.stat": 0.069014,
+          "lock.acquire": 0.043134,
+          "rev.tree_rev": 0.086268,
+          "run.apply": 0.020704,
+          "run.check_whole": 0.034507,
+          "run.clone": 0.017254,
+          "run.encode": 0.082817,
+          "run.plan": 0.034507,
+          "run.write_through": 0.069014,
+          "store.run": 0.043134,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275624
+        },
+        "write_delete_subtree_10_process": {
+          "entries.list": 0.085217,
+          "entries.revalidate": 0.025565,
+          "load_file.stat": 0.068174,
+          "lock.acquire": 0.042609,
+          "rev.tree_rev": 0.085217,
+          "run.apply": 0.076696,
+          "run.check_whole": 0.034087,
+          "run.clone": 0.017043,
+          "run.encode": 0.306783,
+          "run.plan": 0.127826,
+          "run.write_through": 0.068174,
+          "store.run": 0.042609
+        },
+        "write_delete_subtree_10_fsync": {
+          "entries.list": 0.053261,
+          "entries.revalidate": 0.015978,
+          "load_file.stat": 0.042609,
+          "lock.acquire": 0.02663,
+          "rev.tree_rev": 0.053261,
+          "run.apply": 0.047935,
+          "run.check_whole": 0.021304,
+          "run.clone": 0.010652,
+          "run.encode": 0.191739,
+          "run.plan": 0.079891,
+          "run.write_through": 0.042609,
+          "store.run": 0.02663,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_batch_10_process": {
+          "entries.list": 0.072593,
+          "entries.revalidate": 0.021778,
+          "load_file.stat": 0.058074,
+          "lock.acquire": 0.036296,
+          "rev.tree_rev": 0.072593,
+          "run.apply": 0.087111,
+          "run.check_whole": 0.029037,
+          "run.clone": 0.014519,
+          "run.encode": 0.348444,
+          "run.plan": 0.145185,
+          "run.write_through": 0.058074,
+          "store.run": 0.036296
+        },
+        "write_batch_10_fsync": {
+          "entries.list": 0.04537,
+          "entries.revalidate": 0.013611,
+          "load_file.stat": 0.036296,
+          "lock.acquire": 0.022685,
+          "rev.tree_rev": 0.04537,
+          "run.apply": 0.054444,
+          "run.check_whole": 0.018148,
+          "run.clone": 0.009074,
+          "run.encode": 0.217778,
+          "run.plan": 0.090741,
+          "run.write_through": 0.036296,
+          "store.run": 0.022685,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275627
+        },
+        "ceiling_list_only": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.9506
+        },
+        "ceiling_list_stat_nodes": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.1176,
+          "load_file.stat": 0.833
+        },
+        "ceiling_read_no_revalidate": {
+          "cached_campaign.read": 0.98
+        },
+        "ceiling_decode_typed": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
+        "ceiling_decode_value": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
+        "ceiling_rev_one_encode": {
+          "cached_campaign.read": 0.049,
+          "load_file.rev": 0.931
+        },
+        "ceiling_rev_two_encodes": {
+          "cached_campaign.read": 0.049,
+          "load_file.rev": 0.931
+        },
+        "ceiling_digest": {
+          "cached_campaign.read": 0.049,
+          "load_file.digest": 0.931
+        },
+        "control_planted_stat": {
+          "cached_campaign.read": 0.0098,
+          "entries.list": 0.0196,
+          "entries.revalidate": 0.0098,
+          "load_file.stat": 0.9408
+        },
+        "control_closure": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        },
+        "control_overhead": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        }
+      },
+      "reads_per_s": {
+        "conc_threads_t1_w0": 49.97,
+        "conc_procs_p1_w0": 55.32,
+        "conc_threads_t1_w1": 44.97,
+        "conc_procs_p1_w1": 49.79,
+        "conc_threads_t4_w0": 162.3,
+        "conc_procs_p4_w0": 206.5,
+        "conc_threads_t4_w1": 146.1,
+        "conc_procs_p4_w1": 185.8,
+        "conc_threads_t16_w0": 527.5,
+        "conc_procs_p16_w0": 770.5,
+        "conc_threads_t16_w1": 474.7,
+        "conc_procs_p16_w1": 693.5,
+        "conc_threads_t30_w0": 900.0,
+        "conc_procs_p30_w0": 1400.0,
+        "conc_threads_t30_w1": 810.0,
+        "conc_procs_p30_w1": 1260.0
+      },
+      "throughput": {
+        "window_s": 10,
+        "writer_rate_per_s": 5.0
+      },
+      "exclusions": {
+        "load_gate_rate": {
+          "mac": 0.08,
+          "dlb2": 0.03,
+          "bicmsi": 0.03,
+          "ubuntu": 0.0,
+          "macos": 0.0,
+          "windows": 0.0
+        },
+        "ci_budget": [
+          {
+            "host": "windows",
+            "nodes": 16000,
+            "history": 10,
+            "dispatch": 9
+          }
+        ]
+      }
+    },
+    "sim_robust": {
+      "origin": "simulated-effect",
+      "generator": "robustness",
+      "ref_files": 3200,
+      "files_per_node": {
+        "1": 2,
+        "10": 13
+      },
+      "truth": {
+        "SQ1": "H1 true: b < 0.1",
+        "SQ2": "H1 true: b < 0.1",
+        "SQ3": "H1 true: at least 300 reads/s"
+      },
+      "noise": {
+        "spread": 0.15,
+        "family": "lognormal",
+        "df": null,
+        "cluster_sd": 0.08
+      },
+      "drift": {
+        "model": "moving_average_over_order_index",
+        "window": 50,
+        "sd": 0.15
+      },
+      "host_factor": {
+        "mac": 1.0,
+        "dlb2": 0.8,
+        "bicmsi": 1.5,
+        "ubuntu": 1.0,
+        "macos": 1.25,
+        "windows": 1.9
+      },
+      "slope": {
+        "by_path": {
+          "cold_open": 1.0,
+          "warm_read_nochange": 0.05,
+          "warm_read_after_change": 0.05,
+          "single_node_read": 0.05,
+          "diagnostics": 1.0,
+          "tree_rev": 1.0,
+          "write_create_process": 0.05,
+          "write_create_fsync": 0.05,
+          "write_replace_process": 0.05,
+          "write_replace_fsync": 0.05,
+          "write_move_process": 0.05,
+          "write_move_fsync": 0.05,
+          "write_comment_process": 0.05,
+          "write_comment_fsync": 0.05,
+          "write_delete_subtree_10_process": 0.05,
+          "write_delete_subtree_10_fsync": 0.05,
+          "write_batch_10_process": 0.05,
+          "write_batch_10_fsync": 0.05,
+          "ceiling_list_only": 1.0,
+          "ceiling_list_stat_nodes": 1.0,
+          "ceiling_read_no_revalidate": 0.05,
+          "ceiling_decode_typed": 1.0,
+          "ceiling_decode_value": 1.0,
+          "ceiling_rev_one_encode": 1.0,
+          "ceiling_rev_two_encodes": 1.0,
+          "ceiling_digest": 1.0,
+          "control_planted_stat": 1.0,
+          "control_closure": 1.0,
+          "control_overhead": 1.0
+        }
+      },
+      "base_ns": {
+        "cold_open": 80000000.0,
+        "warm_read_nochange": 90000.0,
+        "warm_read_after_change": 160000.0,
+        "single_node_read": 60000.0,
+        "diagnostics": 8500000.0,
+        "tree_rev": 1400000.0,
+        "write_create_process": 350000.0,
+        "write_create_fsync": 1050000.0,
+        "write_replace_process": 300000.0,
+        "write_replace_fsync": 900000.0,
+        "write_move_process": 400000.0,
+        "write_move_fsync": 1200000.0,
+        "write_comment_process": 280000.0,
+        "write_comment_fsync": 840000.0,
+        "write_delete_subtree_10_process": 900000.0,
+        "write_delete_subtree_10_fsync": 2700000.0,
+        "write_batch_10_process": 1400000.0,
+        "write_batch_10_fsync": 4200000.0,
+        "ceiling_list_only": 400000.0,
+        "ceiling_list_stat_nodes": 2400000.0,
+        "ceiling_read_no_revalidate": 50000.0,
+        "ceiling_decode_typed": 3000000.0,
+        "ceiling_decode_value": 7500000.0,
+        "ceiling_rev_one_encode": 2100000.0,
+        "ceiling_rev_two_encodes": 4200000.0,
+        "ceiling_digest": 3400000.0,
+        "control_planted_stat": 3500000.0,
+        "control_closure": 3500000.0,
+        "control_overhead": 3500000.0
+      },
+      "profile_overhead": 0.01,
+      "planted_stat_ns": 50000,
+      "closure": 0.98,
+      "closure_sd": 0.004,
+      "stage_shares": {
+        "cold_open": {
+          "cached_campaign.read": 0.0196,
+          "entries.build": 0.098,
+          "entries.build.op_index": 0.0294,
+          "entries.build.reverse_index": 0.0588,
+          "entries.list": 0.0196,
+          "entries.revalidate": 0.0294,
+          "load_file.decode": 0.2842,
+          "load_file.digest": 0.1176,
+          "load_file.read": 0.2156,
+          "load_file.rev": 0.0588,
+          "load_file.stat": 0.049
+        },
+        "warm_read_nochange": {
+          "cached_campaign.read": 0.245,
+          "entries.list": 0.441,
+          "entries.revalidate": 0.147,
+          "load_file.stat": 0.147
+        },
+        "warm_read_after_change": {
+          "cached_campaign.read": 0.196,
+          "entries.list": 0.343,
+          "entries.revalidate": 0.098,
+          "load_file.decode": 0.0784,
+          "load_file.digest": 0.0686,
+          "load_file.read": 0.0784,
+          "load_file.rev": 0.0196,
+          "load_file.stat": 0.098
+        },
+        "single_node_read": {
+          "cached_campaign.read": 0.294,
+          "entries.list": 0.294,
+          "entries.revalidate": 0.098,
+          "load_file.decode": 0.0588,
+          "load_file.digest": 0.0588,
+          "load_file.read": 0.0784,
+          "load_file.stat": 0.098
+        },
+        "diagnostics": {
+          "cached_campaign.read": 0.0196,
+          "diagnostics": 0.5586,
+          "entries.list": 0.0588,
+          "entries.revalidate": 0.0294,
+          "load_file.stat": 0.3136
+        },
+        "tree_rev": {
+          "cached_campaign.read": 0.0196,
+          "entries.list": 0.098,
+          "entries.revalidate": 0.0294,
+          "load_file.stat": 0.539,
+          "rev.tree_rev": 0.294
+        },
+        "write_create_process": {
+          "entries.list": 0.130667,
+          "entries.revalidate": 0.0392,
+          "load_file.stat": 0.104533,
+          "lock.acquire": 0.065333,
+          "rev.tree_rev": 0.130667,
+          "run.apply": 0.0392,
+          "run.check_whole": 0.052267,
+          "run.clone": 0.026133,
+          "run.encode": 0.156801,
+          "run.plan": 0.065333,
+          "run.write_through": 0.104533,
+          "store.run": 0.065333
+        },
+        "write_create_fsync": {
+          "entries.list": 0.081667,
+          "entries.revalidate": 0.0245,
+          "load_file.stat": 0.065333,
+          "lock.acquire": 0.040833,
+          "rev.tree_rev": 0.081667,
+          "run.apply": 0.0245,
+          "run.check_whole": 0.032667,
+          "run.clone": 0.016333,
+          "run.encode": 0.098,
+          "run.plan": 0.040833,
+          "run.write_through": 0.065333,
+          "store.run": 0.040833,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_replace_process": {
+          "entries.list": 0.130667,
+          "entries.revalidate": 0.0392,
+          "load_file.stat": 0.104533,
+          "lock.acquire": 0.065333,
+          "rev.tree_rev": 0.130667,
+          "run.apply": 0.0392,
+          "run.check_whole": 0.052267,
+          "run.clone": 0.026133,
+          "run.encode": 0.156801,
+          "run.plan": 0.065333,
+          "run.write_through": 0.104533,
+          "store.run": 0.065333
+        },
+        "write_replace_fsync": {
+          "entries.list": 0.081667,
+          "entries.revalidate": 0.0245,
+          "load_file.stat": 0.065333,
+          "lock.acquire": 0.040833,
+          "rev.tree_rev": 0.081667,
+          "run.apply": 0.0245,
+          "run.check_whole": 0.032667,
+          "run.clone": 0.016333,
+          "run.encode": 0.098,
+          "run.plan": 0.040833,
+          "run.write_through": 0.065333,
+          "store.run": 0.040833,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_move_process": {
+          "entries.list": 0.115294,
+          "entries.revalidate": 0.034588,
+          "load_file.stat": 0.092235,
+          "lock.acquire": 0.057647,
+          "rev.tree_rev": 0.115294,
+          "run.apply": 0.051882,
+          "run.check_whole": 0.046118,
+          "run.clone": 0.023059,
+          "run.encode": 0.20753,
+          "run.plan": 0.086471,
+          "run.write_through": 0.092235,
+          "store.run": 0.057647
+        },
+        "write_move_fsync": {
+          "entries.list": 0.072059,
+          "entries.revalidate": 0.021618,
+          "load_file.stat": 0.057647,
+          "lock.acquire": 0.036029,
+          "rev.tree_rev": 0.072059,
+          "run.apply": 0.032426,
+          "run.check_whole": 0.028824,
+          "run.clone": 0.014412,
+          "run.encode": 0.129706,
+          "run.plan": 0.054044,
+          "run.write_through": 0.057647,
+          "store.run": 0.036029,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275625
+        },
+        "write_comment_process": {
+          "entries.list": 0.138028,
+          "entries.revalidate": 0.041408,
+          "load_file.stat": 0.110423,
+          "lock.acquire": 0.069014,
+          "rev.tree_rev": 0.138028,
+          "run.apply": 0.033127,
+          "run.check_whole": 0.055211,
+          "run.clone": 0.027606,
+          "run.encode": 0.132507,
+          "run.plan": 0.055211,
+          "run.write_through": 0.110423,
+          "store.run": 0.069014
+        },
+        "write_comment_fsync": {
+          "entries.list": 0.086268,
+          "entries.revalidate": 0.02588,
+          "load_file.stat": 0.069014,
+          "lock.acquire": 0.043134,
+          "rev.tree_rev": 0.086268,
+          "run.apply": 0.020704,
+          "run.check_whole": 0.034507,
+          "run.clone": 0.017254,
+          "run.encode": 0.082817,
+          "run.plan": 0.034507,
+          "run.write_through": 0.069014,
+          "store.run": 0.043134,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275624
+        },
+        "write_delete_subtree_10_process": {
+          "entries.list": 0.085217,
+          "entries.revalidate": 0.025565,
+          "load_file.stat": 0.068174,
+          "lock.acquire": 0.042609,
+          "rev.tree_rev": 0.085217,
+          "run.apply": 0.076696,
+          "run.check_whole": 0.034087,
+          "run.clone": 0.017043,
+          "run.encode": 0.306783,
+          "run.plan": 0.127826,
+          "run.write_through": 0.068174,
+          "store.run": 0.042609
+        },
+        "write_delete_subtree_10_fsync": {
+          "entries.list": 0.053261,
+          "entries.revalidate": 0.015978,
+          "load_file.stat": 0.042609,
+          "lock.acquire": 0.02663,
+          "rev.tree_rev": 0.053261,
+          "run.apply": 0.047935,
+          "run.check_whole": 0.021304,
+          "run.clone": 0.010652,
+          "run.encode": 0.191739,
+          "run.plan": 0.079891,
+          "run.write_through": 0.042609,
+          "store.run": 0.02663,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275626
+        },
+        "write_batch_10_process": {
+          "entries.list": 0.072593,
+          "entries.revalidate": 0.021778,
+          "load_file.stat": 0.058074,
+          "lock.acquire": 0.036296,
+          "rev.tree_rev": 0.072593,
+          "run.apply": 0.087111,
+          "run.check_whole": 0.029037,
+          "run.clone": 0.014519,
+          "run.encode": 0.348444,
+          "run.plan": 0.145185,
+          "run.write_through": 0.058074,
+          "store.run": 0.036296
+        },
+        "write_batch_10_fsync": {
+          "entries.list": 0.04537,
+          "entries.revalidate": 0.013611,
+          "load_file.stat": 0.036296,
+          "lock.acquire": 0.022685,
+          "rev.tree_rev": 0.04537,
+          "run.apply": 0.054444,
+          "run.check_whole": 0.018148,
+          "run.clone": 0.009074,
+          "run.encode": 0.217778,
+          "run.plan": 0.090741,
+          "run.write_through": 0.036296,
+          "store.run": 0.022685,
+          "write.dir_sync": 0.091875,
+          "write.fsync": 0.275627
+        },
+        "ceiling_list_only": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.9506
+        },
+        "ceiling_list_stat_nodes": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.1176,
+          "load_file.stat": 0.833
+        },
+        "ceiling_read_no_revalidate": {
+          "cached_campaign.read": 0.98
+        },
+        "ceiling_decode_typed": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
+        "ceiling_decode_value": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
+        "ceiling_rev_one_encode": {
+          "cached_campaign.read": 0.049,
+          "load_file.rev": 0.931
+        },
+        "ceiling_rev_two_encodes": {
+          "cached_campaign.read": 0.049,
+          "load_file.rev": 0.931
+        },
+        "ceiling_digest": {
+          "cached_campaign.read": 0.049,
+          "load_file.digest": 0.931
+        },
+        "control_planted_stat": {
+          "cached_campaign.read": 0.0098,
+          "entries.list": 0.0196,
+          "entries.revalidate": 0.0098,
+          "load_file.stat": 0.9408
+        },
+        "control_closure": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        },
+        "control_overhead": {
+          "cached_campaign.read": 0.031957,
+          "entries.list": 0.138478,
+          "entries.revalidate": 0.042609,
+          "load_file.stat": 0.766956
+        }
+      },
+      "reads_per_s": {
+        "conc_threads_t1_w0": 49.97,
+        "conc_procs_p1_w0": 55.32,
+        "conc_threads_t1_w1": 44.97,
+        "conc_procs_p1_w1": 49.79,
+        "conc_threads_t4_w0": 162.3,
+        "conc_procs_p4_w0": 206.5,
+        "conc_threads_t4_w1": 146.1,
+        "conc_procs_p4_w1": 185.8,
+        "conc_threads_t16_w0": 527.5,
+        "conc_procs_p16_w0": 770.5,
+        "conc_threads_t16_w1": 474.7,
+        "conc_procs_p16_w1": 693.5,
+        "conc_threads_t30_w0": 900.0,
+        "conc_procs_p30_w0": 1400.0,
+        "conc_threads_t30_w1": 810.0,
+        "conc_procs_p30_w1": 1260.0
+      },
+      "throughput": {
+        "window_s": 10,
+        "writer_rate_per_s": 5.0
+      },
+      "exclusions": {
+        "load_gate_rate": {
+          "mac": 0.08,
+          "dlb2": 0.03,
+          "bicmsi": 0.03,
+          "ubuntu": 0.0,
+          "macos": 0.0,
+          "windows": 0.0
+        },
+        "ci_budget": [
+          {
+            "host": "windows",
+            "nodes": 16000,
+            "history": 10,
+            "dispatch": 9
+          }
+        ]
+      }
+    }
+  }
+}
