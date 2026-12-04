@@ -6,9 +6,11 @@ and the standard library. Nothing is imported from `rdm_analysis.load`, `battery
 that only recovers what it shares with the fitter.
 """
 
+import ast
 import csv
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -126,6 +128,8 @@ def test_stage_shares_sum_to_planted_closure(written, planted, scenario):
         unattributed[rid] = inc
     assert span_sum, "no span rows at all"
     assert set(span_sum) == set(unattributed)
+    mean_closure = np.mean([span_sum[r] / wall[r] for r in span_sum])
+    assert abs(mean_closure - closure) < 0.002, f"{scenario}: mean closure {mean_closure:.4f}, planted {closure}"
     for rid, total in span_sum.items():
         assert abs(total + unattributed[rid] - wall[rid]) <= 30, f"{rid}: rounding to ns cannot cost more than 30 ns"
         assert abs(total / wall[rid] - closure) < 0.02, f"{rid} closes at {total / wall[rid]:.3f}"
@@ -317,3 +321,32 @@ def test_main_writes_every_dataset_the_manifests_declare(tmp_path):
         first = {e["id"]: (out / scenario / f"{e['id']}.csv").read_bytes() for e in declared}
         simulate.main(["--out", str(out), "--runs-per-cell", "2", "--dispatches", "2", "--runs-per-dispatch", "1"])
         assert first == {e["id"]: (out / scenario / f"{e['id']}.csv").read_bytes() for e in declared}
+
+
+def imported_modules(source):
+    """Every dotted name the source imports, relative imports kept as dots, dynamic imports flagged."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = "." * node.level + (node.module or "")
+            found.append(base)
+            found += [f"{base}{alias.name}" if base.endswith(".") or not base else f"{base}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            called = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+            if called in {"__import__", "import_module"}:
+                found.append(f"dynamic.{called}")
+    return found
+
+
+def test_simulate_shares_no_code_with_the_estimators():
+    found = imported_modules(SIMULATE_PY.read_text())
+    estimators = {"load", "battery", "sizing", "figures"}
+    named = [m for m in found if estimators & set(m.split("."))]
+    assert not named, f"simulate.py imports estimator code: {named}"
+    # stricter: nothing of the package at all, only the standard library and numpy
+    allowed = set(sys.stdlib_module_names) | {"numpy"}
+    foreign = [m for m in found if m.lstrip(".").split(".")[0] not in allowed or m.startswith(".") or m.startswith("dynamic.")]
+    assert not foreign, f"simulate.py imports beyond the standard library and numpy: {foreign}"

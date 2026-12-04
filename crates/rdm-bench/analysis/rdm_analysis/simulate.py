@@ -51,6 +51,7 @@ _STRING_COLUMNS = {
     "path", "build_profile", "durability", "ceiling_mode", "master_hash", "copy_method",
     "run_location", "exclusion_reason", "origin", "kind", "stage", "file",
 }
+_CHUNK_ROWS = 20_000
 _DECIMAL_COLUMNS = {"load_avg_1m", "cpu_busy_pct", "reads_per_s", "mb_per_s"}
 
 # What R01 says about each machine; the dictionary's allowed values bound these. `gate` is the load
@@ -628,11 +629,12 @@ def write_dataset(tables, paths):
         path = Path(paths[name])
         path.parent.mkdir(parents=True, exist_ok=True)
         header = HEADERS[name]
-        columns = [_format(c, table[c]) for c in header]
+        rows = len(table[header[0]])
         with open(path, "w", newline="") as handle:
             writer = csv.writer(handle, lineterminator="\n")
             writer.writerow(header)
-            writer.writerows(zip(*columns))
+            for lo in range(0, rows, _CHUNK_ROWS):  # formatted a chunk at a time to bound memory
+                writer.writerows(zip(*[_format(c, table[c][lo:lo + _CHUNK_ROWS]) for c in header]))
 
 
 def _declared(manifest_path):
