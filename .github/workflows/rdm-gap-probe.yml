@@ -1,0 +1,64 @@
+name: rdm windows gap probe
+
+# Throwaway: loops the rdm-engine reader guard and a rename stress on windows-latest to measure
+# the rate of the one-off "file not found" failure. Delete the branch when the report is done.
+on:
+  push:
+    branches: ["probe/rdm-windows-gap"]
+
+jobs:
+  probe:
+    name: probe (${{ matrix.replica }})
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Host facts
+        shell: pwsh
+        run: |
+          [Environment]::OSVersion.VersionString
+          rustc -vV | Select-String "release|host"
+          "TEMP=$env:TEMP  WORKSPACE=$env:GITHUB_WORKSPACE"
+          Get-Volume | Where-Object DriveLetter | Select-Object DriveLetter, FileSystemType, FileSystem | Format-Table | Out-String
+          try { Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled, AMServiceEnabled | Format-List | Out-String } catch { "Get-MpComputerStatus: $_" }
+          Get-CimInstance Win32_Processor | Select-Object NumberOfLogicalProcessors | Format-List | Out-String
+      - name: Build the guard
+        shell: pwsh
+        run: |
+          $lines = cargo test -p rdm-engine --test fs --locked --no-run --message-format=json 2>$null
+          $exe = ($lines | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object { $_.executable -and $_.target.name -eq 'fs' } | Select-Object -Last 1).executable
+          "GUARD_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $exe
+      - name: Loop the whole fs binary (as CI runs it)
+        shell: pwsh
+        run: |
+          $n = 60; $fail = 0
+          for ($i = 1; $i -le $n; $i++) {
+            $out = & $env:GUARD_EXE 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $fail++; "---- whole-binary run $i FAILED"; $out }
+          }
+          "WHOLE-BINARY GUARD FAILURES: $fail / $n"
+      - name: Loop the guard alone
+        shell: pwsh
+        run: |
+          $n = 120; $fail = 0
+          for ($i = 1; $i -le $n; $i++) {
+            $out = & $env:GUARD_EXE reader_sees_old_or_new_never_partial --exact --test-threads=1 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $fail++; "---- single run $i FAILED"; $out }
+          }
+          "SINGLE GUARD FAILURES: $fail / $n"
+      - name: Rename stress (C: temp, then D: workspace)
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path probe/stress/Cargo.toml
+          $e = "probe/stress/target/release/stress.exe"
+          foreach ($where in "C", "D") {
+            if ($where -eq "D") { $env:TEMP = Join-Path $env:GITHUB_WORKSPACE "stress-tmp"; New-Item -ItemType Directory -Force $env:TEMP | Out-Null }
+            "== temp on $env:TEMP"
+            foreach ($r in 1, 4) { foreach ($v in "std", "posix", "movefile", "replacefile") { & $e $v 15 $r } }
+          }
