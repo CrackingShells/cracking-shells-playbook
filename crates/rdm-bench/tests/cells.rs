@@ -1602,3 +1602,78 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
         "{seeded:?}"
     );
 }
+
+#[test]
+fn a_busy_job_is_followed_by_a_wait_for_its_own_load_and_a_quiet_one_is_not() {
+    let polls = |cells: &[(&str, u32, u32)]| -> u32 {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let grid = write_grid(home.path(), "macos", cells);
+        let ran = matrix(
+            home.path(),
+            "macos",
+            &grid,
+            &out,
+            &[
+                "--runs",
+                "2",
+                "--gate-limit",
+                "1000",
+                "--own-load-wait-s",
+                "1",
+            ],
+        );
+        assert!(ran.status.success(), "{ran:?}");
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        said.split_whitespace()
+            .find_map(|t| t.strip_prefix("own_load_polls="))
+            .expect("the summary says how often the own load was read")
+            .parse()
+            .expect("a number")
+    };
+    assert_eq!(
+        polls(&[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)]),
+        0,
+        "a quiet job leaves nothing to wait for"
+    );
+    // Four jobs in a seeded order, two of them windows of 4 threads: each that is not the last job
+    // is followed by one reading of the load, which finds it under the (lifted) gate at once.
+    let busy = polls(&[("conc_threads_t4_w0", 160, 1), ("tree_rev", 160, 1)]);
+    assert!(
+        (1..=2).contains(&busy),
+        "{busy} readings after 2 busy jobs of 4"
+    );
+}
+
+#[test]
+fn a_stale_run_copy_is_a_row_that_names_it_and_is_left_alone() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let stale = home.path().join("runs").join("m-00000-0");
+    std::fs::create_dir_all(&stale).expect("a stale copy");
+    std::fs::write(stale.join("marker"), b"not made by this run").expect("a marker");
+    let grid = write_grid(
+        home.path(),
+        "macos",
+        &[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)],
+    );
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(
+        !ran.status.success(),
+        "a stale copy is a defect the matrix ends on: {ran:?}"
+    );
+
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 2, "the matrix went on to the next job");
+    let (excluded, kept): (Vec<_>, Vec<_>) = runs.iter().partition(|r| r["excluded"] == "1");
+    assert_eq!((excluded.len(), kept.len()), (1, 1));
+    let reason = &excluded[0]["exclusion_reason"];
+    assert!(
+        reason.starts_with("child_failed: stale run copy ") && reason.contains("m-00000-0"),
+        "{reason}"
+    );
+    assert!(
+        stale.join("marker").is_file(),
+        "what the run did not make is not deleted"
+    );
+}

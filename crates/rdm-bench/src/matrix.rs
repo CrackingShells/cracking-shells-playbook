@@ -38,6 +38,9 @@ const EXPECTED: &str = include_str!("../study/cells_expected.csv");
 pub const GATE_ATTEMPTS: u32 = 20;
 /// The wait between two attempts at the gate, in seconds.
 pub const GATE_WAIT_S: u64 = 30;
+/// The longest the matrix waits, in seconds, for the load of its own busy job to decay before it
+/// starts gating the next one: 15 minutes.
+pub const OWN_LOAD_WAIT_S: u64 = 900;
 
 /// What a matrix run was asked for.
 #[derive(Clone, Debug, Default)]
@@ -74,6 +77,8 @@ pub struct MatrixArgs {
     pub gate_attempts: u32,
     /// Seconds between two attempts.
     pub gate_wait_s: u64,
+    /// The longest wait, in seconds, for the matrix's own load to decay after a busy job.
+    pub own_load_wait_s: u64,
     /// Passed to every child: iterations discarded.
     pub warmup: Option<u32>,
     /// Passed to every child: iterations summarised.
@@ -265,6 +270,40 @@ pub fn load_gate(host: &str, limit: Option<f64>) -> io::Result<(bool, Load)> {
     Ok((gate.open(&load), load))
 }
 
+/// The error with the path it was about in its message, kind kept.
+fn with_path(e: io::Error, path: &Path) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// Whether a cell runs more than one busy thread or process: its load outlasts it.
+#[must_use]
+pub fn is_busy(cell: &str) -> bool {
+    registry()
+        .iter()
+        .map(|c| c.def())
+        .find(|d| d.name == cell)
+        .is_some_and(|d| d.threads > 1 || d.processes > 1)
+}
+
+/// Call `ready` until it says yes, `poll` apart, for at most `budget`; whether it did. It is called
+/// at least once, and a zero `budget` calls it once.
+fn wait_until(
+    budget: Duration,
+    poll: Duration,
+    mut ready: impl FnMut() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        if ready()? {
+            return Ok(true);
+        }
+        if started.elapsed() + poll > budget {
+            return Ok(false);
+        }
+        std::thread::sleep(poll);
+    }
+}
+
 /// How the run copy keeps the master's mtimes: each file is read, written to a new file, and given
 /// the master's modification time with `File::set_modified` before it is closed. One method on every
 /// host, so the hosts differ in nothing but the file system.
@@ -289,8 +328,8 @@ pub fn copy_preserving_mtimes(from: &Path, to: &Path) -> io::Result<&'static str
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir(to)?;
-    for entry in std::fs::read_dir(from)? {
+    std::fs::create_dir(to).map_err(|e| with_path(e, to))?;
+    for entry in std::fs::read_dir(from).map_err(|e| with_path(e, from))? {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
@@ -579,6 +618,10 @@ struct Matrix<'a> {
     refused: BTreeMap<(String, u32, u32), String>,
     /// Runs that failed in a way that is a defect, not attrition.
     failures: u32,
+    /// The last job ran more than one busy thread or process: its load is in the next gate reading.
+    busy: bool,
+    /// Readings of the load taken while waiting for the matrix's own load to decay.
+    own_load_polls: u32,
 }
 
 /// The reason a row carries for a cell that said `Unsupported`: `memory` keeps its own word.
@@ -659,17 +702,51 @@ impl Matrix<'_> {
             );
             return self.exclude(row, &reason);
         }
+        if std::mem::take(&mut self.busy) {
+            self.wait_for_own_load()?;
+        }
         for attempt in 0..args.gate_attempts {
             let run_id = format!("{}-{order:05}-{attempt}", args.run_id);
             let (open, load) = load_gate(&self.facts.host, args.gate_limit)?;
             let row = self.base_row(job, order, &run_id, &load);
             if open {
+                self.busy = is_busy(&job.row.path);
                 return self.run_once(job, row, &key);
             }
             self.exclude(row, "load_gate")?;
             if attempt + 1 < args.gate_attempts {
                 std::thread::sleep(Duration::from_secs(args.gate_wait_s));
             }
+        }
+        Ok(())
+    }
+
+    /// A window of 16 or 30 readers raises the 1-minute load by 7 to 13, and the gate stays shut
+    /// for minutes after it. That load is the matrix's own, not the outside world's, so it is waited
+    /// out here, up to `own_load_wait_s`, without a row: an excluded row records load that persists
+    /// after this, which is the attrition the gate exists to record.
+    fn wait_for_own_load(&mut self) -> io::Result<()> {
+        let args = self.args;
+        let waited = wait_until(
+            Duration::from_secs(args.own_load_wait_s),
+            Duration::from_secs(args.gate_wait_s),
+            || {
+                self.own_load_polls += 1;
+                let (open, load) = load_gate(&self.facts.host, args.gate_limit)?;
+                if !open {
+                    eprintln!(
+                        "rdm-bench: waiting for the matrix's own load to decay (load {:?}, cpu {:?})",
+                        load.avg_1m, load.cpu_busy_pct
+                    );
+                }
+                Ok(open)
+            },
+        )?;
+        if !waited {
+            eprintln!(
+                "rdm-bench: the load did not decay in {} s; the gate decides now",
+                args.own_load_wait_s
+            );
         }
         Ok(())
     }
@@ -681,18 +758,26 @@ impl Matrix<'_> {
             .ok_or_else(|| io::Error::other("a job has no master"))?;
         row.master_hash = Some(meta.master_hash.clone());
         let run_dir = bench_home().join("runs").join(&row.run_id);
+        // A run copy that is already there is not ours: a dead matrix left it, or another is
+        // running. It is neither used nor deleted; the run is a row that names it.
+        if run_dir.exists() {
+            let reason = format!("child_failed: stale run copy {}", run_dir.display());
+            eprintln!("rdm-bench: {} {}: {reason}", row.path, row.run_id);
+            self.failures += 1;
+            return self.exclude(row, &reason);
+        }
         let outcome = copy_preserving_mtimes(master, &run_dir).and_then(|method| {
             row.copy_method = Some(method.to_owned());
             self.child(&job.row.path, &run_dir, &row.run_id)
         });
-        // The run copy is a copy: given back whatever the run did.
+        // The run copy was made here, so it is given back whatever the run did.
         let removed = if run_dir.exists() {
             std::fs::remove_dir_all(&run_dir)
         } else {
             Ok(())
         };
         let outcome = outcome?;
-        removed?;
+        removed.map_err(|e| with_path(e, &run_dir))?;
         self.record(row, outcome, key)
     }
 
@@ -894,16 +979,19 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         out: Outputs::create(&args.out)?,
         refused: BTreeMap::new(),
         failures: 0,
+        busy: false,
+        own_load_polls: 0,
     };
     for (order, job) in (0u32..).zip(&jobs) {
         matrix.run_job(job, order)?;
     }
     println!(
-        "jobs={} host={} build_profile={} failures={}",
+        "jobs={} host={} build_profile={} failures={} own_load_polls={}",
         jobs.len(),
         args.host,
         build_profile(),
-        matrix.failures
+        matrix.failures,
+        matrix.own_load_polls
     );
     if matrix.failures > 0 {
         return Err(io::Error::other(format!(
@@ -979,6 +1067,54 @@ mod tests {
                 .with_limit(Some(0.0))
                 .open(&load(Some(0.0), None))
         );
+    }
+
+    #[test]
+    fn only_a_cell_with_many_readers_leaves_load_behind() {
+        for busy in [
+            "conc_threads_t4_w0",
+            "conc_threads_t30_w1",
+            "conc_procs_p16_w0",
+        ] {
+            assert!(is_busy(busy), "{busy}");
+        }
+        for quiet in [
+            "conc_threads_t1_w1",
+            "conc_procs_p1_w0",
+            "warm_read_nochange",
+            "cold_open",
+        ] {
+            assert!(!is_busy(quiet), "{quiet}");
+        }
+    }
+
+    #[test]
+    fn a_wait_for_load_to_decay_polls_until_it_is_ready_and_stops_at_its_budget() {
+        let mut polls = 0;
+        let ready = wait_until(Duration::from_secs(10), Duration::ZERO, || {
+            polls += 1;
+            Ok(polls == 3)
+        })
+        .expect("polls");
+        assert!(ready);
+        assert_eq!(polls, 3);
+
+        let mut polls = 0;
+        let ready = wait_until(Duration::from_millis(20), Duration::from_millis(10), || {
+            polls += 1;
+            Ok(false)
+        })
+        .expect("polls");
+        assert!(!ready, "a load that does not decay is the gate's to judge");
+        assert!((1..=3).contains(&polls), "{polls} polls in 20 ms at 10 ms");
+
+        let mut polls = 0;
+        wait_until(Duration::ZERO, Duration::from_secs(1), || {
+            polls += 1;
+            Ok(false)
+        })
+        .expect("polls");
+        assert_eq!(polls, 1, "a zero budget reads the load once");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! rdm-bench matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R] [--run-id ID]
 //!                    [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
 //!                    [--run-location L] [--filesystem FS] [--av-state S]
-//!                    [--gate-limit X] [--gate-attempts N] [--gate-wait-s S]
+//!                    [--gate-limit X] [--gate-attempts N] [--gate-wait-s S] [--own-load-wait-s S]
 //!                    [--warmup W] [--k K] [--window-s S]
 //! ```
 //!
@@ -47,7 +47,8 @@ use cells::{Measured, PathDef, Tuning, measure, reader_main, registry};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
 use matrix::{
-    GATE_ATTEMPTS, GATE_WAIT_S, MatrixArgs, SEED, copy_preserving_mtimes, host, run_matrix,
+    GATE_ATTEMPTS, GATE_WAIT_S, MatrixArgs, OWN_LOAD_WAIT_S, SEED, copy_preserving_mtimes, host,
+    run_matrix,
 };
 
 /// Runs of every cell of the grid: R01's 10.
@@ -64,7 +65,7 @@ const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags
   matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
            [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
            [--run-location L] [--filesystem FS] [--av-state S]
-           [--gate-limit X] [--gate-attempts N] [--gate-wait-s S]
+           [--gate-limit X] [--gate-attempts N] [--gate-wait-s S] [--own-load-wait-s S]
            [--warmup W] [--k K] [--window-s S]
 
 environment:
@@ -102,6 +103,7 @@ struct Args {
     gate_limit: Option<f64>,
     gate_attempts: Option<u32>,
     gate_wait_s: Option<u64>,
+    own_load_wait_s: Option<u64>,
 }
 
 fn parse(flags: &[String]) -> Result<Args, String> {
@@ -151,6 +153,7 @@ fn parse(flags: &[String]) -> Result<Args, String> {
             }
             "--gate-attempts" => args.gate_attempts = Some(value.parse().map_err(number)?),
             "--gate-wait-s" => args.gate_wait_s = Some(value.parse().map_err(number)?),
+            "--own-load-wait-s" => args.own_load_wait_s = Some(value.parse().map_err(number)?),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -353,6 +356,7 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
             gate_limit: args.gate_limit,
             gate_attempts: args.gate_attempts.unwrap_or(GATE_ATTEMPTS),
             gate_wait_s: args.gate_wait_s.unwrap_or(GATE_WAIT_S),
+            own_load_wait_s: args.own_load_wait_s.unwrap_or(OWN_LOAD_WAIT_S),
             warmup: args.warmup,
             k: args.k,
             window_s: args.window_s,
