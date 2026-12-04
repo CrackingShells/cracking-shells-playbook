@@ -470,6 +470,10 @@ fn run_copy_preserves_mtimes() {
         said["copy_method"], "set_modified",
         "the copy method is recorded"
     );
+    assert!(
+        said["copy_ns"].parse::<u64>().is_ok_and(|ns| ns > 0),
+        "the time of the copy is reported"
+    );
     let copy = PathBuf::from(&said["run_copy"]);
 
     let mut files = Vec::new();

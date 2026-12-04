@@ -128,7 +128,7 @@ fn parse(flags: &[String]) -> Result<Args, String> {
 
 /// Print what one run of a cell measured as `key=value` lines: the parameters of its row first, so
 /// whoever reads the output needs nothing else, then the outcome.
-fn report(def: &PathDef, measured: &Measured, copy_method: Option<&str>) {
+fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
     println!("cell={}", def.name);
     println!("family={:?}", def.family);
     println!("durability={}", def.durability_name());
@@ -136,8 +136,9 @@ fn report(def: &PathDef, measured: &Measured, copy_method: Option<&str>) {
     println!("processes={}", def.processes);
     println!("concurrent_writer={}", u8::from(def.writer));
     println!("ceiling_mode={}", def.ceiling.mode());
-    if let Some(method) = copy_method {
+    if let Some((method, took)) = copy {
         println!("copy_method={method}");
+        println!("copy_ns={}", took.as_nanos());
     }
     if let Some(reason) = &measured.unsupported {
         println!("unsupported={reason}");
@@ -209,12 +210,13 @@ fn run_cell(args: &Args) -> io::Result<()> {
             };
             let (master, _) = generate_master(&spec)?;
             let run_dir = bench_home().join("runs").join(&args.run_id);
+            let started = std::time::Instant::now();
             let method = copy_preserving_mtimes(&master, &run_dir)?;
-            Some((run_dir, method))
+            Some((run_dir, method, started.elapsed()))
         }
     };
     let dir = match (&args.campaign, &own_copy) {
-        (Some(dir), _) | (None, Some((dir, _))) => dir.clone(),
+        (Some(dir), _) | (None, Some((dir, _, _))) => dir.clone(),
         (None, None) => return Err(io::Error::other("no campaign to run on")),
     };
     let fs = Arc::new(
@@ -228,14 +230,18 @@ fn run_cell(args: &Args) -> io::Result<()> {
     let result = measure(&mut *cell, &fs, &dir, &tuning);
     // The run copy is a copy of a master: give it back as soon as the run is over.
     drop(cell);
-    if let Some((run_dir, _)) = &own_copy {
+    if let Some((run_dir, _, _)) = &own_copy {
         if args.keep {
             println!("run_copy={}", run_dir.display());
         } else {
             std::fs::remove_dir_all(run_dir)?;
         }
     }
-    report(def, &result?, own_copy.as_ref().map(|(_, method)| *method));
+    report(
+        def,
+        &result?,
+        own_copy.as_ref().map(|(_, method, took)| (*method, *took)),
+    );
     Ok(())
 }
 
