@@ -75,18 +75,39 @@ fn generate(home: &Path, nodes: u32, history: u32) -> Generated {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let summary = stdout
+    let summary: BTreeMap<String, String> = stdout
         .split_whitespace()
         .filter_map(|token| token.split_once('='))
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect();
+    let master = find_master(home, nodes, history);
+    // The shipped arm prints where the master is; it must be the one found by its name.
+    if let Some(printed) = summary.get("path") {
+        assert_eq!(Path::new(printed), master, "the path= the binary printed");
+    }
+    Generated { summary, master }
+}
+
+/// The master directory of the cell under `home`, found by the shape of its name,
+/// `n{nodes}-h{history}-s{seed}-g{16 hex}`: a directory not starting with a dot. The sidecar
+/// (`<name>.hash`), the lock (`.lock-*`) and the temporaries (`.tmp-*`) beside it are not masters.
+fn find_master(home: &Path, nodes: u32, history: u32) -> PathBuf {
+    let prefix = format!("n{nodes}-h{history}-s{SEED}-g");
     let masters: Vec<PathBuf> = fs::read_dir(home.join("masters"))
         .expect("generate made the masters directory")
-        .map(|entry| entry.expect("a masters entry").path())
+        .map(|entry| entry.expect("a masters entry"))
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.')
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && name.strip_prefix(&prefix).is_some_and(|sha| {
+                    sha.len() == 16 && sha.chars().all(|c| c.is_ascii_hexdigit())
+                })
+        })
+        .map(|entry| entry.path())
         .collect();
     assert_eq!(masters.len(), 1, "exactly one master, found {masters:?}");
-    let master = masters.into_iter().next().expect("one master");
-    Generated { summary, master }
+    masters.into_iter().next().expect("one master")
 }
 
 /// The counts of a cell by R01's definition: nodes, amendments, comments.
@@ -337,6 +358,46 @@ fn master_hash_is_recomputed_from_the_files() {
         "the generator's master_hash against the one recomputed from the files"
     );
     assert_eq!(generated.summary.get("files"), Some(&files.to_string()));
+}
+
+/// What the binary's `generate` leaves in `masters/`: the master and nothing else but its sidecar.
+/// The sidecar is the shipped behaviour (the arm that prints `path=` calls `generate_master`); a
+/// branch whose arm still writes straight into the master's path leaves the master alone.
+#[test]
+fn the_binary_leaves_a_master_and_its_sidecar() {
+    let home = Scratch::new();
+    let generated = generate(home.path(), 160, 1);
+    let entries: BTreeSet<String> = fs::read_dir(home.path().join("masters"))
+        .expect("masters")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let name = generated
+        .master
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    let expected: BTreeSet<String> = if generated.summary.contains_key("path") {
+        assert!(
+            home.path()
+                .join("masters")
+                .join(format!("{name}.hash"))
+                .is_file(),
+            "the sidecar next to the master"
+        );
+        BTreeSet::from([name.clone(), format!("{name}.hash")])
+    } else {
+        BTreeSet::from([name])
+    };
+    assert_eq!(
+        entries, expected,
+        "masters/ holds the master and its sidecar, nothing else"
+    );
 }
 
 /// The files of a campaign, as `(relative path, bytes)`, by a walk with `std::fs`.
