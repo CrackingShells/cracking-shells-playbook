@@ -924,11 +924,17 @@ pub fn make_writable(root: &Path) -> io::Result<()> {
 }
 
 /// How long the lock of a key may go without a heartbeat before it counts as left by a generator
-/// that was killed.
+/// that was killed. The tests shorten it, and the beat with it, so that a generation outlasts it.
+#[cfg(not(test))]
 const LOCK_STALE: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const LOCK_STALE: Duration = Duration::from_secs(2);
 
 /// How often the generator that holds a lock says it is alive.
+#[cfg(not(test))]
 const LOCK_BEAT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const LOCK_BEAT: Duration = Duration::from_millis(100);
 
 /// How often a caller that waits for a lock or for a master looks again.
 const LOCK_POLL: Duration = Duration::from_millis(200);
