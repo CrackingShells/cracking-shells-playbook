@@ -46,34 +46,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        make_writable(self.0.path());
-    }
-}
-
-/// Undoes `make_read_only` on a whole tree so that it can be deleted.
-fn make_writable(path: &Path) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    let mut permissions = meta.permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(permissions.mode() | 0o700);
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows has the read-only attribute and nothing else; clearing it is the point.
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-    }
-    let _ = fs::set_permissions(path, permissions);
-    if meta.is_dir()
-        && let Ok(entries) = fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            make_writable(&entry.path());
-        }
+        let _ = generator::make_writable(self.0.path());
     }
 }
 
@@ -394,8 +367,8 @@ fn a_mirrored_and_a_plain_campaign_are_the_same_bytes() {
     };
     let (home, other) = (Scratch::new(), Scratch::new());
     let (mirrored, plain) = (home.path().join("mirrored"), other.path().join("plain"));
-    let (mirrored_meta, _) = generator::generate_with(&spec, &mirrored, true).expect("mirrored");
-    let (plain_meta, _) = generator::generate_with(&spec, &plain, false).expect("plain");
+    let mirrored_meta = generator::generate(&spec, &mirrored).expect("mirrored");
+    let plain_meta = generator::generate_plain(&spec, &plain).expect("plain");
     assert_eq!(mirrored_meta.master_hash, plain_meta.master_hash);
     assert_eq!(
         files_of(&mirrored),
@@ -543,6 +516,26 @@ fn master_is_keyed_renamed_and_read_only() {
         entries.iter().all(|n| RECORD_DIRS.contains(&n.as_str())),
         "{entries:?}"
     );
+    // The sidecar was in place before the master was: its mtime is not after the rename, which
+    // the platform records as a change of the master directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let sidecar_at = fs::metadata(masters.join(format!("{name}.hash")))
+            .expect("the sidecar")
+            .modified()
+            .expect("an mtime");
+        let renamed = fs::metadata(&path).expect("the master");
+        let renamed_at = std::time::UNIX_EPOCH
+            + std::time::Duration::new(
+                u64::try_from(renamed.ctime()).expect("a ctime"),
+                u32::try_from(renamed.ctime_nsec()).expect("nanoseconds"),
+            );
+        assert!(
+            sidecar_at <= renamed_at,
+            "the sidecar was written after the master was renamed"
+        );
+    }
     let youngest = all
         .iter()
         .filter(|(_, m)| m.is_file())
@@ -578,6 +571,15 @@ fn master_is_keyed_renamed_and_read_only() {
         "the masters directory was written to"
     );
     assert_eq!(meta_again.master_hash, meta.master_hash);
+    // The sidecar is a sibling of the master, never inside it, and holds the hash and the counts.
+    let sidecar = fs::read_to_string(masters.join(format!("{name}.hash"))).expect("the sidecar");
+    assert_eq!(
+        sidecar,
+        format!(
+            "master_hash={}\nnodes=160\namendments=160\ncomments=0\n",
+            meta.master_hash
+        )
+    );
     assert_eq!(
         (
             meta_again.nodes,
@@ -593,4 +595,246 @@ fn master_is_keyed_renamed_and_read_only() {
         generator::generate_master_in(home.path(), &small(SEED + 1)).expect("a master");
     assert_ne!(other, path);
     assert!(other.is_dir() && path.is_dir());
+}
+
+/// The path of the sidecar and of the master of `spec` under `home`.
+fn master_and_sidecar(home: &Path, spec: &generator::Spec) -> (PathBuf, PathBuf) {
+    let name = generator::master_name(spec, &generator::generator_sha());
+    let masters = home.join("masters");
+    (masters.join(&name), masters.join(format!("{name}.hash")))
+}
+
+/// A key has one generator at a time: callers that arrive together, even from one process (so
+/// that the pid cannot tell them apart), generate once, all get the same path and the same `Meta`
+/// but for the time, and nobody sees a master that is not whole.
+#[test]
+fn callers_of_one_key_generate_once() {
+    use std::sync::Barrier;
+    let home = Scratch::new();
+    let spec = small(SEED);
+    let (master, sidecar) = master_and_sidecar(home.path(), &spec);
+    let callers = 4;
+    let barrier = Barrier::new(callers + 1);
+    let done = AtomicBool::new(false);
+    let (results, sightings) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut sightings = Vec::new();
+            loop {
+                let finished = done.load(Ordering::SeqCst);
+                if master.is_dir() {
+                    let files = record_files(&master, "nodes").len()
+                        + record_files(&master, "_amendments").len();
+                    let readonly = fs::metadata(&master)
+                        .expect("metadata")
+                        .permissions()
+                        .readonly();
+                    sightings.push((files, readonly, sidecar.is_file()));
+                }
+                if finished {
+                    break;
+                }
+            }
+            sightings
+        });
+        let workers: Vec<_> = (0..callers)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    generator::generate_master_in(home.path(), &spec)
+                })
+            })
+            .collect();
+        barrier.wait();
+        // The watcher is told to stop whether or not the callers succeeded.
+        let joined: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
+        done.store(true, Ordering::SeqCst);
+        let sightings = watcher.join().expect("the watcher");
+        let results: Vec<_> = joined
+            .into_iter()
+            .map(|j| j.expect("a caller").expect("a master"))
+            .collect();
+        (results, sightings)
+    });
+    let generated = generator::GENERATED
+        .lock()
+        .expect("the log")
+        .iter()
+        .filter(|path| **path == master)
+        .count();
+    assert_eq!(generated, 1, "exactly one caller generates the key");
+    let (first_path, first) = &results[0];
+    for (path, meta) in &results {
+        assert_eq!(path, first_path);
+        assert_eq!(
+            generator::Meta {
+                elapsed_ns: 0,
+                ..meta.clone()
+            },
+            generator::Meta {
+                elapsed_ns: 0,
+                ..first.clone()
+            },
+            "every caller gets the same Meta but for the time"
+        );
+    }
+    assert!(
+        sightings.iter().all(|s| *s == (2 * 160, true, true)),
+        "a master seen before it was whole, writable or without its sidecar: {sightings:?}"
+    );
+    let entries: BTreeSet<String> = fs::read_dir(home.path().join("masters"))
+        .expect("masters")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        entries.len(),
+        2,
+        "only the master and its sidecar: {entries:?}"
+    );
+}
+
+/// A lock that is alive is waited for, with an error that names it when the wait is over; a lock
+/// that has not been renewed for a long time belongs to a dead generator and is taken over.
+#[test]
+fn a_live_lock_is_waited_for_and_a_dead_one_taken_over() {
+    use std::time::{Duration, SystemTime};
+    let home = Scratch::new();
+    let spec = small(SEED);
+    let (master, _) = master_and_sidecar(home.path(), &spec);
+    let name = generator::master_name(&spec, &generator::generator_sha());
+    let masters = home.path().join("masters");
+    fs::create_dir_all(&masters).expect("masters");
+    let lock = masters.join(format!(".lock-{name}"));
+    fs::write(&lock, "4242").expect("a lock");
+
+    let started = std::time::Instant::now();
+    let refused = generator::generate_master_within(home.path(), &spec, Duration::from_millis(600))
+        .expect_err("a live lock");
+    assert_eq!(refused.kind(), std::io::ErrorKind::TimedOut);
+    let said = refused.to_string();
+    assert!(
+        said.contains("4242") && said.contains(&*lock.to_string_lossy()),
+        "{said}"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(600));
+    assert!(!master.exists(), "nothing was generated behind a live lock");
+    assert!(lock.exists(), "a live lock is not the waiter's to remove");
+
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&lock)
+        .and_then(|f| f.set_modified(hour_ago))
+        .expect("an old mtime");
+    let (path, _) = generator::generate_master_within(home.path(), &spec, Duration::from_secs(30))
+        .expect("the dead lock is taken over");
+    assert_eq!(path, master);
+    assert!(
+        !lock.exists(),
+        "the lock is released when the master is published"
+    );
+}
+
+/// A temporary left by a generator that was killed after `make_read_only`, with the temporary of
+/// its sidecar, does not stop the next caller; `make_writable` is what undoes `make_read_only`.
+#[test]
+fn a_read_only_leftover_is_removed_before_a_master_is_built() {
+    let home = Scratch::new();
+    let spec = small(SEED);
+    let (master, _) = master_and_sidecar(home.path(), &spec);
+    let name = generator::master_name(&spec, &generator::generator_sha());
+    let masters = home.path().join("masters");
+    let temp = masters.join(format!(".tmp-{name}-4242"));
+    let temp_sidecar = masters.join(format!(".tmp-{name}-4242.hash"));
+    generator::generate(&spec, &temp).expect("a campaign");
+    generator::make_read_only(&temp).expect("read-only");
+    fs::write(&temp_sidecar, "half").expect("a sidecar temporary");
+    assert!(
+        fs::remove_dir_all(&temp).is_err(),
+        "a read-only tree cannot be deleted"
+    );
+
+    // The temporary of another key is not this key's to remove.
+    let other = masters.join(format!(
+        ".tmp-{}-4242",
+        generator::master_name(&small(SEED + 1), "x")
+    ));
+    fs::create_dir_all(&other).expect("another key's temporary");
+
+    generator::generate_master_in(home.path(), &spec).expect("the leftover does not stop it");
+    assert!(other.is_dir(), "another key's temporary was removed");
+    assert!(master.is_dir() && !temp.exists() && !temp_sidecar.exists());
+
+    // make_writable on a tree that is not there is not an error, and on one that is, it frees it.
+    generator::make_writable(&masters.join("absent")).expect("absent");
+    generator::make_writable(&master).expect("writable");
+    let mut all = Vec::new();
+    walk(&master, &mut all);
+    assert!(all.iter().all(|(_, m)| !m.permissions().readonly()));
+}
+
+/// A reuse trusts the files only as far as the sidecar written at publication vouches for them:
+/// one changed byte, a missing sidecar, and a leftover next to a valid master are each dealt with,
+/// and none of them regenerates over the master.
+#[test]
+fn a_master_is_checked_against_its_sidecar_on_reuse() {
+    let home = Scratch::new();
+    let spec = small(SEED);
+    let (master, sidecar) = master_and_sidecar(home.path(), &spec);
+    let (_, meta) = generator::generate_master_in(home.path(), &spec).expect("a master");
+
+    // One byte changed in place, the counts the same: refused, naming both hashes.
+    let node = record_files(&master, "nodes").remove(0);
+    let original = fs::read(&node).expect("a node");
+    let mut flipped = original.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0x01;
+    generator::make_writable(&master).expect("writable");
+    fs::write(&node, &flipped).expect("a changed byte");
+    let refused = generator::generate_master_in(home.path(), &spec).expect_err("a changed byte");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    let said = refused.to_string();
+    assert!(
+        said.contains(&meta.master_hash),
+        "the sidecar's hash: {said}"
+    );
+    assert!(said.contains("changed after it was published"), "{said}");
+    assert_eq!(
+        fs::read(&node).expect("a node"),
+        flipped,
+        "never regenerated over it"
+    );
+    let (found, _) = recomputed_hash(&master);
+    assert_ne!(found, meta.master_hash, "the recomputation sees the byte");
+    fs::write(&node, &original).expect("restored");
+
+    // No sidecar next to a present master: an error that names the sidecar.
+    let text = fs::read(&sidecar).expect("the sidecar");
+    fs::remove_file(&sidecar).expect("removed");
+    let refused = generator::generate_master_in(home.path(), &spec).expect_err("no sidecar");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    let said = refused.to_string();
+    assert!(
+        said.contains("no readable sidecar") && said.contains(&*sidecar.to_string_lossy()),
+        "{said}"
+    );
+    assert!(
+        master.is_dir() && !sidecar.exists(),
+        "nothing was regenerated"
+    );
+    fs::write(&sidecar, &text).expect("restored");
+
+    // A leftover next to a valid master: removed by the reuse, which still answers.
+    let name = generator::master_name(&spec, &generator::generator_sha());
+    let masters = home.path().join("masters");
+    let temp = masters.join(format!(".tmp-{name}-4242"));
+    generator::generate(&small(SEED + 1), &temp).expect("a campaign");
+    generator::make_read_only(&temp).expect("read-only");
+    let (again, meta_again) = generator::generate_master_in(home.path(), &spec).expect("a reuse");
+    assert_eq!((again, meta_again.master_hash), (master, meta.master_hash));
+    assert!(!temp.exists(), "the leftover was removed on the reuse path");
 }

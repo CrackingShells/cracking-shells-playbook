@@ -1,3 +1,5 @@
+> Superseded in part by `01-report.md` (read it first): the hash is FNV-1a 64, not `DefaultHasher`, and the master is keyed, locked and checked against a sidecar as that report says.
+
 # bench_generator: design note
 
 Leaf `bench_generator` of `rdm-read-path`. Written before any generator code; waits for the (sub-)coordinator's "go".

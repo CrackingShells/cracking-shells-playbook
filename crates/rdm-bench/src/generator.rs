@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,7 +71,11 @@ pub struct Spec {
     pub nodes: u32,
     /// The history multiplier, 1 or 10.
     pub history: u32,
-    /// Seed of the generator's names and order keys.
+    /// Seed of the ids (node ids and the ULIDs the store mints), the node names and the text of
+    /// goals, criteria and comments. Nothing else follows it: the shape is the same 20-ary tree in
+    /// creation order for every seed, the order keys are assigned by the store from that order, and
+    /// the clock is a counter. The same spec gives the same bytes; another seed gives other ids,
+    /// names and text on the same shape.
     pub seed: u64,
 }
 
@@ -151,12 +155,20 @@ impl Fnv1a {
 }
 
 /// Hex digest of the generator's own source, the last part of the key of a master: any edit of the
-/// generator, even a comment, gives masters of their own.
+/// generator, even a comment, gives masters of their own. The carriage returns of the source are
+/// left out, so that a checkout with Windows line endings gives the SHA of one with Unix ones.
 #[must_use]
 pub fn generator_sha() -> String {
+    source_sha(include_str!("generator.rs"))
+}
+
+/// The digest of a source text without its carriage returns.
+fn source_sha(source: &str) -> String {
     let mut hash = Fnv1a::new();
-    // BORROW: explicit .as_bytes() to hash the text of this file
-    hash.write(include_str!("generator.rs").as_bytes());
+    // BORROW: explicit .as_bytes() to hash the text
+    for line in source.as_bytes().split(|b| *b == b'\r') {
+        hash.write(line);
+    }
     hash.hex()
 }
 
@@ -662,13 +674,7 @@ fn prepare(dest: &Path) -> io::Result<()> {
 }
 
 /// Writes the records of `spec` into `dest` through the store, node by node.
-fn write_campaign(spec: &Spec, dest: &Path, mirrored: bool) -> io::Result<()> {
-    // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
-    let fs: Arc<dyn Fs + Send + Sync> = if mirrored {
-        Arc::new(GenFs::new(dest))
-    } else {
-        Arc::new(RealFs)
-    };
+fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io::Result<()> {
     let options = Options {
         durability: Durability::Process,
         fs,
@@ -758,17 +764,16 @@ fn open_cold(dest: &Path) -> io::Result<()> {
     }
 }
 
-/// `generate`, with the choice of file system the test of `GenFs` needs: `mirrored` hands the store
-/// a `GenFs`, otherwise the plain file system. Also returns the instant the last record was written.
-pub(crate) fn generate_with(
+/// `generate` on the file system `fs`; also returns the instant the last record was written.
+fn generate_on(
     spec: &Spec,
     dest: &Path,
-    mirrored: bool,
+    fs: Arc<dyn Fs + Send + Sync>,
 ) -> io::Result<(Meta, Instant)> {
     check_spec(spec)?;
     prepare(dest)?;
     let started = Instant::now();
-    write_campaign(spec, dest, mirrored)?;
+    write_campaign(spec, dest, fs)?;
     let written = Instant::now();
     // The writer's scratch is not part of a campaign: no lock, no holder, no tmp, no intent.
     match std::fs::remove_dir_all(dest.join(".rdm")) {
@@ -820,7 +825,19 @@ fn meta_of(spec: &Spec, tree: Tree, started: Instant) -> Meta {
 /// 1 or 10), `AlreadyExists` for a `dest` that holds anything, `InvalidData` when the recount or
 /// the cold open disagrees with the spec, and the error of the first failed store call or write.
 pub fn generate(spec: &Spec, dest: &Path) -> io::Result<Meta> {
-    generate_with(spec, dest, true).map(|(meta, _)| meta)
+    generate_through_mirror(spec, dest).map(|(meta, _)| meta)
+}
+
+/// `generate` through `GenFs`, and the instant the last record was written.
+fn generate_through_mirror(spec: &Spec, dest: &Path) -> io::Result<(Meta, Instant)> {
+    // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)))
+}
+
+/// `generate` on the plain file system, for the test that holds `GenFs` to the same bytes.
+#[cfg(test)]
+pub(crate) fn generate_plain(spec: &Spec, dest: &Path) -> io::Result<Meta> {
+    generate_on(spec, dest, Arc::new(RealFs)).map(|(meta, _)| meta)
 }
 
 /// The directory holding masters, run copies and scratch: `RDM_BENCH_HOME`, else `.rdm-bench` in the
@@ -872,49 +889,353 @@ fn set_read_only(path: &Path) -> io::Result<()> {
     std::fs::set_permissions(path, permissions)
 }
 
+/// Undoes [`make_read_only`]: makes every file and directory under `root`, and `root`, writable by
+/// its owner (the owner's write bit on Unix, the read-only attribute cleared on Windows), so that
+/// the tree can be deleted or copied and written. A tree that does not exist is left as it is.
+///
+/// # Errors
+///
+/// The error of the first entry that cannot be listed or changed.
+pub fn make_writable(root: &Path) -> io::Result<()> {
+    let meta = match std::fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() | 0o700);
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows has the read-only attribute and nothing else; clearing it is the point.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+    }
+    std::fs::set_permissions(root, permissions)?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(root)? {
+            make_writable(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// How long the lock of a key may go without a heartbeat before it counts as left by a generator
+/// that was killed. The tests shorten it, and the beat with it, so that a generation outlasts it.
+#[cfg(not(test))]
+const LOCK_STALE: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const LOCK_STALE: Duration = Duration::from_secs(2);
+
+/// How often the generator that holds a lock says it is alive.
+#[cfg(not(test))]
+const LOCK_BEAT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const LOCK_BEAT: Duration = Duration::from_millis(100);
+
+/// How often a caller that waits for a lock or for a master looks again.
+const LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// How long a caller waits for another generator of its key: the 16k aged master is an affair of
+/// hours, and a lock whose generator is alive is renewed every few seconds, so this only ends the
+/// wait for one that is alive but stuck.
+const LOCK_PATIENCE: Duration = Duration::from_secs(24 * 3600);
+
+/// The right to generate one key: a file `masters/.lock-<name>`, created with `create_new` (atomic
+/// on every platform, and no dependency), holding the pid for the human who looks, and rewritten
+/// every [`LOCK_BEAT`] by a thread so that its mtime says the holder is alive. It is removed when
+/// the guard is dropped. A lock whose mtime is older than [`LOCK_STALE`] belongs to a generator
+/// that died, and the next caller takes it over. The pid is never used to decide: the same rule
+/// holds on Windows and across hosts that share a disk.
+struct KeyLock {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    beat: Option<std::thread::JoinHandle<()>>,
+}
+
+impl KeyLock {
+    fn start(path: PathBuf, file: &mut std::fs::File) -> io::Result<Self> {
+        use std::io::Write;
+        write!(file, "{}", std::process::id())?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let beat = {
+            let (stop, path) = (Arc::clone(&stop), path.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::park_timeout(LOCK_BEAT);
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let renewed = std::fs::File::options()
+                        .write(true)
+                        .open(&path)
+                        .and_then(|file| file.set_modified(SystemTime::now()));
+                    if renewed.is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        Ok(Self {
+            path,
+            stop,
+            beat: Some(beat),
+        })
+    }
+}
+
+impl Drop for KeyLock {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(beat) = self.beat.take() {
+            beat.thread().unpark();
+            let _ = beat.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Whose turn it is to deal with a key.
+enum Turn {
+    /// This caller holds the lock and is the only one that may generate or clean up.
+    Mine(KeyLock),
+    /// Another generator holds the lock and the master has appeared: only a check is left.
+    Published,
+}
+
+/// Takes the lock of `name`, or waits until its master has appeared. A lock that has not been
+/// renewed for [`LOCK_STALE`] is taken over; a wait longer than `patience` is an error that names
+/// the lock and the pid it holds.
+fn take_turn(masters: &Path, name: &str, master: &Path, patience: Duration) -> io::Result<Turn> {
+    let lock = masters.join(format!(".lock-{name}"));
+    let waited = Instant::now();
+    loop {
+        match std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(mut file) => return KeyLock::start(lock, &mut file).map(Turn::Mine),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        if master.is_dir() {
+            return Ok(Turn::Published);
+        }
+        let silent = std::fs::metadata(&lock)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok());
+        if silent.is_some_and(|silent| silent > LOCK_STALE) {
+            // Claim the dead lock by renaming it away: of several callers that see it, one wins.
+            let claimed = masters.join(format!(".lock-{name}.stale-{}", std::process::id()));
+            if std::fs::rename(&lock, &claimed).is_ok() {
+                let _ = std::fs::remove_file(&claimed);
+            }
+            continue;
+        }
+        if waited.elapsed() > patience {
+            let holder = std::fs::read_to_string(&lock).unwrap_or_default();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "another generator (pid {}) holds {} and {name} has not appeared after {:?}; if it is dead, delete the lock",
+                    holder.trim(),
+                    lock.display(),
+                    waited.elapsed()
+                ),
+            ));
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
+/// What a generator that was killed left of `name` in `masters`: its temporary directories and the
+/// temporary of its sidecar, nothing of any other key.
+fn leftovers(masters: &Path, name: &str) -> io::Result<Vec<std::fs::DirEntry>> {
+    let prefix = format!(".tmp-{name}-");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(masters)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            found.push(entry);
+        }
+    }
+    Ok(found)
+}
+
+/// Removes the leftovers of `name`, read-only ones included. Only called while holding the lock of
+/// `name`, so a live generator's temporary is never touched.
+fn remove_leftovers(masters: &Path, name: &str) -> io::Result<()> {
+    for entry in leftovers(masters, name)? {
+        let path = entry.path();
+        let removed = if entry.file_type()?.is_dir() {
+            make_writable(&path).and_then(|()| std::fs::remove_dir_all(&path))
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("cannot remove the leftover {} ({e})", path.display()),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// What the sidecar of a master says: the hash and the counts of the files at publication.
+#[derive(Debug, PartialEq, Eq)]
+struct Sidecar {
+    hash: String,
+    counts: (u64, u64, u64),
+}
+
+impl Sidecar {
+    fn of(tree: &Tree) -> Self {
+        Self {
+            hash: tree.hash.clone(),
+            counts: (tree.nodes, tree.amendments, tree.comments),
+        }
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "master_hash={}\nnodes={}\namendments={}\ncomments={}\n",
+            self.hash, self.counts.0, self.counts.1, self.counts.2
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut values = text.lines().filter_map(|line| line.split_once('='));
+        let (_, hash) = values.next().filter(|(key, _)| *key == "master_hash")?;
+        let mut count = |key: &str| -> Option<u64> {
+            values
+                .next()
+                .filter(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.parse().ok())
+        };
+        let counts = (count("nodes")?, count("amendments")?, count("comments")?);
+        Some(Self {
+            hash: String::from(hash),
+            counts,
+        })
+    }
+}
+
+/// The sidecar of a master is a sibling, `masters/<name>.hash`, so that the master itself stays
+/// read-only and holds nothing but its records.
+fn sidecar_path(masters: &Path, name: &str) -> PathBuf {
+    masters.join(format!("{name}.hash"))
+}
+
+/// Checks a master that is there against its sidecar and the spec, and returns its `Meta`,
+/// recomputed from the files. It never regenerates: a master that does not match is an error that
+/// names what it found and what the sidecar says.
+fn reuse(masters: &Path, name: &str, spec: &Spec) -> io::Result<Meta> {
+    let master = masters.join(name);
+    let sidecar = sidecar_path(masters, name);
+    let started = Instant::now();
+    let text = std::fs::read_to_string(&sidecar).map_err(|e| {
+        invalid_data(format!(
+            "{} has no readable sidecar {} ({e}): its publication cannot be checked; delete the master and generate again",
+            master.display(),
+            sidecar.display()
+        ))
+    })?;
+    let promised = Sidecar::parse(&text).ok_or_else(|| {
+        invalid_data(format!(
+            "the sidecar {} is not one this generator writes",
+            sidecar.display()
+        ))
+    })?;
+    let tree = hash_tree(&master)?;
+    let found = Sidecar::of(&tree);
+    if found != promised {
+        return Err(invalid_data(format!(
+            "{} changed after it was published: its files hash to {} with counts {:?}, its sidecar {} says {} with counts {:?}; delete the master and its sidecar and generate again",
+            master.display(),
+            found.hash,
+            found.counts,
+            sidecar.display(),
+            promised.hash,
+            promised.counts
+        )));
+    }
+    check_counts(spec, &tree).map_err(|e| {
+        invalid_data(format!(
+            "{} is not the master of its key ({e}): delete it and generate again",
+            master.display()
+        ))
+    })?;
+    Ok(meta_of(spec, tree, started))
+}
+
+/// The masters this process has generated, for the test that two callers of one key generate once.
+#[cfg(test)]
+pub(crate) static GENERATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// The master of `spec` under `home`, generated once and then reused.
 ///
-/// A master is built in a temporary sibling (`.tmp-<name>-<pid>`), made read-only there, left until
-/// its newest file is [`SETTLE`] old, and only then renamed to its final name: it is never visible
-/// half-written and never writable. The next call with the same key finds the directory, writes
-/// nothing, and recounts and rehashes the files it holds: the returned `Meta` is recomputed from
-/// the files and its `elapsed_ns` is that recount. One generator per key at a time.
+/// One generator per key at a time: the caller takes the key's lock (see `KeyLock`), and a caller
+/// that finds it held waits for the master to appear and then only checks it. The holder removes
+/// the leftovers of a generator that was killed (their temporaries, made writable first), builds
+/// the master in a temporary sibling (`.tmp-<name>-<pid>`), makes it read-only there, writes its
+/// sidecar `<name>.hash` (the hash and the counts, to a temporary renamed into place) and, once
+/// the newest file is [`SETTLE`] old, renames the temporary to its final name: the master is never
+/// visible half-written, never writable, and never without its sidecar. The next call with the
+/// same key writes nothing (but for removing a leftover of a killed generator, if there is one): it recomputes the hash and counts of the files, compares them with the
+/// sidecar, and returns a `Meta` recomputed from the files (its `elapsed_ns` is that recompute).
+/// The files are not synced: a file torn by a crash fails the comparison with the sidecar.
 pub(crate) fn generate_master_in(home: &Path, spec: &Spec) -> io::Result<(PathBuf, Meta)> {
+    generate_master_within(home, spec, LOCK_PATIENCE)
+}
+
+/// [`generate_master_in`] with the longest wait for another generator of the key.
+pub(crate) fn generate_master_within(
+    home: &Path,
+    spec: &Spec,
+    patience: Duration,
+) -> io::Result<(PathBuf, Meta)> {
     check_spec(spec)?;
     let name = master_name(spec, &generator_sha());
     let masters = home.join("masters");
     let master = masters.join(&name);
-    if master.is_dir() {
-        let started = Instant::now();
-        let tree = hash_tree(&master)?;
-        check_counts(spec, &tree).map_err(|e| {
-            invalid_data(format!(
-                "{} is not the master of its key ({e}): delete it and generate again",
-                master.display()
-            ))
-        })?;
-        return Ok((master, meta_of(spec, tree, started)));
-    }
     std::fs::create_dir_all(&masters)?;
-    let stale = format!(".tmp-{name}-");
-    for entry in std::fs::read_dir(&masters)? {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(&stale) {
-            // A leftover of a generator that was killed: only this key's, never another's.
-            std::fs::remove_dir_all(entry.path()).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!(
-                        "cannot remove the leftover {} ({e}); if it is read-only, `chmod -R u+w` it first",
-                        entry.path().display()
-                    ),
-                )
-            })?;
+    if master.is_dir() {
+        // A reuse writes nothing, unless a killed generator left something to clean up.
+        if !leftovers(&masters, &name)?.is_empty()
+            && let Turn::Mine(_lock) = take_turn(&masters, &name, &master, patience)?
+        {
+            remove_leftovers(&masters, &name)?;
         }
+        return reuse(&masters, &name, spec).map(|meta| (master, meta));
     }
-    let temp = masters.join(format!("{stale}{}", std::process::id()));
-    let built = generate_with(spec, &temp, true).and_then(|(meta, written)| {
+    let Turn::Mine(_lock) = take_turn(&masters, &name, &master, patience)? else {
+        return reuse(&masters, &name, spec).map(|meta| (master, meta));
+    };
+    remove_leftovers(&masters, &name)?;
+    if master.is_dir() {
+        return reuse(&masters, &name, spec).map(|meta| (master, meta));
+    }
+    #[cfg(test)]
+    GENERATED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(master.clone());
+    let temp = masters.join(format!(".tmp-{name}-{}", std::process::id()));
+    let sidecar_temp = masters.join(format!(".tmp-{name}-{}.hash", std::process::id()));
+    let built = generate_through_mirror(spec, &temp).and_then(|(meta, written)| {
         make_read_only(&temp)?;
+        let promised = Sidecar {
+            hash: meta.master_hash.clone(),
+            counts: (meta.nodes, meta.amendments, meta.comments),
+        };
+        std::fs::write(&sidecar_temp, promised.text())?;
+        std::fs::rename(&sidecar_temp, sidecar_path(&masters, &name))?;
         std::thread::sleep(SETTLE.saturating_sub(written.elapsed()));
         std::fs::rename(&temp, &master)?;
         Ok(meta)
@@ -922,9 +1243,9 @@ pub(crate) fn generate_master_in(home: &Path, spec: &Spec) -> io::Result<(PathBu
     match built {
         Ok(meta) => Ok((master, meta)),
         Err(e) => {
-            // Best effort: a temporary that is read-only already cannot be removed here, and the
-            // next generation of this key removes it.
-            let _ = std::fs::remove_dir_all(&temp);
+            // Best effort; the next generation of this key removes what is left.
+            let _ = make_writable(&temp).and_then(|()| std::fs::remove_dir_all(&temp));
+            let _ = std::fs::remove_file(&sidecar_temp);
             Err(e)
         }
     }
@@ -944,6 +1265,73 @@ pub fn generate_master(spec: &Spec) -> io::Result<(PathBuf, Meta)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_and_a_mirrored_campaign_agree_on_a_few_nodes() {
+        let spec = Spec {
+            nodes: 3,
+            history: 10,
+            seed: 5,
+        };
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let mirrored = generate(&spec, &root.path().join("mirrored")).expect("mirrored");
+        let plain = generate_plain(&spec, &root.path().join("plain")).expect("plain");
+        assert_eq!(mirrored.master_hash, plain.master_hash);
+        assert_eq!(
+            (mirrored.nodes, mirrored.amendments, mirrored.comments),
+            (3, 30, 6)
+        );
+    }
+
+    #[test]
+    fn a_master_is_generated_once_and_logged() {
+        let spec = Spec {
+            nodes: 3,
+            history: 1,
+            seed: 5,
+        };
+        let home = tempfile::tempdir().expect("a scratch directory");
+        let (path, meta) = generate_master_in(home.path(), &spec).expect("a master");
+        let (again, meta_again) = generate_master_in(home.path(), &spec).expect("a reuse");
+        assert_eq!(
+            (again, meta_again.master_hash),
+            (path.clone(), meta.master_hash)
+        );
+        let log = GENERATED.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(log.iter().filter(|logged| **logged == path).count(), 1);
+        drop(log);
+        make_writable(home.path()).expect("writable");
+    }
+
+    #[test]
+    fn the_generator_sha_does_not_depend_on_line_endings() {
+        assert_eq!(source_sha("a\r\nb\r\n"), source_sha("a\nb\n"));
+        assert_ne!(source_sha("a\nb\n"), source_sha("a\nc\n"));
+        assert_ne!(
+            source_sha("a\nb\n"),
+            source_sha("a b\n"),
+            "only the carriage return is ignored"
+        );
+        assert_eq!(generator_sha().len(), 16);
+    }
+
+    #[test]
+    fn the_sidecar_round_trips_and_refuses_other_text() {
+        let sidecar = Sidecar {
+            hash: String::from("00ff00ff00ff00ff"),
+            counts: (160, 1600, 320),
+        };
+        assert_eq!(Sidecar::parse(&sidecar.text()), Some(sidecar));
+        assert_eq!(Sidecar::parse(""), None);
+        assert_eq!(
+            Sidecar::parse("master_hash=ab\nnodes=1\ncomments=2\namendments=3\n"),
+            None
+        );
+        assert_eq!(
+            Sidecar::parse("master_hash=ab\nnodes=x\namendments=1\ncomments=2\n"),
+            None
+        );
+    }
 
     #[test]
     fn fnv1a_matches_the_published_vectors() {
