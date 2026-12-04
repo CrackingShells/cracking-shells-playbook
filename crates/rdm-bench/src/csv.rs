@@ -380,6 +380,11 @@ pub struct SyscallLine {
 /// its readers shared (P4's threads): not a block of the profiler, so no track and no site.
 pub const WRITER_LOCK_WAIT: &str = "harness.writer_lock_wait";
 
+/// The stage of the row that holds by how much spans covered more than the wall: the amount the
+/// non-negative `unattributed` row had to clamp (a double-counted nested span, or threads running
+/// together). Only a run that over-covers has one.
+pub const OVER_COVERAGE: &str = "harness.over_coverage";
+
 /// What the child process of a run printed, parsed. The child is the process the run was measured
 /// in, so its page faults and peak resident size are the run's.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -483,8 +488,8 @@ impl Report {
     ///
     /// With spans (the profile build) the unattributed share is the wall time less the exclusive
     /// time of every span, which partition the time inside spans. Without them it is the wall time
-    /// less the time in system calls. Either is clamped at 0: threads that run together add up to
-    /// more than the wall.
+    /// less the time in system calls. A negative remainder is written 0, and its size is the
+    /// `harness.over_coverage` row.
     #[must_use]
     pub fn stage_rows(&self, run_id: &str) -> Vec<StageRow> {
         let mut rows: Vec<StageRow> = self
@@ -524,13 +529,28 @@ impl Report {
         } else {
             self.spans.iter().filter_map(|s| s.exclusive_ns).sum()
         };
+        // The dictionary bounds `inclusive_ns` below at 0, so a remainder under 0 (spans that cover
+        // more than the wall: a nested span counted twice, or threads that ran together) is written
+        // as 0 and its size is kept in a row of its own, which the closure control reads.
+        let remainder = to_f64(self.wall_ns) - attributed;
         rows.push(StageRow {
             run_id: run_id.to_owned(),
             kind: "unattributed".to_owned(),
             stage: "unattributed".to_owned(),
-            inclusive_ns: (to_f64(self.wall_ns) - attributed).max(0.0),
+            inclusive_ns: remainder.max(0.0),
             ..StageRow::default()
         });
+        if remainder < 0.0 {
+            rows.push(StageRow {
+                run_id: run_id.to_owned(),
+                kind: "span".to_owned(),
+                stage: OVER_COVERAGE.to_owned(),
+                hits: 1,
+                inclusive_ns: -remainder,
+                exclusive_ns: Some(-remainder),
+                ..StageRow::default()
+            });
+        }
         rows
     }
 
@@ -795,10 +815,33 @@ mod tests {
     }
 
     #[test]
-    fn the_unattributed_share_is_never_negative() {
+    fn a_negative_remainder_is_written_zero_and_its_size_is_kept() {
         let text = "wall_ns=100\nsyscall=stat calls=1 ns=900 bytes=0\n";
         let rows = Report::parse(text).expect("parses").stage_rows("r");
-        assert!(rows.last().is_some_and(|r| r.inclusive_ns == 0.0));
+        let unattributed = rows
+            .iter()
+            .find(|r| r.kind == "unattributed")
+            .expect("a row");
+        assert!(
+            unattributed.inclusive_ns == 0.0,
+            "the column is bounded below at 0"
+        );
+        let over = rows
+            .iter()
+            .find(|r| r.stage == OVER_COVERAGE)
+            .expect("the clamped amount");
+        assert_eq!(
+            (over.kind.as_str(), over.track, over.hits),
+            ("span", None, 1)
+        );
+        assert!((over.inclusive_ns - 800.0).abs() < f64::EPSILON);
+        let covered = Report::parse("wall_ns=1000\nsyscall=stat calls=1 ns=900 bytes=0\n")
+            .expect("parses")
+            .stage_rows("r");
+        assert!(
+            covered.iter().all(|r| r.stage != OVER_COVERAGE),
+            "only an over-covering run has one"
+        );
     }
 
     #[test]
