@@ -177,6 +177,42 @@ fn planted_stat_delay_equals_stat_calls() {
 }
 
 #[test]
+fn planted_stat_delay_stays_on_stat() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = plain_file(dir.path(), "f", b"x");
+    // A delay far above the time of any call, so a leak onto another method cannot hide in noise
+    // and a loaded machine cannot fake one: ten such calls would cost 200 ms, and they cost far
+    // less than 15 ms together.
+    let delay = Duration::from_millis(20);
+    let fs = CountingFs::new().with_stat_delay(delay);
+
+    fs.stat(&file).expect("stat");
+    for _ in 0..10 {
+        fs.read(&file).expect("read");
+        fs.list_dir(dir.path()).expect("list");
+    }
+    fs.write_new(&dir.path().join("g"), b"y").expect("write");
+    fs.sync_file(&dir.path().join("g"), Durability::Fsync)
+        .expect("sync");
+    fs.rename(&dir.path().join("g"), &dir.path().join("h"))
+        .expect("rename");
+    fs.remove_file(&dir.path().join("h")).expect("remove");
+
+    let counts = fs.snapshot();
+    assert!(counts.stat.ns >= 20_000_000, "the stat paid the delay");
+    let others: u64 = counts
+        .rows()
+        .iter()
+        .filter(|(name, _)| *name != "stat")
+        .map(|(_, c)| c.ns)
+        .sum();
+    assert!(
+        others < 15_000_000,
+        "the delay leaked onto another method: {others} ns in 24 other calls"
+    );
+}
+
+#[test]
 fn counts_are_exact_across_threads() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = plain_file(dir.path(), "f", b"x");
@@ -683,6 +719,22 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
     assert_eq!(orders, (0..10).collect::<Vec<u32>>(), "a position each");
     let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
     assert_eq!(ids.len(), runs.len(), "run_id is unique");
+    // Rows are written in the order the runs were made, which is order_index, and it is the seeded
+    // shuffle's, not the grid's (each cell twice in a row).
+    let written: Vec<u32> = runs
+        .iter()
+        .map(|r| r["order_index"].parse().expect("an order"))
+        .collect();
+    assert_eq!(written, (0..10).collect::<Vec<u32>>(), "written as run");
+    let in_grid_order: Vec<&str> = SMALL
+        .iter()
+        .flat_map(|(path, _, _)| [*path, *path])
+        .collect();
+    let as_run: Vec<&str> = runs.iter().map(|r| r["path"].as_str()).collect();
+    assert_ne!(
+        as_run, in_grid_order,
+        "the order is shuffled, not the grid's"
+    );
 
     for row in &runs {
         let cell = &row["path"];
