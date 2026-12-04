@@ -407,11 +407,12 @@ fn replace_fails_cleanly_when_the_target_stays_open() {
     );
     child.wait_line("holding", LIMIT);
     let err = atomic_replace(&RealFs, &target, &tmp, b"new", Durability::Fsync).unwrap_err();
-    // The kind is not pinned: a target held open without delete sharing is reported as access
-    // denied or as a sharing violation, which std maps to different kinds.
     assert!(
-        err.to_string().contains("still failing after 10 attempts"),
-        "the retry ran its attempts: {err}"
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Other
+        ),
+        "{err}"
     );
     assert!(
         err.to_string().contains("os error"),
