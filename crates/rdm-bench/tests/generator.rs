@@ -7,6 +7,13 @@
 //!
 //! A cell is `(nodes, history)`: fresh (`history` 1) is one amendment per node and no comments,
 //! aged (`history` 10) is ten amendments and two comments per node.
+//!
+//! `rdm-bench` is a binary crate with no library target, so the tests that need the generator's
+//! internals (the mirrored file system against the plain one, the master's keying) include its
+//! source file; it has no `crate::` dependency, by design.
+
+#[path = "../src/generator.rs"]
+mod generator;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -79,7 +86,12 @@ struct Generated {
 fn generate(home: &Path, nodes: u32, history: u32) -> Generated {
     let output = Command::new(env!("CARGO_BIN_EXE_rdm-bench"))
         .args(["generate", "--nodes", &nodes.to_string()])
-        .args(["--history", &history.to_string(), "--seed", &SEED.to_string()])
+        .args([
+            "--history",
+            &history.to_string(),
+            "--seed",
+            &SEED.to_string(),
+        ])
         .env("RDM_BENCH_HOME", home)
         .output()
         .expect("the rdm-bench binary runs");
@@ -92,7 +104,7 @@ fn generate(home: &Path, nodes: u32, history: u32) -> Generated {
     let summary = stdout
         .split_whitespace()
         .filter_map(|token| token.split_once('='))
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect();
     let masters: Vec<PathBuf> = fs::read_dir(home.join("masters"))
         .expect("generate made the masters directory")
@@ -157,7 +169,7 @@ fn slug_of(master: &Path) -> String {
         .iter()
         .map(|path| json(path))
         .find(|node| node.get("parent_id").is_none_or(Value::is_null))
-        .and_then(|root| root["name"].as_str().map(str::to_owned))
+        .and_then(|root| root["name"].as_str().map(String::from))
         .expect("a root node")
 }
 
@@ -176,6 +188,7 @@ fn recomputed_hash(master: &Path) -> (String, u64) {
         for path in record_files(master, dir) {
             let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
             let bytes = fs::read(&path).expect("a record file");
+            // BORROW: explicit .as_bytes() to hash the relative path
             feed(format!("{dir}/{name}").as_bytes());
             feed(&[0]);
             feed(&u64::try_from(bytes.len()).expect("a length").to_le_bytes());
@@ -186,30 +199,40 @@ fn recomputed_hash(master: &Path) -> (String, u64) {
     (format!("{hash:016x}"), files)
 }
 
-#[test]
-fn generated_campaign_opens_cold_with_no_diagnostics() {
-    for (nodes, history) in [(160, 1), (160, 10)] {
-        let home = Scratch::new();
-        let generated = generate(home.path(), nodes, history);
-        let slug = Name::parse(&slug_of(&generated.master)).expect("the root's name is a slug");
-        let mut campaign = CachedCampaign::open(&generated.master, &slug, Options::default())
-            .expect("a master opens cold");
-        let store = campaign.read().expect("a master reads");
-        assert!(
-            store.diagnostics().is_empty(),
-            "{nodes} x {history}: {:?}",
-            store.diagnostics()
-        );
-        assert_eq!(count(store.campaign().nodes().count()), u64::from(nodes));
-        let (_, amendments, comments) = expected(nodes, history);
-        assert_eq!(count(store.amendments().len()), amendments);
-        assert_eq!(count(store.comments().len()), comments);
-    }
+/// Runs `check` on each cell at once: a generation is seconds of one core, and the cells share nothing.
+fn on_each_cell(cells: &[(u32, u32)], check: fn(u32, u32)) {
+    std::thread::scope(|scope| {
+        for &(nodes, history) in cells {
+            scope.spawn(move || check(nodes, history));
+        }
+    });
+}
+
+fn opens_cold_with_no_diagnostics(nodes: u32, history: u32) {
+    let home = Scratch::new();
+    let generated = generate(home.path(), nodes, history);
+    let slug = Name::parse(&slug_of(&generated.master)).expect("the root's name is a slug");
+    let mut campaign = CachedCampaign::open(&generated.master, &slug, Options::default())
+        .expect("a master opens cold");
+    let store = campaign.read().expect("a master reads");
+    assert!(
+        store.diagnostics().is_empty(),
+        "{nodes} x {history}: {:?}",
+        store.diagnostics()
+    );
+    assert_eq!(count(store.campaign().nodes().count()), u64::from(nodes));
+    let (_, amendments, comments) = expected(nodes, history);
+    assert_eq!(count(store.amendments().len()), amendments);
+    assert_eq!(count(store.comments().len()), comments);
 }
 
 #[test]
-fn brute_force_recount_matches_the_cell() {
-    for (nodes, history) in [(160, 1), (160, 10), (1600, 1)] {
+fn generated_campaign_opens_cold_with_no_diagnostics() {
+    on_each_cell(&[(160, 1), (160, 10)], opens_cold_with_no_diagnostics);
+}
+
+fn recount_matches_the_cell(nodes: u32, history: u32) {
+    {
         let home = Scratch::new();
         let generated = generate(home.path(), nodes, history);
         let master = &generated.master;
@@ -218,7 +241,11 @@ fn brute_force_recount_matches_the_cell() {
         let node_files = record_files(master, "nodes");
         let amendment_files = record_files(master, "_amendments");
         let comment_files = record_files(master, "_comments");
-        assert_eq!(count(node_files.len()), want_nodes, "{nodes} x {history}: node files");
+        assert_eq!(
+            count(node_files.len()),
+            want_nodes,
+            "{nodes} x {history}: node files"
+        );
         assert_eq!(
             count(amendment_files.len()),
             want_amendments,
@@ -234,10 +261,18 @@ fn brute_force_recount_matches_the_cell() {
         // `.rdm/intent`, no lock left behind by the writer.
         let root_entries: BTreeSet<String> = fs::read_dir(master)
             .expect("the master directory")
-            .map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned())
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         assert!(
-            root_entries.iter().all(|n| RECORD_DIRS.contains(&n.as_str())),
+            // BORROW: explicit .as_str() to compare a name with the directory names
+            root_entries
+                .iter()
+                .all(|n| RECORD_DIRS.contains(&n.as_str())),
             "stray entries in the master: {root_entries:?}"
         );
 
@@ -253,13 +288,16 @@ fn brute_force_recount_matches_the_cell() {
                 .map(|c| c["node_id"].as_str().expect("a node_id"))
                 .collect();
             assert_eq!(named.len(), 1, "{path:?} names more than one node");
-            let id = (*named.first().expect("one node")).to_owned();
+            let id = String::from(*named.first().expect("one node"));
             let file = path.file_name().and_then(|n| n.to_str()).expect("a name");
-            amended.entry(id).or_default().push((file.to_owned(), amendment));
+            amended
+                .entry(id)
+                .or_default()
+                .push((String::from(file), amendment));
         }
         let mut commented: BTreeMap<String, u64> = BTreeMap::new();
         for path in &comment_files {
-            let node = json(path)["node_id"].as_str().expect("a node_id").to_owned();
+            let node = String::from(json(path)["node_id"].as_str().expect("a node_id"));
             *commented.entry(node).or_default() += 1;
         }
         for path in &node_files {
@@ -278,7 +316,10 @@ fn brute_force_recount_matches_the_cell() {
                     .any(|c| c["op"] == "add" && c.get("item_id").is_none())
             };
             let (first, later) = chain.split_first().expect("a chain is not empty");
-            assert!(adds_the_node(&first.1), "{id}: the first amendment adds the node");
+            assert!(
+                adds_the_node(&first.1),
+                "{id}: the first amendment adds the node"
+            );
             assert!(
                 later.iter().all(|(_, a)| !adds_the_node(a)),
                 "{id}: a later amendment adds the node again"
@@ -286,8 +327,16 @@ fn brute_force_recount_matches_the_cell() {
             let want = want_comments / want_nodes;
             assert_eq!(commented.remove(id).unwrap_or(0), want, "{id}: comments");
         }
-        assert!(amended.is_empty(), "amendments of no node: {:?}", amended.keys());
-        assert!(commented.is_empty(), "comments of no node: {:?}", commented.keys());
+        assert!(
+            amended.is_empty(),
+            "amendments of no node: {:?}",
+            amended.keys()
+        );
+        assert!(
+            commented.is_empty(),
+            "comments of no node: {:?}",
+            commented.keys()
+        );
 
         assert_eq!(
             generated.summary.get("files"),
@@ -295,6 +344,11 @@ fn brute_force_recount_matches_the_cell() {
             "the files the generator reports"
         );
     }
+}
+
+#[test]
+fn brute_force_recount_matches_the_cell() {
+    on_each_cell(&[(160, 1), (160, 10), (1600, 1)], recount_matches_the_cell);
 }
 
 #[test]
@@ -309,4 +363,63 @@ fn master_hash_is_recomputed_from_the_files() {
         "the generator's master_hash against the one recomputed from the files"
     );
     assert_eq!(generated.summary.get("files"), Some(&files.to_string()));
+}
+
+/// The files of a campaign, as `(relative path, bytes)`, by a walk with `std::fs`.
+fn files_of(root: &Path) -> Vec<(String, Vec<u8>)> {
+    RECORD_DIRS
+        .iter()
+        .flat_map(|dir| {
+            record_files(root, dir).into_iter().map(move |path| {
+                let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+                (
+                    format!("{dir}/{name}"),
+                    fs::read(&path).expect("a record file"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// `GenFs` only changes what the store is told about the record directories; what the store
+/// writes is the same. A campaign built through the mirror and one built on the plain file system
+/// (same spec, so same seed) must be the same files with the same bytes and so the same hash.
+#[test]
+fn a_mirrored_and_a_plain_campaign_are_the_same_bytes() {
+    let spec = generator::Spec {
+        nodes: 160,
+        history: 10,
+        seed: SEED,
+    };
+    let (home, other) = (Scratch::new(), Scratch::new());
+    let (mirrored, plain) = (home.path().join("mirrored"), other.path().join("plain"));
+    let (mirrored_meta, _) = generator::generate_with(&spec, &mirrored, true).expect("mirrored");
+    let (plain_meta, _) = generator::generate_with(&spec, &plain, false).expect("plain");
+    assert_eq!(mirrored_meta.master_hash, plain_meta.master_hash);
+    assert_eq!(
+        files_of(&mirrored),
+        files_of(&plain),
+        "the files of the two builds"
+    );
+    let direct = generator::generate(&spec, &home.path().join("direct")).expect("generate");
+    assert_eq!(
+        direct.master_hash, mirrored_meta.master_hash,
+        "generate is the mirrored build"
+    );
+    assert!(
+        direct
+            .summary()
+            .contains(&format!("master_hash={}", direct.master_hash))
+    );
+    assert_eq!(direct.slug, generator::SLUG);
+}
+
+#[test]
+fn a_master_lives_under_the_bench_home() {
+    let spec = generator::Spec {
+        nodes: 160,
+        history: 10,
+        seed: SEED,
+    };
+    assert!(generator::master_path(&spec).starts_with(generator::bench_home()));
 }
