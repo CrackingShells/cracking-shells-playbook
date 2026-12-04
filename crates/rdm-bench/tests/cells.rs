@@ -255,6 +255,10 @@ impl Home {
 }
 
 /// Give the owner write permission on `path`, which a read-only master took away.
+///
+/// The generator's `make_writable` does this for a whole tree, and the product code uses it. This test
+/// crate cannot include `generator.rs` for it: five of its items would be dead code here, and
+/// `allow(dead_code)` is barred by the hygiene gate. So this stays, as the one copy in the tests.
 #[cfg(unix)]
 fn make_writable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
