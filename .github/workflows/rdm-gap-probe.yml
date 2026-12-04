@@ -44,6 +44,7 @@ jobs:
           }
           "WHOLE-BINARY GUARD FAILURES: $fail / $n"
       - name: Loop the guard alone
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $n = 120; $fail = 0
@@ -53,6 +54,7 @@ jobs:
           }
           "SINGLE GUARD FAILURES: $fail / $n"
       - name: Attempt log
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           for ($i = 1; $i -le 8; $i++) {
@@ -60,6 +62,7 @@ jobs:
             & $env:GUARD_EXE probe_attempt_log --exact --test-threads=1 --nocapture 2>&1 | Select-String "PROBE"
           }
       - name: Loop the hammer
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $n = 40; $fail = 0
@@ -69,6 +72,7 @@ jobs:
           }
           "HAMMER FAILURES: $fail / $n"
       - name: "Rename stress (temp on C, then on D)"
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           cargo build --release --manifest-path probe/stress/Cargo.toml
