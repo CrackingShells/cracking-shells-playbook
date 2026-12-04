@@ -6,14 +6,16 @@ Leaf `analysis_simulator` of `rdm-read-path`, branch `task/rdm-read-path-analysi
 
 | Piece | Where |
 |:--|:--|
-| `simulate_dataset(planted, spread, seed, *, cells=None, runs_per_cell=10, dispatches=3, runs_per_dispatch=3)` | `crates/rdm-bench/analysis/rdm_analysis/simulate.py` |
+| `simulate_dataset(planted, spread, seed, *, cells=None, runs_per_cell=10, dispatches=9, runs_per_dispatch=1)` | `crates/rdm-bench/analysis/rdm_analysis/simulate.py` |
 | `simulate_robustness(...)`, the same arguments | same |
 | `write_dataset(tables, paths)`, `main(argv)`, `default_planted()`, `RUNS_HEADER` / `STAGES_HEADER` / `THROUGHPUT_HEADER` | same |
 | The planted truth | `crates/rdm-bench/study/planted.json` |
-| Twenty tests | `crates/rdm-bench/analysis/tests/test_simulate.py` |
+| Twenty-four tests | `crates/rdm-bench/analysis/tests/test_simulate.py` |
 | The data (gitignored, regenerated) | `crates/rdm-bench/study/data/simulated/<scenario>/{runs,stages,throughput}.csv` |
 
 `planted` is one scenario of `planted.json` (`planted["scenarios"]["sim_null"]`). `spread=None` takes the planted spread. The return value is `{"runs", "stages", "throughput"}`, each a dict of numpy columns in header order (text as `str` arrays, numbers as float64 with NaN for NA), so `analysis_truth` can run the battery on the tables or on the written files. `python -m rdm_analysis.simulate --out <dir>` reads `manifest.sim_*.json`, takes each dataset's id, path (relative to `data/simulated`), origin and seed from the manifest, and writes them; `--spread`, `--runs-per-cell`, `--dispatches`, `--runs-per-dispatch` change the parameters, `--write-planted <file>` rewrites `planted.json` from `default_planted()` (a test holds the committed file equal to it).
+
+**The CI shape (Eliott, 2026-12-04):** the default is 9 dispatches x 1 run per CI runner and 10 runs per host cell, the same 9 runs as the earlier 3 x 3 (a 3 x 3 cluster bootstrap covers 0.735, 9 x 1 covers 0.963). `--dispatches` and `--runs-per-dispatch` stay, and a 3 x 3 (or any `runs_per_dispatch` > 1) dataset is still generated, with `cluster_id` shared by the runs of one dispatch (`ubuntu-d1`). `analysis_truth` needs such a scenario for G7's cluster-unit mutant: with one run per dispatch, resampling runs and resampling clusters are the same operation, so the run-versus-cluster mutant is a no-op on every default dataset and shows only on a 3 x 3 CI-shaped one (`simulate_dataset(planted, None, seed, runs_per_dispatch=3, dispatches=3)`, or `--dispatches 3 --runs-per-dispatch 3` on the CLI, written to a directory of its own). Under 3 x 3 the planted partial exclusion (dispatch 9) does not exist, since there is no ninth dispatch.
 
 Same seed, same bytes. The seeds are the manifests' (1, 2, 3), never the code's.
 
@@ -43,7 +45,7 @@ The robustness case carries the effect because its manifest says `simulated-effe
       "ref_files": 3200,                    # x where base_ns applies
       "files_per_node": {"1": 2, "10": 13}, # files = nodes * this, by history
       "truth": {"SQ1": str, "SQ2": str, "SQ3": str},            # prose: which hypothesis is true
-      "noise": {"spread": 0.15, "family": "student_t"|"lognormal", "df": 4|null, "cluster_sd": 0.08},
+      "noise": {"spread": 0.15, "family": "student_t"|"lognormal", "df": 4|null, "cluster_sd": 0.08},   # acts only when runs_per_dispatch > 1
       "drift": {"model": "none"|"moving_average_over_order_index", "window": int, "sd": float},
       "host_factor": {host: float},         # latency multiplier; throughput is divided by it
       "slope":   {"by_path": {path: b}},    # same b on every OS and history level
@@ -54,7 +56,7 @@ The robustness case carries the effect because its manifest says `simulated-effe
       "stage_shares": {path: {stage: share}},                   # each path's shares sum to `closure`
       "reads_per_s": {conc_path: value},    # at host_factor 1; the host's value is value / host_factor
       "throughput": {"window_s": 10, "writer_rate_per_s": 5.0},
-      "exclusions": {"load_gate_rate": {host: p}, "ci_budget": [{"host","nodes","history","dispatch"}]} } } }
+      "exclusions": {"load_gate_rate": {host: p}, "ci_budget": [{"host","nodes","history","dispatch"}]}   # dispatch is 1-based, drops all its runs } } }
 ```
 
 The model of one kept run: `median_ns = base_ns[path] * host_factor[host] * (1 + profile_overhead if on) * (files / ref_files)^b[path] * exp(cluster + noise [+ drift])`. `b` is planted per path, so SQ1 is `single_node_read`, SQ2 is `warm_read_nochange` and `write_replace_process`; `warm_read_after_change` and the other write kinds follow the same *b* because the redesign makes them touch-bounded. The whole-campaign paths (`cold_open`, `diagnostics`, `tree_rev`) keep *b* = 1 in both scenarios, because they touch every file by definition; the ceilings and controls keep their own *b* in both. `analysis_truth` reads a cell's expected slope as `slope.by_path[path]`.
@@ -64,19 +66,19 @@ The model of one kept run: `median_ns = base_ns[path] * host_factor[host] * (1 +
 | *b* of SQ1, SQ2 paths | 1.0 | 0.05 | R01 states both (today ~1; the plan's second planted value 0.05) |
 | Latency at 3 200 files, `warm_read_nochange`, Mac | 3.5 ms | 90 µs | one `list_dir` plus about 1 µs per stat today; a few dozen µs of fixed work after |
 | SQ3 reads/s, 30 readers, 16k nodes x 10x | 30 (threads), 80 (processes) | 900, 1 400 | R01 measured about 66 reads/s at 1.6k nodes; 65 times more files at 16k x 10x lowers it; the effect value is 3 times the 300 line, so one-sided power is not the question |
-| Hosts, as seen on the figure | factor 0.8 to 1.9 | the same | SQ3 stays on its side of 300 on every host: null at most 108, effect at least 527 (medians) |
+| Hosts, as seen on the figure | factor 0.8 to 1.9 | the same | SQ3 stays on its side of 300 on every host: null at most 98, effect and robust at least 427 (medians) |
 | Closure | 0.98 | 0.98 | within R01's 5%; the unattributed share is its own row |
 | Spread (log-scale sd of the run noise) | 0.15 | 0.15 | **a placeholder: the pilot has not run, nobody has agreed it** (see Findings); `spread=` overrides it |
-| `cluster_sd` (CI dispatch-by-cell effect) | 0.08 | 0.08 | invented, no source; it makes the cluster bootstrap matter on CI |
+| `cluster_sd` (CI dispatch-by-cell effect) | 0.08 | 0.08 | invented, no source; it acts only when `runs_per_dispatch` > 1 (a dispatch-by-cell effect with one run per dispatch is indistinguishable from noise, so it is not drawn), where it makes the cluster bootstrap matter on CI |
 | Drift sd, window (robust only) | n/a | 0.15, 50 runs | invented, no source |
 
-What the data carry, measured on the written files (plain OLS of log median-of-runs on log files, off build, over the 12 host x history fits of each path): null 0.945 to 1.031, effect 0.016 to 0.085, robust -0.005 to 0.104. SQ3 medians per host: null 17.8 to 37.7 (threads) and 44.4 to 108.3 (processes); effect 527 to 1 265 and 713 to 1 742.
+What the data carry, measured on the written files (plain OLS of log median-of-runs on log files, off build, over the 36 host x history x path fits of the three SQ paths, default 9 x 1 CI shape): null 0.974 to 1.024, effect 0.022 to 0.078, robust 0.018 to 0.079. SQ3 medians per host: null 17.2 to 36.0 (threads) and 41.6 to 98.3 (processes); effect 467 to 1 148 and 775 to 1 837; robust 427 to 1 269 and 695 to 2 100.
 
 ### Layout
 
-All six hosts of `cells_expected.csv` (1 068 cells, 178 per host, build profiles as the file says) are written: hosts get 10 runs per cell; each CI runner gets 3 dispatches x 3 runs, with `cluster_id` = the dispatch (`ubuntu-d1`), and on hosts `cluster_id` = `run_id`. The default writes about 10 400 runs, 63 000 stage rows and 8 640 throughput rows per scenario.
+All six hosts of `cells_expected.csv` (1 068 cells, 178 per host, build profiles as the file says) are written: hosts get 10 runs per cell; each CI runner gets 9 dispatches x 1 run, with `cluster_id` = the dispatch (`ubuntu-d1` to `ubuntu-d9`; one run per cluster and cell), and on hosts `cluster_id` = `run_id`. The default writes about 10 400 runs, 64 000 stage rows and 8 960 throughput rows per scenario.
 
-- **Attrition:** each host has a load-gate rate (Mac 8%, dlb2 and bicmsi 3%): a run above the gate is an extra row with `excluded=1`, `exclusion_reason=load_gate`, a load above the gate, and NA for everything the dictionary allows NA for. CI windows drops the 16k x 10x dispatch 3 for every path (`ci_budget`, 147 rows). The kept runs of a cell stay at n.
+- **Attrition:** each host has a load-gate rate (Mac 8%, dlb2 and bicmsi 3%): a run above the gate is an extra row with `excluded=1`, `exclusion_reason=load_gate`, a load above the gate, and NA for everything the dictionary allows NA for. CI windows drops the 16k x 10x last dispatch (dispatch 9) for every path (`ci_budget`, 49 rows), leaving K = 8 dispatches there. The kept runs of a cell stay at n elsewhere.
 - **Stages:** rows exist for `build_profile=on` runs of latency paths: spans (with inclusive time, exclusive time, hits, min, max, bytes, `mb_per_s` = bytes over inclusive seconds), the `Fs` syscalls (`list_dir`, `stat`, `read`, `sync_file`, `sync_dir`) mirroring their span, and one `unattributed` row. Per run, exclusive spans plus the unattributed row equal the wall time to the nanosecond rounding. P3 `ceiling_mode` rows carry the single stage of their ceiling.
 - **Throughput:** the 16 concurrency shapes (threads and processes at 1, 4, 16, 30, with and without the writer) have a planted rate (`reads_per_s` table, scaling as readers^exponent, 0.9 with a writer), Poisson counts per second over a 10 s window; `reads_completed` is the series' sum.
 - **`warmup` and `k`:** 5/20, 3/10, 2/5 or 1/3 by the cell's expected latency; 0/0 on throughput cells.
@@ -90,7 +92,7 @@ The independence guard `simulate_shares_no_code_with_the_estimators` walks the s
 | `import rdm_analysis.load` added to `simulate.py` | 66f42fc | `test_simulate.py::test_simulate_shares_no_code_with_the_estimators` | `simulate.py imports estimator code: ['rdm_analysis.load']` |
 | `from . import battery` added | 66f42fc | the same | `simulate.py imports estimator code: ['.battery']` |
 
-Every guard was also seen red against a plausible bug before the leaf closed (temporary patches on the head of the leaf, reverted). Before the code existed, each step's tests were red as a whole: step 1, 14 tests, 1 failed and 13 errors (no `planted.json`, no `simulate_dataset`); step 2, 19 tests, 2 failed and 14 errors; step 3's guard passes on clean code and fails on the mutants above.
+Every guard was also seen red against a plausible bug before the leaf closed (temporary patches on the head of the leaf, reverted). Before the code existed, each step's tests were red as a whole: step 1, 14 tests, 1 failed and 13 errors (no `planted.json`, no `simulate_dataset`); step 2, 19 tests, 2 failed and 14 errors; step 3's guard passes on clean code and fails on the mutants above. The 9 x 1 change (see the CI shape above) was tests first too: 5 of the 24 failed before the code moved (the defaults, the 27 CI clusters, the planted dispatch 9, the K = 8, the cluster effect on one run per dispatch); the guard that a 3 x 3 dataset still shares `cluster_id` within a dispatch passes on both and went red (with two others) against a temporary patch that gives every CI run its own `cluster_id`.
 
 | Mutant on `simulate.py` | Guard that went red |
 |:--|:--|
@@ -114,15 +116,15 @@ Not reused, deliberately: `load.py`, `battery.py`, `sizing.py` and `figures.py`.
 
 ## Cost
 
-No loop runs over runs or cells: the loops are over distinct keys (at most 51 paths), the 6 hosts, the 23 stages and 20 000-row chunks of the writer. Row counts do not grow with node count (the simulator never builds a campaign), only with the run count. Measured on this Mac (M3 Pro, load low), median of five in-process runs at the default (10 per host, 3 x 3 per CI runner):
+No loop runs over runs or cells: the loops are over distinct keys (at most 51 paths), the 6 hosts, the 23 stages and 20 000-row chunks of the writer. Row counts do not grow with node count (the simulator never builds a campaign), only with the run count. Measured on this Mac (M3 Pro, load low), median of five in-process runs at the default (10 per host, 9 x 1 per CI runner):
 
 | What | Time |
 |:--|:--|
-| generate one scenario | 0.045 s |
-| write one scenario (about 9.5 MB of CSV) | 0.26 s |
-| all three scenarios, generate and write | 0.92 s (five runs: 0.91 to 0.94) |
-| `python -m rdm_analysis.simulate` end to end, through `uv run` | 1.1 s, maximum resident set 342 MB |
-| the same at 10 times the runs (100 per host, 10 x 10 per CI runner; 109 000 runs per scenario) | 9.7 s, maximum resident set 2.0 GB, 299 MB of CSV |
+| generate one scenario | 0.042 s |
+| write one scenario (about 9.5 MB of CSV) | 0.245 s |
+| all three scenarios, generate and write | 0.89 s (five runs: 0.84 to 0.92) |
+| `python -m rdm_analysis.simulate` end to end, through `uv run` | 1.07 s, maximum resident set 304 MB |
+| the same at 10 times the runs (100 per host, 100 x 1 per CI runner; 109 000 runs per scenario) | 9.6 s, maximum resident set 1.9 GB, 300 MB of CSV |
 
 The writer dominates and is linear in rows; generation memory is not chunked, so a run count far above 100 per cell needs the scenarios written one at a time (the CLI already does that). Scratch and output of these measurements were written under the scratchpad and deleted.
 
@@ -141,6 +143,6 @@ Spec and contract defects are reported, not built around.
 9. **`reads_per_s` is a covariate in the dictionary** (the checker rejects an all-NA outcome), so the SQ3 outcome is selected by name, not by role. The battery's loader must not rely on `role == "outcome"` to find it.
 10. **`warmup` and `k` on throughput cells.** The dictionary calls them iterations; the simulator writes 0 and 0 there. Whether the harness writes seconds of warm-up instead is open.
 11. **The three manifests' provenance is stale.** They carry `code_commit` `e897b19`, `instrument` "the file exists only once that leaf writes it" and one date; once this leaf merges, `analysis_battery` (owner of `manifest*.json`) should record the simulator's commit. `compare` of `manifest.json` with each `manifest.sim_*.json` says `RESULT=SWAPPABLE`, `sim_robust` included (its origin differs, which `compare` ignores by design).
-12. **`simulate_dataset`'s signature gained keyword arguments** (`cells`, `runs_per_cell`, `dispatches`, `runs_per_dispatch`) beyond the spec's `(planted, spread, seed)`: R01 makes the run count a parameter and a test needs small cases. `planted` is one scenario with `ref_files` and `files_per_node` copied into it so it is self-contained; `lines` stays at the top.
+12. **`simulate_dataset`'s signature gained keyword arguments** (`cells`, `runs_per_cell`, `dispatches`, `runs_per_dispatch`) beyond the spec's `(planted, spread, seed)`: R01 makes the run count a parameter and a test needs small cases. Their defaults are 10, 9 and 1. `planted` is one scenario with `ref_files` and `files_per_node` copied into it so it is self-contained; `lines` stays at the top.
 13. **Heavy-tailed noise makes sample sd unstable.** Student-t with 4 degrees of freedom has a finite variance (the spread) and an infinite fourth moment, so a sample sd over a few hundred runs wanders by tens of percent; the tests check the sd at 15% over about 2 000 runs and the tails by excess kurtosis. `analysis_truth` should not read the sd of one dataset as the planted spread.
 Gate result (not a finding): `uv run crates/rdm-bench/study/hygiene.py analysis_simulator`, run in full by the coordinator from this worktree, printed `hygiene ok` with exit 0, clippy with and without `profile` included. The implementer's own run had skipped clippy (`--skip clippy`, also exit 0).

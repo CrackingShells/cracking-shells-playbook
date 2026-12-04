@@ -423,7 +423,7 @@
             "host": "windows",
             "nodes": 16000,
             "history": 10,
-            "dispatch": 3
+            "dispatch": 9
           }
         ]
       }
@@ -848,7 +848,7 @@
             "host": "windows",
             "nodes": 16000,
             "history": 10,
-            "dispatch": 3
+            "dispatch": 9
           }
         ]
       }
@@ -1273,7 +1273,7 @@
             "host": "windows",
             "nodes": 16000,
             "history": 10,
-            "dispatch": 3
+            "dispatch": 9
           }
         ]
       }

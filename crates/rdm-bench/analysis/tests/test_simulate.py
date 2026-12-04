@@ -166,7 +166,7 @@ def test_throughput_on_each_side_of_300(written, planted):
         for path in ("conc_threads_t30_w0", "conc_procs_p30_w0"):
             for host in np.unique(runs["host"]):
                 sel = kept & (runs["path"] == path) & (runs["host"] == host)
-                assert sel.sum() >= 6  # 10 on a host, 9 on CI, 6 where a dispatch was dropped
+                assert sel.sum() >= 8  # 10 on a host, 9 on CI, 8 where the last dispatch was dropped
                 med = float(np.median(rate[sel]))
                 assert side * (med - line) > 0, f"{scenario} {host} {path}: {med:.1f} reads/s"
                 # the planted value, as seen on this host, is the median of the data
@@ -247,7 +247,13 @@ def test_every_expected_cell_is_present_and_exclusions_carry_reasons(written):
         host_rows = np.isin(runs["host"], ["mac", "dlb2", "bicmsi"])
         assert (runs["cluster_id"][host_rows] == runs["run_id"][host_rows]).all()
         ci_clusters = np.unique(runs["cluster_id"][~host_rows])
-        assert len(ci_clusters) == 3 * 3  # 3 dispatches on each of 3 runners
+        assert len(ci_clusters) == 9 * 3  # 9 dispatches on each of 3 runners, one run per dispatch and cell
+        ci = ~host_rows
+        per_cell = {}
+        for key, cluster in zip(zip(runs["host"][ci], runs["nodes"][ci], runs["history"][ci], runs["path"][ci],
+                                    runs["build_profile"][ci]), runs["cluster_id"][ci]):
+            per_cell.setdefault(key, []).append(cluster)
+        assert all(len(c) == len(set(c)) == 9 for key, c in per_cell.items() if key[:3] != ("windows", "16000", "10"))
         assert len(set(runs["run_id"])) == len(runs["run_id"])
 
 
@@ -350,3 +356,66 @@ def test_simulate_shares_no_code_with_the_estimators():
     allowed = set(sys.stdlib_module_names) | {"numpy"}
     foreign = [m for m in found if m.lstrip(".").split(".")[0] not in allowed or m.startswith(".") or m.startswith("dynamic.")]
     assert not foreign, f"simulate.py imports beyond the standard library and numpy: {foreign}"
+
+
+def test_defaults_are_ten_runs_per_host_cell_and_nine_dispatches_of_one_run():
+    import inspect
+
+    for fn in (simulate.simulate_dataset, simulate.simulate_robustness):
+        params = inspect.signature(fn).parameters
+        assert (params["runs_per_cell"].default, params["dispatches"].default, params["runs_per_dispatch"].default) == (10, 9, 1)
+    parser_defaults = {}
+    real_parse = simulate.argparse.ArgumentParser.parse_args
+
+    def spy(self, args=None, namespace=None):
+        parser_defaults.update({a.dest: a.default for a in self._actions})
+        raise SystemExit(0)
+
+    simulate.argparse.ArgumentParser.parse_args = spy
+    try:
+        with pytest.raises(SystemExit):
+            simulate.main([])
+    finally:
+        simulate.argparse.ArgumentParser.parse_args = real_parse
+    assert (parser_defaults["runs_per_cell"], parser_defaults["dispatches"], parser_defaults["runs_per_dispatch"]) == (10, 9, 1)
+
+
+def test_the_planted_ci_budget_drops_the_last_dispatch(written, planted):
+    for scenario in SCENARIOS:
+        assert planted["scenarios"][scenario]["exclusions"]["ci_budget"] == [
+            {"host": "windows", "nodes": 16000, "history": 10, "dispatch": 9}]
+        runs = written[scenario]["runs"]
+        cell = (runs["host"] == "windows") & (runs["nodes"] == "16000") & (runs["history"] == "10")
+        dropped = cell & (runs["exclusion_reason"] == "ci_budget")
+        assert set(runs["cluster_id"][dropped]) == {"windows-d9"}
+        paths = np.unique(runs["path"][cell])
+        for path in paths:
+            kept = cell & (runs["path"] == path) & (runs["excluded"] == "0")
+            assert len(set(runs["cluster_id"][kept])) == 8, path  # K = 8 dispatches left
+
+
+def test_a_3x3_dataset_is_still_generated_with_clusters_shared_within_a_dispatch(planted):
+    spec = planted["scenarios"]["sim_null"]
+    runs = simulate.simulate_dataset(spec, None, seed=3, runs_per_cell=2, dispatches=3, runs_per_dispatch=3)["runs"]
+    ci = np.isin(runs["host"], ["ubuntu", "macos"]) & (runs["excluded"] == 0)
+    cells = {}
+    for key, cluster in zip(zip(runs["host"][ci], runs["nodes"][ci], runs["history"][ci], runs["path"][ci],
+                                runs["build_profile"][ci]), runs["cluster_id"][ci]):
+        cells.setdefault(key, []).append(str(cluster))
+    for key, clusters in cells.items():
+        assert len(clusters) == 9, key
+        assert sorted(set(clusters)) == [f"{key[0]}-d{d}" for d in (1, 2, 3)]
+        assert all(clusters.count(c) == 3 for c in set(clusters)), "three runs share each dispatch's cluster"
+
+
+def test_cluster_effect_acts_only_with_several_runs_per_dispatch(planted):
+    spec = planted["scenarios"]["sim_null"]
+    loud = json.loads(json.dumps(spec))
+    loud["noise"]["cluster_sd"] = 0.5
+
+    def medians(s, dispatches, per):
+        r = simulate.simulate_dataset(s, None, seed=4, runs_per_cell=2, dispatches=dispatches, runs_per_dispatch=per)["runs"]
+        return r["median_ns"]
+
+    assert np.array_equal(medians(spec, 9, 1), medians(loud, 9, 1), equal_nan=True)
+    assert not np.array_equal(medians(spec, 3, 3), medians(loud, 3, 3), equal_nan=True)
