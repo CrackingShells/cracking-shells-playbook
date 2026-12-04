@@ -30,7 +30,7 @@ Fill the skeleton `bench` job: a matrix of `ubuntu-latest`, `macos-latest` and `
 **Implementation Logic**:
 With Eliott's word, push and dispatch once (`gh workflow run rust.yml -f bench=true`), watch it to completion (a wait that ends by itself), and record each OS leg's runtime and the generation time of the largest cell. If the largest cell would exceed the budget, drop it first (Step 1's `--skip`), record the decision, and ask the coordinator for the evolution-log entry. Download the artifact with `gh run download` into `crates/rdm-bench/study/data/real/ci/<os>/`.
 **Deliverables**: `.github/workflows/rust.yml`: the `timeout-minutes` and any `--skip` set from the measurement; `crates/rdm-bench/study/data/real/ci/<os>/`: the first dispatch's `runs.csv`, `stages.csv`, `throughput.csv`; `__reports__/rdm_read_path_efficiency/leaves/run_ci/01-report.md`: section "First dispatch and budget"
-**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` (expected: PASS)
+**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/ci/manifest.json` (expected: PASS)
 **Commit**: `chore(rdm-bench): record the first CI dispatch and set the job budget`
 
 ## Step 3: Two more dispatches, coverage and report

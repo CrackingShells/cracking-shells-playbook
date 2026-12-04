@@ -7,7 +7,7 @@
 - [ ] The leaf reports of `probe_amendment_rewrites`, `probe_notifications` and `pilot` hold the P5, P6 and P7 answers
 **Success Gates**:
 - ⬜ [run] `uv run crates/rdm-bench/study/regenerate_findings.py --check` exits 0: it regenerates every number in `__reports__/rdm_read_path_efficiency/02-findings_baseline_v0.md` from the datasets and finds each equal to the report's, and every number carries a dataset id
-- ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` for every real dataset before the script reads any
+- ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/<host>/manifest.json` prints `RESULT=OK` for each of mac, dlb2, bicmsi and ci before the script reads any
 - ⬜ [static] The report shows SQ1 and SQ2 on their 90% intervals against *b* = 0.1 and SQ3 on its lower one-sided 95% bound against 300 reads/s, per OS and history level, every pre-specified cell (nulls included), with the outcome pattern of R01's table; an inconclusive cell is shown as inconclusive, never as a pass
 - ⬜ [static] P1 to P7 are labelled exploratory wherever they appear; P1 and P3 rows carry stable row ids (`P1-<nn>`, `P3-<nn>`) that the architecture report cites; P5 and P6 are quoted from their leaf reports and P7 from the pilot's, each with its source
 - ⬜ [static] The three controls' results and the attrition per host are shown, the Windows Defender difference is shown as measured on CI only, and claims stay within the data (bic-msi's Defender is off, the CI runners carry no load gate)

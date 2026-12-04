@@ -3,7 +3,7 @@
 **Goal**: The real analysis code is run on the simulated datasets and recovers what was planted: coverage of its intervals and the rate of each outcome pattern over 1 000 simulations at the pilot's spread, with Monte Carlo errors, plus one robustness case the fitted model did not generate. G7 is the pipeline's guard and gates the findings report. **[verifier]** A fresh verifier attacks it (R01 verifier table, plus the sanity line).
 **Pre-conditions**:
 - [ ] The pilot's spread is recorded in `crates/rdm-bench/study/manifest.json`
-- [ ] `analysis_battery` and `analysis_simulator` are merged, and `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` for the simulated datasets
+- [ ] `analysis_battery` and `analysis_simulator` are merged, and `uv run <designing-tests>/scripts/study_contract.py check` prints `RESULT=OK` on each `crates/rdm-bench/study/manifest.sim_*.json` after the simulator has written them
 - [ ] No matrix is running on the machine where the reduced local runs happen: G7 is never run on a host mid-matrix
 **Success Gates**:
 - ⬜ [run] `uv run --project crates/rdm-bench/analysis --with pytest pytest crates/rdm-bench/analysis/tests/test_truth.py` passes at a reduced simulation count: planted *b* = 1 is read as evidence against and *b* = 0.05 as support on the SQ1 line; SQ3 on each side of 300 reads/s gives the matching outcome; planted stage shares are recovered within their intervals

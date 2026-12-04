@@ -8,7 +8,7 @@
 **Success Gates**:
 - ⬜ [run] `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes at the end of the leaf: the code that ran is the code the pilot tag froze
 - ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host mac --data crates/rdm-bench/study/data/real/mac` passes: every cell of `cells_expected.csv` for this host is in `runs.csv` at n = 10 or more, each exclusion carries its reason, and every kept row starts below the load gate (1-minute load average below 1.5)
-- ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` for the `real` datasets under `crates/rdm-bench/study/data/real/mac`
+- ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/mac/manifest.json` prints `RESULT=OK` for the `real` datasets under `crates/rdm-bench/study/data/real/mac`
 - ⬜ [static] Every row's `harness_sha` and `master_hash` match the tagged build and its master, the SHA-named binary path is recorded in `__reports__/rdm_read_path_efficiency/leaves/run_mac/01-report.md`, and the P1 and P3 cells were run first
 - ⬜ [static] No other build and no simulation ran on the host during the matrix, and every excluded run (load gate, signature mismatch) was rerun and recorded as attrition
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py run_mac` passes
@@ -21,7 +21,7 @@
 Check out the tag in a scratch worktree, build `cargo build --release -p rdm-bench --locked` and again with `--features profile` into one dedicated target directory in the scratchpad, and copy each binary to a path named by its SHA. Generate the masters once (`rdm-bench generate`), reused by key.
 Run the `matrix` subcommand (bench_cells' host, cell-filter and output options, used as built) on the P1 and P3 cells with the profile-on build at n = 10, the load gate on and the order randomized, one cell after another. Copy the output into `crates/rdm-bench/study/data/real/mac`. The coordinator watches the run itself (a background process, with a wait that ends by itself), never polling in a loop.
 **Deliverables**: `crates/rdm-bench/study/data/real/mac/runs.csv`, `crates/rdm-bench/study/data/real/mac/stages.csv`, `crates/rdm-bench/study/data/real/mac/throughput.csv`: the P1 and P3 cells; `__reports__/rdm_read_path_efficiency/leaves/run_mac/01-report.md`: section "Build and binaries"
-**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` (expected: PASS)
+**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/mac/manifest.json` (expected: PASS)
 **Commit**: `chore(rdm-bench): record the mac P1 and P3 baseline`
 
 ## Step 2: The remaining cells
@@ -29,7 +29,7 @@ Run the `matrix` subcommand (bench_cells' host, cell-filter and output options, 
 **Implementation Logic**:
 Run the remaining cells: SQ1 to SQ3 on the profile-off build (the five sizes × the two histories × the paths, and the P4 concurrency shapes whose throughput feeds SQ3), then the P2 write cells on the profile-on build. Masters are keyed and read-only; each run copies its master to `runs/<run_id>/` with the mtimes kept. The load gate excludes and reruns; each exclusion is recorded with its reason. Append the output to `crates/rdm-bench/study/data/real/mac`.
 **Deliverables**: `crates/rdm-bench/study/data/real/mac/runs.csv`, `crates/rdm-bench/study/data/real/mac/stages.csv`, `crates/rdm-bench/study/data/real/mac/throughput.csv`: all remaining cells
-**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` (expected: PASS)
+**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/mac/manifest.json` (expected: PASS)
 **Commit**: `chore(rdm-bench): record the mac baseline`
 
 ## Step 3: Coverage, attrition and report

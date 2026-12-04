@@ -2,9 +2,9 @@
 
 **Goal**: `rdm_analysis/simulate.py` generates contract-shaped simulated datasets with planted truth and heavy-tailed noise, sharing no code with the estimators, so that G7 can ask whether the analysis recovers what was planted.
 **Pre-conditions**:
-- [ ] `scaffold` is merged into `feat/rdm-read-path`, so the manifest pre-declares the simulated dataset ids and paths and `simulate.py` exists empty
+- [ ] `scaffold` is merged into `feat/rdm-read-path`, so `manifest.sim_null.json`, `manifest.sim_effect.json` and `manifest.sim_robust.json` pre-declare the simulated datasets and paths and `simulate.py` exists empty
 **Success Gates**:
-- ⬜ [run] `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.simulate --out crates/rdm-bench/study/data/simulated` writes every simulated dataset the manifest declares, and `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` for each (`simulated-null` and `simulated-effect`)
+- ⬜ [run] `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.simulate --out crates/rdm-bench/study/data/simulated` writes every simulated dataset the three `manifest.sim_*.json` declare, and `uv run <designing-tests>/scripts/study_contract.py check` prints `RESULT=OK` on each of them, and `compare` with `manifest.json` says swappable (`simulated-null` and `simulated-effect`)
 - ⬜ [run] `uv run --project crates/rdm-bench/analysis --with pytest pytest crates/rdm-bench/analysis/tests/test_simulate.py` passes: the planted values in `planted.json` are what the data carries (slope recovered by a plain least-squares fit written in the test, not by the battery), stage shares sum to the planted closure, throughput lies on each side of 300 reads/s, and the same seed gives the same file
 - ⬜ [run] `uv run --project crates/rdm-bench/analysis --with pytest pytest crates/rdm-bench/analysis/tests/test_simulate.py -k shares_no_code` passes (the independence half of G7: `simulate.py` imports nothing from `load`, `battery`, `sizing` or `figures`, checked on its syntax tree), seen red against a mutant that imports `rdm_analysis.load`
 - ⬜ [static] Planted values are recorded in `crates/rdm-bench/study/planted.json`, not in the manifest (this contradicts R01's leaf-conditions row, which says "manifest"; the ownership map and the scaffold's pre-declared datasets decide, reported as a finding)
@@ -26,7 +26,7 @@ Write `test_simulate.py` first: `planted_slope_is_recovered_by_plain_ols`, `stag
 **Implementation Logic**:
 Add `simulate_robustness(planted, spread, seed)`: log-normal noise with run-level drift, written under its own pre-declared id. Write the CLI (`python -m rdm_analysis.simulate --out <dir>`) so it writes every simulated id the manifest declares into the ignored `crates/rdm-bench/study/data/simulated/`. Run `study_contract.py check` on each until `RESULT=OK`; a dataset the manifest does not declare is a finding for the coordinator, never a manifest edit (the manifest belongs to `analysis_battery` at this level).
 **Deliverables**: `crates/rdm-bench/analysis/rdm_analysis/simulate.py`: fn `simulate_robustness`, `main`; `crates/rdm-bench/analysis/tests/test_simulate.py`: test `robustness_case_has_run_level_drift`
-**Consistency Checks**: `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.simulate --out crates/rdm-bench/study/data/simulated && uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` (expected: PASS)
+**Consistency Checks**: `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.simulate --out crates/rdm-bench/study/data/simulated && uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.sim_null.json` (expected: PASS)
 **Commit**: `feat(rdm-analysis): add the robustness case and write the declared datasets`
 
 ## Step 3: Independence guard and report

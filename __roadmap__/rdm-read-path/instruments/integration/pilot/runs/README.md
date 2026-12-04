@@ -15,7 +15,7 @@ Every pre-specified cell of the matrix is measured on each host and CI OS at n =
 
 ## Success Gates
 - ✅ `uv run crates/rdm-bench/study/check_coverage.py` finds every cell of `cells_expected.csv` for each of the Mac, dlb2, bic-msi and the three CI OS, each exclusion with its reason
-- ✅ `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK` for every real dataset
+- ✅ `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/<host>/manifest.json` prints `RESULT=OK` for each of mac, dlb2, bicmsi and ci
 - ✅ G7 is green with its four mutants red, and the coverage of the 90% and 95% intervals is at least 93% with its Monte Carlo error
 - ✅ No host build or simulation ran on a host mid-matrix
 
