@@ -12,11 +12,11 @@ them as a load-gated, seeded, randomized matrix of one child process per run on 
 | 3 | `b4781ef` | the table of 45 rows, the runner, the run copy |
 | 4 | `482862e`, `c6f6fb7` | the matrix, the gate, the CSV mappings; then the `over_coverage` row |
 | 5 | `c0b07de`, `fbedfe5`, `8703bfe`, `8f465af` | `check_coverage.py`, G6 end to end, two tests that closed holes the mutants found, `copy_ns`, the report |
-| merge | `6649474` | the generator's fixes (head `99636fa`: per-key lock, `make_writable`, a `masters/<name>.hash` sidecar checked on reuse, a line-ending-independent `generator_sha`), stacked |
+| merge | `6649474`, `ab550f3` | the generator's fixes (head `99636fa`: per-key lock, `make_writable`, a `masters/<name>.hash` sidecar checked on reuse, a line-ending-independent `generator_sha`), then its test fix `d083a5f`, stacked |
 
 Tests (`cargo test -p rdm-bench --locked`): 15 in `tests/cells.rs` (about 115 s in debug), 24 unit tests of the bin (25 with
-`--features profile`; 4 of the 24 came with the generator's fixes). `tests/generator.rs` is the generator leaf's: at its own head
-`99636fa` 3 of its 18 tests fail (see Findings, "The generator's own test"). Every run of the suite leaves nothing behind: test homes restore the write bit of their
+`--features profile`; 4 of the 24 came with the generator's fixes). `tests/generator.rs` is the generator leaf's: 19 tests, all green
+on the merged tree since its fix `d083a5f` (see Findings, "The generator's own test"). The whole suite exits 0. Every run of the suite leaves nothing behind: test homes restore the write bit of their
 read-only masters before deleting them.
 
 ## Mutants G6
@@ -155,7 +155,7 @@ value in these cells until D1 and E2 are resolved; `check_coverage.py` warns abo
 | Copy cost | The run copy costs 111 to 118 us a file, 23 to 25 s at 208 000 files, a third of the measured matrix time (Hot loop cost). |
 | A copy that resets mtimes | The design note predicted that the warm signature would then show reads. It does not: `prepare` settles the handle (reads until a read makes none, at most 10 times 0.5 s), which absorbs the 2 s racy window. The mutant is caught by `run_copy_preserves_mtimes`, which compares mtimes to the nanosecond, and costs about 2 s of settle per run. The fidelity the copy gives is the same state on every host, not a different measurement. |
 | Cleanup | A matrix killed in the middle leaves a run copy under `runs/` and no way to resume; the rows already written stay. Nothing deletes `runs/` of a dead run: `rm -rf` of `$RDM_BENCH_HOME/runs`. A killed `generate` used to leave a read-only `.tmp-*` in `masters/` that the generator refused to remove; since `99636fa` it removes it (`make_writable`, tested by the generator). |
-| The generator's own test | At `99636fa`, 3 of the 18 tests of `tests/generator.rs` (`generated_campaign_opens_cold_with_no_diagnostics`, `master_hash_is_recomputed_from_the_files`, `brute_force_recount_matches_the_cell`) fail on their helper's assertion "exactly one master": the new `masters/<name>.hash` sidecar is a second entry of `masters/`. The file is identical on my branch and on theirs, so it is not caused by the merge; it is the generator leaf's to fix. |
+| The generator's own test | At `99636fa`, 3 tests of `tests/generator.rs` (`generated_campaign_opens_cold_with_no_diagnostics`, `master_hash_is_recomputed_from_the_files`, `brute_force_recount_matches_the_cell`) failed on their helper's assertion "exactly one master": the `masters/<name>.hash` sidecar is a second entry of `masters/`. **Fixed upstream by `d083a5f`** (the tests find the master by name), merged in `ab550f3`. |
 | Master names | A master is `masters/n<nodes>-h<history>-s<seed>-g<generator_sha>` with a sidecar `<name>.hash`. Nothing of mine hard-codes a name: the matrix and `cell` take the path and `Meta` from `generate_master`, the matrix checks it against `master_path`, and the tests read the path `generate` prints. |
 | Contract check on CI | `small_matrix_is_complete_and_conforms` runs `study_contract.py check` when it finds the script (`STUDY_CONTRACT_PY`, else the `designing-tests` plugin cache). CI has neither the script nor `uv` on the test job, so there the step is skipped, and the rest of the test (the matrix and `check_coverage.py`, run with `python`) still runs. `RDM_REQUIRE_CONTRACT_CHECK=1` makes a missing script a failure. Vendoring the script is the coordinator's decision. |
 
