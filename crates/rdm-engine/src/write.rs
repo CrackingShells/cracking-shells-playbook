@@ -291,6 +291,7 @@ impl Store {
         in_batch: bool,
         dry_run: bool,
     ) -> Result<Receipt<Vec<OpResult>>, StoreError> {
+        crate::span!(crate::span::CALL, "store.run");
         let wrap = |index: usize, e: StoreError| {
             if in_batch {
                 StoreError::InBatch {
@@ -312,7 +313,10 @@ impl Store {
         // replay and stale checks never see a state older than the lock. A recovery that changed
         // files is caught here: a file it replaced has another identity, a modification time of
         // now and so a racy entry.
-        self.refresh()?;
+        {
+            crate::span!(crate::span::CALL, "run.refresh");
+            self.refresh()?;
+        }
 
         // 3.1 Replay.
         if let Some(op_id) = &header.op_id
@@ -321,10 +325,16 @@ impl Store {
             return Ok(receipt);
         }
         // 3.2 The files the operations touch are read from the disk, never served from the cache.
-        let mut read = self.read_touched(ops)?;
+        let mut read = {
+            crate::span!(crate::span::CALL, "run.read_touched");
+            self.read_touched(ops)?
+        };
         // The revision of the whole campaign, when presented.
         if let Some(expected) = expected_tree_rev {
-            let current = self.tree_rev();
+            let current = {
+                crate::span!(crate::span::COMPUTE, "run.tree_rev");
+                self.tree_rev()
+            };
             if *expected != current {
                 return Err(StoreError::Stale {
                     current: Current::Tree { tree_rev: current },
@@ -332,22 +342,31 @@ impl Store {
             }
         }
         let (w, plan) = loop {
-            let mut w = Working {
-                campaign: self.state.campaign.clone(),
-                disk_revs: self.state.revs.clone(),
-                created: Vec::new(),
-                changes: Vec::new(),
-                comments: Vec::new(),
-                results: Vec::new(),
-                structural: false,
-                snapshot: serde_json::Map::new(),
-                removed: Vec::new(),
+            let mut w = {
+                crate::span!(crate::span::COMPUTE, "run.clone");
+                Working {
+                    campaign: self.state.campaign.clone(),
+                    disk_revs: self.state.revs.clone(),
+                    created: Vec::new(),
+                    changes: Vec::new(),
+                    comments: Vec::new(),
+                    results: Vec::new(),
+                    structural: false,
+                    snapshot: serde_json::Map::new(),
+                    removed: Vec::new(),
+                }
             };
-            for (i, op) in ops.iter().enumerate() {
-                self.apply_op(&mut w, header, op, in_batch)
-                    .map_err(|e| wrap(i, e))?;
+            {
+                crate::span!(crate::span::COMPUTE, "run.apply");
+                for (i, op) in ops.iter().enumerate() {
+                    self.apply_op(&mut w, header, op, in_batch)
+                        .map_err(|e| wrap(i, e))?;
+                }
             }
-            self.check_whole(&w, header).map_err(|e| wrap(0, e))?;
+            {
+                crate::span!(crate::span::COMPUTE, "run.check_whole");
+                self.check_whole(&w, header).map_err(|e| wrap(0, e))?;
+            }
             // 4. Every after-image, the amendment's ULID.
             let plan = self.plan(&w, header);
             // A file the plan rewrites that was not read from the disk yet (a sibling a rebalance
@@ -371,16 +390,24 @@ impl Store {
             self.state = self.entries.build(&slug)?;
         };
         if dry_run {
+            let tree_rev = {
+                crate::span!(crate::span::COMPUTE, "run.tree_rev");
+                self.tree_rev()
+            };
             return Ok(Receipt {
                 result: w.results,
                 amendment: None,
-                tree_rev: self.tree_rev(),
+                tree_rev,
                 replayed: false,
             });
         }
         // 5. Apply. 6. Bring the state up to date from what was written.
         let amendment = plan.amendment.as_ref().map(|a| a.id.clone());
-        if let Err(e) = self.apply_plan(&plan) {
+        let applied = {
+            crate::span!(crate::span::IO, "run.apply_plan");
+            self.apply_plan(&plan)
+        };
+        if let Err(e) = applied {
             // Whatever was written is on disk: drop the entries of every path the plan touched,
             // not guessed, and read them again.
             for effect in &plan.effects {
@@ -389,11 +416,18 @@ impl Store {
             let _ = self.refresh();
             return Err(e);
         }
-        self.write_through(w.campaign, &plan, began);
+        {
+            crate::span!(crate::span::COMPUTE, "run.write_through");
+            self.write_through(w.campaign, &plan, began);
+        }
+        let tree_rev = {
+            crate::span!(crate::span::COMPUTE, "run.tree_rev");
+            self.tree_rev()
+        };
         Ok(Receipt {
             result: w.results,
             amendment,
-            tree_rev: self.tree_rev(),
+            tree_rev,
             replayed: false,
         })
     }
@@ -755,6 +789,7 @@ impl Store {
     /// Builds every after-image and the ordered effects: creates parents first, replaces, the
     /// amendment, deletes deepest first.
     fn plan(&mut self, w: &Working, header: &Header) -> Plan {
+        crate::span!(crate::span::COMPUTE, "run.plan");
         let before = &self.state.campaign;
         let stamped = version_string(FORMAT_VERSION);
         let mut creates = Vec::new();
@@ -818,29 +853,32 @@ impl Store {
             });
 
         let mut effects = Vec::new();
-        let text = |n: &Node| encode(n);
-        let node_path = |n: &Node| RecordKind::Node.logical(&n.id());
-        effects.extend(creates.iter().map(|n| IntentEffect::Create {
-            path: node_path(n),
-            bytes: text(n),
-        }));
-        effects.extend(comments.iter().map(|c| IntentEffect::Create {
-            path: RecordKind::Comment.logical(&c.id),
-            bytes: encode(c),
-        }));
-        effects.extend(puts.iter().map(|n| IntentEffect::Put {
-            path: node_path(n),
-            bytes: text(n),
-        }));
-        if let Some(a) = &amendment {
-            effects.push(IntentEffect::Create {
-                path: RecordKind::Amendment.logical(&a.id),
-                bytes: encode(a),
-            });
+        {
+            crate::span!(crate::span::COMPUTE, "run.encode");
+            let text = |n: &Node| encode(n);
+            let node_path = |n: &Node| RecordKind::Node.logical(&n.id());
+            effects.extend(creates.iter().map(|n| IntentEffect::Create {
+                path: node_path(n),
+                bytes: text(n),
+            }));
+            effects.extend(comments.iter().map(|c| IntentEffect::Create {
+                path: RecordKind::Comment.logical(&c.id),
+                bytes: encode(c),
+            }));
+            effects.extend(puts.iter().map(|n| IntentEffect::Put {
+                path: node_path(n),
+                bytes: text(n),
+            }));
+            if let Some(a) = &amendment {
+                effects.push(IntentEffect::Create {
+                    path: RecordKind::Amendment.logical(&a.id),
+                    bytes: encode(a),
+                });
+            }
+            effects.extend(deletes.iter().map(|id| IntentEffect::Del {
+                path: RecordKind::Node.logical(id),
+            }));
         }
-        effects.extend(deletes.iter().map(|id| IntentEffect::Del {
-            path: RecordKind::Node.logical(id),
-        }));
         Plan {
             effects,
             puts,
@@ -859,6 +897,7 @@ impl Store {
         let intent_ulid = if multi { Some(self.ulid()) } else { None };
         let fs = self.fs();
         if let Some(ulid) = &intent_ulid {
+            crate::span!(crate::span::IO, "apply_plan.intent");
             intent::begin(
                 self.fs(),
                 &self.root,
@@ -868,10 +907,14 @@ impl Store {
             )
             .map_err(|e| io_error(&layout::intent_record_name(ulid), &e))?;
         }
-        for effect in &plan.effects {
-            self.apply_effect(effect, ExistingCreate::Collision)?;
+        {
+            crate::span!(crate::span::IO, "apply_plan.publish");
+            for effect in &plan.effects {
+                self.apply_effect(effect, ExistingCreate::Collision)?;
+            }
         }
         if let Some(ulid) = &intent_ulid {
+            crate::span!(crate::span::IO, "apply_plan.intent");
             intent::complete(fs, &self.root, ulid, tier)
                 .map_err(|e| io_error(&layout::intent_record_name(ulid), &e))?;
         }

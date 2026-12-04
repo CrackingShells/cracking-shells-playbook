@@ -75,6 +75,7 @@ impl WriterLock {
         timeout: Duration,
         holder_record: &[u8],
     ) -> Result<WriterLock, LockError> {
+        crate::span!(crate::span::IO, "lock.acquire");
         // `create_dir`, not `create_dir_all`: a missing root is an error and creates nothing.
         match std::fs::create_dir(layout::rdm_dir(root)) {
             Ok(()) => {}
