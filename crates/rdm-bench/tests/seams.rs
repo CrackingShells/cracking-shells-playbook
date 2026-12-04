@@ -335,6 +335,10 @@ fn planted_stat_delay_lands_in_load_file_stat() {
         let per_call = base["load_file.stat"].1 as f64 / base_calls as f64;
         let expected = calls as f64 * PLANTED_NS as f64;
         let grew = planted["load_file.stat"].1 as f64 - calls as f64 * per_call;
+        println!(
+            "planted {nodes}x{history}: {calls} stats, load_file.stat grew {grew:.0} ns, planted {expected:.0} ns ({:+.2}%)",
+            100.0 * (grew - expected) / expected
+        );
         assert!(
             (grew - expected).abs() <= TOLERANCE * expected,
             "{nodes}x{history}: load_file.stat grew by {grew} ns, the planted delay is {expected} ns"
@@ -431,6 +435,10 @@ fn positive_control_recovers_the_planted_delay() {
     let in_fs = planted.syscalls["stat"].1 as f64 - calls as f64 * per_call(&base);
     let in_span = planted.excl("load_file.stat") as f64 - base.excl("load_file.stat") as f64;
     for (what, grew) in [("CountingFs stat", in_fs), ("load_file.stat", in_span)] {
+        println!(
+            "positive control: {what} grew {grew:.0} ns for {calls} stats, expected {expected:.0} ns ({:+.2}%)",
+            100.0 * (grew - expected) / expected
+        );
         assert!(
             (grew - expected).abs() <= TOLERANCE * expected,
             "{what} grew by {grew} ns for {calls} stats, +50 us each is {expected} ns"
@@ -465,6 +473,10 @@ fn closure_control_sums_to_the_root() {
             .sum();
         assert!(roots > 0, "the roots recorded nothing");
         let gap = (exclusive as f64 - roots as f64).abs() / roots as f64;
+        println!(
+            "closure: exclusive {exclusive} ns, roots {roots} ns, gap {:.4}%",
+            100.0 * gap
+        );
         assert!(
             gap <= TOLERANCE,
             "exclusive times sum to {exclusive} ns, the roots' inclusive time is {roots} ns"

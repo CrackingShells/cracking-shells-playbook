@@ -460,12 +460,12 @@ def negative_control(args):
     extra = ["--warmup", str(args.warmup), "--k", str(args.k)]
     cell = "control_overhead"
     one_cell(off, home, cell, args.nodes, args.history, extra)  # the master is made once, outside the timing
-    if not wait_quiet():
+    if not wait_quiet(args.gate_tries):
         return 2
     cells, walls, spans, off_medians, i = [], [], [], [], 0
     result = ("undecided", 0.0, 0.0, 0.0)
     while i < args.max_pairs:
-        if not wait_quiet():
+        if not wait_quiet(args.gate_tries):
             return 2
         pair = {}
         for build_name, binary in (("off", off), ("on", on)) if i % 2 == 0 else (("on", on), ("off", off)):
