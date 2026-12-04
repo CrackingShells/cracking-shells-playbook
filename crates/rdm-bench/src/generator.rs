@@ -1267,6 +1267,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plain_and_a_mirrored_campaign_agree_on_a_few_nodes() {
+        let spec = Spec {
+            nodes: 3,
+            history: 10,
+            seed: 5,
+        };
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let mirrored = generate(&spec, &root.path().join("mirrored")).expect("mirrored");
+        let plain = generate_plain(&spec, &root.path().join("plain")).expect("plain");
+        assert_eq!(mirrored.master_hash, plain.master_hash);
+        assert_eq!(
+            (mirrored.nodes, mirrored.amendments, mirrored.comments),
+            (3, 30, 6)
+        );
+    }
+
+    #[test]
+    fn a_master_is_generated_once_and_logged() {
+        let spec = Spec {
+            nodes: 3,
+            history: 1,
+            seed: 5,
+        };
+        let home = tempfile::tempdir().expect("a scratch directory");
+        let (path, meta) = generate_master_in(home.path(), &spec).expect("a master");
+        let (again, meta_again) = generate_master_in(home.path(), &spec).expect("a reuse");
+        assert_eq!(
+            (again, meta_again.master_hash),
+            (path.clone(), meta.master_hash)
+        );
+        let log = GENERATED.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(log.iter().filter(|logged| **logged == path).count(), 1);
+        drop(log);
+        make_writable(home.path()).expect("writable");
+    }
+
+    #[test]
     fn the_generator_sha_does_not_depend_on_line_endings() {
         assert_eq!(source_sha("a\r\nb\r\n"), source_sha("a\nb\n"));
         assert_ne!(source_sha("a\nb\n"), source_sha("a\nc\n"));
