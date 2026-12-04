@@ -12,6 +12,23 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
 - [00-open_question_read_path_v0.md](00-open_question_read_path_v0.md) (latest): the question, the constraints, four
   options and the measurement that must come first.
 
+### Round 01 (2026-12-04)
+
+- [01-measurement_plan_v0.md](01-measurement_plan_v0.md) (latest): the approved measurement plan: the study
+  (questions, lines, protocol, known-truth run), the instruments (`stichotrope-rs`, engine spans, `rdm-bench`,
+  guards G1 to G7) and the roadmap `__roadmap__/rdm-read-path/`.
+
+## Rulings (Eliott, 2026-12-04)
+
+- **Option C is dropped:** history is not stored as fewer, larger files, and nothing in the study measures it.
+- **Load model:** up to 30 agents on one campaign, about 1 call/s each; campaigns up to 16 000 nodes with 10×
+  history. The study's lower history level is 1×, not 0×, because every `create` writes an amendment.
+- **Lines the redesign must clear:** the slope of log latency against log files is below 0.1 (SQ1, SQ2), and one
+  campaign sustains at least 300 reads/s with 30 readers at 16k nodes and 10× history (SQ3).
+- **Instruments:** the in-engine spans sit behind a `profile` feature, off by default, and stay in the tree. The
+  profiler is `stichotrope-rs`, a port of the CppProfiler / Stichotrope design.
+- **Hosts:** this Mac, `dlb2` (Linux) and `bic-msi` (Windows), plus the GitHub runners.
+
 ## Status
 
 Open. M1 merges with this as a limit of its implementation (Eliott, 2026-11-26). After the test-helper fix
