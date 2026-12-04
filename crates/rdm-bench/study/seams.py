@@ -22,6 +22,8 @@ What it checks, and what it leaves to a guard that already exists (design note `
                        track), every syscall row an `Fs` method, and nothing else but the dictionary's own rows
   check_units          the times are ns: on a single-thread profile-on run, the exclusive times and the
                        unattributed share add up to the wall, and the widest span covers it
+  check_calls          within a profile-on run that wrote nothing, the hits of `load_file.stat` equal the `stat` calls
+                       that `CountingFs` counted
   check_take_shape     what `take()` hands over, beyond the contract: one row per site, an overflow row with no
                        file, exclusive <= inclusive, min <= max, bytes and MB/s together
   check_today          `figures.TODAY` names the ceiling cells and cells of the grid
@@ -31,6 +33,10 @@ What it checks, and what it leaves to a guard that already exists (design note `
                        as a host's data is (both builds, distinct --run-id), and the contract, the coverage check
                        and the analysis run once on that. check_off: its rows are syscall rows and no span rows,
                        with the same calls per iteration as the profile-on run of the same cell
+
+What the input must hold (check_inputs names what is missing): a window cell (a `conc_*` cell, for
+throughput.csv: the contract refuses a dataset without rows), and at least two sizes of a build-off path (the
+analysis fits slopes), so the profile-off matrix needs three sizes of `cold_open` or `warm_read_nochange`.
 
 The unit of a column, its type and its missing codes belong to `study_contract.py`; whether a cell was
 measured belongs to `check_coverage.py`. Neither is checked twice here.
@@ -53,6 +59,9 @@ import time
 from pathlib import Path
 
 STUDY = Path(__file__).resolve().parent
+sys.path.insert(0, str(STUDY))
+
+from check_coverage import read_rows as read_table  # noqa: E402  (the one CSV reader of the study)
 CRATES = STUDY.parent.parent
 ENGINE_SRC = CRATES / "rdm-engine" / "src"
 ANALYSIS = STUDY.parent / "analysis"
@@ -70,12 +79,6 @@ GATE_WAIT_S = 30
 
 
 # --- reading ----------------------------------------------------------------------------------
-
-def read_table(path):
-    with open(path, newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        return list(reader.fieldnames or []), list(reader)
-
 
 def engine_sites():
     """The (file, name, track constant) triples of the engine's site list, from its source."""
@@ -179,7 +182,10 @@ def check_units(runs, stage_rows, tolerance=1e-3):
     problems = []
     by_run = stages_by_run(stage_rows)
     for run in runs:
-        if run["excluded"] != "0" or not single_thread(run):
+        # A window cell (window_ns set) is not a single thread's loop: its readers, and a writer of a `_w1` cell,
+        # run together for a fixed window, so the dictionary writes no harness.over_coverage row for it and R01
+        # limits wall-time closure to single-thread runs. The unit is still checked on its other rows.
+        if run["excluded"] != "0" or not single_thread(run) or run["window_ns"] != NA:
             continue
         rows = by_run.get(run["run_id"], [])
         spans = [r for r in rows if r["kind"] == "span" and r["stage"] not in HARNESS_STAGES
@@ -200,6 +206,40 @@ def check_units(runs, stage_rows, tolerance=1e-3):
         for r in rows:
             if r["kind"] == "syscall" and float(r["inclusive_ns"]) > 1.05 * wall:
                 problems.append(f"{label}: {r['stage']} took {r['inclusive_ns']} ns, more than the wall {wall:.0f} ns")
+    return problems
+
+
+def check_calls(runs, stage_rows):
+    """Within a profile-on run that wrote nothing, the hits of `load_file.stat` equal the calls of the `stat` row:
+    the span and `CountingFs` count the same calls. (A write's `write_through` stats published files outside any
+    `load_file`, so a run with writes is left out.)"""
+    problems, by_run = [], stages_by_run(stage_rows)
+    for run in runs:
+        if run["excluded"] != "0":
+            continue
+        rows = by_run.get(run["run_id"], [])
+        hits = sum(int(r["hits"]) for r in rows if r["kind"] == "span" and r["stage"] == "load_file.stat")
+        calls = {r["stage"]: int(r["hits"]) for r in rows if r["kind"] == "syscall"}
+        if hits == 0 or calls.get("write_new", 0) or calls.get("rename", 0):
+            continue
+        if hits != calls.get("stat", 0):
+            problems.append(f"{run['path']} {run['nodes']}x{run['history']} {run['run_id']}: load_file.stat has "
+                            f"{hits} hits, CountingFs counted {calls.get('stat', 0)} stat calls")
+    return problems
+
+
+def check_inputs(runs, throughput_rows):
+    """What the contract and the analysis need of the input, named when it is missing."""
+    problems = []
+    if not throughput_rows:
+        problems.append("the input has no window cell (a conc_* cell): throughput.csv has no rows, which "
+                        "study_contract.py refuses")
+    sizes = {}
+    for run in runs:
+        if run["build_profile"] == "off" and run["excluded"] == "0":
+            sizes.setdefault((run["path"], run["history"]), set()).add(run["nodes"])
+    if not any(len(nodes) >= 2 for nodes in sizes.values()):
+        problems.append("the input has no build-off path at two sizes or more: the analysis' slopes need them")
     return problems
 
 
@@ -568,6 +608,7 @@ def main(argv=None):
         problems, manifest = check_data(data, args.host, cells, contract, args.runs,
                                         args.allow_unsupported, scratch / "manifest")
         report("check_data", problems)
+        report("check_inputs", check_inputs(read_table(data / "runs.csv")[1], read_table(data / "throughput.csv")[1]))
         have = {name: read_table(data / f"{name}.csv") for name in ("runs", "stages")}
         if [c for c in STAGE_COLUMNS if c not in have["stages"][0]]:
             print("SKIP the other checks: stages.csv lacks a column (check_data says which)")
@@ -577,6 +618,7 @@ def main(argv=None):
             report("check_stage_sites", check_stage_sites(stages))
             report("check_units", check_units(runs, stages))
             report("check_take_shape", check_take_shape(stages))
+            report("check_calls", check_calls(runs, stages))
             report("check_today", check_today(read_table(cells)[1], read_table(STUDY / "cells_expected.csv")[1]))
             if off:
                 report("check_off", check_off(read_table(args.data / "runs.csv")[1], read_table(args.data / "stages.csv")[1],
