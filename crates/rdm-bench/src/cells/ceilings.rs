@@ -6,8 +6,13 @@
 //! is milliseconds, not one file of 20 µs, and they make no system call at all: a signature of zero
 //! calls is itself the check that nothing revalidated.
 //!
-//! Two ceilings cannot be measured with what the engine and `Cargo.toml` expose, and say so
-//! with `Unsupported` instead of measuring something else (findings D1 and E2 of the design note).
+//! The two D ceilings (`ceiling_decode_typed`, `ceiling_digest`) were `Unsupported` until the engine
+//! exposed its digest and `serde_json` became a dependency (findings D1 and E2 of the design note).
+//! `ceiling_digest` compiles only in profile builds, where `digest_for_bench` exists; without the
+//! feature it still answers `Unsupported`, which is right, since every ceiling cell is a
+//! `build_profile = on` row of `cells_expected.csv`. Both cells check their own output against the
+//! work they claim before the first timed iteration, so a cell that stopped doing it fails the run
+//! instead of reporting a faster number.
 
 use std::hint::black_box;
 use std::io;
@@ -18,7 +23,7 @@ use std::time::Instant;
 use rdm_engine::codec::{decode, encode};
 use rdm_engine::fs::Fs;
 use rdm_engine::rev::rev;
-use rdm_schema::stored::Node;
+use rdm_schema::stored::{Directory, Leaf, Node};
 
 use super::{
     Action, Calls, PathDef, Reported, Shape, State, no_step, read, store_error, wrong_state,
@@ -41,6 +46,17 @@ pub struct Lists {
 pub struct Bytes {
     files: Vec<(String, Vec<u8>)>,
     nodes: Vec<Node>,
+    /// What the typed decode produced in its last iteration, kept so `prepare` can hold it to the
+    /// `Value` decode of the same bytes. The previous iteration's records are dropped when the
+    /// next one starts, so the drop stays in the timed work, as it is when a decode is consumed.
+    typed: Vec<Node>,
+    /// What the digest produced in its last iteration, one hash per file of the sample. Read only
+    /// by the profile build's digest cell.
+    #[cfg(feature = "profile")]
+    digests: Vec<u64>,
+    /// Bytes of the sample: what one digest iteration hashes, for its MB/s.
+    #[cfg(feature = "profile")]
+    total: usize,
 }
 
 fn prepare_lists(
@@ -80,14 +96,24 @@ fn prepare_bytes(
     _: &Arc<CountingFs>,
     _: u32,
 ) -> io::Result<(State, Shape)> {
-    let files = sample(dir)?;
     Ok((
-        State::Bytes(Bytes {
-            files,
-            nodes: Vec::new(),
-        }),
+        State::Bytes(bytes_of(sample(dir)?, Vec::new())),
         Shape::default(),
     ))
+}
+
+fn bytes_of(files: Vec<(String, Vec<u8>)>, nodes: Vec<Node>) -> Bytes {
+    #[cfg(feature = "profile")]
+    let total = files.iter().map(|(_, bytes)| bytes.len()).sum();
+    Bytes {
+        typed: Vec::with_capacity(files.len()),
+        #[cfg(feature = "profile")]
+        digests: vec![0; files.len()],
+        #[cfg(feature = "profile")]
+        total,
+        files,
+        nodes,
+    }
 }
 
 fn prepare_nodes(
@@ -102,11 +128,68 @@ fn prepare_nodes(
         .map(|(file, bytes)| decode::<Node>(file, bytes).map(|d| d.value))
         .collect::<Result<Vec<_>, _>>()
         .map_err(store_error)?;
-    Ok((State::Bytes(Bytes { files, nodes }), Shape::default()))
+    Ok((State::Bytes(bytes_of(files, nodes)), Shape::default()))
 }
 
-/// A ceiling that cannot be measured yet: nothing is opened, and the iteration says why.
-fn prepare_nothing(
+/// The typed decode's sample, after one iteration of it held to the engine's decode of the same
+/// bytes: the two ceilings of option D compare the same work only if they make the same records.
+fn prepare_typed(
+    def: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    iterations: u32,
+) -> io::Result<(State, Shape)> {
+    let (mut state, shape) = prepare_bytes(def, dir, fs, iterations)?;
+    decode_typed(def, &mut state)?;
+    let State::Bytes(sample) = &state else {
+        return Err(wrong_state("ceiling decode typed"));
+    };
+    if sample.typed.len() != sample.files.len() {
+        return Err(io::Error::other(format!(
+            "ceiling decode typed made {} records from {} files",
+            sample.typed.len(),
+            sample.files.len()
+        )));
+    }
+    for ((file, bytes), typed) in sample.files.iter().zip(&sample.typed) {
+        let value = decode::<Node>(file, bytes).map_err(store_error)?.value;
+        if *typed != value {
+            return Err(io::Error::other(format!(
+                "ceiling decode typed: {file} decodes to another record than through Value"
+            )));
+        }
+    }
+    Ok((state, shape))
+}
+
+/// The digest's sample, after one iteration of it held to the hash of each file taken apart from
+/// the cell: a cell that hashed nothing would be the fastest ceiling of all.
+#[cfg(feature = "profile")]
+fn prepare_digest(
+    def: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    iterations: u32,
+) -> io::Result<(State, Shape)> {
+    let (mut state, shape) = prepare_bytes(def, dir, fs, iterations)?;
+    digest_bytes(def, &mut state)?;
+    let State::Bytes(sample) = &state else {
+        return Err(wrong_state("ceiling digest"));
+    };
+    for ((file, bytes), digest) in sample.files.iter().zip(&sample.digests) {
+        if *digest != rdm_engine::cache::digest_for_bench(bytes) {
+            return Err(io::Error::other(format!(
+                "ceiling digest: {file} was not hashed from its bytes"
+            )));
+        }
+    }
+    Ok((state, shape))
+}
+
+/// Without the `profile` feature the engine does not expose its digest: nothing is opened, and
+/// the iteration says why.
+#[cfg(not(feature = "profile"))]
+fn prepare_digest(
     _: &PathDef,
     _: &Path,
     _: &Arc<CountingFs>,
@@ -206,17 +289,58 @@ fn rev_two(_: &PathDef, state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
-fn typed_unsupported(_: &PathDef, _: &mut State) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "ceiling_decode_typed needs serde_json as a normal dependency of rdm-bench (finding D1)",
-    ))
+/// A node from its bytes straight into the types the engine decodes into, with no `Value` in
+/// between. `Node` has no `Deserialize` (the engine reads `kind` from a `Value` to choose), so a
+/// leaf is tried first and a directory after it: a directory fails the leaf at its `kind`, the
+/// third field, before the rest of the file is read.
+fn typed_node(bytes: &[u8]) -> serde_json::Result<Node> {
+    match serde_json::from_slice::<Leaf>(bytes) {
+        Ok(leaf) => Ok(Node::Leaf(leaf)),
+        Err(_) => serde_json::from_slice::<Directory>(bytes).map(Node::Directory),
+    }
 }
 
-fn digest_unsupported(_: &PathDef, _: &mut State) -> io::Result<()> {
+/// The sample decoded straight into the record types: the same records as [`decode_value`], by
+/// the shorter way. The scan for unknown keys, which the engine's decode also makes, is not part
+/// of this ceiling.
+fn decode_typed(_: &PathDef, state: &mut State) -> io::Result<()> {
+    let State::Bytes(sample) = state else {
+        return Err(wrong_state("ceiling decode typed"));
+    };
+    sample.typed.clear();
+    for (file, bytes) in &sample.files {
+        let node =
+            typed_node(black_box(bytes)).map_err(|e| io::Error::other(format!("{file}: {e}")))?;
+        sample.typed.push(node);
+    }
+    black_box(&sample.typed);
+    Ok(())
+}
+
+/// The cache's own hash over the bytes of the sample, with the bytes counted on the span so the
+/// profile reports MB/s (bytes over the span's seconds, as for every stage).
+#[cfg(feature = "profile")]
+fn digest_bytes(_: &PathDef, state: &mut State) -> io::Result<()> {
+    let State::Bytes(sample) = state else {
+        return Err(wrong_state("ceiling digest"));
+    };
+    rdm_engine::span!(
+        rdm_engine::span::COMPUTE,
+        "ceiling.digest",
+        bytes = sample.total
+    );
+    for ((_, bytes), digest) in sample.files.iter().zip(sample.digests.iter_mut()) {
+        *digest = rdm_engine::cache::digest_for_bench(black_box(bytes));
+    }
+    black_box(&sample.digests);
+    Ok(())
+}
+
+#[cfg(not(feature = "profile"))]
+fn digest_bytes(_: &PathDef, _: &mut State) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "ceiling_digest needs the engine's cache::digest to be public (finding E2)",
+        "ceiling_digest needs a profile build: the engine exposes its digest to the bench only with the profile feature",
     ))
 }
 
@@ -257,16 +381,16 @@ pub(super) const REV_TWO: Action = Action {
     iterate: rev_two,
 };
 pub(super) const DECODE_TYPED: Action = Action {
-    prepare: prepare_nothing,
+    prepare: prepare_typed,
     arm: no_step,
-    probe: typed_unsupported,
-    iterate: typed_unsupported,
+    probe: decode_typed,
+    iterate: decode_typed,
 };
 pub(super) const DIGEST: Action = Action {
-    prepare: prepare_nothing,
+    prepare: prepare_digest,
     arm: no_step,
-    probe: digest_unsupported,
-    iterate: digest_unsupported,
+    probe: digest_bytes,
+    iterate: digest_bytes,
 };
 
 /// The three record directories are listed, and nothing is statted.
