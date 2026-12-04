@@ -5,13 +5,13 @@
 - [ ] `scaffold` is merged into `feat/rdm-read-path`, so `probes/amendment_rewrites/` and its README exist
 - [ ] `bench_generator` is merged (this leaf sits at level 2 for that reason), so `rdm-bench generate` writes the campaign the actors run on
 **Success Gates**:
-- ⬜ [run] The results table in `__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/01-report.md` has one row per actor with the SHA-256 of every amendment and comment file before and after, and no empty cell: `python3 -c` over the table exits 0 (the command of Step 2)
-- ⬜ [static] The actors tried are git merge, rebase, cherry-pick, checkout, stash (push and pop), conflict resolution and a hand edit, each run by the real tool on a temporary repository holding a store-written campaign, never on the worktree
-- ⬜ [static] The report states the answer in one line (a real actor rewrites an existing record under its name, or none does, and under which condition), and what it decides for I10 and option A
-- ⬜ [static] The probe's code is deleted in the last step: `probes/amendment_rewrites/` holds only its README, and the scratchpad holds no leftover repository
-- ⬜ [static] A verifier attacks the actors P5 missed: `core.autocrlf`, revert, `reset --hard`, restore, rerere, `merge -X`, `.gitattributes` filters, formatters; each one it names is added as a row and rerun before the verdict (R01 verifier table, plus the sanity line)
-- ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py probe_amendment_rewrites` passes
-- ⬜ [static] Its consumers (`architecture_report`, the findings report) can use the output as it is
+- ✅ [run] The results table in `__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/01-report.md` has one row per actor with the SHA-256 of every amendment and comment file before and after, and no empty cell: `python3 -c` over the table exits 0 (the command of Step 2)
+- ✅ [static] The actors tried are git merge, rebase, cherry-pick, checkout, stash (push and pop), conflict resolution and a hand edit, each run by the real tool on a temporary repository holding a store-written campaign, never on the worktree
+- ✅ [static] The report states the answer in one line (a real actor rewrites an existing record under its name, or none does, and under which condition), and what it decides for I10 and option A
+- ✅ [static] The probe's code is deleted in the last step: `probes/amendment_rewrites/` holds only its README, and the scratchpad holds no leftover repository
+- ✅ [static] A verifier attacks the actors P5 missed: `core.autocrlf`, revert, `reset --hard`, restore, rerere, `merge -X`, `.gitattributes` filters, formatters; each one it names is added as a row and rerun before the verdict (R01 verifier table, plus the sanity line) (28 rows added and rerun, every count matched; formatters are covered by the indent and value-changing filter rows, prettier itself not run because it is not installed and was not downloaded, and Dropbox, iCloud, submodule and subtree are marked not run with their reasons)
+- ✅ [run] `uv run crates/rdm-bench/study/hygiene.py probe_amendment_rewrites` passes
+- ✅ [static] Its consumers (`architecture_report`, the findings report) can use the output as it is
 **References**: [R01 Part 1, P5](../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the question and what it decides; `probes/amendment_rewrites/README.md` — the scaffold's statement of the question and the deletion rule; [R03 Store design](../../../../__design__/rdm/store.md) — the invariants I4 and I10 the answer bears on
 
 ## Step 1: The probe script and its run

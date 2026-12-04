@@ -48,7 +48,7 @@ graph TD
     seams[Seams]:::planned
     analysis_figures[Analysis figures]:::done
     pilot[Pilot]:::planned
-    probe_amendment_rewrites[Probe P5: amendment rewrites]:::planned
+    probe_amendment_rewrites[Probe P5: amendment rewrites]:::done
     cells_ceilings[Cells: the two D ceilings]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -63,7 +63,7 @@ graph TD
 | `seams.md` | 📄 Leaf Task | ⬜ Planned |
 | `analysis_figures.md` | 📄 Leaf Task | ✅ Done |
 | `pilot/` | 📁 Directory | ⬜ Planned |
-| `probe_amendment_rewrites.md` | 📄 Leaf Task | ⬜ Planned |
+| `probe_amendment_rewrites.md` | 📄 Leaf Task | ✅ Done |
 | `cells_ceilings.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
