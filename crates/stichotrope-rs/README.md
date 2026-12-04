@@ -31,8 +31,10 @@ The workspace is AGPL-3.0-or-later, so the port is compatible with both.
 | `ProfileBlock::mb_per_s` | bytes over inclusive seconds: the one place MB/s is computed |
 | `write_csv` | Stichotrope's nine columns, then `Exclusive Time (ns), Bytes, File, Line` |
 
-The timer is `std::time::Instant` (wall time). Track totals are sums of exclusive times, so tracks add up
-to the wall time.
+The timer is `std::time::Instant` (wall time). A track's total is the sum of its blocks' exclusive times, so the
+tracks add up to the exclusive time of the root spans that were open, summed over threads. With several threads
+that sum can exceed the wall time, and time outside any span is not counted. An ended thread's accumulator
+(about 66 KB) is kept until the next `take()`, so call `take()` between waves of threads.
 
 ## What was changed from CppProfiler, and why
 

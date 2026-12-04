@@ -31,6 +31,47 @@ The first run of the non-LIFO test did not catch the plain `-` mutant (its inner
 nothing underflowed); the test was rewritten so the outer guard outlives the inner by 5 ms, and that mutant is
 now red. That fix was folded into the Step 2 commit.
 
+## Mutants (verifier round)
+
+Added after the verifier ruled FAIL (minor): test holes and two small defects. Each mutant was applied as a
+temporary patch on `9d3d15a` (the head after the new tests and the fix), the named test binary run, and the patch
+reverted (`git diff` clean after each). The tests landed in `test(stichotrope-rs): guard take zeroing, disabled
+children, CSV arithmetic and defaults`, except the last, which landed in `fix(stichotrope-rs): name a site before
+claiming it`; that test was first run against the unfixed code and timed out, red.
+
+| Mutant | Applied on | Failing test |
+|:--|:--|:--|
+| `take()` leaves `bytes` unreset | `9d3d15a` | `take_zeroes_every_counter_of_the_window` |
+| `take()` leaves `min_ns` unreset (not set back to `u64::MAX`) | `9d3d15a` | `take_zeroes_every_counter_of_the_window` |
+| `take()` leaves `max_ns` unreset | `9d3d15a` | `take_zeroes_every_counter_of_the_window` |
+| `take()` leaves `inclusive_ns` unreset | `9d3d15a` | `take_zeroes_every_counter_of_the_window` |
+| `take()` leaves `exclusive_ns` unreset | `9d3d15a` | `take_zeroes_every_counter_of_the_window` |
+| a disabled guard calls `open_child()` and never restores the child total | `9d3d15a` | `disabled_child_after_an_enabled_child_leaves_the_parents_total` |
+| `% Track` against the total and `% Total` against the track | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| percentages from inclusive time | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| `0.00` replaced by `100.00` for a zero whole | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| Avg from exclusive time | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| Avg without the `max(1)` guard | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| no quoting trigger for `\n` | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| no quoting trigger for `\r` | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| `File` not quoted | `9d3d15a` | `csv_arithmetic_and_quoting_on_known_numbers` |
+| `mb_per_s` without the zero-bytes `None` | `9d3d15a` | `mb_per_s_is_none_without_bytes_or_without_time` |
+| `mb_per_s` without the zero-time `None` | `9d3d15a` | `mb_per_s_is_none_without_bytes_or_without_time` |
+| min and max from exclusive time | `9d3d15a` | `min_and_max_are_inclusive_times` |
+| the default track mask leaves track 0 off | `9d3d15a` | `every_track_is_enabled_on_a_fresh_process` |
+| the default track mask leaves the top track off | `9d3d15a` | `every_track_is_enabled_on_a_fresh_process` |
+| overflow boundary `n <= BLOCKS` (the boundary site is on track 1) | `9d3d15a` | `overflow_slot_is_reported` |
+| the site's name is called after the compare-exchange | `9d3d15a` | `a_site_whose_name_panics_does_not_hang_its_next_use` |
+
+How the `take()` test is deterministic: the same site has three windows of one hit each (long, short, long), and each
+window asserts that its total, minimum, maximum and exclusive time are all that one hit's time, and its bytes
+exact. No upper bound on a time is needed.
+
+Not testable deterministically, so not tested: the order of the `strong_count` read against the merge in
+`take()` (it needs a thread to end at a chosen instant between two statements), and the leak of ended threads'
+accumulators if they were never dropped (it needs the process's memory, which varies by host). Both are argued in
+the comments of `accum::drain`.
+
 ## Cost, for `engine_spans` and `seams`
 
 Measured on an Apple M3 Pro, release build, with the real crate (scratch bench, not in the tree):
@@ -39,8 +80,8 @@ Measured on an Apple M3 Pro, release build, with the real crate (scratch bench, 
 |:--|--:|
 | `Instant::now` (one call) | 17 to 21 |
 | a `now` + `elapsed` pair | 35 to 38 |
-| one open + close of a leaf guard (3 runs of 20 M) | 43.4 to 43.5 |
-| four nested guards, per guard | 42.9 |
+| one open + close of a leaf guard | 43.4 to 44.2 |
+| four nested guards, per guard | 41.7 to 42.4 |
 | a disabled track (one relaxed load, no clock) | 1.9 |
 | smallest clock step seen (24 MHz tick) | 41 |
 
@@ -101,4 +142,31 @@ For the coordinator.
 9. **Step order.** The Step 2 commit holds the registry, `take()` and `set_track_enabled` too, because the closure
    tests read their results through `take()`; Step 3 adds the wall-clock window, the names, `reset`, and the G3 tests.
 10. **Not covered by a test, on purpose (condition f).** The speed claim; `seams` measures it.
-11. **Scratch.** The benches for the design note and for this report were in the scratchpad and are deleted.
+11. **Verifier round.** (a) A site's name expression ran after the claim, so a name that panicked left the site
+    claimed and the next use waited for ever; it now runs before the claim (`fix(stichotrope-rs): name a site
+    before claiming it`). (b) The docs said the tracks add up to the wall time. They add up to the exclusive time
+    of the root spans that were open, summed over threads, so with several threads the sum can exceed the wall
+    time, and time outside any span is not counted; the README says so. (c) An ended thread's accumulator (about
+    66 KB, measured about 80 KB per thread) stays until the next `take()`, so a program that starts waves of
+    threads calls `take()` between waves; the README, the design note and the `drain` doc say so.
+12. **Scratch.** The benches for the design note and for this report were in the scratchpad and are deleted.
+
+### For `bench_cells` and `seams`
+
+From the verifier, kept here so the consumers read it.
+
+- **When to call `take()`:** only after the reader threads have joined, never on a timer. A `take()` while writers
+  are live over-counts (measured +6.7%), and a detached thread that ended without a join may lose data, because the
+  `strong_count` read is relaxed. This matters for the per-second `throughput.csv`: it cannot come from a timer
+  calling `take()`.
+- **The overflow block** carries `file` `""` and `line` 0. The `stages.csv` dictionary wants NA, so `bench_cells`
+  maps them to `None`.
+- **Row order** is registration order, which can differ between runs when threads register sites in different
+  orders. Sort before a diff.
+- **`% Track` and `% Total`** are shares of **exclusive** time, while `Total Time` is inclusive, as `write_csv`
+  documents. A Stichotrope reader that recomputes the percentages from `Total Time` will differ.
+- **Child overhead:** each child span's open + close (about 40 ns) lands in its parent's exclusive time, so expect
+  exclusive times inflated by about 40 ns per child when `seams` compares them to the stages.
+- **First open on a thread** allocates that thread's accumulator: about +2.5 µs, once per thread.
+- **Measured cost holds:** 43.4 to 44.2 ns per leaf open + close, 41.7 to 42.4 ns per nested guard, 1.9 ns for a
+  disabled guard, and a clock tick of 41 ns.

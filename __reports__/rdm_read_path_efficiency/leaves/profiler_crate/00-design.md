@@ -50,7 +50,7 @@ index: AtomicU16 }`. `index` starts at `UNSET` and takes `CLAIMING` while regist
 so the hot path tests one comparison.
 
 **Registry** (process-wide, no reset clears it): `Mutex<Vec<Entry>>`, where `Entry` is `&'static Site` plus the
-name resolved once at registration (`function!` computes it from `type_name`, cold only). **Counter:** one `AtomicU16`
+name resolved once at registration, before the claim, so a panicking name cannot strand the site (`function!` computes it from `type_name`, cold only). **Counter:** one `AtomicU16`
 `NEXT`.
 
 **Registration** (cold, once per site per process):
@@ -71,7 +71,7 @@ counter is what stops two sites sharing a slot (bug e) or a site first seen afte
 needs no `unsafe`: both sides hold an `Arc` to atomics.
 **`take()`:** lock `ACCUMS`; for each accumulator, read `Arc::strong_count` first; merge every slot with hits (sums;
 min of mins; max of maxes) and zero it; if the count was 1 the thread has ended, so drop the accumulator after
-merging (no writer is left, so nothing is lost, and memory does not grow with thread churn). **Thread exit before `take()`:** the
+merging (no writer is left, so nothing is lost; the accumulator, about 66 KB and measured about 80 KB per thread, stays in the list until that next `take()`, so a program that starts waves of threads calls `take()` between the waves). **Thread exit before `take()`:** the
 thread's `Arc` drops, the registry's stays, and the next `take()` reads the data. Then build tracks (sums of exclusive
 times, hits) and blocks from the registry. `take()` also restarts the wall clock (finding 3). A
 `take()` that runs while owners are still writing can lose or resurrect a count at the boundary (a plain load then
@@ -89,7 +89,7 @@ child total (`saved`), and the thread holds one `Cell<u64>` child total:
 
 This is a stack held in the guards themselves: no `Vec`, no push, no allocation. It is correct for **recursion** (each
 instance owns its `saved`, the slot is shared), for **children on other tracks** (the subtraction ignores the
-track, which is what makes the track totals add up), and for **early return** (`Drop` runs). Exclusive times telescope,
+track, which is what makes the track totals add up, to the exclusive time of the root spans open, summed over threads, and not to the wall time), and for **early return** (`Drop` runs). Exclusive times telescope,
 so over one root they sum to the root's inclusive time. A recursive site's inclusive time counts re-entered time once
 per level, its exclusive time does not. A guard dropped out of LIFO order (an explicit `drop(outer)` before the
 inner) degrades to a saturated, never negative, exclusive time. `Guard` is made `!Send` (a private marker), because it
