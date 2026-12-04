@@ -10,3 +10,5 @@ leaf of `__roadmap__/rdm-read-path/`.
 
 **Lifetime.** This is a probe: its code is deleted once the question is answered. The answer is recorded in
 `__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/01-report.md`, and this file is left behind as the pointer to it.
+
+**Answer.** Recorded in `__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/01-report.md` (probe_amendment_rewrites); the probe code was deleted after it, and stays in git history.
