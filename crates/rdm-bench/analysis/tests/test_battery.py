@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from rdm_analysis import battery, load
+from rdm_analysis import battery, load, sizing
 
 STUDY = Path(__file__).resolve().parents[2] / "study"
 MANIFEST = STUDY / "manifest.json"
@@ -212,6 +212,10 @@ def test_throughput_bound_of_constant_series():
     # so the one-sided 95% bounds are 200 below and 400 above.
     two = battery.throughput_bound(np.array([200.0, 400.0]), np.array([0, 1]), rng=rng)
     assert (two.lo, two.hi) == (200.0, 400.0)
+    # Three clusters, 100, 200, 300: the median is 100 or 300 with probability 7/27 = 0.26 each, so the
+    # bounds are 100 and 300; a minimum would put the upper bound at 200 (P(min <= 200) = 0.96).
+    three = battery.throughput_bound(np.array([100.0, 200.0, 300.0]), np.arange(3), rng=rng)
+    assert (three.lo, three.point, three.hi) == (100.0, 200.0, 300.0)
 
 
 def test_counts_kernel_matches_gather_kernel():
@@ -241,8 +245,6 @@ def test_strata_are_resampled_within_themselves_and_slots_follow_stratum_order()
 def test_one_engine():
     """Only `cluster_bootstrap` draws random numbers: checked on the syntax tree of the three modules."""
     for name in ("battery.py", "load.py", "sizing.py"):
-        if not (PACKAGE / name).exists():
-            continue
         source = (PACKAGE / name).read_text()
         assert draw_sites(source) == [], f"{name} draws outside cluster_bootstrap: {draw_sites(source)}"
     assert draw_sites((PACKAGE / "battery.py").read_text(), allowed_function="no_such_function"), "the scan must see the engine's own draws"
@@ -483,3 +485,45 @@ def test_mutant_excluded_runs_left_in_changes_the_estimate(monkeypatch):
     monkeypatch.setattr(load, "_kept_mask", lambda excluded, signature_ok: np.ones(excluded.shape, dtype=bool))
     mutant = by_key(battery.run_battery(world(hosts=("mac",), tweak=outlier), B=300, seed=1, expected=expected))[key]
     assert mutant.n_rows == 4 and mutant.hi == 1e12
+
+
+# --- Step 5: sizing from the upper spread limit ----------------------------------------------------
+
+Z90, Z95, Z80 = 1.6448536269514722, 1.959963984540054, 0.8416212335729143  # normal quantiles 0.95, 0.975, 0.80
+LOG_FILES = np.arange(5.0)  # Sxx = 10
+
+
+def test_size_runs_uses_the_upper_limit_not_the_observed_spread():
+    # The pilot saw sd 0.15 on 9 degrees of freedom; its 95% upper limit is 0.15 * sqrt(9 / 3.3251).
+    ucl = sizing.spread_upper_limit(0.15, 9)
+    assert ucl == pytest.approx(0.15 * (9 / 3.3251) ** 0.5, rel=1e-4) and ucl > 0.15
+    # Target half-width 10% of |1.0 - 0.1| = 0.09. Half-width at n runs per size: Z90 * s / sqrt(10 n).
+    n_ucl = sizing.size_runs(ucl, 1.0, 0.1, x=LOG_FILES)
+    n_observed = sizing.size_runs(0.15, 1.0, 0.1, x=LOG_FILES)
+    assert (n_ucl, n_observed) == (3, 2)
+    hw = lambda n, s: Z90 * s / (10 * n) ** 0.5  # noqa: E731
+    assert hw(3, ucl) <= 0.09 < hw(2, ucl)
+    assert sizing.size_runs(0.3, 1.0, 0.1, x=LOG_FILES) == 4  # hw(3) = 0.0901 > 0.09 >= hw(4) = 0.0780
+    assert sizing.size_runs(0.3, 0.1 + 0.9 * 2, 0.1, x=LOG_FILES) == 2  # a larger distance needs fewer runs
+    # The nearest line decides, on either side of it.
+    assert sizing.size_runs(0.3, -0.8, 0.1, x=LOG_FILES) == 4
+    # A throughput interval has no sqrt(Sxx): Z90 * 100 / sqrt(n) <= 0.1 * 500 needs n >= 10.82.
+    assert sizing.size_runs(100.0, 800.0, 300.0, kind="throughput") == 11
+
+
+def test_the_default_sizes_are_the_contract_nodes():
+    explicit = np.log([160.0, 500.0, 1600.0, 5000.0, 16000.0])
+    assert sizing.size_runs(0.3, 1.0, 0.1) == sizing.size_runs(0.3, 1.0, 0.1, x=explicit)
+    assert sizing.min_detectable_slope(10, 0.3) == sizing.min_detectable_slope(10, 0.3, x=explicit)
+
+
+def test_min_detectable_slope_and_the_sensitivity_curve():
+    # SE = 0.3 / sqrt(10 * 10) = 0.03; the slope cleared with 80% power sits (Z90 + Z80) * SE under 0.1.
+    assert sizing.min_detectable_slope(10, 0.3, x=LOG_FILES) == pytest.approx(0.1 - (Z90 + Z80) * 0.03)
+    curve = sizing.sensitivity_curve([0.2, 0.3], [5, 10, 20], x=LOG_FILES)
+    assert curve["half_width"].shape == curve["min_detectable_slope"].shape == (2, 3)
+    assert curve["half_width"][1, 1] == pytest.approx(Z90 * 0.3 / 10.0)
+    assert curve["min_detectable_slope"][1, 1] == pytest.approx(sizing.min_detectable_slope(10, 0.3, x=LOG_FILES))
+    assert np.all(np.diff(curve["min_detectable_slope"], axis=1) > 0)  # more runs, a closer slope is detectable
+    assert np.all(np.diff(curve["half_width"], axis=0) > 0)  # more spread, a wider interval
+    assert sizing.half_width(10, 0.3, x=LOG_FILES, level=0.95) == pytest.approx(Z95 * 0.3 / 10.0)
