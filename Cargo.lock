@@ -267,6 +267,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdm-bench"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rdm-engine",
+ "rdm-schema",
+ "serde_json",
+ "stichotrope-rs",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
 name = "rdm-engine"
 version = "0.1.0"
 dependencies = [
@@ -279,6 +292,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "stichotrope-rs",
  "tempfile",
 ]
 
@@ -421,6 +435,10 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "stichotrope-rs"
+version = "0.1.0"
 
 [[package]]
 name = "syn"

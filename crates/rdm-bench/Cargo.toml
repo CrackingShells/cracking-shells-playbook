@@ -1,0 +1,32 @@
+[package]
+name = "rdm-bench"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The rdm read-path bench: generator, cells, matrix and the study contract"
+publish = false
+
+[features]
+# Forwards the engine's spans and pulls in the profiler's results type. Off by default: Cargo unifies
+# features across the workspace, so depending on `rdm-engine/profile` outright would put the spans
+# into `cargo test --workspace` and make the off-versus-on control impossible (R01, Part 2).
+profile = ["rdm-engine/profile", "dep:stichotrope-rs"]
+
+[dependencies]
+rdm-engine = { path = "../rdm-engine" }
+rdm-schema = { path = "../rdm-schema" }
+stichotrope-rs = { path = "../stichotrope-rs", optional = true }
+
+# Per-run page faults (`getrusage`) and the load gate (`getloadavg`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Per-run page faults (`GetProcessMemoryInfo`) and the load gate (`GetSystemTimes`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+tempfile = "3"

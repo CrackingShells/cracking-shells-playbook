@@ -1,0 +1,2 @@
+run_id,kind,stage,track,file,line,hits,inclusive_ns,exclusive_ns,min_ns,max_ns,bytes,mb_per_s
+sample-0001,span,load_file.stat,1,crates/rdm-engine/src/cache.rs,1,320,210000,210000,500,2000,NA,NA

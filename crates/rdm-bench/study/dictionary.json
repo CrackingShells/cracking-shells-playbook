@@ -1,0 +1,474 @@
+{
+  "variables": [
+    {
+      "name": "run_id",
+      "type": "string",
+      "role": "id",
+      "description": "Unique per row: one process run of one cell."
+    },
+    {
+      "name": "cluster_id",
+      "type": "string",
+      "role": "covariate",
+      "description": "The run on a host, the dispatch on CI: the unit the bootstrap resamples."
+    },
+    {
+      "name": "host",
+      "type": "string",
+      "role": "factor",
+      "description": "mac, dlb2 and bicmsi are the three hosts; ubuntu, macos and windows are the CI runners.",
+      "allowed_values": [
+        "mac",
+        "dlb2",
+        "bicmsi",
+        "ubuntu",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "name": "os",
+      "type": "string",
+      "role": "factor",
+      "description": "Operating system of the machine.",
+      "allowed_values": [
+        "macos",
+        "linux",
+        "windows"
+      ]
+    },
+    {
+      "name": "filesystem",
+      "type": "string",
+      "role": "covariate",
+      "description": "File system of the run copy, as the OS names it (apfs, ext4, ntfs)."
+    },
+    {
+      "name": "cpu",
+      "type": "string",
+      "role": "covariate",
+      "description": "CPU model."
+    },
+    {
+      "name": "av_state",
+      "type": "string",
+      "role": "factor",
+      "description": "Windows Defender real-time protection: on, off, or na where there is none.",
+      "allowed_values": [
+        "on",
+        "off",
+        "na"
+      ]
+    },
+    {
+      "name": "rustc",
+      "type": "string",
+      "role": "covariate",
+      "description": "Version string of the compiler that built the bench."
+    },
+    {
+      "name": "harness_sha",
+      "type": "string",
+      "role": "covariate",
+      "description": "Git SHA of the harness (the bench, the engine and the profiler) that produced the row."
+    },
+    {
+      "name": "load_avg_1m",
+      "type": "number",
+      "role": "covariate",
+      "description": "1-minute load average when the run started (Unix); NA on Windows.",
+      "units": "load",
+      "range": [
+        0,
+        10000
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "cpu_busy_pct",
+      "type": "number",
+      "role": "covariate",
+      "description": "CPU busy share when the run started (Windows); NA on Unix.",
+      "units": "percent",
+      "range": [
+        0,
+        100
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "path",
+      "type": "string",
+      "role": "factor",
+      "description": "The path measured; equals a name in cells_expected.csv and a Cell's name.",
+      "allowed_values": [
+        "cold_open",
+        "warm_read_nochange",
+        "warm_read_after_change",
+        "single_node_read",
+        "diagnostics",
+        "tree_rev",
+        "write_create_process",
+        "write_create_fsync",
+        "write_replace_process",
+        "write_replace_fsync",
+        "write_move_process",
+        "write_move_fsync",
+        "write_comment_process",
+        "write_comment_fsync",
+        "write_delete_subtree_10_process",
+        "write_delete_subtree_10_fsync",
+        "write_batch_10_process",
+        "write_batch_10_fsync",
+        "conc_threads_t1_w0",
+        "conc_threads_t1_w1",
+        "conc_threads_t4_w0",
+        "conc_threads_t4_w1",
+        "conc_threads_t16_w0",
+        "conc_threads_t16_w1",
+        "conc_threads_t30_w0",
+        "conc_threads_t30_w1",
+        "conc_procs_p1_w0",
+        "conc_procs_p1_w1",
+        "conc_procs_p4_w0",
+        "conc_procs_p4_w1",
+        "conc_procs_p16_w0",
+        "conc_procs_p16_w1",
+        "conc_procs_p30_w0",
+        "conc_procs_p30_w1",
+        "ceiling_list_only",
+        "ceiling_list_stat_nodes",
+        "ceiling_read_no_revalidate",
+        "ceiling_decode_typed",
+        "ceiling_decode_value",
+        "ceiling_rev_one_encode",
+        "ceiling_rev_two_encodes",
+        "ceiling_digest",
+        "control_planted_stat",
+        "control_closure",
+        "control_overhead"
+      ]
+    },
+    {
+      "name": "nodes",
+      "type": "integer",
+      "role": "factor",
+      "description": "Campaign size in nodes.",
+      "units": "nodes",
+      "allowed_values": [
+        160,
+        500,
+        1600,
+        5000,
+        16000
+      ]
+    },
+    {
+      "name": "files",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Campaign size in files (nodes, amendments and comments): the x of the SQ1 and SQ2 slopes.",
+      "units": "files",
+      "range": [
+        1,
+        1000000000.0
+      ]
+    },
+    {
+      "name": "history",
+      "type": "integer",
+      "role": "factor",
+      "description": "History multiplier: 1 is fresh (1 amendment per node, no comments), 10 is aged (10 amendments and 2 comments per node).",
+      "units": "multiplier",
+      "allowed_values": [
+        1,
+        10
+      ]
+    },
+    {
+      "name": "build_profile",
+      "type": "string",
+      "role": "factor",
+      "description": "Whether the profiler was built in: off for SQ1 to SQ3, on for P1 to P3.",
+      "allowed_values": [
+        "off",
+        "on"
+      ]
+    },
+    {
+      "name": "durability",
+      "type": "string",
+      "role": "factor",
+      "description": "Durability tier of a write cell; na for the others.",
+      "allowed_values": [
+        "process",
+        "fsync",
+        "na"
+      ]
+    },
+    {
+      "name": "threads",
+      "type": "integer",
+      "role": "factor",
+      "description": "Reader threads sharing one handle; 1 outside P4.",
+      "units": "threads",
+      "allowed_values": [
+        1,
+        4,
+        16,
+        30
+      ]
+    },
+    {
+      "name": "processes",
+      "type": "integer",
+      "role": "factor",
+      "description": "Reader processes with their own handles; 1 outside P4.",
+      "units": "processes",
+      "allowed_values": [
+        1,
+        4,
+        16,
+        30
+      ]
+    },
+    {
+      "name": "concurrent_writer",
+      "type": "integer",
+      "role": "factor",
+      "description": "1 when one writer runs beside the readers (P4), else 0.",
+      "units": "unitless",
+      "allowed_values": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "ceiling_mode",
+      "type": "string",
+      "role": "factor",
+      "description": "The P3 ceiling the cell measures, none for every other cell.",
+      "allowed_values": [
+        "none",
+        "list_only",
+        "list_stat_nodes",
+        "read_no_revalidate",
+        "decode_typed",
+        "decode_value",
+        "rev_one_encode",
+        "rev_two_encodes",
+        "digest"
+      ]
+    },
+    {
+      "name": "master_hash",
+      "type": "string",
+      "role": "covariate",
+      "description": "Hash of the master campaign the run copied; NA when the run did not start.",
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "copy_method",
+      "type": "string",
+      "role": "covariate",
+      "description": "How the run copy kept the master's mtimes; NA when the run did not start.",
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "run_location",
+      "type": "string",
+      "role": "factor",
+      "description": "Where the run copy lived: default, workspace or runner_temp (the CI Windows Defender pass).",
+      "allowed_values": [
+        "default",
+        "workspace",
+        "runner_temp"
+      ]
+    },
+    {
+      "name": "order_index",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Position of the run in the host's randomized, seeded cell order.",
+      "units": "position",
+      "range": [
+        0,
+        10000000.0
+      ]
+    },
+    {
+      "name": "warmup",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Iterations discarded before timing.",
+      "units": "iterations",
+      "range": [
+        0,
+        1000000.0
+      ]
+    },
+    {
+      "name": "k",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Iterations summarised by the median and p95.",
+      "units": "iterations",
+      "range": [
+        0,
+        1000000.0
+      ]
+    },
+    {
+      "name": "excluded",
+      "type": "integer",
+      "role": "factor",
+      "description": "1 when the run is excluded from the estimators (attrition), else 0.",
+      "units": "unitless",
+      "allowed_values": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "exclusion_reason",
+      "type": "string",
+      "role": "covariate",
+      "description": "Why a run is excluded (load_gate, ci_budget, ...); NA when kept.",
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "signature_ok",
+      "type": "integer",
+      "role": "covariate",
+      "description": "1 when the first iteration made the cell's expected system calls; NA when excluded.",
+      "units": "unitless",
+      "allowed_values": [
+        0,
+        1
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "median_ns",
+      "type": "number",
+      "role": "outcome",
+      "description": "Median of the k iterations' latency; NA when excluded or for a throughput cell.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "p95_ns",
+      "type": "number",
+      "role": "outcome",
+      "description": "95th percentile of the k iterations' latency; NA when excluded or for a throughput cell.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "wall_ns",
+      "type": "number",
+      "role": "outcome",
+      "description": "Wall time of the run's measured section, the denominator of the stage shares.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "page_faults",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Page faults of the run (getrusage, GetProcessMemoryInfo).",
+      "units": "faults",
+      "range": [
+        0,
+        1000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "reads_completed",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Reads completed in the window; NA outside the concurrency cells.",
+      "units": "reads",
+      "range": [
+        0,
+        1000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "window_ns",
+      "type": "number",
+      "role": "covariate",
+      "description": "Length of the throughput window; NA outside the concurrency cells.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "reads_per_s",
+      "type": "number",
+      "role": "covariate",
+      "description": "Reads completed over the window: the SQ3 outcome. Role covariate only because the checker rejects an outcome that is NA in a whole file, and a file of non-concurrency cells has no throughput; NA outside the concurrency cells.",
+      "units": "reads/s",
+      "range": [
+        0,
+        1000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "origin",
+      "type": "string",
+      "role": "factor",
+      "description": "Where the row came from.",
+      "allowed_values": [
+        "simulated-null",
+        "simulated-effect",
+        "pilot",
+        "real"
+      ]
+    }
+  ]
+}

@@ -27,6 +27,7 @@ pub mod lock;
 pub mod order;
 pub(crate) mod publish;
 pub mod rev;
+pub mod span;
 pub mod store;
 pub mod version;
 pub mod write;
