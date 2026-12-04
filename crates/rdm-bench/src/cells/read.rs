@@ -140,7 +140,12 @@ pub(super) fn first_leaf(handle: &mut CachedCampaign) -> io::Result<NodeId> {
         .ok_or_else(|| io::Error::other("the campaign has no leaf"))
 }
 
-fn prepare_cold(_: &PathDef, dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_cold(
+    _: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     let cold = Cold {
         dir: dir.to_path_buf(),
         fs: Arc::clone(fs),
@@ -167,12 +172,18 @@ pub(super) fn prepare_warm(
     _: &PathDef,
     dir: &Path,
     fs: &Arc<CountingFs>,
+    _: u32,
 ) -> io::Result<(State, Shape)> {
     let (warm, shape) = warm_handle(dir, fs)?;
     Ok((State::Warm(Box::new(warm)), shape))
 }
 
-fn prepare_changed(_: &PathDef, dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_changed(
+    _: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     let (mut warm, shape) = warm_handle(dir, fs)?;
     let file = dir.join(node_file(&warm.node));
     let original = std::fs::read(&file)?;

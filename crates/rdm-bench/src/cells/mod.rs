@@ -187,7 +187,8 @@ pub enum State {
 }
 
 /// Opens a run copy and returns the state of the family and the shape of the campaign.
-pub type Prepare = fn(&PathDef, &Path, &Arc<CountingFs>) -> io::Result<(State, Shape)>;
+/// The last argument is how many iterations the run will make, warm-up included.
+pub type Prepare = fn(&PathDef, &Path, &Arc<CountingFs>, u32) -> io::Result<(State, Shape)>;
 /// One step of a cell on its state.
 pub type Step = fn(&PathDef, &mut State) -> io::Result<()>;
 
@@ -554,6 +555,10 @@ pub trait Cell {
 
     /// Replace the length of a window cell's window, in seconds, before `prepare`.
     fn set_window_s(&mut self, seconds: u32);
+
+    /// Set how many iterations the run will make, warm-up included, before `prepare`: a cell that
+    /// uses one thing up in each iteration (a delete) makes that many.
+    fn set_iterations(&mut self, iterations: u32);
 }
 
 /// The time of one iteration of a cell that loops inside it (see [`Cell::reported`]).
@@ -586,6 +591,7 @@ struct Row {
     state: State,
     shape: Shape,
     window_s: u32,
+    iterations: u32,
 }
 
 impl Cell for Row {
@@ -594,7 +600,8 @@ impl Cell for Row {
     }
 
     fn prepare(&mut self, campaign: &Path, fs: Arc<CountingFs>) -> io::Result<()> {
-        let (mut state, shape) = (self.def.action.prepare)(self.def, campaign, &fs)?;
+        let (mut state, shape) =
+            (self.def.action.prepare)(self.def, campaign, &fs, self.iterations)?;
         if let State::Window(window) = &mut state {
             window.seconds = self.window_s;
         }
@@ -636,6 +643,10 @@ impl Cell for Row {
     fn set_window_s(&mut self, seconds: u32) {
         self.window_s = seconds;
     }
+
+    fn set_iterations(&mut self, iterations: u32) {
+        self.iterations = iterations;
+    }
 }
 
 /// Every cell, one per `path` of `cells_expected.csv`.
@@ -650,6 +661,7 @@ pub fn registry() -> Vec<Box<dyn Cell>> {
                 state: State::Nothing,
                 shape: Shape::default(),
                 window_s: def.window_s,
+                iterations: def.warmup + def.k,
             }) as Box<dyn Cell>
         })
         .collect()
@@ -785,6 +797,9 @@ pub fn measure(
     if let Some(seconds) = tuning.window_s {
         cell.set_window_s(seconds);
     }
+    let warmup = tuning.warmup.unwrap_or(def.warmup);
+    let k = tuning.k.unwrap_or(def.k);
+    cell.set_iterations(warmup + k);
     if let Err(e) = cell.prepare(campaign, Arc::clone(fs)) {
         return settle_error(e, measured);
     }
@@ -795,8 +810,6 @@ pub fn measure(
         return measure_window(cell, fs, measured);
     }
 
-    let warmup = tuning.warmup.unwrap_or(def.warmup);
-    let k = tuning.k.unwrap_or(def.k);
     let budget = Duration::from_secs(u64::from(def.budget_s));
     let mut spent = Duration::ZERO;
     measured.warmup = warmup;

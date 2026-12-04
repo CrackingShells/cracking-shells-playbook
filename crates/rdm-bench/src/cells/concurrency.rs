@@ -52,7 +52,12 @@ pub struct Window {
     pub(super) series: Option<Series>,
 }
 
-fn prepare_window(_: &PathDef, dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_window(
+    _: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     let mut handle = read::open(dir, fs, Durability::default())?;
     read::settle(&mut handle, fs)?;
     let node = read::first_leaf(&mut handle)?;

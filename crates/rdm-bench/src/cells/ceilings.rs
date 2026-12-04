@@ -43,7 +43,12 @@ pub struct Bytes {
     nodes: Vec<Node>,
 }
 
-fn prepare_lists(_: &PathDef, dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_lists(
+    _: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     let lists = Lists {
         dir: dir.to_path_buf(),
         fs: Arc::clone(fs),
@@ -69,7 +74,12 @@ fn sample(dir: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
         .collect()
 }
 
-fn prepare_bytes(_: &PathDef, dir: &Path, _: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_bytes(
+    _: &PathDef,
+    dir: &Path,
+    _: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     let files = sample(dir)?;
     Ok((
         State::Bytes(Bytes {
@@ -80,7 +90,12 @@ fn prepare_bytes(_: &PathDef, dir: &Path, _: &Arc<CountingFs>) -> io::Result<(St
     ))
 }
 
-fn prepare_nodes(_: &PathDef, dir: &Path, _: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_nodes(
+    _: &PathDef,
+    dir: &Path,
+    _: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     let files = sample(dir)?;
     let nodes = files
         .iter()
@@ -91,7 +106,12 @@ fn prepare_nodes(_: &PathDef, dir: &Path, _: &Arc<CountingFs>) -> io::Result<(St
 }
 
 /// A ceiling that cannot be measured yet: nothing is opened, and the iteration says why.
-fn prepare_nothing(_: &PathDef, _: &Path, _: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
+fn prepare_nothing(
+    _: &PathDef,
+    _: &Path,
+    _: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
     Ok((State::Nothing, Shape::default()))
 }
 

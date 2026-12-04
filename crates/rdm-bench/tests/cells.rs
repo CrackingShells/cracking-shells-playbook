@@ -1262,3 +1262,41 @@ fn a_windows_host_needs_both_of_its_passes() {
         "a pass in the default place is not the workspace pass"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review round: what the tuning flags and the iterations after the first must not break.
+
+/// Run one cell on a small campaign of its own with the flags `extra`.
+fn small_cell(home: &Path, cell: &str, nodes: &str, history: &str, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "cell",
+        "--cell",
+        cell,
+        "--nodes",
+        nodes,
+        "--history",
+        history,
+        "--run-id",
+        "small",
+    ];
+    args.extend_from_slice(extra);
+    bench(home, &args)
+}
+
+#[test]
+fn a_tuned_k_or_warmup_above_the_rows_still_runs_the_delete_cells() {
+    let home = Home::new();
+    for (warmup, k) in [("2", "20"), ("5", "10")] {
+        let ran = small_cell(
+            home.path(),
+            "write_delete_subtree_10_process",
+            "160",
+            "1",
+            &["--warmup", warmup, "--k", k],
+        );
+        assert!(ran.status.success(), "--warmup {warmup} --k {k}: {ran:?}");
+        let said = key_values(&ran);
+        assert_eq!(said["signature_ok"], "1");
+        assert_eq!(said["k"], k, "every timed iteration deleted a subtree");
+    }
+}

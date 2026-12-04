@@ -88,6 +88,7 @@ fn prepare(
     def: &PathDef,
     dir: &Path,
     fs: &Arc<CountingFs>,
+    iterations: u32,
 ) -> io::Result<(State, Shape)> {
     let tier = def.durability.unwrap_or_default();
     let mut handle = read::open(dir, fs, tier)?;
@@ -138,7 +139,8 @@ fn prepare(
         .map_err(store_error)?;
     let mut roots = Vec::new();
     if kind == Kind::Delete {
-        for i in 0..def.warmup + def.k {
+        // One subtree for each iteration the run will make, the tuned count and not the row's.
+        for i in 0..iterations {
             roots.push(subtree(&mut write, i)?);
         }
     }
@@ -185,8 +187,13 @@ fn subtree(write: &mut Write, i: u32) -> io::Result<NodeId> {
 
 macro_rules! prepare_kind {
     ($name:ident, $kind:expr) => {
-        fn $name(def: &PathDef, dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(State, Shape)> {
-            prepare($kind, def, dir, fs)
+        fn $name(
+            def: &PathDef,
+            dir: &Path,
+            fs: &Arc<CountingFs>,
+            iterations: u32,
+        ) -> io::Result<(State, Shape)> {
+            prepare($kind, def, dir, fs, iterations)
         }
     };
 }
