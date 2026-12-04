@@ -2,13 +2,14 @@
 classification and the sizing. Every expected value below is derived by hand or from a closed
 form, never by calling the code under test. Owner: analysis_battery."""
 
+import ast
 import csv
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from rdm_analysis import load
+from rdm_analysis import battery, load
 
 STUDY = Path(__file__).resolve().parents[2] / "study"
 MANIFEST = STUDY / "manifest.json"
@@ -108,3 +109,139 @@ def test_from_columns_equals_load_dataset():
     np.testing.assert_array_equal(ds.cluster, other.cluster)
     assert ds.stage_run.tolist() == other.stage_run.tolist() == [0]
     assert (ds.origin, ds.dataset_id) == (other.origin, other.dataset_id) == ("simulated-null", "runs")
+
+
+# --- Step 3: the engine and the three estimators -------------------------------------------------
+
+PACKAGE = Path(load.__file__).resolve().parent
+# Every Generator method draws; `spawn` and `bit_generator` only derive seeds.
+DRAW_METHODS = {m for m in dir(np.random.Generator) if not m.startswith("_")} - {"spawn", "bit_generator"}
+
+
+def draw_sites(source, allowed_function="cluster_bootstrap"):
+    """(line, what) of each random draw or numpy.random reference outside `allowed_function`, from the syntax tree."""
+    found = []
+    inside = []
+
+    class Scan(ast.NodeVisitor):
+        def visit_FunctionDef(self, node):
+            inside.append(node.name)
+            self.generic_visit(node)
+            inside.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Attribute(self, node):
+            if (node.attr in DRAW_METHODS or node.attr == "random") and allowed_function not in inside:
+                found.append((node.lineno, node.attr))
+            self.generic_visit(node)
+
+        def visit_Import(self, node):
+            for alias in node.names:
+                if alias.name == "random" or alias.name.startswith("numpy.random"):
+                    found.append((node.lineno, alias.name))
+
+        def visit_ImportFrom(self, node):
+            mod = node.module or ""
+            drawn = mod == "random" or mod.startswith("numpy.random") or (
+                mod == "numpy" and any(a.name == "random" for a in node.names)
+            )
+            if drawn:
+                found.append((node.lineno, mod))
+
+    Scan().visit(ast.parse(source))
+    return found
+
+
+def per_size(medians, runs=3):
+    """Values, cluster ids and strata of `runs` identical single-run clusters at each size."""
+    values = np.repeat(np.asarray(medians, float), runs)
+    return values, np.arange(values.size), np.repeat(np.arange(len(medians)), runs)
+
+
+def test_median_ci_matches_hand_value():
+    rng = np.random.default_rng(1)
+    five = battery.median_ci(np.array([5.0, 1.0, 3.0, 9.0, 7.0]), np.arange(5), rng=rng)
+    assert five.point == 5.0 and 1.0 <= five.lo <= five.hi <= 9.0
+    # Two clusters, one run each: the resampled median is 1, 2, 2 or 3, so 1 and 3 each have
+    # probability 1/4, which is above 2.5%: the 95% interval is exactly [1, 3].
+    two = battery.median_ci(np.array([1.0, 3.0]), np.array([0, 1]), rng=rng)
+    assert (two.point, two.lo, two.hi, two.level) == (2.0, 1.0, 3.0, 0.95)
+    same = battery.median_ci(np.full(6, 4.0), np.arange(6), rng=rng)
+    assert (same.lo, same.point, same.hi) == (4.0, 4.0, 4.0)
+
+
+def test_the_resampling_unit_is_the_cluster_not_the_row():
+    # Three dispatches of three identical runs: 10, 20, 30. A resample of three dispatches has
+    # median 10 when two or more are the first one: 7/27 = 0.26 > 0.15, so the 70% interval (quantiles 0.15 and 0.85) is
+    # [10, 30]. Resampling nine rows instead reaches 10 with probability 0.099 < 0.15: [20, 20].
+    values = np.repeat([10.0, 20.0, 30.0], 3)
+    rng = np.random.default_rng(2)
+    by_dispatch = battery.median_ci(values, np.repeat([0, 1, 2], 3), level=0.7, rng=rng)
+    by_row = battery.median_ci(values, np.arange(9), level=0.7, rng=rng)
+    assert (by_dispatch.lo, by_dispatch.hi) == (10.0, 30.0)
+    assert (by_row.lo, by_row.hi) == (20.0, 20.0)
+    assert by_dispatch.n_clusters == 3 and by_row.n_clusters == 9
+
+
+def test_slope_ci_recovers_exact_line():
+    files = np.array([320.0, 1000.0, 3200.0, 10000.0, 32000.0])
+    values, clusters, strata = per_size(7.0 * files**0.5)
+    est = battery.slope_ci(values, clusters, strata, np.log(files), rng=np.random.default_rng(3))
+    assert est.point == pytest.approx(0.5, abs=1e-12)
+    assert (est.lo, est.hi) == (pytest.approx(0.5, abs=1e-9), pytest.approx(0.5, abs=1e-9))
+    assert est.level == 0.90 and est.n_clusters == 3
+
+
+def test_slope_ci_closed_form_and_sign():
+    x = np.arange(5.0)  # medians 1, 2, 4, 8, 16: log2 steps, so the slope is exactly ln 2
+    up = battery.slope_ci(*per_size([1, 2, 4, 8, 16]), x, rng=np.random.default_rng(4))
+    down = battery.slope_ci(*per_size([16, 8, 4, 2, 1]), x, rng=np.random.default_rng(4))
+    assert up.point == pytest.approx(np.log(2.0)) and down.point == pytest.approx(-np.log(2.0))
+    assert up.lo > 0 > down.hi
+    assert list(up.detail["medians"]) == [1, 2, 4, 8, 16]
+
+
+def test_throughput_bound_of_constant_series():
+    rng = np.random.default_rng(5)
+    flat = battery.throughput_bound(np.full(10, 400.0), np.arange(10), rng=rng)
+    assert (flat.lo, flat.point, flat.hi) == (400.0, 400.0, 400.0)
+    assert flat.level == pytest.approx(0.90)
+    # Two clusters, 200 and 400: the median is 200, 300 or 400 with probabilities 1/4, 1/2, 1/4,
+    # so the one-sided 95% bounds are 200 below and 400 above.
+    two = battery.throughput_bound(np.array([200.0, 400.0]), np.array([0, 1]), rng=rng)
+    assert (two.lo, two.hi) == (200.0, 400.0)
+
+
+def test_counts_kernel_matches_gather_kernel():
+    values = np.array([1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
+    clusters = np.array([0, 0, 1, 2, 2, 2])  # unequal clusters
+    gather = battery.cluster_bootstrap(values, clusters, lambda g: np.nansum(g, axis=(1, 2)), 500, np.random.default_rng(6))
+    counts = battery.cluster_bootstrap(values, clusters, lambda s: s[:, 0], 500, np.random.default_rng(6), counts=True)
+    np.testing.assert_allclose(gather, counts, rtol=1e-12)
+
+
+def test_chunking_does_not_change_the_draws():
+    values = np.arange(1.0, 13.0)
+    clusters = np.repeat(np.arange(4), 3)
+    whole = battery.cluster_bootstrap(values, clusters, lambda g: np.nanmean(g, axis=(1, 2)), 1000, np.random.default_rng(7))
+    chunked = battery.cluster_bootstrap(
+        values, clusters, lambda g: np.nanmean(g, axis=(1, 2)), 1000, np.random.default_rng(7), max_bytes=4 * 3 * 8 * 7
+    )
+    np.testing.assert_array_equal(whole, chunked)
+
+
+def test_strata_are_resampled_within_themselves_and_slots_follow_stratum_order():
+    values, clusters, strata = per_size([1.0, 100.0], runs=3)
+    slots = battery.cluster_bootstrap(values, clusters, lambda g: g[:, :, 0], 200, np.random.default_rng(8), stratum=strata)
+    assert (slots[:, :3] == 1.0).all() and (slots[:, 3:] == 100.0).all()
+
+
+def test_one_engine():
+    """Only `cluster_bootstrap` draws random numbers: checked on the syntax tree of the three modules."""
+    for name in ("battery.py", "load.py", "sizing.py"):
+        if not (PACKAGE / name).exists():
+            continue
+        source = (PACKAGE / name).read_text()
+        assert draw_sites(source) == [], f"{name} draws outside cluster_bootstrap: {draw_sites(source)}"
+    assert draw_sites((PACKAGE / "battery.py").read_text(), allowed_function="no_such_function"), "the scan must see the engine's own draws"
