@@ -109,6 +109,14 @@
       "change": "SQ1 and SQ2 fit the slope b by OLS of log(the median, at each campaign size, of the per-run medians) on log(files) over the five sizes, with the cluster bootstrap resampling runs (dispatches on CI) within each size. R01's slope row read literally is the pooled OLS of every run's log median.",
       "reason": "The estimand is the typical call, and R01 already rejects the mean for OS jitter. On the verifier's heavy-tailed data the per-size median gave the narrower 90% interval ([0.0189, 0.0684] against [0.0252, 0.0963]). It is about 25% less efficient under normal noise; size_runs carries that factor. Fixed now, before any pilot or real data, so the choice cannot follow the results.",
       "effect_on_claim": "None on the lines (b < 0.1) or the pattern table; the same estimand, read by a more robust estimator. The pilot's residuals are reported beside it."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "coordinator (editorial, at the rdm-bench merge)",
+      "change": "dictionary.stages.json: kind, stage, inclusive_ns and hits now say what the unattributed row holds (its time in inclusive_ns, clamped at 0, hits 0, the other columns NA) and name the two harness span rows bench_cells writes (harness.over_coverage, harness.writer_lock_wait).",
+      "reason": "The harness writes these rows since the bench_cells merge; the scaffold's text did not describe them, and a reader of stages.csv would have had to guess where the unattributed time sits.",
+      "effect_on_claim": "None: no column, unit, code or line changes."
     }
   ]
 }

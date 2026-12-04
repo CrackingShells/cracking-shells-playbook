@@ -10,8 +10,8 @@ Level 2 of the `rdm-read-path` campaign. It joins what level 1 built: `seams` pr
 The level-1 instruments are shown to work together on the Mac, and the figure code the findings report will reuse exists and has been rendered on simulations.
 
 ## Pre-conditions
-- [ ] Every level-1 leaf is merged into `feat/rdm-read-path`
-- [ ] `cargo test --workspace --locked` and `cargo test -p rdm-engine --features profile --locked` pass on the merged tip
+- [x] Every level-1 leaf is merged into `feat/rdm-read-path`
+- [x] `cargo test --workspace --locked` and `cargo test -p rdm-engine --features profile --locked` pass on the merged tip (1114416, 2026-12-04)
 
 ## Success Gates
 - ✅ `uv run crates/rdm-bench/study/seams.py` passes, run by the `seams` verifier on data it produced itself
@@ -34,6 +34,13 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
   - The simulator writes stage rows for profile-on runs only. Whether profile-off runs carry system-call rows in `stages.csv` is `bench_cells`' answer; `seams` checks that the two agree.
   - `analysis_figures` reads through the one loader (`load.load_dataset`, `load.from_columns`) and draws from `battery.run_battery`'s `BatteryResult` (`rows`, `shares`, `pattern`). The simulated datasets regenerate with the `analysis_simulator` gate's command (about 10.4k runs per scenario); the battery reads one scenario in under 1 s at B = 2 000 on the M3.
 - **From level 2, `analysis_figures`, for `seams`:** check `figures.TODAY` (which path is "today's cost" beside each P3 ceiling) against the ceiling cells `bench_cells` defines, and correct it through the coordinator if a ceiling targets another path.
+- **From level 1, `rdm-bench` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md`), for `seams`:**
+  - Profile-off runs DO write `kind=syscall` rows (one per `Fs` method, `CountingFs` is armed in both builds); span rows exist on profile-on runs only; `unattributed` is written in both, clamped at 0, with a `harness.over_coverage` span row carrying the clamped amount (the dictionary says so since the merge). `seams.py` checks that the simulator's stage rows and these agree.
+  - Signatures: a warm read makes 3 lists (one per record directory) and a cold open 4, not the "1 list" of R01 and the leaf (spec defect S1). `seams.py` checks against the asserted signatures, not R01's text.
+  - **Carried from `bench_cells`' cell-coverage gate, decided by `seams`:** (a) no racy warm-read cell exists in `cells_expected.csv` though R01 Part 1 names one (C2); (b) `ceiling_decode_typed` needs `serde_json` as a normal dependency of `rdm-bench` (it is a dev-dependency already, so `Cargo.lock` should not move) and `ceiling_digest` needs the engine's `cache::digest`, which is `pub(crate)`. Both D ceilings feed P3, and the architecture report weighs D on them. Each is a contract or dependency change, so it goes through the coordinator; until then `check_coverage.py` needs `--allow-unsupported ceiling_decode_typed,ceiling_digest`.
+  - `ceiling_read_no_revalidate` is a quotient loop with 1 ns resolution (about 10% of a 10 ns lookup), because `CachedCampaign` has no public accessor that skips revalidation.
+  - The negative control measured +5.4% (3.9 to 6.7% per pair, wall +3.3%) on `warm_read_nochange` at 500 aged, against the 3% line: expect it red on the Mac. It is a finding for the profiler and the spans, not a bench bug; `seams` measures it properly and says which spans cost it.
+  - `figures.TODAY` is checked against the ceiling cells now in `crates/rdm-bench/src/cells/`.
 
 ## Status
 ```mermaid

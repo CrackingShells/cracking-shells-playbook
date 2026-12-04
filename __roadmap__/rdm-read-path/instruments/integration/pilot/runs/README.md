@@ -30,6 +30,14 @@ Every pre-specified cell of the matrix is measured on each host and CI OS at n =
   - **`run_ci`:** 9 dispatches × 1 run per OS (Eliott, 2026-12-04, in the evolution log) costs about three times the fixed job overhead and master generation of 3 × 3, which weighs on whether the 16k × 10× cell stays in CI.
   - SQ3's evidence-against reading uses the one-sided 95% upper bound; R01 names only the lower one.
   - R01's steady-state check on the per-second series is not built, for lack of an agreed threshold. `Dataset.series` carries the data; `findings_report` either agrees a threshold or shows the series.
+- **From level 1, `rdm-bench` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md`), for the run leaves and `run_ci`:**
+  - Every matrix call passes `--filesystem` and `--av-state` (`--run-location` on CI), because the defaults are `unknown` and `na`; real runs pass `--origin real` (the default is `pilot`) and set `RDM_BENCH_SHA`, `RDM_BENCH_RUSTC` (a real run refuses `unknown`) and `RDM_BENCH_HOME`.
+  - `check_coverage.py --host windows` enforces the two Windows passes (`runner_temp`, `workspace`). The memory gate refuses a process count needing more than 70% of physical RAM (an excluded row `memory`: `p30` at 16k × 10× on the 36 GB Mac); Windows has no memory gate.
+  - After a busy job the matrix waits, bounded to 15 min and without rows, for its own load to decay, so attrition records external load only.
+  - CI cannot generate a 5k aged master or larger inside a job; the 16k × 10× cell is dropped from CI with an evolution-log entry, as R01 foresees.
+- **From level 1, `rdm-bench`, for `analysis_truth` and the reports:**
+  - A `conc_threads_*_w1` row is read with its `writes` and `writer_locks`: with one handle behind a plain `Mutex` the writer starved (0 writes in 6 to 8 s at 4 and 16 readers, 160 aged), so its `reads_per_s` can be a writer-less number. `check_coverage.py` warns on a `_w1` cell whose writer wrote nothing; the writer's wait is the `harness.writer_lock_wait` row.
+  - Write cells measure a writer's steady state: later iterations re-read the files the previous 2 s wrote (racy publish), so reads per iteration exceed iteration 0's signature at small sizes (create 16 against 3 at 160 aged). The effect shrinks at 16k, where a write takes about 1 s.
 
 ## Status
 ```mermaid

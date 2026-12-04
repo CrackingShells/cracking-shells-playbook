@@ -23,6 +23,11 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
 - The tag freezes `crates/rdm-bench/src`, `crates/rdm-engine`, `crates/stichotrope-rs` and `Cargo.lock`. A harness fix after it invalidates the runs and goes through an amendment.
 - Runs start at n = 10 at the tag without waiting for the answer on n; the runs Eliott then approves are added.
 - No push happens without Eliott's word.
+- **From level 1, `rdm-bench` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md`), for `pilot`:**
+  - Generating 16k × 10× through the store is extrapolated at about 8 h per host (7 to 10 h; the read path is paid on every write). The pilot generates it on each host and records the true time: that is the part of the generator's gate still open. A master is keyed without the engine version, so one generation serves the baseline and the redesign's rerun; never delete it before the redesign reruns.
+  - The run copy costs about 24 s per 208k files (3× the design estimate), about half of the 8 h matrix at 16k × 10× and n = 10 on the Mac. `clonefile` would cut it but starts with a cold page cache, which changes what `cold_open` means: not built.
+  - 16k aged is 208 000 files (13 per node: R01's "176k records" left out the 32 000 comments); 16k fresh is 32 000.
+  - Generated records are small and uniform (479 B average, one 20-ary breadth-first tree for every seed): `seed` is no replicate for depth- or fan-out-dependent effects, and byte-proportional stages (P1 shares, P3 digest MB/s) are read at that record size.
 
 ## Status
 ```mermaid

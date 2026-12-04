@@ -10,7 +10,7 @@
       "name": "kind",
       "type": "string",
       "role": "id",
-      "description": "span for a profiler block, syscall for an Fs method, unattributed for the share no span covers.",
+      "description": "span for a profiler block, syscall for an Fs method (CountingFs writes these in both builds), unattributed for the share no span covers (the wall time less the exclusive span time on a profile-on run, less the time in calls on a profile-off run).",
       "allowed_values": [
         "span",
         "syscall",
@@ -21,7 +21,7 @@
       "name": "stage",
       "type": "string",
       "role": "id",
-      "description": "The block's name, the Fs method's name, or unattributed."
+      "description": "The block's name, the Fs method's name, or unattributed. The harness adds two span rows of its own: harness.over_coverage, whose inclusive_ns is how far the spans' exclusive time exceeded the wall (the amount clamped off the unattributed row, so the closure control sees it), and harness.writer_lock_wait, whose hits are the writer's lock acquisitions and whose inclusive_ns is the time it waited."
     },
     {
       "name": "track",
@@ -64,7 +64,7 @@
       "name": "hits",
       "type": "integer",
       "role": "covariate",
-      "description": "Closes of the block, or calls of the method.",
+      "description": "Closes of the block, or calls of the method; 0 on the unattributed row.",
       "units": "calls",
       "range": [
         0,
@@ -75,7 +75,7 @@
       "name": "inclusive_ns",
       "type": "number",
       "role": "outcome",
-      "description": "Inclusive time of the block, or time spent in the method's calls.",
+      "description": "Inclusive time of the block, or time spent in the method's calls; on the unattributed row, the time no span (or no call) covers, clamped at 0.",
       "units": "ns",
       "range": [
         0,

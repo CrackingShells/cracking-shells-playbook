@@ -30,8 +30,8 @@ The profiler, the engine spans, the bench harness and the analysis package each 
 graph TD
     profiler_crate[Profiler crate (stichotrope-rs)]:::done
     engine_spans[Engine spans]:::done
-    bench_generator[Bench generator]:::planned
-    bench_cells[Bench cells]:::planned
+    bench_generator[Bench generator]:::done
+    bench_cells[Bench cells]:::done
     analysis_battery[Analysis battery]:::done
     analysis_simulator[Analysis simulator]:::done
     probe_notifications[Probe P6: change notifications]:::done
@@ -48,8 +48,8 @@ graph TD
 |:-----|:-----|:-------|
 | `profiler_crate.md` | 📄 Leaf Task | ✅ Done |
 | `engine_spans.md` | 📄 Leaf Task | ✅ Done |
-| `bench_generator.md` | 📄 Leaf Task | ⬜ Planned |
-| `bench_cells.md` | 📄 Leaf Task | ⬜ Planned |
+| `bench_generator.md` | 📄 Leaf Task | ✅ Done |
+| `bench_cells.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_battery.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_simulator.md` | 📄 Leaf Task | ✅ Done |
 | `probe_notifications.md` | 📄 Leaf Task | ✅ Done |
