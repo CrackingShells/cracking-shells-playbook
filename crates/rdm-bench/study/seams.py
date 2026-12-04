@@ -1,0 +1,634 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
+"""The seams of the read-path study: the joints between the profiler, the engine spans, the harness and the analysis.
+
+    seams.py --data DIR --cells GRID [--data-off DIR --cells-off GRID] [--host mac] [--runs N]
+             [--allow-unsupported name[,name]] [--contract PATH]
+    seams.py --negative-control [--scratch DIR] [--pairs 12] [--max-pairs 40] [--clean]
+    seams.py --wait-quiet
+
+A data directory holds the three CSVs of a matrix (`runs.csv`, `stages.csv`, `throughput.csv`), made on
+the Mac by the small matrix of the `seams` leaf or on a host by the pilot. Exit code 0 when every check
+passes, 1 when any fails (each failure is one `FAIL <check>: ...` line), 2 when the machine never became quiet.
+
+What it checks, and what it leaves to a guard that already exists (design note `leaves/seams/00-design.md`):
+
+  check_names          the engine's track constants resolve in `span.rs`, below the profiler's `TRACKS`, and
+                       the data's tracks and files agree with the site list
+  check_stage_sites    every span row of `stages.csv` is a site of the engine's list (summed by stage and
+                       track), every syscall row an `Fs` method, and nothing else but the dictionary's own rows
+  check_units          the times are ns: on a single-thread profile-on run, the exclusive times and the
+                       unattributed share add up to the wall, and the widest span covers it
+  check_calls          within a profile-on run that wrote nothing, the hits of `load_file.stat` equal the `stat` calls
+                       that `CountingFs` counted
+  check_take_shape     what `take()` hands over, beyond the contract: one row per site, an overflow row with no
+                       file, exclusive <= inclusive, min <= max, bytes and MB/s together
+  check_today          `figures.TODAY` names the ceiling cells and cells of the grid
+  check_data           `study_contract.py check` and `check_coverage.py`, run as they are
+  check_analysis_runs  the analysis loads the data and `run_battery` returns rows
+  --data-off           a profile-off matrix (its own grid, --cells-off). It is merged with --data into one directory,
+                       as a host's data is (both builds, distinct --run-id), and the contract, the coverage check
+                       and the analysis run once on that. check_off: its rows are syscall rows and no span rows,
+                       with the same calls per iteration as the profile-on run of the same cell
+
+What the input must hold (check_inputs names what is missing): a window cell (a `conc_*` cell, for
+throughput.csv: the contract refuses a dataset without rows), and at least two sizes of a build-off path (the
+analysis fits slopes), so the profile-off matrix needs three sizes of `cold_open` or `warm_read_nochange`.
+
+The unit of a column, its type and its missing codes belong to `study_contract.py`; whether a cell was
+measured belongs to `check_coverage.py`. Neither is checked twice here.
+
+Owner: seams.
+"""
+
+import argparse
+import csv
+import glob
+import json
+import os
+import random
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+STUDY = Path(__file__).resolve().parent
+sys.path.insert(0, str(STUDY))
+
+from check_coverage import read_rows as read_table  # noqa: E402  (the one CSV reader of the study)
+CRATES = STUDY.parent.parent
+ENGINE_SRC = CRATES / "rdm-engine" / "src"
+ANALYSIS = STUDY.parent / "analysis"
+
+# The rows the harness writes besides the engine's spans (dictionary.stages.json, "stage").
+HARNESS_STAGES = {"harness.over_coverage", "harness.writer_lock_wait"}
+OVERFLOW = "<overflow>"
+STAGE_COLUMNS = ["run_id", "kind", "stage", "track", "file", "line", "hits",
+                 "inclusive_ns", "exclusive_ns", "min_ns", "max_ns", "bytes", "mb_per_s"]
+NA = "NA"
+
+GATE_LOAD = 1.5
+GATE_TRIES = 120  # of 30 s: an hour, so a busy afternoon does not fail the run
+GATE_WAIT_S = 30
+
+
+# --- reading ----------------------------------------------------------------------------------
+
+def engine_sites():
+    """The (file, name, track constant) triples of the engine's site list, from its source."""
+    text = (ENGINE_SRC / "span_sites.rs").read_text(encoding="utf-8")
+    body = text[text.index("const EXPECTED"):]
+    body = body[: body.index("];")]
+    return re.findall(r'\(\s*"([a-z_]+\.rs)",\s*"([^"]+)",\s*"([A-Z]+)"\s*\)', body)
+
+
+def bench_sites():
+    """The allowlist of span names the bench itself opens (`ceiling.digest`), read from the `span!` sites of
+    crates/rdm-bench/src the way the engine's come from `span_sites.rs`. A name only the engine could have, and
+    that is gone from it, is not on it."""
+    names = set()
+    for source in sorted((STUDY.parent / "src").rglob("*.rs")):
+        names |= set(re.findall(r'span!\(\s*[\w:]+,\s*"([a-z_.]+)"', source.read_text(encoding="utf-8")))
+    return names
+
+
+def engine_tracks():
+    """The track constants of `span.rs`: name to number."""
+    text = (ENGINE_SRC / "span.rs").read_text(encoding="utf-8")
+    return {name: int(number) for name, number in re.findall(r"pub const ([A-Z]+): u8 = (\d+);", text)}
+
+
+def fs_methods():
+    """The names `CountingFs::rows` gives its system-call rows."""
+    text = (STUDY.parent / "src" / "countingfs.rs").read_text(encoding="utf-8")
+    body = text[text.index("pub fn rows"):]
+    body = body[: body.index("]\n")]
+    return set(re.findall(r'\("([a-z_]+)",', body))
+
+
+def single_thread(run):
+    return run["threads"] == "1" and run["processes"] == "1"
+
+
+def stages_by_run(stage_rows):
+    by_run = {}
+    for row in stage_rows:
+        by_run.setdefault(row["run_id"], []).append(row)
+    return by_run
+
+
+# --- the checks: each returns a list of problems --------------------------------------------
+
+def check_names(stage_rows, sites=None, tracks=None):
+    """The track constants resolve and the data agrees with the list on tracks and files."""
+    sites = engine_sites() if sites is None else sites
+    tracks = engine_tracks() if tracks is None else tracks
+    problems = []
+    limit = int(re.search(r"pub const TRACKS: usize = (\d+);",
+                          (CRATES / "stichotrope-rs" / "src" / "lib.rs").read_text(encoding="utf-8")).group(1))
+    if not sites:
+        problems.append("no site was read from rdm-engine/src/span_sites.rs")
+    for file, name, track in sites:
+        if track not in tracks:
+            problems.append(f"site {name}: track {track} is not a constant of rdm-engine/src/span.rs")
+        elif tracks[track] >= limit:
+            problems.append(f"site {name}: track {track} = {tracks[track]} is not below TRACKS = {limit}")
+        if not (ENGINE_SRC / file).is_file():
+            problems.append(f"site {name}: the file {file} is not in rdm-engine/src")
+    listed = {name: (file, tracks.get(track)) for file, name, track in sites}
+    for row in stage_rows:
+        entry = listed.get(row["stage"])
+        if row["kind"] != "span" or entry is None:
+            continue
+        if row["track"] != NA and int(row["track"]) != entry[1]:
+            problems.append(f"{row['stage']}: the data says track {row['track']}, the list says {entry[1]}")
+        if row["file"] != NA and Path(row["file"]).name != entry[0]:
+            problems.append(f"{row['stage']}: the data says file {row['file']}, the list says {entry[0]}")
+    return sorted(set(problems))
+
+
+def check_stage_sites(stage_rows, sites=None, methods=None, own=None):
+    """Every stage of `stages.csv` has a site in the engine (or in a bench cell), or is a `CountingFs` row, or is
+    the dictionary's own."""
+    sites = engine_sites() if sites is None else sites
+    methods = fs_methods() if methods is None else methods
+    known = {name for _, name, _ in sites} | (bench_sites() if own is None else own)
+    problems = []
+    for row in stage_rows:
+        kind, stage = row["kind"], row["stage"]
+        if kind == "span":
+            if stage not in known and stage not in HARNESS_STAGES and stage != OVERFLOW:
+                problems.append(f"span {stage}: no site in rdm-engine/src/span_sites.rs or in a bench cell")
+        elif kind == "syscall":
+            if stage not in methods:
+                problems.append(f"syscall {stage}: not a method of CountingFs")
+        elif kind == "unattributed":
+            if stage != "unattributed":
+                problems.append(f"unattributed row named {stage}")
+        else:
+            problems.append(f"row of kind {kind!r}")
+    return sorted(set(problems))
+
+
+def check_units(runs, stage_rows, tolerance=1e-3):
+    """Times are ns. A profile-on single-thread run's exclusive times plus the unattributed share equal its
+    wall, and the widest engine span covers most of it: a column in µs is off by 10^3 and fails both."""
+    problems = []
+    by_run = stages_by_run(stage_rows)
+    for run in runs:
+        # A window cell (window_ns set) is not a single thread's loop: its readers, and a writer of a `_w1` cell,
+        # run together for a fixed window, so the dictionary writes no harness.over_coverage row for it and R01
+        # limits wall-time closure to single-thread runs. The unit is still checked on its other rows.
+        if run["excluded"] != "0" or not single_thread(run) or run["window_ns"] != NA:
+            continue
+        rows = by_run.get(run["run_id"], [])
+        spans = [r for r in rows if r["kind"] == "span" and r["stage"] not in HARNESS_STAGES
+                 and r["stage"] != OVERFLOW]
+        if not spans:
+            continue  # a ceiling loop or a profile-off run: no engine span to compare
+        wall = float(run["wall_ns"])
+        label = f"{run['path']} {run['nodes']}x{run['history']} {run['run_id']}"
+        exclusive = sum(float(r["exclusive_ns"]) for r in spans)
+        unattributed = sum(float(r["inclusive_ns"]) for r in rows if r["kind"] == "unattributed")
+        over = sum(float(r["inclusive_ns"]) for r in rows if r["stage"] == "harness.over_coverage")
+        if abs(exclusive + unattributed - over - wall) > tolerance * wall:
+            problems.append(f"{label}: exclusive {exclusive:.0f} + unattributed {unattributed:.0f} ns "
+                            f"is not the wall {wall:.0f} ns")
+        widest = max(float(r["inclusive_ns"]) for r in spans)
+        if not 0.5 <= widest / wall <= 1.05:
+            problems.append(f"{label}: the widest span is {widest:.0f} ns against a wall of {wall:.0f} ns")
+        for r in rows:
+            if r["kind"] == "syscall" and float(r["inclusive_ns"]) > 1.05 * wall:
+                problems.append(f"{label}: {r['stage']} took {r['inclusive_ns']} ns, more than the wall {wall:.0f} ns")
+    return problems
+
+
+def check_calls(runs, stage_rows):
+    """Within a profile-on run that wrote nothing, the hits of `load_file.stat` equal the calls of the `stat` row:
+    the span and `CountingFs` count the same calls. (A write's `write_through` stats published files outside any
+    `load_file`, so a run with writes is left out.)"""
+    problems, by_run = [], stages_by_run(stage_rows)
+    for run in runs:
+        if run["excluded"] != "0":
+            continue
+        rows = by_run.get(run["run_id"], [])
+        hits = sum(int(r["hits"]) for r in rows if r["kind"] == "span" and r["stage"] == "load_file.stat")
+        calls = {r["stage"]: int(r["hits"]) for r in rows if r["kind"] == "syscall"}
+        if hits == 0 or calls.get("write_new", 0) or calls.get("rename", 0):
+            continue
+        if hits != calls.get("stat", 0):
+            problems.append(f"{run['path']} {run['nodes']}x{run['history']} {run['run_id']}: load_file.stat has "
+                            f"{hits} hits, CountingFs counted {calls.get('stat', 0)} stat calls")
+    return problems
+
+
+def check_inputs(runs, throughput_rows):
+    """What the contract and the analysis need of the input, named when it is missing."""
+    problems = []
+    if not throughput_rows:
+        problems.append("the input has no window cell (a conc_* cell): throughput.csv has no rows, which "
+                        "study_contract.py refuses")
+    sizes = {}
+    for run in runs:
+        if run["build_profile"] == "off" and run["excluded"] == "0":
+            sizes.setdefault((run["path"], run["history"]), set()).add(run["nodes"])
+    if not any(len(nodes) >= 2 for nodes in sizes.values()):
+        problems.append("the input has no build-off path at two sizes or more: the analysis' slopes need them")
+    return problems
+
+
+def check_take_shape(stage_rows):
+    """The shape of what `take()` hands over, beyond the contract's columns, types and codes."""
+    problems, seen = [], set()
+    for row in stage_rows:
+        if row["kind"] != "span":
+            continue
+        key = (row["run_id"], row["stage"], row["track"], row["file"], row["line"])
+        if key in seen:
+            problems.append(f"{row['run_id']}: two rows for {row['stage']} on track {row['track']} at {row['file']}:{row['line']}")
+        seen.add(key)
+        label = f"{row['run_id']} {row['stage']}"
+        if row["stage"] == OVERFLOW and (row["file"] != NA or row["line"] != NA):
+            problems.append(f"{label}: an overflow row carries a file or a line")
+        if row["stage"] != OVERFLOW and row["stage"] not in HARNESS_STAGES and row["track"] == NA:
+            problems.append(f"{label}: a span row without a track")
+        if row["exclusive_ns"] != NA and float(row["exclusive_ns"]) > float(row["inclusive_ns"]):
+            problems.append(f"{label}: exclusive time above inclusive time")
+        if NA not in (row["min_ns"], row["max_ns"]) and float(row["min_ns"]) > float(row["max_ns"]):
+            problems.append(f"{label}: min above max")
+        if (row["bytes"] == NA) != (row["mb_per_s"] == NA):
+            problems.append(f"{label}: bytes is {row['bytes']} and mb_per_s is {row['mb_per_s']}")
+    return sorted(set(problems))
+
+
+def figures_today():
+    text = (ANALYSIS / "rdm_analysis" / "figures.py").read_text(encoding="utf-8")
+    block = text[text.index("TODAY = {"):]
+    block = block[: block.index("}")]
+    return dict(re.findall(r'"(\w+)":\s*"(\w+)"', block))
+
+
+def check_today(grid_rows, expected_rows):
+    """`figures.TODAY` has one entry per ceiling cell, and each names a cell of the grid."""
+    today = figures_today()
+    ceilings = {r["path"] for r in expected_rows if r["path"].startswith("ceiling_")}
+    cells = {r["path"] for r in grid_rows}
+    problems = [f"TODAY has no entry for {c}" for c in sorted(ceilings - set(today))]
+    problems += [f"TODAY names {c}, which is not a ceiling cell" for c in sorted(set(today) - ceilings)]
+    problems += [f"TODAY maps {k} to {v}, which is not a cell of the grid" for k, v in sorted(today.items())
+                 if v not in cells]
+    return problems
+
+
+def locate_contract(given):
+    """`study_contract.py`: the argument, else STUDY_CONTRACT_PY, else the designing-tests plugin cache."""
+    if given:
+        return Path(given)
+    if os.environ.get("STUDY_CONTRACT_PY"):
+        return Path(os.environ["STUDY_CONTRACT_PY"])
+    pattern = str(Path.home() / ".claude/plugins/cache/*/designing-tests/*/skills/designing-tests/scripts/study_contract.py")
+    found = sorted(glob.glob(pattern))
+    return Path(found[-1]) if found else None
+
+
+def write_manifest(data, into):
+    """A manifest of the three CSVs in `data`, with the study's own dictionaries."""
+    manifest = json.loads((STUDY / "manifest.json").read_text(encoding="utf-8"))
+    names = {"runs": ("runs.csv", "dictionary.json"), "stages": ("stages.csv", "dictionary.stages.json"),
+             "throughput": ("throughput.csv", "dictionary.throughput.json")}
+    for dataset in manifest["datasets"]:
+        file, dictionary = names[dataset["id"]]
+        dataset["path"] = str((data / file).resolve())
+        dataset["dictionary"] = str(STUDY / dictionary)
+        dataset["origin"] = "pilot"
+    path = into / "manifest.json"
+    path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return path
+
+
+def merge(dirs, into):
+    """One directory out of several matrices (a host's data holds both builds): the rows of each CSV in turn,
+    one header. `rdm-bench matrix` rewrites its `--out` and cannot append a second build; the run ids must
+    differ (`--run-id`), and are not renamed here."""
+    into.mkdir(parents=True, exist_ok=True)
+    for name in ("runs.csv", "stages.csv", "throughput.csv"):
+        header, rows = None, []
+        for data in dirs:
+            these, found = read_table(data / name)
+            if header not in (None, these):
+                raise ValueError(f"{name} in {data} has another header than the other matrix: the two builds write one contract")
+            header = these
+            rows += found
+        with open(into / name, "w", newline="", encoding="utf-8") as out:
+            writer = csv.DictWriter(out, fieldnames=header, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+    return into
+
+
+def merge_grids(grids, into):
+    rows = [row for grid in grids for row in read_table(grid)[1]]
+    with open(into, "w", newline="", encoding="utf-8") as out:
+        writer = csv.DictWriter(out, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return into
+
+
+def run_script(script, *args):
+    return subprocess.run(["uv", "run", str(script), *map(str, args)], capture_output=True, text=True)
+
+
+def check_data(data, host, grid, contract, runs, allow, scratch):
+    """The contract's check and the coverage check, as they are."""
+    problems = []
+    if contract is None or not contract.is_file():
+        return ["study_contract.py was not found: pass --contract or set STUDY_CONTRACT_PY"], None
+    scratch.mkdir(parents=True, exist_ok=True)
+    manifest = write_manifest(data, scratch)
+    done = run_script(contract, "check", manifest)
+    if done.returncode != 0:
+        problems.append("study_contract.py check failed: " + (done.stdout + done.stderr).strip().replace("\n", " | "))
+    args = ["--host", host, "--data", data, "--cells", grid, "--runs", runs]
+    if allow:
+        args += ["--allow-unsupported", allow]
+    done = run_script(STUDY / "check_coverage.py", *args)
+    if done.returncode != 0:
+        problems.append("check_coverage.py failed: " + done.stderr.strip().replace("\n", " | "))
+    return problems, manifest
+
+
+def check_analysis_runs(manifest, grid):
+    """The analysis project loads the data and `run_battery` returns rows (B is small: it must run, not conclude)."""
+    code = ("import sys\nfrom rdm_analysis import battery, load\n"
+            "ds = load.load_dataset(sys.argv[1])\n"
+            "r = battery.run_battery(ds, B=200, expected=sys.argv[2])\n"
+            "assert len(r.rows) > 0, 'run_battery returned no rows'\nprint(len(r.rows), 'rows')\n")
+    done = subprocess.run(["uv", "run", "--project", str(ANALYSIS), "python", "-c", code, str(manifest), str(grid)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        return ["the analysis did not run: " + (done.stderr.strip().splitlines() or ["?"])[-1]]
+    return []
+
+
+def check_off(runs_on, stages_on, runs_off, stages_off):
+    """A profile-off matrix writes syscall rows and no span rows, and its cells make the same calls."""
+    problems = []
+    if any(r["build_profile"] != "off" for r in runs_off):
+        problems.append("a run of the profile-off data is not build_profile off")
+    # The harness's own span rows (a writer's lock wait) are written in both builds.
+    if any(r["kind"] == "span" and r["stage"] not in HARNESS_STAGES for r in stages_off):
+        problems.append("the profile-off data holds engine span rows")
+    if not any(r["kind"] == "syscall" for r in stages_off):
+        problems.append("the profile-off data holds no syscall rows")
+
+    def calls(runs, stages):
+        by_run, found = stages_by_run(stages), {}
+        for run in runs:
+            if run["excluded"] != "0" or run["k"] in ("0", NA):
+                continue
+            for r in by_run.get(run["run_id"], []):
+                if r["kind"] == "syscall":
+                    found.setdefault((run["path"], run["nodes"], run["history"], r["stage"]), set()).add(
+                        float(r["hits"]) / float(run["k"]))
+        return found
+
+    on, off = calls(runs_on, stages_on), calls(runs_off, stages_off)
+    shared = set(on) & set(off)
+    if not shared:
+        problems.append("no cell is in both the profile-on and the profile-off data")
+    for key in sorted(shared):
+        if on[key] != off[key]:
+            problems.append(f"{key[0]} {key[1]}x{key[2]} {key[3]}: calls per iteration {sorted(on[key])} on, {sorted(off[key])} off")
+    return problems
+
+
+# --- the quiet machine -------------------------------------------------------------------------
+
+def other_builders():
+    """Pids of `cargo` and `rustc` that are not this process's ancestors (exact command basename, not a search
+    of the command lines, which would find the search itself)."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True).stdout
+    parent, named = {}, []
+    for line in out.splitlines():
+        words = line.split(None, 2)
+        if len(words) < 3 or not (words[0].isdigit() and words[1].isdigit()):
+            continue
+        pid, ppid = int(words[0]), int(words[1])
+        parent[pid] = ppid
+        if re.split(r"[\\/]", words[2])[-1] in ("cargo", "rustc", "cargo.exe", "rustc.exe"):
+            named.append(pid)
+    mine, at = {os.getpid()}, os.getpid()
+    while parent.get(at, 0) > 1 and parent[at] not in mine:
+        at = parent[at]
+        mine.add(at)
+    return [pid for pid in named if pid not in mine]
+
+
+def wait_quiet(tries=GATE_TRIES, wait=GATE_WAIT_S):
+    """Block until the 1-minute load is below 1.5 and no other cargo or rustc runs; False after `tries` waits."""
+    seen = ""
+    for attempt in range(tries):
+        load, builders = os.getloadavg()[0], other_builders()
+        if load < GATE_LOAD and not builders:
+            return True
+        seen = f"load {load:.2f}, other cargo or rustc pids {builders}"
+        if attempt == 0:
+            print(f"waiting for a quiet machine: {seen}", flush=True)
+        time.sleep(wait)
+    print(f"the machine was not quiet: {seen}", file=sys.stderr)
+    return False
+
+
+# --- the negative control ----------------------------------------------------------------------
+
+def build(scratch, name, features):
+    target = scratch / f"target_{name}"
+    cmd = ["cargo", "build", "--release", "--locked", "-p", "rdm-bench", *features]
+    done = subprocess.run(cmd, cwd=CRATES.parent, env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(f"the {name} build failed:\n{done.stderr[-2000:]}")
+    return target / "release" / "rdm-bench"
+
+
+def one_cell(binary, home, cell, nodes, history, extra):
+    done = subprocess.run([str(binary), "cell", "--cell", cell, "--nodes", str(nodes), "--history", str(history), *extra],
+                          capture_output=True, text=True, env={**os.environ, "RDM_BENCH_HOME": str(home)})
+    if done.returncode != 0:
+        sys.exit(f"{binary} cell {cell} failed: {done.stderr[-500:]}")
+    values, spans = {}, []
+    for line in done.stdout.splitlines():
+        if line.startswith("span="):
+            spans.append(line[5:].split("|"))
+        elif "=" in line and " " not in line.split("=", 1)[0]:
+            values.setdefault(line.split("=", 1)[0], line.split("=", 1)[1])
+    return float(values["median_ns"]), float(values["wall_ns"]), spans
+
+
+def bootstrap(values, resamples=10_000, seed=0):
+    rng = random.Random(seed)
+    n = len(values)
+    medians = sorted(statistics.median(rng.choices(values, k=n)) for _ in range(resamples))
+    return medians[int(0.025 * resamples)], medians[int(0.975 * resamples) - 1]
+
+
+def verdict(ratios, line):
+    """'pass' when the 95% interval of the median overhead is at or below the line, 'over' when it is above."""
+    lo, hi = bootstrap(ratios)
+    over = statistics.median(ratios) - 1
+    if hi - 1 <= line:
+        return "pass", over, lo - 1, hi - 1
+    if lo - 1 > line:
+        return "over", over, lo - 1, hi - 1
+    return "undecided", over, lo - 1, hi - 1
+
+
+def negative_control(args):
+    scratch = Path(args.scratch or tempfile.mkdtemp(prefix="rdm-seams-"))
+    scratch.mkdir(parents=True, exist_ok=True)
+    home = scratch / "home"
+    home.mkdir(exist_ok=True)
+    off = build(scratch, "off", [])
+    on = build(scratch, "on", ["--features", "profile"])
+    extra = ["--warmup", str(args.warmup), "--k", str(args.k)]
+    cell = "control_overhead"
+    one_cell(off, home, cell, args.nodes, args.history, extra)  # the master is made once, outside the timing
+    if not wait_quiet(args.gate_tries):
+        return 2
+    cells, walls, spans, off_medians, i = [], [], [], [], 0
+    result = ("undecided", 0.0, 0.0, 0.0)
+    while i < args.max_pairs:
+        if not wait_quiet(args.gate_tries):
+            return 2
+        pair = {}
+        for build_name, binary in (("off", off), ("on", on)) if i % 2 == 0 else (("on", on), ("off", off)):
+            median, wall, rows = one_cell(binary, home, cell, args.nodes, args.history, extra)
+            pair[build_name] = (median, wall)
+            if build_name == "off":
+                off_medians.append(median)
+            if build_name == "on":
+                spans = rows
+        cells.append(pair["on"][0] / pair["off"][0])
+        walls.append(pair["on"][1] / pair["off"][1])
+        i += 1
+        if i >= args.pairs and (i - args.pairs) % 4 == 0:
+            result = verdict(cells, args.line)
+            if result[0] != "undecided":
+                break
+    result = verdict(cells, args.line)
+    state, over, lo, hi = result
+    pct = lambda x: f"{100 * x:+.2f}%"
+    print(f"negative control: {cell} at {args.nodes}x{args.history}, {len(cells)} pairs (ABBA), k={args.k}")
+    print(f"median_ns on/off per pair: {' '.join(f'{r:.4f}' for r in cells)}")
+    print(f"overhead of the cell's median_ns: median {pct(over)}, 95% interval [{pct(lo)}, {pct(hi)}], line {pct(args.line)}")
+    print(f"whole-process wall (secondary, no line): median {pct(statistics.median(walls) - 1)}, "
+          f"95% interval [{pct(bootstrap(walls)[0] - 1)}, {pct(bootstrap(walls)[1] - 1)}]")
+    per_stage = {}
+    for track, stage, _file, _line, hits, *_ in spans:
+        per_stage[(stage, track)] = per_stage.get((stage, track), 0) + int(hits)
+    print(f"spans per iteration on the profile-on build (hits / k), with the cost modelled at "
+          f"{args.open_close_ns:.0f} ns per open + close, as a cross-check:")
+    median_off = statistics.median(off_medians)
+    for (stage, track), hits in sorted(per_stage.items(), key=lambda kv: -kv[1]):
+        modelled = hits / args.k * args.open_close_ns
+        print(f"  {stage:28s} track {track}  {hits / args.k:10.1f} per iteration  {modelled:12.0f} ns  "
+              f"{100 * modelled / median_off:5.2f}% of the off median")
+    print(f"RESULT {state}")
+    if args.clean:
+        subprocess.run(["rm", "-rf", str(scratch)])
+    else:
+        print(f"scratch kept: {scratch} (binaries {off} and {on})")
+    return 0 if state == "pass" else 1
+
+
+# --- main --------------------------------------------------------------------------------------
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--data", type=Path, help="directory holding runs.csv, stages.csv, throughput.csv")
+    p.add_argument("--data-off", type=Path, help="the same for a profile-off matrix")
+    p.add_argument("--cells", type=Path, help="the grid the matrix ran (default: cells_expected.csv)")
+    p.add_argument("--cells-off", type=Path, help="the grid of the profile-off matrix")
+    p.add_argument("--host", default="mac")
+    p.add_argument("--runs", type=int, default=0)
+    p.add_argument("--allow-unsupported", default="")
+    p.add_argument("--contract", help="study_contract.py (default: STUDY_CONTRACT_PY, then the plugin cache)")
+    p.add_argument("--negative-control", action="store_true")
+    p.add_argument("--wait-quiet", action="store_true")
+    p.add_argument("--gate-tries", type=int, default=GATE_TRIES, help="tries of 30 s per wait (default: an hour)")
+    p.add_argument("--scratch")
+    p.add_argument("--pairs", type=int, default=12)
+    p.add_argument("--max-pairs", type=int, default=40)
+    p.add_argument("--nodes", type=int, default=500)
+    p.add_argument("--history", type=int, default=1)
+    p.add_argument("--warmup", type=int, default=2)
+    p.add_argument("--k", type=int, default=20)
+    p.add_argument("--line", type=float, default=0.03)
+    p.add_argument("--open-close-ns", type=float, default=44.0)
+    p.add_argument("--clean", action="store_true")
+    args = p.parse_args(argv)
+
+    if args.wait_quiet:
+        return 0 if wait_quiet(args.gate_tries) else 2
+    if args.negative_control:
+        return negative_control(args)
+    if args.data is None:
+        p.error("--data is required")
+
+    grid = args.cells or STUDY / "cells_expected.csv"
+    failures = []
+
+    def report(name, problems):
+        for line in problems:
+            failures.append(name)
+            print(f"FAIL {name}: {line}")
+        if not problems:
+            print(f"PASS {name}")
+
+    with tempfile.TemporaryDirectory(prefix="rdm-seams-") as scratch:
+        scratch = Path(scratch)
+        contract = locate_contract(args.contract)
+        data, cells = args.data, grid
+        off = args.data_off
+        if off:
+            # A host's data is one directory with both builds: the contract and the coverage run once, on that.
+            try:
+                data = merge([args.data, off], scratch / "merged")
+                cells = merge_grids([grid, args.cells_off or grid], scratch / "grid.csv")
+            except ValueError as why:
+                report("check_data", [str(why)])
+                off = None  # the contract's own verdict on the profile-on data follows
+        problems, manifest = check_data(data, args.host, cells, contract, args.runs,
+                                        args.allow_unsupported, scratch / "manifest")
+        report("check_data", problems)
+        report("check_inputs", check_inputs(read_table(data / "runs.csv")[1], read_table(data / "throughput.csv")[1]))
+        have = {name: read_table(data / f"{name}.csv") for name in ("runs", "stages")}
+        if [c for c in STAGE_COLUMNS if c not in have["stages"][0]]:
+            print("SKIP the other checks: stages.csv lacks a column (check_data says which)")
+        else:
+            runs, stages = have["runs"][1], have["stages"][1]
+            report("check_names", check_names(stages))
+            report("check_stage_sites", check_stage_sites(stages))
+            report("check_units", check_units(runs, stages))
+            report("check_take_shape", check_take_shape(stages))
+            report("check_calls", check_calls(runs, stages))
+            report("check_today", check_today(read_table(cells)[1], read_table(STUDY / "cells_expected.csv")[1]))
+            if off:
+                report("check_off", check_off(read_table(args.data / "runs.csv")[1], read_table(args.data / "stages.csv")[1],
+                                              read_table(args.data_off / "runs.csv")[1],
+                                              read_table(args.data_off / "stages.csv")[1]))
+        if manifest is not None:
+            report("check_analysis_runs", check_analysis_runs(manifest, cells))
+    print(f"seams: {len(failures)} failure(s) in {len(set(failures))} check(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
