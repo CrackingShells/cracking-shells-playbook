@@ -1,0 +1,1685 @@
+//! Guards of the bench cells leaf (`bench_cells`): what the cells and their instruments are relied
+//! on to do. `rdm-bench` is a binary crate, so a test reaches a module by including its source.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use rdm_engine::cache::CachedCampaign;
+use rdm_engine::codec::encode;
+use rdm_engine::fs::{Durability, Fs};
+use rdm_engine::store::Options;
+use rdm_schema::ids::{CriterionId, Name, NodeId};
+use rdm_schema::stored::{Criterion, Directory, DirectoryKind, Node};
+use rdm_schema::{FORMAT_VERSION, version_string};
+
+#[path = "../src/countingfs.rs"]
+mod countingfs;
+
+use countingfs::CountingFs;
+
+/// A file in `dir`, written outside any counter.
+fn plain_file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("a file in a temp dir");
+    path
+}
+
+/// `(method, calls, bytes)` of every row of a snapshot, in the order of the `Fs` trait.
+fn calls_and_bytes(fs: &CountingFs) -> Vec<(&'static str, u64, u64)> {
+    fs.snapshot()
+        .rows()
+        .iter()
+        .map(|(name, c)| (*name, c.calls, c.bytes))
+        .collect()
+}
+
+/// The methods that were called, with their call counts, in the order of the `Fs` trait.
+fn called(fs: &CountingFs) -> Vec<(&'static str, u64)> {
+    calls_and_bytes(fs)
+        .into_iter()
+        .filter(|(_, calls, _)| *calls > 0)
+        .map(|(name, calls, _)| (name, calls))
+        .collect()
+}
+
+#[test]
+fn counting_fs_counts_each_method() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let root = dir.path();
+    let fs = CountingFs::new();
+
+    fs.create_dir_all(&root.join("a/b")).expect("create dirs");
+    fs.write_new(&root.join("f1"), b"hello").expect("write f1");
+    fs.write_new(&root.join("f2"), b"abc").expect("write f2");
+    fs.sync_file(&root.join("f1"), Durability::Fsync)
+        .expect("sync f1");
+    fs.sync_dir(root, Durability::Fsync).expect("sync dir");
+    fs.rename(&root.join("f2"), &root.join("f3"))
+        .expect("rename");
+    fs.hard_link(&root.join("f1"), &root.join("f4"))
+        .expect("link");
+    fs.remove_file(&root.join("f4")).expect("remove");
+    for _ in 0..2 {
+        assert_eq!(fs.read(&root.join("f1")).expect("read f1"), b"hello");
+    }
+    // `a`, `f1` and `f3` are left in the directory.
+    assert_eq!(fs.list_dir(root).expect("list").len(), 3);
+    for _ in 0..3 {
+        fs.stat(&root.join("f1")).expect("stat f1");
+    }
+    // A failed call is a call: a signature counts what the store asked for, not what succeeded.
+    assert!(fs.stat(&root.join("missing")).is_err());
+
+    // Written out by hand from the sequence above, in the order of the `Fs` trait.
+    let expected = vec![
+        ("create_dir_all", 1, 0),
+        ("write_new", 2, 8),
+        ("sync_file", 1, 0),
+        ("sync_dir", 1, 0),
+        ("rename", 1, 0),
+        ("hard_link", 1, 0),
+        ("remove_file", 1, 0),
+        ("read", 2, 10),
+        ("list_dir", 1, 0),
+        ("stat", 4, 0),
+    ];
+    assert_eq!(calls_and_bytes(&fs), expected);
+}
+
+/// A campaign of one node, the root, written by the codec (the real producer of node files). Its
+/// file is made old, so no entry is racy and a warm read reads nothing.
+fn one_node_campaign(root: &Path) -> Name {
+    let slug = Name::parse("cells_test").expect("a valid name");
+    let criterion = |id: &str, text: &str| Criterion {
+        id: CriterionId::parse(id).expect("a valid criterion id"),
+        text: text.to_owned(),
+        met: false,
+        extra: Default::default(),
+    };
+    let id = NodeId::parse("n_00000001").expect("a valid node id");
+    let node = Node::Directory(Directory {
+        schema_version: version_string(FORMAT_VERSION),
+        id: id.clone(),
+        kind: DirectoryKind::Campaign,
+        name: slug.clone(),
+        parent_id: None,
+        order: None,
+        title: "The root".to_owned(),
+        context: vec!["context".to_owned()],
+        references: vec![],
+        goal: "a goal".to_owned(),
+        preconditions: vec![criterion("c_000001", "a precondition")],
+        success_gates: vec![criterion("c_000002", "a gate")],
+        gotchas: vec![],
+        notes: vec![],
+        marks: vec![],
+        extra: Default::default(),
+    });
+    std::fs::create_dir_all(root.join("nodes")).expect("the nodes directory");
+    let file = plain_file(
+        &root.join("nodes"),
+        &format!("{id}.json"),
+        encode(&node).as_bytes(),
+    );
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(old))
+        .expect("an old mtime");
+    slug
+}
+
+#[test]
+fn counting_fs_counts_the_stores_calls_through_options_fs() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let slug = one_node_campaign(dir.path());
+    let fs = Arc::new(CountingFs::new());
+    let options = Options {
+        fs: Arc::clone(&fs) as Arc<dyn Fs + Send + Sync>,
+        ..Options::default()
+    };
+
+    // Cold open of a campaign of one file: the root is listed once to check it is a directory, then
+    // each of the three record directories is listed, and the one file is statted and read.
+    let mut campaign = CachedCampaign::open(dir.path(), &slug, options).expect("opens cold");
+    assert_eq!(called(&fs), vec![("read", 1), ("list_dir", 4), ("stat", 1)]);
+
+    // A warm read with no change: the three directories are listed and the file is statted, and
+    // nothing is read. Counted from a reset, so the open does not show.
+    fs.reset();
+    campaign.read().expect("warm read");
+    assert_eq!(called(&fs), vec![("list_dir", 3), ("stat", 1)]);
+}
+
+#[test]
+fn planted_stat_delay_equals_stat_calls() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = plain_file(dir.path(), "f", b"x");
+    let fs = CountingFs::new().with_stat_delay(Duration::from_micros(50));
+
+    for _ in 0..20 {
+        fs.stat(&file).expect("stat");
+    }
+    fs.read(&file).expect("read");
+
+    let counts = fs.snapshot();
+    assert_eq!(counts.stat.calls, 20, "the count equals the calls made");
+    assert_eq!(counts.read.calls, 1);
+    assert!(
+        counts.stat.ns >= 20 * 50_000,
+        "20 stats with 50 us planted took {} ns",
+        counts.stat.ns
+    );
+}
+
+#[test]
+fn planted_stat_delay_stays_on_stat() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = plain_file(dir.path(), "f", b"x");
+    // A delay far above the time of any call, so a leak onto another method cannot hide in noise
+    // and a loaded machine cannot fake one: ten such calls would cost 200 ms, and they cost far
+    // less than 15 ms together.
+    let delay = Duration::from_millis(20);
+    let fs = CountingFs::new().with_stat_delay(delay);
+
+    fs.stat(&file).expect("stat");
+    for _ in 0..10 {
+        fs.read(&file).expect("read");
+        fs.list_dir(dir.path()).expect("list");
+    }
+    fs.write_new(&dir.path().join("g"), b"y").expect("write");
+    fs.sync_file(&dir.path().join("g"), Durability::Fsync)
+        .expect("sync");
+    fs.rename(&dir.path().join("g"), &dir.path().join("h"))
+        .expect("rename");
+    fs.remove_file(&dir.path().join("h")).expect("remove");
+
+    let counts = fs.snapshot();
+    assert!(counts.stat.ns >= 20_000_000, "the stat paid the delay");
+    let others: u64 = counts
+        .rows()
+        .iter()
+        .filter(|(name, _)| *name != "stat")
+        .map(|(_, c)| c.ns)
+        .sum();
+    assert!(
+        others < 15_000_000,
+        "the delay leaked onto another method: {others} ns in 24 other calls"
+    );
+}
+
+#[test]
+fn counts_are_exact_across_threads() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = plain_file(dir.path(), "f", b"x");
+    let fs = Arc::new(CountingFs::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..250 {
+                    fs.stat(&file).expect("stat");
+                }
+            });
+        }
+    });
+
+    assert_eq!(called(&fs), vec![("stat", 1000)]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cells, driven through the built binary: the path the matrix takes.
+
+/// The scratch home of one test. Masters are read-only, which `TempDir` cannot remove, so the guard
+/// gives write permission back to the tree before it deletes it.
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        Self(
+            tempfile::Builder::new()
+                .prefix("rdm-bench-test-")
+                .tempdir()
+                .expect("a temp dir")
+                .keep(),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Give the owner write permission on `path`, which a read-only master took away.
+///
+/// The generator's `make_writable` does this for a whole tree, and the product code uses it. This test
+/// crate cannot include `generator.rs` for it: five of its items would be dead code here, and
+/// `allow(dead_code)` is barred by the hygiene gate. So this stays, as the one copy in the tests.
+#[cfg(unix)]
+fn make_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut permissions = meta.permissions();
+        permissions.set_mode(permissions.mode() | 0o200);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+}
+
+/// `remove_dir_all` of the standard library removes read-only files on Windows by itself.
+#[cfg(windows)]
+fn make_writable(_: &Path) {}
+
+fn make_tree_writable(dir: &Path) {
+    make_writable(dir);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            make_tree_writable(&entry.path());
+        } else {
+            make_writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        make_tree_writable(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run `rdm-bench` with its scratch under `home`.
+fn bench(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rdm-bench"))
+        .env("RDM_BENCH_HOME", home)
+        .args(args)
+        .output()
+        .expect("the bench binary runs")
+}
+
+/// The first value of each `key=value` line of a run's output.
+fn key_values(output: &Output) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            found
+                .entry(key.to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
+    }
+    found
+}
+
+/// Where `generate` says the master is: the first word of its `path=` line.
+fn master_path_of(generate: &Output) -> PathBuf {
+    let said = key_values(generate);
+    let line = said.get("path").expect("generate prints its path");
+    PathBuf::from(line.split(' ').next().expect("a path"))
+}
+
+/// The distinct `path` values of `cells_expected.csv`.
+fn expected_paths() -> BTreeSet<String> {
+    let csv = Path::new(env!("CARGO_MANIFEST_DIR")).join("study/cells_expected.csv");
+    let text = std::fs::read_to_string(csv).expect("cells_expected.csv");
+    let mut lines = text.lines();
+    let column = lines
+        .next()
+        .and_then(|header| header.split(',').position(|c| c == "path"))
+        .expect("a path column");
+    lines
+        .filter_map(|line| line.split(',').nth(column))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn registry_names_equal_cells_expected() {
+    let home = Home::new();
+    let output = bench(home.path(), &["cells"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    let distinct: BTreeSet<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    assert_eq!(
+        names.len(),
+        distinct.len(),
+        "a name is in the registry twice"
+    );
+    assert_eq!(distinct, expected_paths());
+    assert_eq!(distinct.len(), 45);
+}
+
+/// The two ceilings that cannot be measured with what the engine and `Cargo.toml` expose, and what
+/// the reason each gives must name.
+const UNSUPPORTED: [(&str, &str); 2] = [
+    ("ceiling_decode_typed", "serde_json"),
+    ("ceiling_digest", "digest"),
+];
+
+#[test]
+fn signature_of_every_cell_holds_on_a_small_campaign() {
+    let home = Home::new();
+    let master = bench(
+        home.path(),
+        &["generate", "--nodes", "160", "--history", "10"],
+    );
+    assert!(master.status.success(), "{master:?}");
+    let path = master_path_of(&master);
+    // The record directories the ceilings list are spelled in the cells as literals: they must be
+    // the directories a generated campaign really has.
+    let mut dirs: Vec<String> = std::fs::read_dir(&path)
+        .expect("the master")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs, ["_amendments", "_comments", "nodes"]);
+
+    let mut failures = Vec::new();
+    for name in expected_paths() {
+        let run = bench(
+            home.path(),
+            &[
+                "cell",
+                "--cell",
+                &name,
+                "--nodes",
+                "160",
+                "--history",
+                "10",
+                "--window-s",
+                "2",
+                "--run-id",
+                "signature",
+            ],
+        );
+        let said = key_values(&run);
+        if !run.status.success() {
+            failures.push(format!(
+                "{name}: failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            ));
+        } else if let Some((_, needle)) = UNSUPPORTED.iter().find(|(n, _)| *n == name) {
+            let reason = said.get("unsupported").cloned().unwrap_or_default();
+            if !reason.contains(needle) {
+                failures.push(format!("{name}: unsupported with {reason:?}"));
+            }
+        } else if said.get("signature_ok").map(String::as_str) != Some("1") {
+            let diff = said.get("signature_diff").cloned().unwrap_or_default();
+            failures.push(format!("{name}: signature differs: {diff}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every file under `dir`, as a path relative to it.
+fn files_under(dir: &Path, base: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let entry = entry.expect("an entry");
+        if entry.file_type().expect("a file type").is_dir() {
+            files_under(&entry.path(), base, into);
+        } else {
+            into.push(
+                entry
+                    .path()
+                    .strip_prefix(base)
+                    .expect("under base")
+                    .to_path_buf(),
+            );
+        }
+    }
+}
+
+#[test]
+fn run_copy_preserves_mtimes() {
+    let home = Home::new();
+    let master = bench(
+        home.path(),
+        &["generate", "--nodes", "160", "--history", "1"],
+    );
+    assert!(master.status.success(), "{master:?}");
+    let master = master_path_of(&master);
+
+    let run = bench(
+        home.path(),
+        &[
+            "cell",
+            "--cell",
+            "ceiling_list_only",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--keep",
+            "--run-id",
+            "mtimes",
+        ],
+    );
+    assert!(run.status.success(), "{run:?}");
+    let said = key_values(&run);
+    assert_eq!(
+        said["copy_method"], "set_modified",
+        "the copy method is recorded"
+    );
+    assert!(
+        said["copy_ns"].parse::<u64>().is_ok_and(|ns| ns > 0),
+        "the time of the copy is reported"
+    );
+    let copy = PathBuf::from(&said["run_copy"]);
+
+    let mut files = Vec::new();
+    files_under(&master, &master, &mut files);
+    assert!(
+        files.len() >= 320,
+        "a fresh campaign of 160 nodes has 320 files"
+    );
+    for file in &files {
+        let (from, to) = (master.join(file), copy.join(file));
+        let mtime = |p: &Path| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .expect("an mtime")
+        };
+        assert_eq!(
+            mtime(&from),
+            mtime(&to),
+            "{} lost its mtime",
+            file.display()
+        );
+        assert!(
+            !std::fs::metadata(&to)
+                .expect("a copied file")
+                .permissions()
+                .readonly(),
+            "{} is not writable",
+            file.display()
+        );
+    }
+    assert!(
+        std::fs::metadata(&master)
+            .expect("the master")
+            .permissions()
+            .readonly(),
+        "the master stays read-only"
+    );
+    // A writer can change the copy, and it can be deleted.
+    let first = copy.join(&files[0]);
+    std::fs::write(&first, b"changed").expect("a writer changes the copy");
+    std::fs::remove_dir_all(&copy).expect("the copy is deletable");
+}
+
+#[test]
+fn generate_dest_writes_a_plain_campaign_and_never_inside_masters() {
+    let home = Home::new();
+    let dest = home.path().join("mine");
+    let made = bench(
+        home.path(),
+        &[
+            "generate",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--dest",
+            dest.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(made.status.success(), "{made:?}");
+    assert!(
+        dest.join("nodes").is_dir(),
+        "the campaign is written at --dest"
+    );
+    assert!(
+        !home.path().join("masters").exists(),
+        "a campaign of one's own makes no master"
+    );
+
+    let inside = home.path().join("masters").join("anything");
+    let refused = bench(
+        home.path(),
+        &[
+            "generate",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--dest",
+            inside.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("masters"),
+        "{refused:?}"
+    );
+    assert!(!inside.exists(), "nothing was written inside masters/");
+}
+
+#[test]
+fn a_thread_cell_with_a_writer_reports_what_the_writer_waited() {
+    let home = Home::new();
+    let with_writer = bench(
+        home.path(),
+        &[
+            "cell",
+            "--cell",
+            "conc_threads_t4_w1",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--window-s",
+            "3",
+        ],
+    );
+    assert!(with_writer.status.success(), "{with_writer:?}");
+    let said = key_values(&with_writer);
+    assert!(
+        said.contains_key("writer_wait_ns"),
+        "a writer sharing the lock reports its wait: {said:?}"
+    );
+    let without = bench(
+        home.path(),
+        &[
+            "cell",
+            "--cell",
+            "conc_threads_t4_w0",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--window-s",
+            "3",
+        ],
+    );
+    assert!(without.status.success(), "{without:?}");
+    assert!(
+        !key_values(&without).contains_key("writer_wait_ns"),
+        "no writer, no wait"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The matrix: rows of the three datasets from a small grid of one's own.
+
+/// One CSV line as cells, with quotes honoured.
+fn csv_cells(line: &str) -> Vec<String> {
+    let (mut cells, mut cell, mut quoted) = (Vec::new(), String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => cells.push(std::mem::take(&mut cell)),
+            (c, _) => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    cells
+}
+
+/// The rows of a CSV file, each a map from column to value.
+fn read_csv(path: &Path) -> Vec<BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(path).expect("the file was written");
+    let mut lines = text.lines();
+    let header = csv_cells(lines.next().expect("a header"));
+    lines
+        .map(|line| {
+            let cells = csv_cells(line);
+            assert_eq!(cells.len(), header.len(), "{line}");
+            header.iter().cloned().zip(cells).collect()
+        })
+        .collect()
+}
+
+/// A grid of one's own in the form of `cells_expected.csv`: `(path, nodes, history)` of one host.
+fn write_grid(dir: &Path, host: &str, cells: &[(&str, u32, u32)]) -> PathBuf {
+    let build = if cfg!(feature = "profile") {
+        "on"
+    } else {
+        "off"
+    };
+    let mut text = String::from("host,nodes,history,path,build_profile\n");
+    for (path, nodes, history) in cells {
+        text.push_str(&format!("{host},{nodes},{history},{path},{build}\n"));
+    }
+    let file = dir.join("grid.csv");
+    std::fs::write(&file, text).expect("a grid is written");
+    file
+}
+
+/// Run a matrix of the grid at `grid` with the small settings the tests use.
+fn matrix(home: &Path, host: &str, grid: &Path, out: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "matrix",
+        "--host",
+        host,
+        "--cells",
+        grid.to_str().expect("UTF-8 path"),
+        "--out",
+        out.to_str().expect("UTF-8 path"),
+        "--k",
+        "5",
+        "--warmup",
+        "1",
+        "--window-s",
+        "3",
+        "--run-id",
+        "m",
+    ];
+    args.extend_from_slice(extra);
+    bench(home, &args)
+}
+
+/// The grid of `small_matrix`: one path of each kind that a row can be.
+const SMALL: [(&str, u32, u32); 5] = [
+    ("warm_read_nochange", 160, 1),
+    ("write_comment_process", 160, 1),
+    ("conc_threads_t4_w1", 160, 1),
+    ("ceiling_decode_typed", 160, 1),
+    ("ceiling_list_only", 160, 1),
+];
+
+#[test]
+fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &SMALL);
+    let ran = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "2",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "ci_budget",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), SMALL.len() * 2, "one row per run of each cell");
+    let mut orders: Vec<u32> = runs
+        .iter()
+        .map(|r| r["order_index"].parse().expect("an order"))
+        .collect();
+    orders.sort_unstable();
+    assert_eq!(orders, (0..10).collect::<Vec<u32>>(), "a position each");
+    let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), runs.len(), "run_id is unique");
+    // Rows are written in the order the runs were made, which is order_index, and it is the seeded
+    // shuffle's, not the grid's (each cell twice in a row).
+    let written: Vec<u32> = runs
+        .iter()
+        .map(|r| r["order_index"].parse().expect("an order"))
+        .collect();
+    assert_eq!(written, (0..10).collect::<Vec<u32>>(), "written as run");
+    let in_grid_order: Vec<&str> = SMALL
+        .iter()
+        .flat_map(|(path, _, _)| [*path, *path])
+        .collect();
+    let as_run: Vec<&str> = runs.iter().map(|r| r["path"].as_str()).collect();
+    assert_ne!(
+        as_run, in_grid_order,
+        "the order is shuffled, not the grid's"
+    );
+
+    for row in &runs {
+        let cell = &row["path"];
+        if row["excluded"] == "0" {
+            assert_eq!(
+                row["signature_ok"], "1",
+                "{cell}: a kept row held its signature"
+            );
+            assert_ne!(row["master_hash"], "NA", "{cell}");
+            assert_eq!(row["copy_method"], "set_modified", "{cell}");
+            assert_ne!(row["wall_ns"], "NA", "{cell}");
+        } else {
+            let reason = &row["exclusion_reason"];
+            assert!(
+                !reason.is_empty() && reason != "NA",
+                "{cell}: an exclusion says why"
+            );
+        }
+    }
+    let reasons = |path: &str| -> BTreeSet<String> {
+        runs.iter()
+            .filter(|r| r["path"] == path && r["excluded"] == "1")
+            .map(|r| r["exclusion_reason"].clone())
+            .collect()
+    };
+    assert_eq!(
+        reasons("ceiling_list_only"),
+        BTreeSet::from(["ci_budget".to_owned()])
+    );
+    let unsupported = reasons("ceiling_decode_typed");
+    assert!(
+        unsupported
+            .iter()
+            .all(|r| r.starts_with("unsupported: ") && r.contains("serde_json")),
+        "{unsupported:?}"
+    );
+    for kept in [
+        "warm_read_nochange",
+        "write_comment_process",
+        "conc_threads_t4_w1",
+    ] {
+        let rows: Vec<_> = runs.iter().filter(|r| r["path"] == kept).collect();
+        assert!(
+            rows.iter().all(|r| r["excluded"] == "0"),
+            "{kept} ran on both repeats"
+        );
+    }
+    let window = runs
+        .iter()
+        .find(|r| r["path"] == "conc_threads_t4_w1")
+        .expect("a window row");
+    assert_eq!(window["threads"], "4");
+    assert_eq!(window["concurrent_writer"], "1");
+    assert_eq!(
+        window["median_ns"], "NA",
+        "a throughput cell has no latency"
+    );
+    assert_ne!(window["reads_per_s"], "NA");
+    let window_ns: f64 = window["window_ns"].parse().expect("a window");
+    assert!(
+        window_ns > 3e9 && window_ns < 3.5e9,
+        "the window is the measured one, a little over the 3 s asked: {window_ns}"
+    );
+    assert_eq!(window["wall_ns"], window["window_ns"]);
+
+    // The other two datasets belong to kept runs only, and the writer's wait is in the stages.
+    let kept: BTreeSet<&str> = runs
+        .iter()
+        .filter(|r| r["excluded"] == "0")
+        .map(|r| r["run_id"].as_str())
+        .collect();
+    let stages = read_csv(&out.join("stages.csv"));
+    assert!(stages.iter().all(|r| kept.contains(r["run_id"].as_str())));
+    let waits: Vec<_> = stages
+        .iter()
+        .filter(|r| r["stage"] == "harness.writer_lock_wait")
+        .collect();
+    assert_eq!(
+        waits.len(),
+        2,
+        "each repeat of the cell with a writer says what it waited"
+    );
+    let throughput = read_csv(&out.join("throughput.csv"));
+    assert_eq!(
+        throughput.len(),
+        6,
+        "3 seconds of each of the 2 window runs"
+    );
+    assert!(
+        throughput
+            .iter()
+            .all(|r| kept.contains(r["run_id"].as_str()))
+    );
+    for run in &runs {
+        let has =
+            |rows: &[BTreeMap<String, String>]| rows.iter().any(|r| r["run_id"] == run["run_id"]);
+        assert_eq!(
+            has(&stages),
+            run["excluded"] == "0",
+            "{}: stages",
+            run["path"]
+        );
+    }
+
+    // No run copy is left behind.
+    let leftovers = std::fs::read_dir(home.path().join("runs"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(leftovers, 0, "every run copy was removed");
+}
+
+#[test]
+fn a_shut_gate_excludes_each_attempt_and_copies_nothing() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "mac", &[("warm_read_nochange", 160, 1)]);
+    let ran = matrix(
+        home.path(),
+        "mac",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "1",
+            "--gate-limit",
+            "0",
+            "--gate-attempts",
+            "3",
+            "--gate-wait-s",
+            "0",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(
+        runs.len(),
+        3,
+        "an excluded row for each attempt, new run_id each"
+    );
+    let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), 3);
+    for row in &runs {
+        assert_eq!(row["excluded"], "1");
+        assert_eq!(row["exclusion_reason"], "load_gate");
+        assert_eq!(row["master_hash"], "NA", "the run never started");
+        assert_eq!(row["copy_method"], "NA");
+        assert_eq!(row["order_index"], "0");
+        if cfg!(unix) {
+            assert_ne!(
+                row["load_avg_1m"], "NA",
+                "the load that shut the gate is recorded"
+            );
+        }
+    }
+    assert!(!home.path().join("runs").exists(), "nothing was copied");
+}
+
+// ---------------------------------------------------------------------------------------------
+// G6: the datasets conform to the contract, every expected cell is there, and the checks are shown
+// to see what they are for.
+
+fn study_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("study")
+}
+
+/// Run a Python script with `uv`, or with the interpreter when there is no `uv`.
+fn run_script(script: &Path, args: &[&str]) -> Output {
+    let launchers: [(&str, &[&str]); 3] = [("uv", &["run"]), ("python3", &[]), ("python", &[])];
+    for (program, prefix) in launchers {
+        match Command::new(program)
+            .args(prefix)
+            .arg(script)
+            .args(args)
+            .output()
+        {
+            Ok(output) => return output,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("{program} could not run: {e}"),
+        }
+    }
+    panic!("neither uv nor python is installed");
+}
+
+/// The contract checker of the `designing-tests` skill: `STUDY_CONTRACT_PY`, else the plugin cache.
+fn study_contract() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("STUDY_CONTRACT_PY") {
+        return Some(PathBuf::from(path));
+    }
+    let cache = PathBuf::from(std::env::var_os("HOME")?).join(".claude/plugins/cache");
+    let dirs = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    for vendor in dirs(&cache) {
+        for version in dirs(&vendor.join("designing-tests")) {
+            let script = version.join("skills/designing-tests/scripts/study_contract.py");
+            if script.is_file() {
+                return Some(script);
+            }
+        }
+    }
+    None
+}
+
+/// A manifest in `out` that points at the three datasets written there, with the study's own
+/// dictionaries and the origin the rows really have.
+fn write_manifest(out: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(study_dir().join("manifest.json")).expect("the manifest");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&text).expect("the manifest is JSON");
+    for dataset in manifest["datasets"].as_array_mut().expect("datasets") {
+        let id = dataset["id"].as_str().expect("an id").to_owned();
+        let (file, dictionary) = match id.as_str() {
+            "runs" => ("runs.csv", "dictionary.json"),
+            "stages" => ("stages.csv", "dictionary.stages.json"),
+            _ => ("throughput.csv", "dictionary.throughput.json"),
+        };
+        dataset["path"] = file.into();
+        dataset["dictionary"] = study_dir().join(dictionary).to_str().expect("UTF-8").into();
+        dataset["origin"] = "pilot".into();
+    }
+    let file = out.join("manifest.json");
+    std::fs::write(
+        &file,
+        serde_json::to_string_pretty(&manifest).expect("JSON"),
+    )
+    .expect("written");
+    file
+}
+
+/// `check_coverage.py` on the data in `data` against the grid at `cells`.
+fn coverage(host: &str, data: &Path, cells: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "--host",
+        host,
+        "--data",
+        data.to_str().expect("UTF-8 path"),
+        "--cells",
+        cells.to_str().expect("UTF-8 path"),
+    ];
+    args.extend_from_slice(extra);
+    run_script(&study_dir().join("check_coverage.py"), &args)
+}
+
+/// The one cell of the small grids that is never measured, and the flag that accepts it.
+const UNSUPPORTED_OK: [&str; 2] = ["--allow-unsupported", "ceiling_decode_typed"];
+
+#[test]
+fn small_matrix_is_complete_and_conforms() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &SMALL);
+    let ran = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "2",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "ci_budget",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+
+    let checked = coverage("macos", &out, &grid, &UNSUPPORTED_OK);
+    assert!(
+        checked.status.success(),
+        "every cell is in runs.csv, each exclusion has its reason: {checked:?}"
+    );
+
+    match study_contract() {
+        Some(script) => {
+            let manifest = write_manifest(&out);
+            let contract = run_script(&script, &["check", manifest.to_str().expect("UTF-8 path")]);
+            assert!(
+                contract.status.success(),
+                "the three datasets do not fit the contract: {}",
+                String::from_utf8_lossy(&contract.stdout)
+            );
+        }
+        None => assert!(
+            std::env::var_os("RDM_REQUIRE_CONTRACT_CHECK").is_none(),
+            "study_contract.py is not found; set STUDY_CONTRACT_PY"
+        ),
+    }
+}
+
+/// The cells of a CSV file, header first, in file order.
+fn read_table(path: &Path) -> (Vec<String>, Vec<Vec<String>>) {
+    let text = std::fs::read_to_string(path).expect("the file was written");
+    let mut lines = text.lines().map(csv_cells);
+    let header = lines.next().expect("a header");
+    (header, lines.collect())
+}
+
+fn write_table(path: &Path, header: &[String], rows: &[Vec<String>]) {
+    let line = |cells: &[String]| {
+        cells
+            .iter()
+            .map(|c| {
+                if c.contains([',', '"']) {
+                    format!("\"{}\"", c.replace('"', "\"\""))
+                } else {
+                    c.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut text = line(header);
+    for row in rows {
+        text.push('\n');
+        text.push_str(&line(row));
+    }
+    text.push('\n');
+    std::fs::write(path, text).expect("written");
+}
+
+/// The data of a run, editable: `runs.csv` as a table, in a directory of its own.
+struct Data {
+    dir: PathBuf,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+impl Data {
+    fn column(&self, name: &str) -> usize {
+        self.header
+            .iter()
+            .position(|c| c == name)
+            .expect("a column")
+    }
+
+    /// Write the table to its directory and run the coverage check against `grid`.
+    fn check(&self, host: &str, grid: &Path) -> Output {
+        write_table(&self.dir.join("runs.csv"), &self.header, &self.rows);
+        coverage(host, &self.dir, grid, &UNSUPPORTED_OK)
+    }
+
+    /// Set a column on every row for which `which` holds.
+    fn set(&mut self, name: &str, value: &str, which: impl Fn(&[String]) -> bool) {
+        let at = self.column(name);
+        for row in self.rows.iter_mut().filter(|r| which(r)) {
+            row[at] = value.to_owned();
+        }
+    }
+}
+
+fn problems(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn check_coverage_fails_on_each_thing_it_is_for() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("tree_rev", 160, 1),
+        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_list_only", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "mac", &cells);
+    let ran = matrix(
+        home.path(),
+        "mac",
+        &grid,
+        &out,
+        &[
+            "--runs",
+            "1",
+            "--gate-limit",
+            "1000",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "ci_budget",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let (header, rows) = read_table(&out.join("runs.csv"));
+    let mut data = Data {
+        dir: out.clone(),
+        header,
+        rows,
+    };
+    let path_is = |name: &'static str| move |r: &[String]| r.get(11).is_some_and(|p| p == name);
+    let kept = |r: &[String]| r.get(27).is_some_and(|e| e == "0");
+    // The columns the closures above read are the contract's: `path` and `excluded`.
+    assert_eq!(data.column("path"), 11);
+    assert_eq!(data.column("excluded"), 27);
+    // A load under the gate on every kept row: the machine's own may be above 1.5.
+    data.set("load_avg_1m", "0.5", kept);
+    let baseline = data.check("mac", &grid);
+    assert!(
+        baseline.status.success(),
+        "the baseline holds: {baseline:?}"
+    );
+
+    // A cell that was never run is absent.
+    let all = data.rows.clone();
+    data.rows.retain(|r| !path_is("tree_rev")(r));
+    let absent = data.check("mac", &grid);
+    assert!(!absent.status.success());
+    assert!(
+        problems(&absent).contains("absent: tree_rev"),
+        "{}",
+        problems(&absent)
+    );
+    data.rows = all.clone();
+
+    // An exclusion with no reason.
+    data.set("exclusion_reason", "NA", path_is("ceiling_list_only"));
+    let blank = data.check("mac", &grid);
+    assert!(!blank.status.success());
+    assert!(
+        problems(&blank).contains("without a reason"),
+        "{}",
+        problems(&blank)
+    );
+    data.rows = all.clone();
+
+    // A load at the gate, and the same row just under it.
+    data.set("load_avg_1m", "1.49", path_is("tree_rev"));
+    assert!(
+        data.check("mac", &grid).status.success(),
+        "1.49 is under the gate of the Mac"
+    );
+    data.set("load_avg_1m", "1.5", path_is("tree_rev"));
+    let loaded = data.check("mac", &grid);
+    assert!(!loaded.status.success());
+    assert!(
+        problems(&loaded).contains("at or above the gate"),
+        "{}",
+        problems(&loaded)
+    );
+    data.rows = all.clone();
+
+    // A load that was not read on a gated host.
+    data.set("load_avg_1m", "NA", path_is("tree_rev"));
+    assert!(!data.check("mac", &grid).status.success());
+    data.rows = all.clone();
+
+    // A kept row that did not hold its signature.
+    data.set("signature_ok", "0", |r| path_is("tree_rev")(r) && kept(r));
+    let sig = data.check("mac", &grid);
+    assert!(!sig.status.success());
+    assert!(
+        problems(&sig).contains("signature_ok"),
+        "{}",
+        problems(&sig)
+    );
+    data.rows = all;
+
+    // bic-msi is gated on the CPU share, not on the load.
+    data.set("host", "bicmsi", |_| true);
+    let bic_grid = write_grid(home.path(), "bicmsi", &cells);
+    data.set("cpu_busy_pct", "9.9", kept);
+    data.set("load_avg_1m", "NA", |_| true);
+    assert!(
+        data.check("bicmsi", &bic_grid).status.success(),
+        "{}",
+        problems(&data.check("bicmsi", &bic_grid))
+    );
+    data.set("cpu_busy_pct", "10.0", path_is("tree_rev"));
+    assert!(!data.check("bicmsi", &bic_grid).status.success());
+}
+
+#[test]
+fn a_windows_host_needs_both_of_its_passes() {
+    let home = Home::new();
+    let cells = [("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)];
+    let grid = write_grid(home.path(), "windows", &cells);
+    let pass = |location: &str| {
+        let out = home.path().join(location);
+        let ran = matrix(
+            home.path(),
+            "windows",
+            &grid,
+            &out,
+            &["--runs", "1", "--run-location", location],
+        );
+        assert!(ran.status.success(), "{ran:?}");
+        out
+    };
+    let (temp, workspace) = (pass("runner_temp"), pass("workspace"));
+    let (header, mut rows) = read_table(&temp.join("runs.csv"));
+    let (_, workspace_rows) = read_table(&workspace.join("runs.csv"));
+    let both = home.path().join("both");
+    std::fs::create_dir_all(&both).expect("a directory");
+    let mut data = Data {
+        dir: both,
+        header,
+        rows: Vec::new(),
+    };
+    rows.extend(workspace_rows);
+    data.rows = rows;
+    let ok = data.check("windows", &grid);
+    assert!(ok.status.success(), "two passes hold: {ok:?}");
+
+    let at = data.column("run_location");
+    let both_rows = data.rows.clone();
+    data.rows.retain(|r| r[at] != "workspace");
+    let missing = data.check("windows", &grid);
+    assert!(
+        !missing.status.success(),
+        "a Windows matrix without its workspace pass is incomplete"
+    );
+    assert!(
+        problems(&missing).contains("no workspace pass"),
+        "{}",
+        problems(&missing)
+    );
+
+    data.rows = both_rows;
+    data.set("run_location", "default", |r| r[at] == "workspace");
+    let wrong = data.check("windows", &grid);
+    assert!(
+        !wrong.status.success(),
+        "a pass in the default place is not the workspace pass"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review round: what the tuning flags and the iterations after the first must not break.
+
+/// Run one cell on a small campaign of its own with the flags `extra`.
+fn small_cell(home: &Path, cell: &str, nodes: &str, history: &str, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "cell",
+        "--cell",
+        cell,
+        "--nodes",
+        nodes,
+        "--history",
+        history,
+        "--run-id",
+        "small",
+    ];
+    args.extend_from_slice(extra);
+    bench(home, &args)
+}
+
+#[test]
+fn a_tuned_k_or_warmup_above_the_rows_still_runs_the_delete_cells() {
+    let home = Home::new();
+    for (warmup, k) in [("2", "20"), ("5", "10")] {
+        let ran = small_cell(
+            home.path(),
+            "write_delete_subtree_10_process",
+            "160",
+            "1",
+            &["--warmup", warmup, "--k", k],
+        );
+        assert!(ran.status.success(), "--warmup {warmup} --k {k}: {ran:?}");
+        let said = key_values(&ran);
+        assert_eq!(said["signature_ok"], "1");
+        assert_eq!(said["k"], k, "every timed iteration deleted a subtree");
+    }
+}
+
+#[test]
+fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k() {
+    let home = Home::new();
+    let text = std::fs::read_to_string(study_dir().join("dictionary.json")).expect("dictionary");
+    let dictionary: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let bound = dictionary["variables"]
+        .as_array()
+        .expect("variables")
+        .iter()
+        .find(|v| v["name"] == "k")
+        .and_then(|v| v["range"][1].as_f64())
+        .expect("k has a range");
+
+    let ran = small_cell(
+        home.path(),
+        "ceiling_read_no_revalidate",
+        "160",
+        "1",
+        &["--warmup", "1", "--k", "30"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let said = key_values(&ran);
+    assert_eq!(said["signature_ok"], "1");
+    let k: f64 = said["k"].parse().expect("a k");
+    assert!(
+        k > 0.0 && k <= bound,
+        "k {k} is past the dictionary's {bound}"
+    );
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    let calls: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("syscall=") && !l.contains(" calls=0 "))
+        .collect();
+    assert!(
+        calls.is_empty(),
+        "the revalidating read is left out of the counts, so the loop shows no call: {calls:?}"
+    );
+}
+
+/// A copy of the baseline data of a small matrix, to edit.
+fn baseline(home: &Path, grid_cells: &[(&str, u32, u32)], extra: &[&str]) -> (PathBuf, Data) {
+    let out = home.join("out");
+    let grid = write_grid(home, "macos", grid_cells);
+    let ran = matrix(home, "macos", &grid, &out, extra);
+    assert!(ran.status.success(), "{ran:?}");
+    let (header, rows) = read_table(&out.join("runs.csv"));
+    (
+        grid,
+        Data {
+            dir: out,
+            header,
+            rows,
+        },
+    )
+}
+
+#[test]
+fn check_coverage_fails_on_a_cell_that_was_never_measured() {
+    let home = Home::new();
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("tree_rev", 160, 1),
+        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_list_only", 160, 1),
+    ];
+    let (grid, mut data) = baseline(
+        home.path(),
+        &cells,
+        &[
+            "--runs",
+            "2",
+            "--skip",
+            "ceiling_list_only",
+            "--reason",
+            "a budget",
+        ],
+    );
+    let path = data.column("path");
+    let excluded = data.column("excluded");
+    let check = |data: &Data, extra: &[&str]| {
+        write_table(&data.dir.join("runs.csv"), &data.header, &data.rows);
+        coverage("macos", &data.dir, &grid, extra)
+    };
+    let original = data.rows.clone();
+
+    // The unsupported ceiling is never measured: a failure naming it, until it is accepted by name.
+    let refused = check(&data, &[]);
+    assert!(!refused.status.success());
+    assert!(
+        problems(&refused).contains("never measured: ceiling_decode_typed"),
+        "{}",
+        problems(&refused)
+    );
+    let accepted = check(&data, &UNSUPPORTED_OK);
+    assert!(
+        accepted.status.success(),
+        "a skip that says why and a named unsupported cell hold: {accepted:?}"
+    );
+
+    // `--runs`: every measured cell has 2 kept rows, not 3; the skipped cells are exempt.
+    assert!(
+        check(
+            &data,
+            &["--runs", "2", "--allow-unsupported", "ceiling_decode_typed"]
+        )
+        .status
+        .success()
+    );
+    let few = check(
+        &data,
+        &["--runs", "3", "--allow-unsupported", "ceiling_decode_typed"],
+    );
+    assert!(!few.status.success());
+    assert!(
+        problems(&few).contains("2 kept rows of 3: warm_read_nochange"),
+        "{}",
+        problems(&few)
+    );
+
+    // One kept row of two: a cell that lost a run.
+    let first = data
+        .rows
+        .iter()
+        .position(|r| r[path] == "tree_rev")
+        .expect("a row");
+    data.rows[first][excluded] = "1".to_owned();
+    data.set("exclusion_reason", "load_gate", |r| {
+        r[excluded] == "1" && r[path] == "tree_rev"
+    });
+    let lost = check(
+        &data,
+        &["--runs", "2", "--allow-unsupported", "ceiling_decode_typed"],
+    );
+    assert!(!lost.status.success());
+    assert!(
+        problems(&lost).contains("1 kept rows of 2: tree_rev"),
+        "{}",
+        problems(&lost)
+    );
+    data.rows = original.clone();
+
+    // Every run of a cell shut out by the gate: never measured, whatever the reason said.
+    data.set("excluded", "1", |r| r[path] == "tree_rev");
+    data.set("exclusion_reason", "load_gate", |r| r[path] == "tree_rev");
+    data.set("signature_ok", "NA", |r| r[path] == "tree_rev");
+    let gated = check(&data, &UNSUPPORTED_OK);
+    assert!(!gated.status.success());
+    assert!(
+        problems(&gated).contains("never measured: tree_rev"),
+        "{}",
+        problems(&gated)
+    );
+    for fault in ["signature_mismatch", "child_failed: it broke"] {
+        data.set("exclusion_reason", fault, |r| r[path] == "tree_rev");
+        assert!(!check(&data, &UNSUPPORTED_OK).status.success(), "{fault}");
+    }
+    data.set("exclusion_reason", "memory: the handles do not fit", |r| {
+        r[path] == "tree_rev"
+    });
+    assert!(
+        check(&data, &UNSUPPORTED_OK).status.success(),
+        "a memory refusal is declared"
+    );
+    data.rows = original.clone();
+
+    // `excluded` is 0 or 1, and a blank reason is no reason.
+    data.set("excluded", "2", |r| r[path] == "warm_read_nochange");
+    let two = check(&data, &UNSUPPORTED_OK);
+    assert!(!two.status.success());
+    assert!(problems(&two).contains("not 0 or 1"), "{}", problems(&two));
+    data.rows = original;
+    data.set("exclusion_reason", "   ", |r| {
+        r[path] == "ceiling_list_only"
+    });
+    let blank = check(&data, &UNSUPPORTED_OK);
+    assert!(!blank.status.success());
+    assert!(
+        problems(&blank).contains("without a reason"),
+        "{}",
+        problems(&blank)
+    );
+}
+
+#[test]
+fn check_coverage_warns_about_a_writer_that_wrote_nothing_and_does_not_fail() {
+    let home = Home::new();
+    let (grid, data) = baseline(
+        home.path(),
+        &[("conc_threads_t4_w1", 160, 1)],
+        &["--runs", "1"],
+    );
+    let throughput = data.dir.join("throughput.csv");
+    let (header, mut rows) = read_table(&throughput);
+    let writes = header
+        .iter()
+        .position(|c| c == "writes")
+        .expect("a writes column");
+    let run = |dir: &Path| coverage("macos", dir, &grid, &[]);
+
+    for row in &mut rows {
+        row[writes] = "0".to_owned();
+    }
+    write_table(&throughput, &header, &rows);
+    let starved = run(&data.dir);
+    assert!(
+        starved.status.success(),
+        "a starved writer is data, not a failure: {starved:?}"
+    );
+    assert!(
+        problems(&starved).contains("the writer wrote nothing in conc_threads_t4_w1"),
+        "{}",
+        problems(&starved)
+    );
+
+    rows[0][writes] = "1".to_owned();
+    write_table(&throughput, &header, &rows);
+    assert!(
+        !problems(&run(&data.dir)).contains("wrote nothing"),
+        "a writer that wrote once is not starved"
+    );
+}
+
+#[test]
+fn help_names_the_environment_the_bench_reads() {
+    let home = Home::new();
+    let help = bench(home.path(), &["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let text = String::from_utf8_lossy(&help.stdout);
+    for name in [
+        "RDM_BENCH_HOME",
+        "RDM_BENCH_SHA",
+        "RDM_BENCH_RUSTC",
+        "--filesystem",
+        "--av-state",
+    ] {
+        assert!(text.contains(name), "--help does not say {name}: {text}");
+    }
+    let matrix_line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("matrix "))
+        .expect("a matrix line");
+    assert!(
+        !matrix_line.contains("--seed"),
+        "matrix has no --seed: {matrix_line}"
+    );
+}
+
+#[test]
+fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_ignores() {
+    let home = Home::new();
+    let scratch = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let run = |sha: Option<&str>, origin: &str, extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rdm-bench"));
+        command
+            .current_dir(scratch.path())
+            .env("RDM_BENCH_HOME", home.path())
+            .env_remove("RDM_BENCH_SHA")
+            .args([
+                "matrix", "--host", "macos", "--runs", "1", "--origin", origin,
+            ])
+            .args(["--k", "5", "--warmup", "1", "--out"])
+            .arg(&out)
+            .arg("--cells")
+            .arg(&grid)
+            .args(extra);
+        if let Some(sha) = sha {
+            command.env("RDM_BENCH_SHA", sha);
+        }
+        command.output().expect("the bench runs")
+    };
+
+    // From a directory that is no repository: the sha is unknown, and a real run says so at once.
+    let refused = run(None, "real", &[]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("harness_sha"),
+        "{refused:?}"
+    );
+    assert!(!out.exists(), "nothing was written before the refusal");
+    // The same call with the sha given, and as a pilot without it, runs.
+    assert!(run(Some("abc123"), "real", &[]).status.success());
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs[0]["harness_sha"], "abc123");
+    let pilot = run(None, "pilot", &[]);
+    assert!(pilot.status.success(), "{pilot:?}");
+    assert_eq!(read_csv(&out.join("runs.csv"))[0]["harness_sha"], "unknown");
+
+    let seeded = run(Some("abc123"), "pilot", &["--seed", "5"]);
+    assert!(
+        !seeded.status.success(),
+        "a flag that is ignored is refused"
+    );
+    assert!(
+        String::from_utf8_lossy(&seeded.stderr).contains("--seed"),
+        "{seeded:?}"
+    );
+}
+
+#[test]
+fn a_busy_job_is_followed_by_a_wait_for_its_own_load_and_a_quiet_one_is_not() {
+    let polls = |cells: &[(&str, u32, u32)]| -> u32 {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let grid = write_grid(home.path(), "macos", cells);
+        let ran = matrix(
+            home.path(),
+            "macos",
+            &grid,
+            &out,
+            &[
+                "--runs",
+                "2",
+                "--gate-limit",
+                "1000",
+                "--own-load-wait-s",
+                "1",
+            ],
+        );
+        assert!(ran.status.success(), "{ran:?}");
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        said.split_whitespace()
+            .find_map(|t| t.strip_prefix("own_load_polls="))
+            .expect("the summary says how often the own load was read")
+            .parse()
+            .expect("a number")
+    };
+    assert_eq!(
+        polls(&[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)]),
+        0,
+        "a quiet job leaves nothing to wait for"
+    );
+    // Four jobs in a seeded order, two of them windows of 4 threads: each that is not the last job
+    // is followed by one reading of the load, which finds it under the (lifted) gate at once.
+    let busy = polls(&[("conc_threads_t4_w0", 160, 1), ("tree_rev", 160, 1)]);
+    assert!(
+        (1..=2).contains(&busy),
+        "{busy} readings after 2 busy jobs of 4"
+    );
+}
+
+#[test]
+fn a_stale_run_copy_is_a_row_that_names_it_and_is_left_alone() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let stale = home.path().join("runs").join("m-00000-0");
+    std::fs::create_dir_all(&stale).expect("a stale copy");
+    std::fs::write(stale.join("marker"), b"not made by this run").expect("a marker");
+    let grid = write_grid(
+        home.path(),
+        "macos",
+        &[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)],
+    );
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(
+        !ran.status.success(),
+        "a stale copy is a defect the matrix ends on: {ran:?}"
+    );
+
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 2, "the matrix went on to the next job");
+    let (excluded, kept): (Vec<_>, Vec<_>) = runs.iter().partition(|r| r["excluded"] == "1");
+    assert_eq!((excluded.len(), kept.len()), (1, 1));
+    let reason = &excluded[0]["exclusion_reason"];
+    assert!(
+        reason.starts_with("child_failed: stale run copy ") && reason.contains("m-00000-0"),
+        "{reason}"
+    );
+    assert!(
+        stale.join("marker").is_file(),
+        "what the run did not make is not deleted"
+    );
+}

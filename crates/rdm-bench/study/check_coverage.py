@@ -3,22 +3,177 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Check that every cell of cells_expected.csv appears in runs.csv.
+"""Check that every cell of cells_expected.csv appears in runs.csv, and that what is there conforms.
 
 The frozen interface that the seams and the run leaves use:
 
-    check_coverage.py --host <host> [--data <dir>] [--cells <csv>]
+    check_coverage.py --host <host> [--data <dir>] [--cells <csv>] [--runs N]
+                      [--allow-unsupported name[,name]]
 
-It will exit non-zero for any expected cell absent, any exclusion without a reason, and any
-kept row whose load average is at or above the host's gate. Owner: bench_cells.
-Until that leaf fills it in, it always exits non-zero.
+It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
+
+  - an expected cell (host, nodes, history, path, build_profile) has no row in runs.csv
+  - an expected cell has no kept row, unless every one of its rows carries a declared skip: a
+    reason that is not a fault. The faults are load_gate, signature_mismatch, child_failed...,
+    and unsupported: ... (a cell that was never measured); ci_budget, memory... and the text given
+    to `matrix --skip` are declared. --allow-unsupported accepts the named cells' unsupported rows
+  - with --runs N, an expected cell has fewer than N kept rows (per run location on windows),
+    unless it is declared skipped as above
+  - `excluded` is not 0 or 1
+  - an excluded row has no reason (empty, blank or NA)
+  - a kept row's load is at or above the host's gate (1.5 load on mac, 1.0 on dlb2, 10 percent CPU
+    on bicmsi), or is missing on a host that is gated
+  - a kept row's signature_ok is not 1
+  - on host windows, a cell has no row for one of the two run locations, runner_temp and
+    workspace (the Defender pass of R01), or a row from another location
+
+A kept row of a thread or process cell with a concurrent writer (`_w1`) whose run wrote nothing in
+throughput.csv is a warning on stderr: a writer that starved is data, and a reader must see it. The
+summary line goes to stdout.
+
+Owner: bench_cells.
 """
 
 import argparse
+import csv
 import sys
 from pathlib import Path
 
 STUDY = Path(__file__).resolve().parent
+
+# Host -> (column of runs.csv the gate reads, limit). A kept row must be strictly below the limit.
+GATES = {
+    "mac": ("load_avg_1m", 1.5),
+    "dlb2": ("load_avg_1m", 1.0),
+    "bicmsi": ("cpu_busy_pct", 10.0),
+}
+
+# The two passes a Windows host runs: the Defender pass on the runner's temp, and one in the workspace.
+WINDOWS_LOCATIONS = ("runner_temp", "workspace")
+
+KEY = ("host", "nodes", "history", "path", "build_profile")
+
+RUNS_COLUMNS = (
+    "run_id",
+    "host",
+    "nodes",
+    "history",
+    "path",
+    "build_profile",
+    "run_location",
+    "excluded",
+    "exclusion_reason",
+    "signature_ok",
+    "load_avg_1m",
+    "cpu_busy_pct",
+)
+
+
+def read_rows(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        return list(reader.fieldnames or []), list(reader)
+
+
+def key_of(row):
+    return tuple(row[column] for column in KEY)
+
+
+def number(text):
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+FAULT_PREFIXES = ("child_failed", "unsupported")
+FAULTS = ("load_gate", "signature_mismatch")
+
+
+def blank(text):
+    return text.strip() in ("", "NA")
+
+
+def declared_skip(row, allowed):
+    """True when an excluded row carries a reason that says the cell was dropped on purpose."""
+    reason = row["exclusion_reason"].strip()
+    if row["excluded"] != "1" or blank(reason):
+        return False
+    if reason.startswith("unsupported"):
+        return row["path"] in allowed
+    return reason not in FAULTS and not reason.startswith(FAULT_PREFIXES)
+
+
+def starved(throughput_rows):
+    """The run ids whose throughput rows show no write at all."""
+    writes = {}
+    for row in throughput_rows:
+        writes[row["run_id"]] = writes.get(row["run_id"], 0) + int(row["writes"])
+    return {run_id for run_id, total in writes.items() if total == 0}
+
+
+def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughput_rows=()):
+    """Return (problems, warnings) for the host's expected cells against the rows of runs.csv."""
+    problems, warnings = [], []
+    for row in runs_rows:
+        if row["excluded"] not in ("0", "1"):
+            problems.append(f"excluded is {row['excluded']!r}, not 0 or 1: {row['path']} {row['run_id']}")
+    expected = [row for row in expected_rows if row["host"] == host]
+    if not expected:
+        problems.append(f"the expected cells have no row for host {host}")
+    mine = [row for row in runs_rows if row["host"] == host]
+    by_key = {}
+    for row in mine:
+        by_key.setdefault(key_of(row), []).append(row)
+
+    for cell in expected:
+        label = "{path} ({nodes} nodes, history {history}, build {build_profile})".format(**cell)
+        rows = by_key.get(key_of(cell), [])
+        if not rows:
+            problems.append(f"absent: {label}")
+            continue
+        if host == "windows":
+            seen = {row["run_location"] for row in rows}
+            for location in WINDOWS_LOCATIONS:
+                if location not in seen:
+                    problems.append(f"no {location} pass: {label}")
+            for location in sorted(seen - set(WINDOWS_LOCATIONS)):
+                problems.append(f"run_location {location} is not a Windows pass: {label}")
+        kept = [row for row in rows if row["excluded"] == "0"]
+        skipped = all(declared_skip(row, allowed) for row in rows)
+        if not kept and not skipped:
+            reasons = sorted({row["exclusion_reason"] for row in rows})
+            problems.append(f"never measured: {label}; its rows are excluded for {', '.join(reasons)}")
+        elif runs and not skipped:
+            places = sorted({row["run_location"] for row in rows}) if host == "windows" else [None]
+            for place in places:
+                n = sum(1 for row in kept if place is None or row["run_location"] == place)
+                if n < runs:
+                    where = "" if place is None else f" at {place}"
+                    problems.append(f"{n} kept rows of {runs}{where}: {label}")
+
+    for row in mine:
+        label = "{path} {run_id}".format(**row)
+        if row["excluded"] == "1":
+            if blank(row["exclusion_reason"]):
+                problems.append(f"an exclusion without a reason: {label}")
+            continue
+        if row["signature_ok"] != "1":
+            problems.append(f"a kept row whose signature_ok is {row['signature_ok']}: {label}")
+        gate = GATES.get(host)
+        if gate is None:
+            continue
+        column, limit = gate
+        value = number(row[column])
+        if value is None:
+            problems.append(f"a kept row with no {column} on a gated host: {label}")
+        elif value >= limit:
+            problems.append(f"a kept row with {column} {value} at or above the gate {limit}: {label}")
+    wrote_nothing = starved(throughput_rows)
+    for row in mine:
+        if row["excluded"] == "0" and row["path"].endswith("_w1") and row["run_id"] in wrote_nothing:
+            warnings.append(f"the writer wrote nothing in {row['path']} {row['run_id']}")
+    return problems, warnings
 
 
 def main(argv=None) -> int:
@@ -26,9 +181,35 @@ def main(argv=None) -> int:
     parser.add_argument("--host", required=True, help="a host name used by cells_expected.csv")
     parser.add_argument("--data", type=Path, default=STUDY / "data" / "sample", help="directory holding runs.csv")
     parser.add_argument("--cells", type=Path, default=STUDY / "cells_expected.csv", help="the expected cells")
-    parser.parse_args(argv)
-    sys.stderr.write("not implemented: bench_cells\n")
-    return 1
+    parser.add_argument("--runs", type=int, default=0, help="fewest kept rows of each cell (default: not checked)")
+    parser.add_argument("--allow-unsupported", default="", help="comma-separated cells that may be all unsupported")
+    args = parser.parse_args(argv)
+
+    header, expected_rows = read_rows(args.cells)
+    missing = [column for column in KEY if column not in header]
+    if missing:
+        sys.stderr.write(f"{args.cells} has no column {', '.join(missing)}\n")
+        return 1
+    header, runs_rows = read_rows(args.data / "runs.csv")
+    missing = [column for column in RUNS_COLUMNS if column not in header]
+    if missing:
+        sys.stderr.write(f"runs.csv has no column {', '.join(missing)}\n")
+        return 1
+
+    throughput_rows = []
+    if (args.data / "throughput.csv").is_file():
+        _, throughput_rows = read_rows(args.data / "throughput.csv")
+    allowed = {name for name in args.allow_unsupported.split(",") if name}
+    problems, warnings = check_coverage(
+        expected_rows, runs_rows, args.host, args.runs, allowed, throughput_rows
+    )
+    for line in warnings:
+        sys.stderr.write(f"warning: {line}\n")
+    for line in problems:
+        sys.stderr.write(f"problem: {line}\n")
+    cells = sum(1 for row in expected_rows if row["host"] == args.host)
+    print(f"host={args.host} expected={cells} rows={len(runs_rows)} problems={len(problems)} warnings={len(warnings)}")
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
