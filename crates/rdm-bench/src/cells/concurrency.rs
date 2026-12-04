@@ -59,7 +59,7 @@ fn prepare_window(
     _: u32,
 ) -> io::Result<(State, Shape)> {
     let mut handle = read::open(dir, fs, Durability::default())?;
-    read::settle(&mut handle, fs)?;
+    read::settle_copy(&mut handle, fs)?;
     let node = read::first_leaf(&mut handle)?;
     let window = Window {
         dir: dir.to_path_buf(),

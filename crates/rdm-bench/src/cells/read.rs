@@ -101,6 +101,27 @@ pub(super) fn settle(handle: &mut CachedCampaign, fs: &CountingFs) -> io::Result
     ))
 }
 
+/// Settle the handle of a run copy that has not been written to: its first read must make no `read`
+/// call. The master is older than the cache's 2 s window (the generator waits 3 s), and the run copy
+/// keeps its mtimes, so no entry is racy. A first read that reads files again means the copy lost
+/// the mtimes, and this fails loudly where [`settle`] alone would wait the racy window out and hide it.
+///
+/// # Errors
+///
+/// The store's error, or an error naming a copy that does not keep mtimes.
+pub(super) fn settle_copy(handle: &mut CachedCampaign, fs: &CountingFs) -> io::Result<()> {
+    let before = fs.snapshot().read.calls;
+    handle.read().map_err(store_error)?;
+    let again = fs.snapshot().read.calls - before;
+    if again > 0 {
+        return Err(io::Error::other(format!(
+            "the first read of a fresh run copy read {again} files again: the copy does not keep \
+             the master's mtimes (a copy that resets them leaves every file racy)"
+        )));
+    }
+    settle(handle, fs)
+}
+
 /// Count the files of the campaign at `dir`, by record directory, with `std::fs`.
 ///
 /// # Errors
@@ -159,7 +180,7 @@ fn prepare_cold(
 /// Open a handle, settle it, and pick a leaf.
 fn warm_handle(dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(Warm, Shape)> {
     let mut handle = open(dir, fs, Durability::default())?;
-    settle(&mut handle, fs)?;
+    settle_copy(&mut handle, fs)?;
     let node = first_leaf(&mut handle)?;
     let warm = Warm {
         handle,
