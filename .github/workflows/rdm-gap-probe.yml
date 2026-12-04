@@ -52,6 +52,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $fail++; "---- single run $i FAILED"; $out }
           }
           "SINGLE GUARD FAILURES: $fail / $n"
+      - name: Loop the hammer
+        shell: pwsh
+        run: |
+          $n = 40; $fail = 0
+          for ($i = 1; $i -le $n; $i++) {
+            $out = & $env:GUARD_EXE many_readers_never_see_the_name_in_transition --exact --test-threads=1 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $fail++; if ($fail -le 3) { "---- hammer run $i FAILED"; $out } }
+          }
+          "HAMMER FAILURES: $fail / $n"
       - name: "Rename stress (temp on C, then on D)"
         shell: pwsh
         run: |
