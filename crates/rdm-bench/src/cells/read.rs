@@ -50,6 +50,8 @@ pub struct Warm {
     change: Option<Change>,
     /// Set by a cell that loops inside its iteration.
     pub(super) reported: Option<Reported>,
+    /// The counted file system of the handle, for a cell that must leave a read out of its counts.
+    pub(super) fs: Arc<CountingFs>,
 }
 
 /// One file an external actor rewrites in place, and the bytes it had.
@@ -164,6 +166,7 @@ fn warm_handle(dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(Warm, Shape)> {
         node,
         change: None,
         reported: None,
+        fs: Arc::clone(fs),
     };
     Ok((warm, shape_of(dir)?))
 }

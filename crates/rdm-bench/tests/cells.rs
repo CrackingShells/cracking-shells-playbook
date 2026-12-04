@@ -1300,3 +1300,42 @@ fn a_tuned_k_or_warmup_above_the_rows_still_runs_the_delete_cells() {
         assert_eq!(said["k"], k, "every timed iteration deleted a subtree");
     }
 }
+
+#[test]
+fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k() {
+    let home = Home::new();
+    let text = std::fs::read_to_string(study_dir().join("dictionary.json")).expect("dictionary");
+    let dictionary: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let bound = dictionary["variables"]
+        .as_array()
+        .expect("variables")
+        .iter()
+        .find(|v| v["name"] == "k")
+        .and_then(|v| v["range"][1].as_f64())
+        .expect("k has a range");
+
+    let ran = small_cell(
+        home.path(),
+        "ceiling_read_no_revalidate",
+        "160",
+        "1",
+        &["--warmup", "1", "--k", "30"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let said = key_values(&ran);
+    assert_eq!(said["signature_ok"], "1");
+    let k: f64 = said["k"].parse().expect("a k");
+    assert!(
+        k > 0.0 && k <= bound,
+        "k {k} is past the dictionary's {bound}"
+    );
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    let calls: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("syscall=") && !l.contains(" calls=0 "))
+        .collect();
+    assert!(
+        calls.is_empty(),
+        "the revalidating read is left out of the counts, so the loop shows no call: {calls:?}"
+    );
+}

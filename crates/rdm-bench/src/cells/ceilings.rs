@@ -148,17 +148,23 @@ fn list_stat_nodes(_: &PathDef, state: &mut State) -> io::Result<()> {
 /// One revalidating read to get the store, then [`LOOKUPS`] lookups of a node in what the read
 /// returned: the cost of answering from memory. The store cannot be got without the read
 /// (finding E1), so the iteration is the read plus the loop, and it reports the loop's time per
-/// lookup. Its calls are the warm read's.
+/// lookup. Its calls are none: the counters are reset after the read.
 fn no_revalidate(_: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Warm(warm) = state else {
         return Err(wrong_state("ceiling read without revalidation"));
     };
     let store = warm.handle.read().map_err(store_error)?;
+    // The read is how the store is got, not what the cell measures: its calls and spans are left
+    // out, so the cell's stage rows show the loop and nothing a revalidation made.
+    warm.fs.reset();
+    #[cfg(feature = "profile")]
+    stichotrope::reset();
     let started = Instant::now();
     for _ in 0..LOOKUPS {
         black_box(store.campaign().get(black_box(&warm.node)));
     }
-    let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX) / LOOKUPS;
+    // CAST: u128 -> f64 and u64 -> f64; the loop is under 104 days and LOOKUPS is far below 2^53.
+    let ns = started.elapsed().as_nanos() as f64 / LOOKUPS as f64;
     warm.reported = Some(Reported {
         ns,
         lookups: LOOKUPS,

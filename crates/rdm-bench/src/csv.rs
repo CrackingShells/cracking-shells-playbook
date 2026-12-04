@@ -400,9 +400,9 @@ pub struct Report {
     /// Iterations summarised, a quotient cell counting its lookups.
     pub k: u64,
     /// Median of the iterations, in ns.
-    pub median_ns: Option<u64>,
+    pub median_ns: Option<f64>,
     /// 95th percentile of the iterations, in ns.
-    pub p95_ns: Option<u64>,
+    pub p95_ns: Option<f64>,
     /// Wall time of the measured section, in ns.
     pub wall_ns: u64,
     /// Page faults of the process.
@@ -489,7 +489,7 @@ impl Report {
     /// With spans (the profile build) the unattributed share is the wall time less the exclusive
     /// time of every span, which partition the time inside spans. Without them it is the wall time
     /// less the time in system calls. A negative remainder is written 0, and its size is the
-    /// `harness.over_coverage` row.
+    /// `harness.over_coverage` row, except for a window, whose readers run together.
     #[must_use]
     pub fn stage_rows(&self, run_id: &str) -> Vec<StageRow> {
         let mut rows: Vec<StageRow> = self
@@ -540,7 +540,8 @@ impl Report {
             inclusive_ns: remainder.max(0.0),
             ..StageRow::default()
         });
-        if remainder < 0.0 {
+        // A window of threads or processes over-covers by construction, so it has no such row.
+        if remainder < 0.0 && self.seconds.is_empty() {
             rows.push(StageRow {
                 run_id: run_id.to_owned(),
                 kind: "span".to_owned(),
@@ -767,7 +768,10 @@ mod tests {
         let report = Report::parse(CHILD).expect("parses");
         assert_eq!(report.signature_ok, Some(true));
         assert_eq!((report.warmup, report.k), (2, 10));
-        assert_eq!((report.median_ns, report.p95_ns), (Some(900), Some(1000)));
+        assert_eq!(
+            (report.median_ns, report.p95_ns),
+            (Some(900.0), Some(1000.0))
+        );
         assert_eq!(report.page_faults, Some(7));
         assert_eq!(report.syscalls.len(), 3);
         assert!(
@@ -842,6 +846,18 @@ mod tests {
             covered.iter().all(|r| r.stage != OVER_COVERAGE),
             "only an over-covering run has one"
         );
+    }
+
+    #[test]
+    fn a_window_has_no_over_coverage_row_whatever_its_readers_add_up_to() {
+        let text = "wall_ns=100\nsecond=0 reads=1 writes=0\nsyscall=stat calls=1 ns=900 bytes=0\n";
+        let rows = Report::parse(text).expect("parses").stage_rows("r");
+        assert!(rows.iter().all(|r| r.stage != OVER_COVERAGE), "{rows:?}");
+        let unattributed = rows
+            .iter()
+            .find(|r| r.kind == "unattributed")
+            .expect("a row");
+        assert!(unattributed.inclusive_ns == 0.0);
     }
 
     #[test]

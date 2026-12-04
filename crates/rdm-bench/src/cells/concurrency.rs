@@ -17,13 +17,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::fs::Durability;
+use rdm_engine::fs::{Durability, Fs};
 use rdm_engine::store::Options;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::ops::{CommentOp, Request};
 
 use super::{Action, PathDef, Series, Shape, State, no_step, read, store_error, wrong_state};
-use crate::countingfs::CountingFs;
+use crate::countingfs::{CountingFs, SyscallCounts};
 use crate::generator::{SLUG, producer_header};
 use crate::matrix::host;
 
@@ -92,22 +92,34 @@ fn second_of(start: Instant, seconds: usize) -> Option<usize> {
     (second < seconds).then_some(second)
 }
 
+/// What a reader counted: its reads in the second each completed in, and the reads that completed
+/// after the window had closed, which made their calls and are in no second.
+#[derive(Debug, Default)]
+struct Counted {
+    seconds: Vec<u64>,
+    late: u64,
+}
+
 /// Read until the window closes, counting each read in the second it completed in. `read` is one
 /// read of whatever handle the reader has.
 fn read_loop(
     start: Instant,
     seconds: usize,
     mut read_once: impl FnMut() -> io::Result<()>,
-) -> io::Result<Vec<u64>> {
-    let mut counts = vec![0u64; seconds];
+) -> io::Result<Counted> {
+    let mut counted = Counted {
+        seconds: vec![0u64; seconds],
+        late: 0,
+    };
     let end = start + Duration::from_secs(u64::try_from(seconds).unwrap_or(0));
     while Instant::now() < end {
         read_once()?;
-        if let Some(count) = second_of(start, seconds).and_then(|s| counts.get_mut(s)) {
-            *count += 1;
+        match second_of(start, seconds).and_then(|s| counted.seconds.get_mut(s)) {
+            Some(count) => *count += 1,
+            None => counted.late += 1,
         }
     }
-    Ok(counts)
+    Ok(counted)
 }
 
 /// One comment a second until the window closes, counting each in the second it completed in.
@@ -150,8 +162,8 @@ fn comment(handle: &mut CachedCampaign, node: &NodeId, tick: u64) -> io::Result<
     Ok(())
 }
 
-/// The first error of a set of threads, or their series.
-fn joined(results: Vec<std::thread::Result<io::Result<Vec<u64>>>>) -> io::Result<Vec<Vec<u64>>> {
+/// The first error of a set of threads, or what each returned.
+fn joined<T>(results: Vec<std::thread::Result<io::Result<T>>>) -> io::Result<Vec<T>> {
     results
         .into_iter()
         .map(|r| r.unwrap_or_else(|_| Err(io::Error::other("a window thread panicked"))))
@@ -179,7 +191,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let writer_wait_ns = AtomicU64::new(0);
     let writer_locks = AtomicU64::new(0);
     let start = Instant::now();
-    let (reads, writes) = std::thread::scope(|scope| {
+    let reads = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..def.threads)
             .map(|_| {
                 scope.spawn(|| {
@@ -202,12 +214,18 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
                 })
             })
         });
-        (
-            readers.into_iter().map(|t| t.join()).collect::<Vec<_>>(),
-            writer.map(|t| t.join()),
-        )
+        let reads: Vec<_> = readers.into_iter().map(|t| t.join()).collect();
+        // The window ends when the last reader does: a writer that starved gets its lock only now.
+        let elapsed = start.elapsed();
+        (reads, elapsed, writer.map(|t| t.join()))
     });
-    let reads = summed(&joined(reads)?, seconds);
+    let (reads, elapsed, writes) = (reads.0, reads.1, reads.2);
+    let reads = joined(reads)?;
+    let late_reads = reads.iter().map(|c| c.late).sum();
+    let reads = summed(
+        &reads.into_iter().map(|c| c.seconds).collect::<Vec<_>>(),
+        seconds,
+    );
     let writes = match writes {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
         None => vec![0; seconds],
@@ -215,10 +233,21 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     window.series = Some(Series {
         reads,
         writes,
+        late_reads,
+        read_stats: None,
+        elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
         writer_locks: writer_locks.load(Ordering::Relaxed),
     });
     Ok(())
+}
+
+/// What a reader process printed: its reads by second, the reads after the window, and the `stat`
+/// calls its own counted file system saw.
+#[derive(Debug, Default)]
+struct ChildCounted {
+    counted: Counted,
+    stats: u64,
 }
 
 /// The child processes of a window, ready and waiting for the signal to start.
@@ -262,7 +291,7 @@ impl Readers {
     }
 
     /// Tell every reader to start, and return when they have all finished, with their series.
-    fn run(mut self, seconds: usize) -> io::Result<Vec<Vec<u64>>> {
+    fn run(mut self, seconds: usize) -> io::Result<Vec<ChildCounted>> {
         for child in &mut self.children {
             let stdin = child
                 .stdin
@@ -277,8 +306,23 @@ impl Readers {
             if !output.status.success() {
                 return Err(io::Error::other("a reader failed"));
             }
-            let mut counts = vec![0u64; seconds];
+            let mut child_counted = ChildCounted {
+                counted: Counted {
+                    seconds: vec![0u64; seconds],
+                    late: 0,
+                },
+                stats: 0,
+            };
+            let counts = &mut child_counted.counted.seconds;
             for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if let Some(late) = line.strip_prefix("late_reads=") {
+                    child_counted.counted.late = late.parse().map_err(io::Error::other)?;
+                    continue;
+                }
+                if let Some(stats) = line.strip_prefix("stat_calls=") {
+                    child_counted.stats = stats.parse().map_err(io::Error::other)?;
+                    continue;
+                }
                 let Some(rest) = line.strip_prefix("second=") else {
                     continue;
                 };
@@ -290,7 +334,7 @@ impl Readers {
                     *count = reads.parse().map_err(io::Error::other)?;
                 }
             }
-            series.push(counts);
+            series.push(child_counted);
         }
         Ok(series)
     }
@@ -348,17 +392,28 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
             })
         });
         let reads = readers.run(seconds);
+        let elapsed = start.elapsed();
         let writes = writer.map(|t| t.join());
-        (reads, writes)
+        (reads, elapsed, writes)
     });
-    let (reads, writes) = writes;
+    let (reads, elapsed, writes) = writes;
+    let reads = reads?;
     let writes = match writes {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
         None => vec![0; seconds],
     };
     window.series = Some(Series {
-        reads: summed(&reads?, seconds),
+        late_reads: reads.iter().map(|c| c.counted.late).sum(),
+        read_stats: Some(reads.iter().map(|c| c.stats).sum()),
+        reads: summed(
+            &reads
+                .into_iter()
+                .map(|c| c.counted.seconds)
+                .collect::<Vec<_>>(),
+            seconds,
+        ),
         writes,
+        elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         writer_wait_ns: None,
         writer_locks: 0,
     });
@@ -379,14 +434,21 @@ pub(super) const fn action(sharing: Sharing) -> Action {
 }
 
 /// The `reader` subcommand: open a handle on `dir`, say `ready`, wait for `go` on the standard
-/// input, then read for `seconds` and print `second=<i> reads=<n>` for each second.
+/// input, then read for `seconds` and print `second=<i> reads=<n>` for each second, then
+/// `late_reads=<n>` and the `stat_calls=<n>` its counted file system saw since it started reading.
 ///
 /// # Errors
 ///
 /// The error of opening or reading the campaign, or of the standard streams.
 pub fn reader_main(dir: &Path, seconds: u32) -> io::Result<()> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
-    let mut handle = CachedCampaign::open(dir, &slug, Options::default()).map_err(store_error)?;
+    let fs = Arc::new(CountingFs::new());
+    let options = Options {
+        // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
+        fs: Arc::clone(&fs) as Arc<dyn Fs + Send + Sync>,
+        ..Options::default()
+    };
+    let mut handle = CachedCampaign::open(dir, &slug, options).map_err(store_error)?;
     handle.read().map_err(store_error)?;
     let mut out = io::stdout().lock();
     writeln!(out, "ready")?;
@@ -394,12 +456,86 @@ pub fn reader_main(dir: &Path, seconds: u32) -> io::Result<()> {
     let mut go = String::new();
     io::stdin().lock().read_line(&mut go)?;
     let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
-    let counts = read_loop(Instant::now(), seconds, || {
+    fs.reset();
+    let counted = read_loop(Instant::now(), seconds, || {
         black_box(handle.read().map_err(store_error)?);
         Ok(())
     })?;
-    for (second, reads) in counts.iter().enumerate() {
+    for (second, reads) in counted.seconds.iter().enumerate() {
         writeln!(out, "second={second} reads={reads}")?;
     }
+    writeln!(out, "late_reads={}", counted.late)?;
+    writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
     Ok(())
 }
+
+/// Hold the counts of a window to what its reads must have made: every read, in a second or after
+/// the window, made one warm read's calls (`one`). Returns what differs, empty when nothing does.
+///
+/// Readers that are threads are counted by the parent's file system, so a window without a writer
+/// must show exactly `reads x one` of `stat` and `list_dir` and no `read`. With a writer the files
+/// grow by one a comment, which each later read stats, so `stat` is at least `reads x files` and at
+/// most that plus `reads x comments` plus a write's own calls for each time the writer got the lock.
+/// Readers that are processes count their own `stat`s, held to the same two bounds (or exactly
+/// `reads x files` without a writer, where the parent then made no call of its own).
+pub(super) fn hold_window(
+    def: &PathDef,
+    one: &SyscallCounts,
+    counts: &SyscallCounts,
+    series: &Series,
+) -> String {
+    let reads: u64 = series.reads.iter().sum::<u64>() + series.late_reads;
+    let (files, lists) = (one.stat.calls, one.list_dir.calls);
+    // Each comment the writer leaves is one more file, which every later read stats.
+    let comments = series.writes.iter().sum::<u64>() + series.writer_locks.max(1);
+    let growth = if def.writer { reads * comments } else { 0 };
+    let mut diff = Vec::new();
+    match series.read_stats {
+        Some(stats) => {
+            if stats < reads * files || stats > reads * files + growth {
+                diff.push(format!(
+                    "reader stat: {} to {}, {stats}",
+                    reads * files,
+                    reads * files + growth
+                ));
+            }
+            if !def.writer && counts.stat.calls + counts.list_dir.calls + counts.read.calls != 0 {
+                diff.push(format!("parent calls without a writer: {counts:?}"));
+            }
+        }
+        None if def.writer => {
+            let extra = growth + series.writer_locks * (files + WRITE_SLACK);
+            let stat = counts.stat.calls;
+            if stat < reads * files || stat > reads * files + extra {
+                diff.push(format!(
+                    "stat: {} to {}, {stat}",
+                    reads * files,
+                    reads * files + extra
+                ));
+            }
+            if counts.list_dir.calls < reads * lists {
+                diff.push(format!(
+                    "list_dir: at least {}, {}",
+                    reads * lists,
+                    counts.list_dir.calls
+                ));
+            }
+        }
+        None => {
+            for (name, expected, got) in [
+                ("stat", reads * files, counts.stat.calls),
+                ("list_dir", reads * lists, counts.list_dir.calls),
+                ("read", 0, counts.read.calls),
+            ] {
+                if expected != got {
+                    diff.push(format!("{name}: {expected}, {got}"));
+                }
+            }
+        }
+    }
+    diff.join("; ")
+}
+
+/// Calls of one `comment()` beyond the files it revalidates: the stats of what it wrote and of the
+/// guard files, bounded generously (a count below it is still a failure of the window).
+const WRITE_SLACK: u64 = 16;

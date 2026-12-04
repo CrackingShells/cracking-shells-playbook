@@ -759,16 +759,13 @@ impl Matrix<'_> {
         row.warmup = report.warmup;
         row.k = u32::try_from(report.k).map_err(io::Error::other)?;
         row.signature_ok = Some(1);
-        row.median_ns = report.median_ns.map(to_f64);
-        row.p95_ns = report.p95_ns.map(to_f64);
+        row.median_ns = report.median_ns;
+        row.p95_ns = report.p95_ns;
         row.wall_ns = Some(to_f64(report.wall_ns));
         row.page_faults = report.page_faults;
         if !report.seconds.is_empty() {
-            let kept = report
-                .seconds
-                .len()
-                .saturating_sub(report.discard_s as usize);
-            let window_ns = kept as f64 * 1e9;
+            // The window as measured by the cell, less the warm-up seconds: not its nominal length.
+            let window_ns = to_f64(report.wall_ns);
             let reads = report.reads_completed();
             row.reads_completed = Some(reads);
             row.window_ns = Some(window_ns);

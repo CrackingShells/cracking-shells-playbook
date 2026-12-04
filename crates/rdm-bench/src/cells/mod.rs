@@ -248,6 +248,10 @@ impl PathDef {
     }
 }
 
+/// The most `k` a row of `runs.csv` may hold: the upper bound of the dictionary's range. A cell that
+/// counts lookups for its `k` stops iterating before it would pass it.
+pub const K_MAX: u64 = 1_000_000;
+
 /// Fewest timed iterations a budget may cut a run to.
 pub const MIN_K: u32 = 5;
 
@@ -464,7 +468,7 @@ pub static PATHS: [PathDef; 45] = [
         "ceiling_read_no_revalidate",
         Ceiling::ReadNoRevalidate,
         ceilings::NO_REVALIDATE,
-        read::warm_calls,
+        ceilings::no_calls,
     ),
     ceiling_row(
         "ceiling_decode_typed",
@@ -562,10 +566,11 @@ pub trait Cell {
 }
 
 /// The time of one iteration of a cell that loops inside it (see [`Cell::reported`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reported {
-    /// Time per lookup, in ns.
-    pub ns: u64,
+    /// Time per lookup, in ns, as a fraction: the unit allows what the timer cannot resolve per
+    /// lookup, so the quotient keeps its decimals.
+    pub ns: f64,
     /// Lookups the iteration made.
     pub lookups: u64,
 }
@@ -577,6 +582,14 @@ pub struct Series {
     pub reads: Vec<u64>,
     /// Writes completed in second `i` by the concurrent writer.
     pub writes: Vec<u64>,
+    /// Reads that finished after the window had closed: they made their calls and are in no second.
+    pub late_reads: u64,
+    /// The `stat` calls of the reader processes, which count their own, when the readers are
+    /// processes.
+    pub read_stats: Option<u64>,
+    /// The time from the start of the window to the last reader's end, in ns: measured, not the
+    /// nominal length.
+    pub elapsed_ns: u64,
     /// Time the concurrent writer spent waiting for the handle's lock, when the readers share one
     /// handle behind a mutex; `None` where the writer has a handle of its own.
     pub writer_wait_ns: Option<u64>,
@@ -702,7 +715,7 @@ pub struct Measured {
     /// Iterations summarised; a cell that loops inside an iteration counts its lookups too.
     pub k: u64,
     /// The time of each summarised iteration, in ns.
-    pub ns: Vec<u64>,
+    pub ns: Vec<f64>,
     /// The sum of the summarised iterations, or the measured part of a window, in ns.
     pub wall_ns: u64,
     /// Calls, time and bytes of the summarised iterations.
@@ -719,36 +732,36 @@ pub struct Measured {
 impl Measured {
     /// The median of the summarised iterations in ns, `None` without any.
     #[must_use]
-    pub fn median_ns(&self) -> Option<u64> {
+    pub fn median_ns(&self) -> Option<f64> {
         let mut sorted = self.ns.clone();
-        sorted.sort_unstable();
+        sorted.sort_by(f64::total_cmp);
         let mid = sorted.len() / 2;
         let high = *sorted.get(mid)?;
         if sorted.len() % 2 == 1 {
             return Some(high);
         }
         let low = *sorted.get(mid.checked_sub(1)?)?;
-        Some(low / 2 + high / 2 + (low % 2 + high % 2) / 2)
+        Some(low.midpoint(high))
     }
 
     /// The 95th percentile by nearest rank, in ns, `None` without any iteration.
     #[must_use]
-    pub fn p95_ns(&self) -> Option<u64> {
+    pub fn p95_ns(&self) -> Option<f64> {
         let mut sorted = self.ns.clone();
-        sorted.sort_unstable();
+        sorted.sort_by(f64::total_cmp);
         let rank = (sorted.len() * 95).div_ceil(100).max(1);
         sorted.get(rank - 1).copied()
     }
 }
 
-/// The methods whose calls differ, as `method: expected, got`, joined by `; `.
-fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts) -> String {
+/// The methods whose calls differ from `times` signatures, as `method: expected, got`, joined by `; `.
+fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> String {
     expected
         .rows()
         .iter()
         .zip(got.rows())
-        .filter(|((_, e), (_, g))| e.calls != g.calls)
-        .map(|((name, e), (_, g))| format!("{name}: {}, {}", e.calls, g.calls))
+        .filter(|((_, e), (_, g))| e.calls * times != g.calls)
+        .map(|((name, e), (_, g))| format!("{name}: {}, {}", e.calls * times, g.calls))
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -756,10 +769,27 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts) -> String {
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
 fn hold_to_signature(cell: &dyn Cell, fs: &CountingFs, measured: &mut Measured) {
     let (expected, got) = (cell.signature(), fs.snapshot());
-    measured.signature_diff = signature_diff(&expected, &got);
+    measured.signature_diff = signature_diff(&expected, &got, 1);
     measured.signature_ok = measured.signature_diff.is_empty();
     if !measured.signature_ok {
         measured.counts = got;
+    }
+}
+
+/// Hold the counts of every timed iteration to the cell's signature times their number: the
+/// warm-up is not in the counts (they are reset when it ends, or never made when there is none), so
+/// an iteration after the first that makes a call the first did not (a read every third
+/// iteration) is seen. Not for a write: its later iterations re-read what the earlier ones
+/// published (finding W1), and a window is held to its reads instead.
+fn hold_to_all_iterations(cell: &dyn Cell, measured: &mut Measured) {
+    if cell.def().family == Family::Write {
+        return;
+    }
+    let n = measured.ns.len() as u64;
+    let diff = signature_diff(&cell.signature(), &measured.counts, n);
+    if !diff.is_empty() {
+        measured.signature_ok = false;
+        measured.signature_diff = format!("over {n} iterations: {diff}");
     }
 }
 
@@ -837,7 +867,8 @@ pub fn measure(
         if i >= warmup {
             let reported = cell.reported();
             measured.ns.push(reported.map_or_else(
-                || u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+                // CAST: u64 -> f64; an iteration of under 104 days is exact in ns.
+                || u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX) as f64,
                 |r| r.ns,
             ));
             measured.k += reported.map_or(1, |r| r.lookups);
@@ -845,9 +876,14 @@ pub fn measure(
             if u32::try_from(measured.ns.len()).is_ok_and(|n| n >= MIN_K) && spent >= budget {
                 break;
             }
+            // A cell that counts lookups must not report more of them than a row may hold.
+            if reported.is_some() && measured.k + reported.map_or(0, |r| r.lookups) > K_MAX {
+                break;
+            }
         }
     }
     measured.counts = fs.snapshot();
+    hold_to_all_iterations(cell, &mut measured);
     #[cfg(feature = "profile")]
     {
         measured.profile = Some(stichotrope::take());
@@ -884,6 +920,16 @@ fn measure_window(
     let seconds = measured.series.as_ref().map_or(0, |s| s.reads.len());
     let discard = seconds / 7;
     measured.discard_s = u32::try_from(discard).unwrap_or(0);
-    measured.wall_ns = u64::try_from(seconds - discard).unwrap_or(0) * 1_000_000_000;
+    // The measured window, less the seconds dropped as warm-up (one nominal second each).
+    let elapsed = measured.series.as_ref().map_or(0, |s| s.elapsed_ns);
+    measured.wall_ns = elapsed.saturating_sub(u64::try_from(discard).unwrap_or(0) * 1_000_000_000);
+    if let Some(series) = &measured.series {
+        let diff =
+            concurrency::hold_window(cell.def(), &cell.signature(), &measured.counts, series);
+        if !diff.is_empty() {
+            measured.signature_ok = false;
+            measured.signature_diff = format!("window: {diff}");
+        }
+    }
     Ok(measured)
 }
