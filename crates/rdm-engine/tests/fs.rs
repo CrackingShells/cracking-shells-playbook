@@ -30,61 +30,95 @@ fn micros() -> u64 {
     u64::try_from(since.unwrap_or_default().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// The reader. Besides counting bad reads it logs each run of consecutive bad reads (what the
-/// read failed with, when the run began and when a good read ended it), so a failure says whether
-/// the file was missing for one long stretch or briefly at every replace.
-fn reader_child(dir: &Path) {
+/// What one reader thread saw.
+#[derive(Default)]
+struct Seen {
+    reads: u64,
+    bad: u64,
+    runs: u64,
+    first_bad: String,
+    gaps: String,
+}
+
+/// One reader thread: read the target in a loop until `stop` exists. Besides counting bad reads
+/// it logs each run of consecutive bad reads (what the read failed with, when the run began and
+/// when a good read ended it), so a failure says whether the file was missing for one long
+/// stretch or briefly at every replace. `ticker` makes this thread report progress.
+fn read_loop(dir: &Path, ticker: bool) -> Seen {
     let target = dir.join("node.json");
     let stop = dir.join("stop");
-    let (mut reads, mut bad, mut runs) = (0u64, 0u64, 0u64);
-    let mut first_bad = String::new();
-    let mut gaps = String::new();
+    let mut seen = Seen::default();
     // The open run of bad reads: its kind and the time of its first bad read.
-    let mut open: Option<(&str, u64)> = None;
+    let mut open: Option<(String, u64)> = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(50);
     loop {
         let at = micros();
         let kind = match std::fs::read(&target) {
             Ok(bytes) if is_whole_version(&bytes) => None,
             Ok(bytes) => {
-                if first_bad.is_empty() {
-                    first_bad = format!("a read of {} bytes", bytes.len());
+                if seen.first_bad.is_empty() {
+                    seen.first_bad = format!("a read of {} bytes", bytes.len());
                 }
-                Some("torn")
+                Some("torn".to_string())
             }
             Err(e) => {
-                if first_bad.is_empty() {
-                    first_bad = format!("a failed read: {e}");
+                if seen.first_bad.is_empty() {
+                    seen.first_bad = format!("a failed read: {e}");
                 }
-                Some(if e.kind() == std::io::ErrorKind::NotFound {
-                    "missing"
-                } else {
-                    "error"
+                Some(match (e.kind(), e.raw_os_error()) {
+                    (std::io::ErrorKind::NotFound, _) => "missing".to_string(),
+                    (_, Some(code)) => format!("error{code}"),
+                    _ => "error".to_string(),
                 })
             }
         };
-        match (kind, open) {
-            (Some(k), None) => open = Some((k, at)),
+        match (&kind, open.take()) {
+            (Some(k), None) => open = Some((k.clone(), at)),
+            (Some(_), run) => open = run,
             (None, Some((k, began))) => {
-                runs += 1;
-                if runs <= 40 {
-                    gaps.push_str(&format!("{k}:{began}-{at};"));
+                seen.runs += 1;
+                if seen.runs <= 40 {
+                    seen.gaps.push_str(&format!("{k}:{began}-{at};"));
                 }
-                open = None;
             }
-            _ => {}
+            (None, None) => {}
         }
-        bad += u64::from(kind.is_some());
-        reads += 1;
-        if reads % 25 == 0 {
-            say("tick");
+        seen.bad += u64::from(kind.is_some());
+        seen.reads += 1;
+        if seen.reads % 25 == 0 {
+            if ticker {
+                say("tick");
+            }
             if stop.exists() || std::time::Instant::now() > deadline {
                 break;
             }
         }
     }
+    seen
+}
+
+/// The reader child: `RDM_READERS` threads (default 1) reading the target, then one result line.
+fn reader_child(dir: &Path) {
+    let threads = env_u64("RDM_READERS", 1).max(1);
+    let handles: Vec<_> = (0..threads)
+        .map(|n| {
+            let dir = dir.to_path_buf();
+            std::thread::spawn(move || read_loop(&dir, n == 0))
+        })
+        .collect();
+    let mut all = Seen::default();
+    for seen in handles.into_iter().map(|h| h.join().unwrap()) {
+        all.reads += seen.reads;
+        all.bad += seen.bad;
+        all.runs += seen.runs;
+        if all.first_bad.is_empty() {
+            all.first_bad = seen.first_bad;
+        }
+        all.gaps.push_str(&seen.gaps);
+    }
     say(&format!(
-        "result reads={reads} bad={bad} first={first_bad} runs={runs} gaps={gaps}"
+        "result reads={} bad={} first={} runs={} gaps={}",
+        all.reads, all.bad, all.first_bad, all.runs, all.gaps
     ));
 }
 
@@ -168,20 +202,43 @@ fn diagnosis(result: &str, renames: &[(u64, u64)]) -> String {
     )
 }
 
+/// How hard a replace is driven under a reader.
+struct Load {
+    /// Reader threads in the child process.
+    readers: u64,
+    /// The tier of each replace. `Process` skips the syncs, so replaces come faster.
+    tier: Durability,
+    /// At least this many replaces, within the time bound.
+    replaces: usize,
+}
+
+/// The load of the first guard: one reader, a synced replace each time, 300 of them.
+const GENTLE: Load = Load {
+    readers: 1,
+    tier: Durability::Fsync,
+    replaces: 300,
+};
+
 /// Replace a file through `fs` while a reader in another process reads it in a loop. Returns the
 /// reader's result line, the progress it made and a diagnosis.
-fn replace_under_reader(fs: &Spy, test_name: &str) -> (String, usize, String) {
+fn replace_under_reader(fs: &Spy, test_name: &str, load: &Load) -> (String, usize, String) {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("node.json");
     let tmp = dir.path().join(".rdm").join("tmp");
     atomic_replace(&RealFs, &target, &tmp, &version(0), Durability::Fsync).unwrap();
 
-    let mut child = spawn_child(test_name, "reader", dir.path(), &[]);
+    let readers = load.readers.to_string();
+    let mut child = spawn_child(
+        test_name,
+        "reader",
+        dir.path(),
+        &[("RDM_READERS", &readers)],
+    );
     // Replace until the reader has made progress during the replaces, bounded in time.
     let started = std::time::Instant::now();
     let (mut i, mut ticks) = (1usize, 0usize);
-    while (i < 300 || ticks < 4) && started.elapsed() < Duration::from_secs(20) {
-        atomic_replace(fs, &target, &tmp, &version(i), Durability::Fsync).unwrap();
+    while (i < load.replaces || ticks < 4) && started.elapsed() < Duration::from_secs(20) {
+        atomic_replace(fs, &target, &tmp, &version(i), load.tier).unwrap();
         while child.lines.try_recv().is_ok() {
             ticks += 1;
         }
@@ -204,8 +261,11 @@ fn reader_sees_old_or_new_never_partial() {
         assert_eq!(role, "reader");
         return reader_child(&dir);
     }
-    let (result, ticks, diagnosis) =
-        replace_under_reader(&Spy::real(), "reader_sees_old_or_new_never_partial");
+    let (result, ticks, diagnosis) = replace_under_reader(
+        &Spy::real(),
+        "reader_sees_old_or_new_never_partial",
+        &GENTLE,
+    );
     assert!(
         result.contains(" bad=0 "),
         "the reader saw a torn file: {result}\n{diagnosis}"
@@ -214,6 +274,34 @@ fn reader_sees_old_or_new_never_partial() {
         ticks >= 1,
         "the reader made no progress while files were replaced: {result}"
     );
+}
+
+/// The hammer: several reader threads against replaces that are not slowed by syncs, many of
+/// them (`RDM_HAMMER_REPLACES`, default 3000). A reader opening the target in the instant it is
+/// being replaced has a few microseconds to hit; this gives it thousands of chances. On Windows
+/// Server 2025 the unfixed two-step rename showed a reader `ACCESS_DENIED` about once in a thousand
+/// replaces at four readers.
+#[test]
+fn many_readers_never_see_the_name_in_transition() {
+    if let Some((role, dir)) = child_role() {
+        assert_eq!(role, "reader");
+        return reader_child(&dir);
+    }
+    let load = Load {
+        readers: 4,
+        tier: Durability::Process,
+        replaces: usize::try_from(env_u64("RDM_HAMMER_REPLACES", 3000)).unwrap_or(3000),
+    };
+    let (result, ticks, diagnosis) = replace_under_reader(
+        &Spy::real(),
+        "many_readers_never_see_the_name_in_transition",
+        &load,
+    );
+    assert!(
+        result.contains(" bad=0 "),
+        "a reader saw the file in transition: {result}\n{diagnosis}"
+    );
+    assert!(ticks >= 1, "the readers made no progress: {result}");
 }
 
 /// A publish that is not atomic: the target is removed, then the new file moved in, with a
@@ -235,6 +323,7 @@ fn the_reader_guard_catches_a_replace_that_is_not_atomic() {
     let (result, _, diagnosis) = replace_under_reader(
         &Spy::with(remove_then_rename),
         "the_reader_guard_catches_a_replace_that_is_not_atomic",
+        &GENTLE,
     );
     eprintln!("{}\n{diagnosis}", &result[..result.len().min(300)]);
     assert!(
