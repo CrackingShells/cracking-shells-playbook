@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rdm-bench generate --nodes N --history H [--seed S]
-//! rdm-bench cell     --cell NAME --nodes N --history H [--seed S] [--host HOST] [--run-id ID] [--out DIR]
+//! rdm-bench cell     --cell NAME --nodes N --history H [--seed S] [--stat-delay-us US] [--host HOST] [--run-id ID] [--out DIR]
 //! rdm-bench matrix   --host HOST [--cell FILTER] [--run-id ID] [--out DIR]
 //! ```
 //!
@@ -19,6 +19,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use countingfs::CountingFs;
 use generator::{Spec, generate, master_path};
@@ -42,6 +43,8 @@ struct Args {
     nodes: u32,
     history: u32,
     seed: u64,
+    /// Delay planted on every `stat` (the positive control), in µs; 0 plants none.
+    stat_delay_us: u64,
 }
 
 fn parse(flags: &[String]) -> Result<Args, String> {
@@ -62,6 +65,9 @@ fn parse(flags: &[String]) -> Result<Args, String> {
             "--nodes" => args.nodes = value.parse().map_err(|e| format!("--nodes: {e}"))?,
             "--history" => args.history = value.parse().map_err(|e| format!("--history: {e}"))?,
             "--seed" => args.seed = value.parse().map_err(|e| format!("--seed: {e}"))?,
+            "--stat-delay-us" => {
+                args.stat_delay_us = value.parse().map_err(|e| format!("--stat-delay-us: {e}"))?;
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -89,8 +95,12 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
                 .into_iter()
                 .find(|c| c.name() == name)
                 .ok_or_else(|| not_implemented("bench_cells"))?;
-            let fs = Arc::new(CountingFs::new());
+            let fs = Arc::new(
+                CountingFs::new().with_stat_delay(Duration::from_micros(args.stat_delay_us)),
+            );
             cell.prepare(&master_path(&spec), Arc::clone(&fs))?;
+            // What `prepare` did is not the path: the first iteration is counted from here.
+            fs.reset();
             cell.iterate()?;
             let counts = fs.snapshot();
             println!(
