@@ -1,0 +1,643 @@
+"""Guards of the analysis battery: the loader, the one bootstrap engine, the estimators, the
+classification and the sizing. Every expected value below is derived by hand or from a closed
+form, never by calling the code under test. Owner: analysis_battery."""
+
+import ast
+import csv
+import dataclasses
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from rdm_analysis import battery, load, sizing
+
+STUDY = Path(__file__).resolve().parents[2] / "study"
+MANIFEST = STUDY / "manifest.json"
+DICTS = {
+    "runs": load.read_dictionary(STUDY / "dictionary.json"),
+    "stages": load.read_dictionary(STUDY / "dictionary.stages.json"),
+    "throughput": load.read_dictionary(STUDY / "dictionary.throughput.json"),
+}
+RUN_COLUMNS = [v["name"] for v in DICTS["runs"]["variables"]]
+STAGE_COLUMNS = [v["name"] for v in DICTS["stages"]["variables"]]
+FILES_PER_NODE = {1: 2, 10: 13}  # a node, its amendments and its comments
+
+
+def run_row(i, **overrides):
+    """One contract-shaped run, kept, with a 1 ms median unless overridden."""
+    row = {
+        "run_id": f"r{i:05d}", "cluster_id": f"r{i:05d}", "host": "mac", "os": "macos",
+        "filesystem": "apfs", "cpu": "test", "av_state": "na", "rustc": "rustc 1.99.0",
+        "harness_sha": "abc1234", "load_avg_1m": 0.1, "cpu_busy_pct": "NA",
+        "path": "single_node_read", "nodes": 160, "files": 320, "history": 1,
+        "build_profile": "off", "durability": "na", "threads": 1, "processes": 1,
+        "concurrent_writer": 0, "ceiling_mode": "none", "master_hash": "00ff",
+        "copy_method": "set_modified", "run_location": "default", "order_index": i,
+        "warmup": 3, "k": 10, "excluded": 0, "exclusion_reason": "NA", "signature_ok": 1,
+        "median_ns": 1e6, "p95_ns": 2e6, "wall_ns": 1e7, "page_faults": 10,
+        "reads_completed": "NA", "window_ns": "NA", "reads_per_s": "NA",
+        "origin": "simulated-null",
+    }
+    row.update(overrides)
+    if "files" not in overrides:
+        row["files"] = row["nodes"] * FILES_PER_NODE[row["history"]]
+    return row
+
+
+def columns_of(rows, names):
+    return {name: [r[name] for r in rows] for name in names}
+
+
+def tables_of(rows, stage_rows=None):
+    tables = {"runs": columns_of(rows, RUN_COLUMNS)}
+    if stage_rows is not None:
+        tables["stages"] = columns_of(stage_rows, STAGE_COLUMNS)
+    return tables
+
+
+def dataset_of(rows, stage_rows=None):
+    return load.from_columns(tables_of(rows, stage_rows), DICTS)
+
+
+def read_raw_csv(path):
+    with open(path, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    return {name: [r[name] for r in rows] for name in rows[0]}
+
+
+# --- Step 2: the loader and the contract ---------------------------------------------------------
+
+
+def test_load_applies_missing_codes():
+    ds = load.load_dataset(MANIFEST)
+    assert np.isnan(ds.runs["cpu_busy_pct"]).all()  # 'NA' is a declared missing code
+    assert np.isnan(ds.runs["reads_per_s"]).all()
+    assert ds.runs["median_ns"].tolist() == [52000.0]  # a real number is kept as a number
+    assert ds.runs["master_hash"].tolist() == ["0000000000000000"]  # not a missing-coded value
+    rows = [run_row(0, master_hash="NA", exclusion_reason="NA")]
+    assert dataset_of(rows).runs["master_hash"].tolist() == [""]  # a string missing code becomes ""
+    with pytest.raises(ValueError, match="cpu_busy_pct"):
+        dataset_of([run_row(0, cpu_busy_pct="n/a")])  # an undeclared code is an error
+
+
+def test_load_keeps_excluded_rows_out_of_the_estimators_but_in_attrition():
+    rows = [run_row(0), run_row(1)]
+    rows.append(run_row(2, excluded=1, exclusion_reason="load_gate", signature_ok="NA", median_ns="NA"))
+    rows.append(run_row(3, signature_ok=0))  # a signature that did not hold gates the timing out
+    ds = dataset_of(rows)
+    assert ds.runs["run_id"].tolist() == ["r00000", "r00001"]
+    assert ds.cluster.shape == (2,)
+    by_reason = dict(zip(ds.attrition["reason"].tolist(), ds.attrition["n_runs"].tolist()))
+    assert by_reason == {"kept": 2, "load_gate": 1, "signature": 1}
+    with pytest.raises(ValueError, match="signature_ok"):
+        dataset_of([run_row(0, signature_ok="NA")])  # kept but unchecked is not allowed
+
+
+def test_from_columns_equals_load_dataset():
+    ds = load.load_dataset(MANIFEST)
+    tables = {
+        "runs": read_raw_csv(STUDY / "data/sample/runs.csv"),
+        "stages": read_raw_csv(STUDY / "data/sample/stages.csv"),
+        "throughput": read_raw_csv(STUDY / "data/sample/throughput.csv"),
+    }
+    other = load.from_columns(tables, DICTS)
+    for part in ("runs", "stages", "series"):
+        mine, theirs = getattr(ds, part), getattr(other, part)
+        assert mine.keys() == theirs.keys()
+        for name in mine:
+            np.testing.assert_array_equal(mine[name], theirs[name])
+    np.testing.assert_array_equal(ds.cluster, other.cluster)
+    assert ds.stage_run.tolist() == other.stage_run.tolist() == [0]
+    assert (ds.origin, ds.dataset_id) == (other.origin, other.dataset_id) == ("simulated-null", "runs")
+
+
+# --- Step 3: the engine and the three estimators -------------------------------------------------
+
+PACKAGE = Path(load.__file__).resolve().parent
+# Every Generator method draws; `spawn` and `bit_generator` only derive seeds.
+DRAW_METHODS = {m for m in dir(np.random.Generator) if not m.startswith("_")} - {"spawn", "bit_generator"}
+
+
+def draw_sites(source, allowed_function="cluster_bootstrap"):
+    """(line, what) of each random draw or numpy.random reference outside `allowed_function`, from the syntax tree."""
+    found = []
+    inside = []
+
+    class Scan(ast.NodeVisitor):
+        def visit_FunctionDef(self, node):
+            inside.append(node.name)
+            self.generic_visit(node)
+            inside.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Attribute(self, node):
+            if (node.attr in DRAW_METHODS or node.attr == "random") and allowed_function not in inside:
+                found.append((node.lineno, node.attr))
+            self.generic_visit(node)
+
+        def visit_Import(self, node):
+            for alias in node.names:
+                if alias.name == "random" or alias.name.startswith("numpy.random"):
+                    found.append((node.lineno, alias.name))
+
+        def visit_ImportFrom(self, node):
+            mod = node.module or ""
+            drawn = mod == "random" or mod.startswith("numpy.random") or (
+                mod == "numpy" and any(a.name == "random" for a in node.names)
+            )
+            if drawn:
+                found.append((node.lineno, mod))
+
+    Scan().visit(ast.parse(source))
+    return found
+
+
+def per_size(medians, runs=3):
+    """Values, cluster ids and strata of `runs` identical single-run clusters at each size."""
+    values = np.repeat(np.asarray(medians, float), runs)
+    return values, np.arange(values.size), np.repeat(np.arange(len(medians)), runs)
+
+
+def test_median_ci_matches_hand_value():
+    rng = np.random.default_rng(1)
+    five = battery.median_ci(np.array([5.0, 1.0, 3.0, 9.0, 7.0]), np.arange(5), rng=rng)
+    assert five.point == 5.0 and 1.0 <= five.lo <= five.hi <= 9.0
+    # Two clusters, one run each: the resampled median is 1, 2, 2 or 3, so 1 and 3 each have
+    # probability 1/4, which is above 2.5%: the 95% interval is exactly [1, 3].
+    two = battery.median_ci(np.array([1.0, 3.0]), np.array([0, 1]), rng=rng)
+    assert (two.point, two.lo, two.hi, two.level) == (2.0, 1.0, 3.0, 0.95)
+    same = battery.median_ci(np.full(6, 4.0), np.arange(6), rng=rng)
+    assert (same.lo, same.point, same.hi) == (4.0, 4.0, 4.0)
+
+
+def test_the_resampling_unit_is_the_cluster_not_the_row():
+    # Three dispatches of three identical runs: 10, 20, 30. A resample of three dispatches has
+    # median 10 when two or more are the first one: 7/27 = 0.26 > 0.15, so the 70% interval (quantiles 0.15 and 0.85) is
+    # [10, 30]. Resampling nine rows instead reaches 10 with probability 0.099 < 0.15: [20, 20].
+    values = np.repeat([10.0, 20.0, 30.0], 3)
+    rng = np.random.default_rng(2)
+    by_dispatch = battery.median_ci(values, np.repeat([0, 1, 2], 3), level=0.7, rng=rng)
+    by_row = battery.median_ci(values, np.arange(9), level=0.7, rng=rng)
+    assert (by_dispatch.lo, by_dispatch.hi) == (10.0, 30.0)
+    assert (by_row.lo, by_row.hi) == (20.0, 20.0)
+    assert by_dispatch.n_clusters == 3 and by_row.n_clusters == 9
+
+
+def test_slope_ci_recovers_exact_line():
+    files = np.array([320.0, 1000.0, 3200.0, 10000.0, 32000.0])
+    values, clusters, strata = per_size(7.0 * files**0.5)
+    est = battery.slope_ci(values, clusters, strata, np.log(files), rng=np.random.default_rng(3))
+    assert est.point == pytest.approx(0.5, abs=1e-12)
+    assert (est.lo, est.hi) == (pytest.approx(0.5, abs=1e-9), pytest.approx(0.5, abs=1e-9))
+    assert est.level == 0.90 and est.n_clusters == 3
+
+
+def test_slope_ci_closed_form_and_sign():
+    x = np.arange(5.0)  # medians 1, 2, 4, 8, 16: log2 steps, so the slope is exactly ln 2
+    up = battery.slope_ci(*per_size([1, 2, 4, 8, 16]), x, rng=np.random.default_rng(4))
+    down = battery.slope_ci(*per_size([16, 8, 4, 2, 1]), x, rng=np.random.default_rng(4))
+    assert up.point == pytest.approx(np.log(2.0)) and down.point == pytest.approx(-np.log(2.0))
+    assert up.lo > 0 > down.hi
+    assert list(up.detail["medians"]) == [1, 2, 4, 8, 16]
+
+
+def test_throughput_bound_of_constant_series():
+    rng = np.random.default_rng(5)
+    flat = battery.throughput_bound(np.full(10, 400.0), np.arange(10), rng=rng)
+    assert (flat.lo, flat.point, flat.hi) == (400.0, 400.0, 400.0)
+    assert flat.level == pytest.approx(0.90)
+    # Two clusters, 200 and 400: the median is 200, 300 or 400 with probabilities 1/4, 1/2, 1/4,
+    # so the one-sided 95% bounds are 200 below and 400 above.
+    two = battery.throughput_bound(np.array([200.0, 400.0]), np.array([0, 1]), rng=rng)
+    assert (two.lo, two.hi) == (200.0, 400.0)
+    # Three clusters, 100, 200, 300: the median is 100 or 300 with probability 7/27 = 0.26 each, so the
+    # bounds are 100 and 300; a minimum would put the upper bound at 200 (P(min <= 200) = 0.96).
+    three = battery.throughput_bound(np.array([100.0, 200.0, 300.0]), np.arange(3), rng=rng)
+    assert (three.lo, three.point, three.hi) == (100.0, 200.0, 300.0)
+
+
+def test_counts_kernel_matches_gather_kernel():
+    values = np.array([1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
+    clusters = np.array([0, 0, 1, 2, 2, 2])  # unequal clusters
+    gather = battery.cluster_bootstrap(values, clusters, lambda g: np.nansum(g, axis=(1, 2)), 500, np.random.default_rng(6))
+    counts = battery.cluster_bootstrap(values, clusters, lambda s: s[:, 0], 500, np.random.default_rng(6), counts=True)
+    np.testing.assert_allclose(gather, counts, rtol=1e-12)
+
+
+def test_chunking_does_not_change_the_draws():
+    values = np.arange(1.0, 13.0)
+    clusters = np.repeat(np.arange(4), 3)
+    whole = battery.cluster_bootstrap(values, clusters, lambda g: np.nanmean(g, axis=(1, 2)), 1000, np.random.default_rng(7))
+    chunked = battery.cluster_bootstrap(
+        values, clusters, lambda g: np.nanmean(g, axis=(1, 2)), 1000, np.random.default_rng(7), max_bytes=4 * 3 * 8 * 7
+    )
+    np.testing.assert_array_equal(whole, chunked)
+
+
+def test_strata_are_resampled_within_themselves_and_slots_follow_stratum_order():
+    values, clusters, strata = per_size([1.0, 100.0], runs=3)
+    slots = battery.cluster_bootstrap(values, clusters, lambda g: g[:, :, 0], 200, np.random.default_rng(8), stratum=strata)
+    assert (slots[:, :3] == 1.0).all() and (slots[:, 3:] == 100.0).all()
+
+
+def test_one_engine():
+    """Only `cluster_bootstrap` draws random numbers: checked on the syntax tree of the three modules."""
+    for name in ("battery.py", "load.py", "sizing.py"):
+        source = (PACKAGE / name).read_text()
+        assert draw_sites(source) == [], f"{name} draws outside cluster_bootstrap: {draw_sites(source)}"
+    assert draw_sites((PACKAGE / "battery.py").read_text(), allowed_function="no_such_function"), "the scan must see the engine's own draws"
+
+
+# --- Step 4: stage shares and the outcome classification -----------------------------------------
+
+SIZES = [160, 500, 1600, 5000, 16000]
+SQ_PATH_LIST = ["single_node_read", "warm_read_nochange", "write_replace_process"]
+JITTER = [-0.01, 0.01, -0.005, 0.005]
+
+
+def stage_row(run_id, kind, stage, exclusive, inclusive=None):
+    return {
+        "run_id": run_id, "kind": kind, "stage": stage, "track": 1, "file": "f.rs", "line": 1, "hits": 1,
+        "inclusive_ns": exclusive if inclusive is None else inclusive, "exclusive_ns": exclusive,
+        "min_ns": 1, "max_ns": 1, "bytes": "NA", "mb_per_s": "NA",
+    }
+
+
+def expected_cells(hosts):
+    """cells_expected rows of the toy world: the SQ paths at five sizes, one SQ3 cell, one share cell."""
+    rows = [{"host": h, "nodes": n, "history": 1, "path": p, "build_profile": "off"} for h in hosts for p in SQ_PATH_LIST for n in SIZES]
+    rows += [{"host": h, "nodes": 16000, "history": 10, "path": "conc_threads_t30_w0", "build_profile": "off"} for h in hosts]
+    rows += [{"host": h, "nodes": 16000, "history": 1, "path": "warm_read_nochange", "build_profile": "on"} for h in hosts]
+    return rows
+
+
+def world(hosts=("mac", "dlb2"), slope=0.05, rps=500.0, dispatches=None, tweak=lambda row: row, stages=True, extra_stage_rows=()):
+    """A contract-shaped dataset in which latency follows files**slope exactly up to a 1% jitter.
+
+    `dispatches=(d, per)` makes each cell d clusters of `per` runs (CI-shaped); otherwise four runs,
+    one cluster each. `tweak` edits each run row before it is loaded.
+    """
+    runs_per_cell = 4 if dispatches is None else dispatches[0] * dispatches[1]
+    rows, stage_rows, i = [], [], 0
+
+    def add(**kw):
+        nonlocal i
+        j = kw.pop("j")
+        if dispatches is not None:
+            kw["cluster_id"] = f"d{j // dispatches[1]}"
+        rows.append(tweak(run_row(i, host=kw.pop("host"), **kw)))
+        i += 1
+        return rows[-1]["run_id"]
+
+    for host in hosts:
+        for path in SQ_PATH_LIST:
+            for nodes in SIZES:
+                for j in range(runs_per_cell):
+                    value = 1e5 * (nodes * 2) ** slope * (1 + JITTER[j % 4])
+                    add(host=host, j=j, path=path, nodes=nodes, median_ns=value, p95_ns=value * 2)
+        for j in range(runs_per_cell):
+            rate = rps * (1 + JITTER[j % 4])
+            add(host=host, j=j, path="conc_threads_t30_w0", nodes=16000, history=10, median_ns="NA", p95_ns="NA",
+                reads_completed=rate * 10, window_ns=1e10, reads_per_s=rate)
+        for j in range(runs_per_cell):
+            rid = add(host=host, j=j, path="warm_read_nochange", nodes=16000, build_profile="on", wall_ns=1e7)
+            stage_rows += [stage_row(rid, "span", "load_file.stat", 6e6), stage_row(rid, "span", "decode", 3.7e6)]
+            stage_rows += [stage_row(rid, k, n, v) for k, n, v in extra_stage_rows]
+    return dataset_of(rows, stage_rows if stages else None)
+
+
+def by_key(result):
+    return {(r.host, r.path, r.nodes, r.kind): r for r in result.rows}
+
+
+def test_stage_shares_close_within_5_percent():
+    rng = np.random.default_rng(10)
+    clusters = np.arange(4)
+    wall = np.full(4, 1000.0)
+    closed = battery.stage_shares(np.tile([600.0, 370.0], (4, 1)), wall, clusters, ("list", "stat"), B=500, rng=rng)
+    assert closed.labels == ("list", "stat", "unattributed")
+    np.testing.assert_allclose(closed.point, [0.6, 0.37, 0.03])
+    assert closed.point.sum() == pytest.approx(1.0)
+    assert closed.detail["closure_gap"] == pytest.approx(0.03) and closed.detail["closure_ok"]
+    np.testing.assert_allclose(closed.lo, closed.point)  # identical runs: a degenerate interval
+    # A decomposition that leaves 10% unaccounted fails closure, and the gap is its own row.
+    open_ = battery.stage_shares(np.tile([600.0, 300.0], (4, 1)), wall, clusters, ("list", "stat"), B=500, rng=rng)
+    np.testing.assert_allclose(open_.point, [0.6, 0.3, 0.1])
+    assert not open_.detail["closure_ok"]
+    # Ratio of sums, not mean of ratios: 2000 / 3000, where the mean of 0.5 and 0.75 would be 0.625.
+    mixed = battery.stage_shares(np.array([[500.0], [1500.0]]), np.array([1000.0, 2000.0]), np.array([0, 1]), ("list",), B=500, rng=rng)
+    np.testing.assert_allclose(mixed.point, [2000 / 3000, 1000 / 3000])
+    assert np.all(mixed.lo <= mixed.point) and np.all(mixed.point <= mixed.hi)
+
+
+def test_stage_shares_derive_the_unattributed_share_and_ignore_any_unattributed_row():
+    plain = battery.run_battery(world(), B=300, seed=1, expected=expected_cells(("mac", "dlb2")))
+    lying = battery.run_battery(
+        world(extra_stage_rows=[("unattributed", "unattributed", 9.9e9), ("syscall", "stat", 5e6)]),
+        B=300, seed=1, expected=expected_cells(("mac", "dlb2")),
+    )
+    assert len(plain.shares) == len(lying.shares) == 2
+    for a, b in zip(plain.shares, lying.shares):
+        assert a.labels == ("decode", "load_file.stat", "unattributed")
+        np.testing.assert_allclose(a.point, [0.37, 0.6, 0.03])
+        np.testing.assert_array_equal(a.point, b.point)
+        np.testing.assert_array_equal(a.lo, b.lo)
+        assert a.closure_ok and b.closure_ok
+
+
+def est(lo, hi, n=10):
+    return battery.Estimate(point=(lo + hi) / 2, lo=lo, hi=hi, level=0.9, n_clusters=n, n_rows=n)
+
+
+def test_classify_follows_the_pattern_table():
+    O = battery.Outcome
+    # SQ1 and SQ2: wholly below 0.1 supports, wholly above is evidence against, a straddle is inconclusive.
+    assert battery.classify(est(0.02, 0.08), 0.1, "below") is O.SUPPORT
+    assert battery.classify(est(0.12, 0.30), 0.1, "below") is O.EVIDENCE_AGAINST
+    assert battery.classify(est(0.05, 0.15), 0.1, "below") is O.INCONCLUSIVE
+    assert battery.classify(est(0.02, 0.10), 0.1, "below") is O.INCONCLUSIVE  # touching the line is not below it
+    assert battery.classify(est(0.10, 0.30), 0.1, "below") is O.INCONCLUSIVE
+    # SQ3: the lower one-sided bound reaching 300 supports; the upper bound under 300 is evidence against.
+    assert battery.classify(est(320.0, 400.0), 300.0, "above") is O.SUPPORT
+    assert battery.classify(est(300.0, 400.0), 300.0, "above") is O.SUPPORT  # H1 is "at least 300"
+    assert battery.classify(est(200.0, 299.0), 300.0, "above") is O.EVIDENCE_AGAINST
+    assert battery.classify(est(200.0, 300.0), 300.0, "above") is O.INCONCLUSIVE
+    assert battery.classify(est(250.0, 350.0), 300.0, "above") is O.INCONCLUSIVE
+    # An interval resting on fewer than three clusters (two have three distinct resamples) is never a pass.
+    assert battery.classify(est(0.01, 0.01, n=1), 0.1, "below") is O.INCONCLUSIVE
+    assert battery.classify(est(0.01, 0.02, n=2), 0.1, "below") is O.INCONCLUSIVE
+    assert battery.classify(est(0.01, 0.02, n=3), 0.1, "below") is O.SUPPORT  # three is read, and flagged low_k below
+    assert battery.classify(est(float("nan"), float("nan")), 0.1, "below") is O.INCONCLUSIVE
+
+    def row(sq, outcome, exploratory=False):
+        return battery.CellRow(kind="slope", sq=sq, outcome=outcome, exploratory=exploratory)
+
+    P = battery.Pattern
+    S, A, I = O.SUPPORT, O.EVIDENCE_AGAINST, O.INCONCLUSIVE
+    assert battery.pattern_of([row("SQ1", S), row("SQ2", S), row("SQ3", S)]) is P.SUPPORT
+    assert battery.pattern_of([row("SQ1", S), row("SQ2", S), row("SQ3", A)]) is P.FLEET_LIMITED_BY_HANDLE
+    assert battery.pattern_of([row("SQ1", A), row("SQ2", S), row("SQ3", A)]) is P.EVIDENCE_AGAINST
+    assert battery.pattern_of([row("SQ1", S), row("SQ2", I), row("SQ3", S)]) is P.INCONCLUSIVE  # never read as a pass
+    assert battery.pattern_of([row("SQ1", S), row("SQ2", S), row("SQ3", I)]) is P.INCONCLUSIVE
+    assert battery.pattern_of([row("SQ1", I), row("SQ2", A)]) is P.EVIDENCE_AGAINST
+    assert battery.pattern_of([row("SQ1", S), row("explore", A, exploratory=True)]) is P.SUPPORT
+    assert battery.pattern_of([]) is P.INCONCLUSIVE
+
+
+def test_run_battery_returns_every_cell():
+    result = battery.run_battery(world(), B=300, seed=1, expected=expected_cells(("mac", "dlb2", "bicmsi")))
+    assert len(result.rows) == 38  # per host: 3 slopes, 15 medians, 1 throughput
+    assert result.absent_hosts == ("bicmsi",)
+    assert result.pattern["all"] is battery.Pattern.INCONCLUSIVE  # R01 needs every OS: a missing host is no support
+    assert {r.host for r in result.rows} == {"mac", "dlb2"}
+    slopes = [r for r in result.rows if r.kind == "slope"]
+    assert len(slopes) == 6 and all(0.04 < r.point < 0.06 and r.hi < 0.1 for r in slopes)
+    assert all(r.outcome is battery.Outcome.SUPPORT for r in result.rows if r.kind != "median")
+    throughput = [r for r in result.rows if r.kind == "throughput"]
+    assert len(throughput) == 2 and all(r.lo >= 300 and r.line == 300.0 for r in throughput)
+    assert result.pattern["mac"] is battery.Pattern.SUPPORT and result.pattern["dlb2"] is battery.Pattern.SUPPORT
+    complete = battery.run_battery(world(), B=300, seed=1, expected=expected_cells(("mac", "dlb2")))
+    assert complete.absent_hosts == () and complete.pattern["all"] is battery.Pattern.SUPPORT
+
+
+def test_run_battery_returns_every_cell_even_when_all_its_runs_were_excluded():
+    def drop(row):
+        if row["host"] == "mac" and row["path"] == "single_node_read" and row["nodes"] == 500:
+            row.update(excluded=1, exclusion_reason="load_gate", signature_ok="NA", median_ns="NA", p95_ns="NA")
+        return row
+
+    result = battery.run_battery(world(tweak=drop), B=300, seed=1, expected=expected_cells(("mac", "dlb2")))
+    assert len(result.rows) == 38  # the cell is still a row
+    cell = by_key(result)[("mac", "single_node_read", 500, "median")]
+    assert (cell.n_clusters, cell.outcome) == (0, None)
+    slope = by_key(result)[("mac", "single_node_read", 0, "slope")]
+    assert (slope.n_clusters, slope.outcome) == (0, battery.Outcome.INCONCLUSIVE) and "500" in slope.note
+    assert result.pattern["mac"] is battery.Pattern.INCONCLUSIVE  # a dropped cell never reads as a pass
+    assert result.pattern["dlb2"] is battery.Pattern.SUPPORT
+    assert result.pattern["all"] is battery.Pattern.INCONCLUSIVE  # a cell with no clusters blocks the overall support
+    attrition = dict(zip(result.attrition["reason"].tolist(), result.attrition["n_runs"].tolist()))
+    assert attrition["load_gate"] == 4
+
+
+def test_run_battery_names_the_pattern_of_a_handle_limited_fleet():
+    result = battery.run_battery(world(hosts=("mac",), rps=250.0), B=300, seed=1, expected=expected_cells(("mac",)))
+    assert result.pattern["mac"] is battery.Pattern.FLEET_LIMITED_BY_HANDLE
+    steep = battery.run_battery(world(hosts=("mac",), slope=1.0), B=300, seed=1, expected=expected_cells(("mac",)))
+    assert steep.pattern["mac"] is battery.Pattern.EVIDENCE_AGAINST
+    assert all(r.outcome is battery.Outcome.EVIDENCE_AGAINST for r in steep.rows if r.kind == "slope")
+
+
+def test_run_battery_does_not_depend_on_the_order_cells_are_visited():
+    ds = world()
+    forward = expected_cells(("mac", "dlb2"))
+    a = battery.run_battery(ds, B=300, seed=7, expected=forward)
+    b = battery.run_battery(ds, B=300, seed=7, expected=forward[::-1])
+    assert [(r.lo, r.hi) for r in a.rows] == [(r.lo, r.hi) for r in b.rows]
+    c = battery.run_battery(ds, B=300, seed=8, expected=forward)
+    assert [(r.lo, r.hi) for r in a.rows] != [(r.lo, r.hi) for r in c.rows]
+
+
+# The four mutants of G7 (a flipped sign, resampling the wrong unit, a dropped cell, excluded runs
+# left in), each applied from outside without editing the battery. The honest result is pinned first.
+
+
+def test_mutant_a_flipped_slope_sign_changes_a_pinned_outcome(monkeypatch):
+    expected = expected_cells(("mac",))
+    ds = world(hosts=("mac",), slope=1.0)
+    honest = by_key(battery.run_battery(ds, B=300, seed=1, expected=expected))[("mac", "single_node_read", 0, "slope")]
+    assert honest.point == pytest.approx(1.0, abs=0.02) and honest.outcome is battery.Outcome.EVIDENCE_AGAINST
+    real = battery._ols_slope
+    monkeypatch.setattr(battery, "_ols_slope", lambda y, xc, den: -real(y, xc, den))
+    mutant = by_key(battery.run_battery(ds, B=300, seed=1, expected=expected))[("mac", "single_node_read", 0, "slope")]
+    assert mutant.point < 0 and mutant.outcome is battery.Outcome.SUPPORT
+
+
+def test_mutant_resampling_rows_instead_of_clusters_changes_the_cluster_count():
+    expected = expected_cells(("ubuntu",))
+    ds = world(hosts=("ubuntu",), dispatches=(3, 3))  # CI-shaped: 3 dispatches of 3 runs per cell
+    honest = by_key(battery.run_battery(ds, B=300, seed=1, expected=expected))
+    assert honest[("ubuntu", "single_node_read", 0, "slope")].n_clusters == 3
+    assert honest[("ubuntu", "single_node_read", 500, "median")].n_rows == 9
+    rows_as_clusters = dataclasses.replace(ds, cluster=np.arange(ds.cluster.size))
+    mutant = by_key(battery.run_battery(rows_as_clusters, B=300, seed=1, expected=expected))
+    assert mutant[("ubuntu", "single_node_read", 0, "slope")].n_clusters == 9
+    assert mutant[("ubuntu", "single_node_read", 500, "median")].n_clusters == 9
+
+
+def test_mutant_a_dropped_cell_changes_the_row_set():
+    ds = world(hosts=("mac",))
+    full = expected_cells(("mac",))
+    honest = by_key(battery.run_battery(ds, B=300, seed=1, expected=full))
+    assert len(honest) == 19 and ("mac", "single_node_read", 500, "median") in honest
+    short = [e for e in full if not (e["path"] == "single_node_read" and e["nodes"] == 500)]
+    mutant = by_key(battery.run_battery(ds, B=300, seed=1, expected=short))
+    assert ("mac", "single_node_read", 500, "median") not in mutant and len(mutant) == 18
+
+
+def test_mutant_excluded_runs_left_in_changes_the_estimate(monkeypatch):
+    def outlier(row):
+        if row["host"] == "mac" and row["path"] == "single_node_read" and row["nodes"] == 16000 and row["order_index"] % 4 == 3:
+            row.update(excluded=1, exclusion_reason="load_gate", median_ns=1e12)  # an excluded run that kept its value
+        return row
+
+    expected = expected_cells(("mac",))
+    ds = world(hosts=("mac",), tweak=outlier)
+    key = ("mac", "single_node_read", 16000, "median")
+    honest = by_key(battery.run_battery(ds, B=300, seed=1, expected=expected))[key]
+    assert honest.n_rows == 3 and honest.point < 1e8  # the excluded run is out of the estimate
+    monkeypatch.setattr(load, "_kept_mask", lambda excluded, signature_ok: np.ones(excluded.shape, dtype=bool))
+    mutant = by_key(battery.run_battery(world(hosts=("mac",), tweak=outlier), B=300, seed=1, expected=expected))[key]
+    assert mutant.n_rows == 4 and mutant.hi == 1e12
+
+
+# --- Step 5: sizing from the upper spread limit ----------------------------------------------------
+
+Z90, Z95, Z80 = 1.6448536269514722, 1.959963984540054, 0.8416212335729143  # normal quantiles 0.95, 0.975, 0.80
+EFF = 1.2533141373155003  # sqrt(pi / 2)
+LOG_FILES = np.arange(5.0)  # Sxx = 10
+
+
+def test_size_runs_uses_the_upper_limit_not_the_observed_spread():
+    # Half-width at n runs per size: EFF * Z90 * s / sqrt(Sxx * n), EFF = sqrt(pi / 2) = 1.2533141 (the
+    # median's asymptotic efficiency under normal noise), Sxx = 10, so hw = 0.6184 * (s / 0.3) / sqrt(10 n).
+    # The pilot saw sd 0.15 on 9 degrees of freedom; its 95% upper limit is 0.15 * sqrt(9 / 3.3251) = 0.2468.
+    ucl = sizing.spread_upper_limit(0.15, 9)
+    assert ucl == pytest.approx(0.15 * (9 / 3.3251) ** 0.5, rel=1e-4) and ucl > 0.15
+    hw = lambda n, s: EFF * Z90 * s / (10 * n) ** 0.5  # noqa: E731
+    # Target 10% of |1.0 - 0.1| = 0.09. At the limit: (1.2533 * 1.6449 * 0.2468 / 0.09)^2 / 10 = 3.195, so 4
+    # runs per size (hw(3) = 0.0929 > 0.09 >= hw(4) = 0.0804); at the observed 0.15 it is 1.18, so the floor of 2.
+    n_ucl = sizing.size_runs(ucl, 1.0, 0.1, x=LOG_FILES)
+    n_observed = sizing.size_runs(0.15, 1.0, 0.1, x=LOG_FILES)
+    assert (n_ucl, n_observed) == (4, 2)
+    assert hw(4, ucl) <= 0.09 < hw(3, ucl)
+    # s = 0.3: (1.2533 * 1.6449 * 0.3 / 0.09)^2 / 10 = 4.722, so 5 (hw(4) = 0.0978 > 0.09 >= hw(5) = 0.0875).
+    assert sizing.size_runs(0.3, 1.0, 0.1, x=LOG_FILES) == 5
+    assert hw(4, 0.3) > 0.09 >= hw(5, 0.3)
+    assert sizing.size_runs(0.3, 0.1 + 0.9 * 2, 0.1, x=LOG_FILES) == 2  # distance 1.8, target 0.18: hw(2) = 0.138
+    assert sizing.size_runs(0.3, -0.8, 0.1, x=LOG_FILES) == 5  # the distance to the line is 0.9 from below too
+    # A median of values has no sqrt(Sxx): 1.2533 * 1.6449 * 100 / sqrt(n) <= 0.1 * 500 needs n >= 16.998, so 17.
+    assert sizing.size_runs(100.0, 800.0, 300.0, kind="throughput") == 17
+
+
+def test_the_default_sizes_are_the_contract_nodes():
+    explicit = np.log([160.0, 500.0, 1600.0, 5000.0, 16000.0])
+    assert sizing.size_runs(0.3, 1.0, 0.1) == sizing.size_runs(0.3, 1.0, 0.1, x=explicit)
+    assert sizing.min_detectable_slope(10, 0.3) == sizing.min_detectable_slope(10, 0.3, x=explicit)
+
+
+def test_min_detectable_slope_and_the_sensitivity_curve():
+    # SE = EFF * 0.3 / sqrt(10 * 10) = 0.037599; the slope cleared with 80% power sits (Z90 + Z80) * SE = 0.0935
+    # under 0.1, i.e. at 0.0065.
+    se = EFF * 0.3 / 10.0
+    assert sizing.min_detectable_slope(10, 0.3, x=LOG_FILES) == pytest.approx(0.1 - (Z90 + Z80) * se)
+    assert sizing.min_detectable_slope(10, 0.3, x=LOG_FILES) == pytest.approx(0.0065, abs=1e-4)
+    curve = sizing.sensitivity_curve([0.2, 0.3], [5, 10, 20], x=LOG_FILES)
+    assert curve["half_width"].shape == curve["min_detectable_slope"].shape == (2, 3)
+    assert curve["half_width"][1, 1] == pytest.approx(Z90 * se)
+    assert curve["min_detectable_slope"][1, 1] == pytest.approx(sizing.min_detectable_slope(10, 0.3, x=LOG_FILES))
+    assert np.all(np.diff(curve["min_detectable_slope"], axis=1) > 0)  # more runs, a closer slope is detectable
+    assert np.all(np.diff(curve["half_width"], axis=0) > 0)  # more spread, a wider interval
+    assert sizing.half_width(10, 0.3, x=LOG_FILES, level=0.95) == pytest.approx(Z95 * se)
+
+
+# --- The verifier's fixes ------------------------------------------------------------------------
+
+
+def test_the_overall_pattern_is_never_support_while_a_host_or_a_cell_is_missing():
+    # A mac-only dataset against the cells of all three hosts: mac itself supports, the whole does not.
+    mac_only = battery.run_battery(world(hosts=("mac",)), B=300, seed=1, expected=expected_cells(("mac", "dlb2", "bicmsi")))
+    assert mac_only.absent_hosts == ("bicmsi", "dlb2")
+    assert mac_only.pattern["mac"] is battery.Pattern.SUPPORT
+    assert mac_only.pattern["all"] is battery.Pattern.INCONCLUSIVE
+
+    def drop(row):
+        if row["host"] == "mac" and row["path"] == "write_replace_process" and row["nodes"] == 160:
+            row.update(excluded=1, exclusion_reason="load_gate", signature_ok="NA", median_ns="NA", p95_ns="NA")
+        return row
+
+    holed = battery.run_battery(world(hosts=("mac",), tweak=drop), B=300, seed=1, expected=expected_cells(("mac",)))
+    assert holed.absent_hosts == () and holed.pattern["all"] is battery.Pattern.INCONCLUSIVE
+
+
+def test_non_positive_latency_is_an_inconclusive_row_with_a_note_not_a_crash():
+    def zero_one(row):
+        if row["host"] == "mac" and row["path"] == "single_node_read" and row["nodes"] == 500 and row["order_index"] % 4 == 1:
+            row.update(median_ns=0.0)  # contract-legal: the range is [0, 1e13]
+        return row
+
+    result = battery.run_battery(world(hosts=("mac",), tweak=zero_one), B=300, seed=1, expected=expected_cells(("mac",)))
+    rows = by_key(result)
+    slope, median = rows[("mac", "single_node_read", 0, "slope")], rows[("mac", "single_node_read", 500, "median")]
+    for row in (slope, median):
+        assert row.outcome is battery.Outcome.INCONCLUSIVE and "non-positive" in row.note
+        assert row.n_clusters == 4 and np.isnan(row.lo)  # counted as found, no interval
+    assert rows[("mac", "single_node_read", 1600, "median")].note == ""  # the other cells are untouched
+    assert rows[("mac", "warm_read_nochange", 0, "slope")].outcome is battery.Outcome.SUPPORT
+    assert result.pattern["mac"] is battery.Pattern.INCONCLUSIVE
+    assert result.to_columns()["note"].tolist().count("") == len(result.rows) - 2
+    # A kept NA is a loader bug, not data: it still raises.
+    na = lambda row: dict(row, median_ns="NA") if row["path"] == "single_node_read" and row["nodes"] == 500 else row  # noqa: E731
+    with pytest.raises(ValueError, match="NA"):
+        battery.run_battery(world(hosts=("mac",), tweak=na), B=300, seed=1, expected=expected_cells(("mac",)))
+    # Zero reads/s is a measurement (a stalled fleet), not a defect: it is evidence against.
+    stalled = lambda row: dict(row, reads_completed=0.0, reads_per_s=0.0) if row["path"] == "conc_threads_t30_w0" else row  # noqa: E731
+    fleet = by_key(battery.run_battery(world(hosts=("mac",), tweak=stalled), B=300, seed=1, expected=expected_cells(("mac",))))
+    assert fleet[("mac", "conc_threads_t30_w0", 16000, "throughput")].outcome is battery.Outcome.EVIDENCE_AGAINST
+
+
+def test_few_clusters_are_flagged_without_changing_the_classification():
+    assert est(0.01, 0.02, n=4).low_k and not est(0.01, 0.02, n=5).low_k and battery.LOW_K == 5
+    ci = battery.run_battery(world(hosts=("ubuntu",), dispatches=(3, 3)), B=300, seed=1, expected=expected_cells(("ubuntu",)))
+    host = battery.run_battery(world(hosts=("mac",)), B=300, seed=1, expected=expected_cells(("mac",)))
+    assert all(r.low_k for r in ci.rows)  # K = 3 per size
+    assert all(r.low_k for r in host.rows)  # the toy hosts have 4 runs; a real host cell has 10
+    assert all(r.outcome is battery.Outcome.SUPPORT for r in ci.rows if r.kind != "median")  # K = 3 is still read
+    assert ci.to_columns()["low_k"].dtype == bool
+
+
+def test_a_cells_draws_do_not_depend_on_which_other_cells_exist():
+    ds = world()
+    full = expected_cells(("mac", "dlb2"))
+    short = [e for e in full if not (e["host"] == "mac" and e["path"] == "single_node_read" and e["nodes"] == 500)]
+    a = by_key(battery.run_battery(ds, B=300, seed=3, expected=full))
+    b = by_key(battery.run_battery(ds, B=300, seed=3, expected=short))
+    gone = ("mac", "single_node_read", 500, "median")
+    assert gone in a and gone not in b
+    same = [k for k in b if k != ("mac", "single_node_read", 0, "slope")]  # that slope lost a size, so it changes
+    assert len(same) == len(b) - 1 and all(a[k] == b[k] for k in same)
+    assert a[("mac", "single_node_read", 0, "slope")] != b[("mac", "single_node_read", 0, "slope")]
+
+
+def test_result_columns_are_the_documented_set():
+    ds = world()
+    result = battery.run_battery(ds, B=300, seed=5, expected=expected_cells(("mac", "dlb2")))
+    assert (result.dataset_id, result.origin, result.seed, result.B) == ("runs", "simulated-null", 5, 300)
+    cols = result.to_columns()
+    assert list(cols) == [
+        "kind", "sq", "outcome", "host", "os", "path", "history", "nodes", "run_location", "point", "lo", "hi",
+        "line", "level", "n_clusters", "n_rows", "low_k", "exploratory", "note", "dataset_id",
+    ]
+    assert {len(v) for v in cols.values()} == {len(result.rows)}
+    levels = {(k, round(lv, 9)) for k, lv in zip(cols["kind"].tolist(), cols["level"].tolist())}
+    assert levels == {("slope", 0.9), ("median", 0.95), ("throughput", 0.9)}
+    assert set(cols["dataset_id"].tolist()) == {"runs"}
+    shares = result.shares_to_columns()
+    assert list(shares) == [
+        "dataset_id", "host", "os", "path", "history", "nodes", "run_location", "stage", "share", "lo", "hi",
+        "level", "n_clusters", "n_rows", "low_k", "closure_gap", "closure_ok",
+    ]
+    assert shares["stage"].tolist() == ["decode", "load_file.stat", "unattributed"] * 2  # one row per cell and stage
+    np.testing.assert_allclose(shares["share"][:3], [0.37, 0.6, 0.03])
+    assert shares["closure_ok"].dtype == bool and set(shares["level"].tolist()) == {0.95}
+    # A cell that failed closure keeps its flag, and a cell with no data is still one row.
+    failed = dataclasses.replace(result.shares[0], closure_ok=False, closure_gap=0.4)
+    nothing = battery.ShareRow(
+        host="mac", os="macos", path="diagnostics", history=1, nodes=16000, run_location="default", labels=(),
+        point=np.zeros(0), lo=np.zeros(0), hi=np.zeros(0), n_clusters=0, n_rows=0, closure_gap=float("nan"), closure_ok=False,
+    )
+    custom = dataclasses.replace(result, shares=[failed, nothing]).shares_to_columns()
+    assert custom["closure_ok"].tolist() == [False] * 4 and custom["closure_gap"][:3].tolist() == [0.4] * 3
+    assert custom["stage"].tolist()[-1] == "" and custom["n_clusters"][-1] == 0 and np.isnan(custom["share"][-1])
+    assert custom["low_k"].tolist() == [True] * 4  # 4 runs per cell in the toy world, and none at all
