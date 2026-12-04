@@ -1,0 +1,258 @@
+"""Guards of the simulator (G7, the known-truth half that `analysis_truth` relies on).
+
+Every expected value is derived here from `planted.json` and the contract files with plain numpy
+and the standard library. Nothing is imported from `rdm_analysis.load`, `battery`, `sizing` or
+`figures`: a test that fitted the data with the battery's own estimator could not tell a simulator
+that only recovers what it shares with the fitter.
+"""
+
+import csv
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from rdm_analysis import simulate
+
+STUDY = Path(__file__).resolve().parents[2] / "study"
+SIMULATE_PY = Path(simulate.__file__)
+SQ_PATHS = ("single_node_read", "warm_read_nochange", "write_replace_process")
+SCENARIOS = ("sim_null", "sim_effect")
+
+
+def read_csv(path):
+    """Columns of a CSV file as numpy arrays of strings, by header name."""
+    with open(path, newline="") as handle:
+        rows = list(csv.reader(handle))
+    return {name: np.array(col) for name, col in zip(rows[0], zip(*rows[1:]))}
+
+
+def numeric(col):
+    """A string column as float64, NA as NaN."""
+    return np.array([np.nan if v == "NA" else float(v) for v in col])
+
+
+def ols_slope(x, y):
+    """The textbook least-squares slope, written out so no estimator of the battery is involved."""
+    xc = x - x.mean()
+    return float((xc * (y - y.mean())).sum() / (xc * xc).sum())
+
+
+@pytest.fixture(scope="module")
+def planted():
+    return json.loads((STUDY / "planted.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def written(tmp_path_factory, planted):
+    """Every scenario at the default run count, written through the public API once."""
+    root = tmp_path_factory.mktemp("sim")
+    out = {}
+    for scenario in SCENARIOS:
+        spec = planted["scenarios"][scenario]
+        tables = simulate.simulate_dataset(spec, None, seed=SCENARIOS.index(scenario) + 1)
+        paths = {name: root / scenario / f"{name}.csv" for name in tables}
+        simulate.write_dataset(tables, paths)
+        out[scenario] = {name: read_csv(path) for name, path in paths.items()}
+    return out
+
+
+def kept_latency(runs, profile="off"):
+    """Boolean mask of kept runs with a latency outcome in the given build."""
+    median = numeric(runs["median_ns"])
+    return (runs["excluded"] == "0") & ~np.isnan(median) & (runs["build_profile"] == profile)
+
+
+@pytest.mark.parametrize("scenario", ["sim_null", "sim_effect"])
+def test_planted_slope_is_recovered_by_plain_ols(written, planted, scenario):
+    runs = written[scenario]["runs"]
+    median = numeric(runs["median_ns"])
+    files = numeric(runs["files"])
+    keep = kept_latency(runs)
+    spec = planted["scenarios"][scenario]
+    checked = 0
+    for host in np.unique(runs["host"]):
+        for history in ("1", "10"):
+            for path in SQ_PATHS:
+                sel = keep & (runs["host"] == host) & (runs["history"] == history) & (runs["path"] == path)
+                sizes = np.unique(files[sel])
+                assert len(sizes) == 5, f"{scenario} {host} {history} {path}: {len(sizes)} sizes"
+                x = np.log(sizes)
+                y = np.log([np.median(median[sel & (files == s)]) for s in sizes])
+                b = ols_slope(x, y)
+                want = spec["slope"]["by_path"][path]
+                assert abs(b - want) < 0.08, f"{scenario} {host} h{history} {path}: OLS {b:.3f}, planted {want}"
+                checked += 1
+    assert checked == 6 * 2 * len(SQ_PATHS)
+
+
+def test_planted_slopes_sit_on_each_side_of_the_line(planted):
+    line = planted["lines"]["slope"]
+    for path in SQ_PATHS:
+        assert planted["scenarios"]["sim_null"]["slope"]["by_path"][path] >= line
+        assert planted["scenarios"]["sim_effect"]["slope"]["by_path"][path] < line
+
+
+def test_files_follow_the_history_ladder(written, planted):
+    runs = written["sim_null"]["runs"]
+    per_node = planted["scenarios"]["sim_null"]["files_per_node"]
+    assert per_node == {"1": 2, "10": 13}  # the sample row: 160 nodes, history 1, 320 files
+    want = np.array([int(n) * per_node[h] for n, h in zip(runs["nodes"], runs["history"])])
+    assert (numeric(runs["files"]) == want).all()
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_stage_shares_sum_to_planted_closure(written, planted, scenario):
+    spec = planted["scenarios"][scenario]
+    closure = spec["closure"]
+    for path, shares in spec["stage_shares"].items():
+        assert abs(sum(shares.values()) - closure) < 1e-6, f"{scenario} {path}: planted shares do not close"
+    runs, stages = written[scenario]["runs"], written[scenario]["stages"]
+    wall = dict(zip(runs["run_id"], numeric(runs["wall_ns"])))
+    path_of = dict(zip(runs["run_id"], runs["path"]))
+    is_span = stages["kind"] == "span"
+    excl = numeric(stages["exclusive_ns"])
+    run_ids = stages["run_id"]
+    # per run: exclusive spans plus the unattributed row cover the wall time, closure near planted
+    span_sum, unattributed = {}, {}
+    for rid, e in zip(run_ids[is_span], excl[is_span]):
+        span_sum[rid] = span_sum.get(rid, 0.0) + e
+    is_un = stages["kind"] == "unattributed"
+    for rid, inc in zip(run_ids[is_un], numeric(stages["inclusive_ns"])[is_un]):
+        unattributed[rid] = inc
+    assert span_sum, "no span rows at all"
+    assert set(span_sum) == set(unattributed)
+    for rid, total in span_sum.items():
+        assert abs(total + unattributed[rid] - wall[rid]) <= 30, f"{rid}: rounding to ns cannot cost more than 30 ns"
+        assert abs(total / wall[rid] - closure) < 0.02, f"{rid} closes at {total / wall[rid]:.3f}"
+    # per path and stage: the mean share is the planted share
+    share = np.array([e / wall[r] for r, e in zip(run_ids[is_span], excl[is_span])])
+    paths = np.array([path_of[r] for r in run_ids[is_span]])
+    names = stages["stage"][is_span]
+    for path, shares in spec["stage_shares"].items():
+        for stage, want in shares.items():
+            sel = (paths == path) & (names == stage)
+            if sel.any():
+                assert abs(share[sel].mean() - want) < 0.02, f"{scenario} {path} {stage}"
+    assert set(np.unique(paths)) <= set(spec["stage_shares"])
+
+
+def test_inclusive_covers_exclusive_and_mb_per_s_is_bytes_over_seconds(written):
+    stages = written["sim_null"]["stages"]
+    span = stages["kind"] == "span"
+    inc, exc = numeric(stages["inclusive_ns"]), numeric(stages["exclusive_ns"])
+    assert (inc[span] >= exc[span] - 1e-6).all()
+    mb, nbytes = numeric(stages["mb_per_s"]), numeric(stages["bytes"])
+    has = ~np.isnan(nbytes)
+    assert has.any()
+    assert np.allclose(mb[has], nbytes[has] / (inc[has] / 1e9) / 1e6, rtol=1e-3)
+
+
+def test_throughput_on_each_side_of_300(written, planted):
+    line = planted["lines"]["reads_per_s"]
+    assert line == 300
+    for scenario, side in (("sim_null", -1), ("sim_effect", 1)):
+        runs = written[scenario]["runs"]
+        rate = numeric(runs["reads_per_s"])
+        kept = runs["excluded"] == "0"
+        for path in ("conc_threads_t30_w0", "conc_procs_p30_w0"):
+            for host in np.unique(runs["host"]):
+                sel = kept & (runs["path"] == path) & (runs["host"] == host)
+                assert sel.sum() >= 6  # 10 on a host, 9 on CI, 6 where a dispatch was dropped
+                med = float(np.median(rate[sel]))
+                assert side * (med - line) > 0, f"{scenario} {host} {path}: {med:.1f} reads/s"
+                # the planted value, as seen on this host, is the median of the data
+                want = planted["scenarios"][scenario]["reads_per_s"][path] / planted["scenarios"][scenario]["host_factor"][host]
+                assert med == pytest.approx(want, rel=0.25)
+
+
+def test_throughput_series_adds_up_to_the_run(written):
+    runs, series = written["sim_null"]["runs"], written["sim_null"]["throughput"]
+    per_run = {}
+    for rid, reads in zip(series["run_id"], numeric(series["reads"])):
+        per_run[rid] = per_run.get(rid, 0.0) + reads
+    conc = (runs["reads_completed"] != "NA")
+    for rid, done, window, rate in zip(runs["run_id"][conc], numeric(runs["reads_completed"][conc]),
+                                       numeric(runs["window_ns"][conc]), numeric(runs["reads_per_s"][conc])):
+        if rid in per_run:
+            assert per_run[rid] == done
+            assert rate == pytest.approx(done / (window / 1e9), rel=1e-3)
+    assert set(series["run_id"]) <= set(runs["run_id"])
+
+
+def test_same_seed_same_file(tmp_path, planted):
+    spec = planted["scenarios"]["sim_null"]
+
+    def run(name, seed):
+        tables = simulate.simulate_dataset(spec, 0.15, seed=seed, runs_per_cell=2, dispatches=2, runs_per_dispatch=1)
+        paths = {t: tmp_path / name / f"{t}.csv" for t in tables}
+        simulate.write_dataset(tables, paths)
+        return {t: p.read_bytes() for t, p in paths.items()}
+
+    a, b, c = run("a", 7), run("b", 7), run("c", 8)
+    assert a == b
+    assert a["runs"] != c["runs"] and a["stages"] != c["stages"] and a["throughput"] != c["throughput"]
+    assert b"\r" not in a["runs"] and a["runs"].endswith(b"\n")
+
+
+def test_spread_is_the_log_scale_sd_and_the_noise_is_heavy_tailed(written, planted):
+    runs = written["sim_null"]["runs"]
+    spec = planted["scenarios"]["sim_null"]
+    keep = kept_latency(runs) & np.isin(runs["host"], ["mac", "dlb2", "bicmsi"])
+    median = numeric(runs["median_ns"])
+    resid = np.log(median[keep]) - np.array(
+        [math.log(spec["base_ns"][p] * spec["host_factor"][h]) + spec["slope"]["by_path"][p] * math.log(f / spec["ref_files"])
+         for p, h, f in zip(runs["path"][keep], runs["host"][keep], numeric(runs["files"])[keep])])
+    z = (resid - resid.mean()) / resid.std()
+    assert resid.std() == pytest.approx(spec["noise"]["spread"], rel=0.15)
+    assert (z ** 4).mean() - 3 > 1.5, "log-scale noise should have excess kurtosis (heavy tails)"
+    # a different spread parameter moves the sd in proportion
+    wide = simulate.simulate_dataset(spec, 0.30, seed=5, runs_per_cell=3, dispatches=1, runs_per_dispatch=3)
+    narrow = simulate.simulate_dataset(spec, 0.05, seed=5, runs_per_cell=3, dispatches=1, runs_per_dispatch=3)
+
+    def sd_of(tables):
+        r = tables["runs"]
+        m = r["median_ns"]
+        ok = (r["excluded"] == 0) & ~np.isnan(m) & (r["build_profile"] == "off") & (r["path"] == "single_node_read") & (r["host"] == "mac")
+        y = np.log(m[ok]) - spec["slope"]["by_path"]["single_node_read"] * np.log(r["files"][ok])
+        return float(np.std(y - np.array([y[r["files"][ok] == f].mean() for f in r["files"][ok]])))
+
+    assert sd_of(wide) > 3 * sd_of(narrow)
+
+
+
+
+def test_every_expected_cell_is_present_and_exclusions_carry_reasons(written):
+    with open(STUDY / "cells_expected.csv", newline="") as handle:
+        want = {tuple(r.values()) for r in csv.DictReader(handle)}
+    for scenario in SCENARIOS:
+        runs = written[scenario]["runs"]
+        got = set(zip(runs["host"], runs["nodes"], runs["history"], runs["path"], runs["build_profile"]))
+        assert got == want, f"{scenario}: {len(want - got)} cells missing, {len(got - want)} unexpected"
+        excluded = runs["excluded"] == "1"
+        assert excluded.any(), f"{scenario}: no exclusion rows, the attrition path is not exercised"
+        assert set(runs["exclusion_reason"][excluded]) <= {"load_gate", "ci_budget"}
+        assert (runs["exclusion_reason"][~excluded] == "NA").all()
+        for col in ("median_ns", "p95_ns", "signature_ok", "master_hash", "copy_method", "wall_ns"):
+            assert (runs[col][excluded] == "NA").all(), col
+        # clusters: the run on a host, the dispatch on CI
+        host_rows = np.isin(runs["host"], ["mac", "dlb2", "bicmsi"])
+        assert (runs["cluster_id"][host_rows] == runs["run_id"][host_rows]).all()
+        ci_clusters = np.unique(runs["cluster_id"][~host_rows])
+        assert len(ci_clusters) == 3 * 3  # 3 dispatches on each of 3 runners
+        assert len(set(runs["run_id"])) == len(runs["run_id"])
+
+
+def test_headers_equal_the_dictionaries():
+    def names(file):
+        return [v["name"] for v in json.loads((STUDY / file).read_text())["variables"]]
+
+    assert simulate.RUNS_HEADER == names("dictionary.json")
+    assert simulate.STAGES_HEADER == names("dictionary.stages.json")
+    assert simulate.THROUGHPUT_HEADER == names("dictionary.throughput.json")
+
+
+def test_planted_json_is_what_the_code_plants(planted):
+    assert planted == json.loads(json.dumps(simulate.default_planted()))
