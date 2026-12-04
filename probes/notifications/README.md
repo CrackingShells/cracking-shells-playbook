@@ -12,3 +12,5 @@ fallback cover?
 **Lifetime.** This is a probe: its code (`src/main.rs`, `Cargo.toml`, `Cargo.lock`) is deleted once the question is answered.
 The answer is recorded in `__reports__/rdm_read_path_efficiency/leaves/probe_notifications/01-report.md`, and this file is
 left behind as the pointer to it.
+
+Answered: see `__reports__/rdm_read_path_efficiency/leaves/probe_notifications/01-report.md` (leaf `probe_notifications`); the probe code was deleted.
