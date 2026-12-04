@@ -7,13 +7,45 @@ array operations over all resamples at once. Nothing loops over resamples.
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass, field
-from typing import Callable, Sequence
+from pathlib import Path
+from typing import Callable, Literal, Mapping, Sequence
 
 import numpy as np
 
-# An int or a sequence of ints seeds a generator inside the engine, so the callers never need numpy.random.
-Seed = "np.random.Generator | int | Sequence[int]"
+from rdm_analysis import load
+from rdm_analysis.load import Dataset
+
+# The lines of R01's battery: SQ1 and SQ2 read a slope against b = 0.1 (lower is better), SQ3 reads
+# reads/s against 300 (higher is better).
+LINES = {"SQ1": 0.1, "SQ2": 0.1, "SQ3": 300.0}
+SQ_PATHS = {"SQ1": ("single_node_read",), "SQ2": ("warm_read_nochange", "write_replace_process")}
+EXPLORATORY_PATHS = ("cold_open", "warm_read_after_change", "diagnostics", "tree_rev")
+SQ3_PATHS = ("conc_threads_t30_w0", "conc_threads_t30_w1", "conc_procs_p30_w0", "conc_procs_p30_w1")
+SHARE_NODES = 16000  # P1 reads the stage shares at 16k
+MIN_CLUSTERS = 2  # one cluster gives a degenerate interval, which must never read as a result
+CLOSURE_TOLERANCE = 0.05  # R01's closure control: exclusive times sum to the wall time within 5%
+
+Direction = Literal["below", "above"]
+
+
+class Outcome(enum.Enum):
+    """A cell read against its line (R01's pattern table, one cell at a time)."""
+
+    SUPPORT = "support"
+    EVIDENCE_AGAINST = "evidence_against"
+    INCONCLUSIVE = "inconclusive"
+
+
+class Pattern(enum.Enum):
+    """The combined reading of a set of cells (R01's pattern-of-outcomes table)."""
+
+    SUPPORT = "support"
+    EVIDENCE_AGAINST = "evidence_against"
+    INCONCLUSIVE = "inconclusive"
+    FLEET_LIMITED_BY_HANDLE = "fleet_limited_by_handle"  # SQ1 and SQ2 support, SQ3 fails
+
 
 
 @dataclass(frozen=True)
@@ -202,3 +234,311 @@ def throughput_bound(
     draws = cluster_bootstrap(vals, cluster_index, _median_statistic, B, rng)
     lo, hi = _interval(draws, alpha, 1 - alpha)
     return Estimate(float(np.median(vals)), float(lo), float(hi), 1 - 2 * alpha, int(np.unique(cluster_index).size), vals.size)
+
+
+def _share_statistic(sums: np.ndarray) -> np.ndarray:
+    return sums[:, :-1] / sums[:, -1:]
+
+
+def stage_shares(
+    excl: np.ndarray,
+    wall: np.ndarray,
+    cluster_index: np.ndarray,
+    labels: Sequence[str],
+    *,
+    level: float = 0.95,
+    B: int = 10_000,
+    rng: "np.random.Generator | int | Sequence[int]",
+) -> Estimate:
+    """P1: exclusive share of each stage over the wall time, ratio of sums over resampled clusters.
+
+    `excl` is `(n, S)` exclusive span time per run, `wall` the run's wall time. The unattributed share
+    is derived here as `wall - sum(excl)` and is the last row (label `unattributed`); the shares sum to
+    1. `detail["closure_gap"]` is the largest per-run `|sum(excl) / wall - 1|`, `closure_ok` whether it
+    is within 5%: when it is not, the unattributed row is the finding (R01's fallback).
+    """
+    excl = np.asarray(excl, dtype=np.float64)
+    wall = np.asarray(wall, dtype=np.float64)
+    if excl.ndim != 2 or excl.shape[0] != wall.shape[0] or excl.shape[1] != len(labels):
+        raise ValueError("excl must be (n, S) with one label per column, and wall (n,)")
+    if np.any(wall <= 0):
+        raise ValueError("wall time must be positive")
+    covered = excl.sum(axis=1)
+    table = np.column_stack([excl, wall - covered, wall])
+    draws = cluster_bootstrap(table, cluster_index, _share_statistic, B, rng, counts=True)
+    lo, hi = _interval(draws, (1 - level) / 2, 1 - (1 - level) / 2)
+    total = table.sum(axis=0)
+    gap = float(np.max(np.abs(covered / wall - 1.0)))
+    return Estimate(
+        total[:-1] / total[-1],
+        lo,
+        hi,
+        level,
+        int(np.unique(cluster_index).size),
+        wall.size,
+        labels=(*labels, "unattributed"),
+        detail={"closure_gap": gap, "closure_ok": gap <= CLOSURE_TOLERANCE},
+    )
+
+
+def classify(est: Estimate, line: float, direction: Direction) -> Outcome:
+    """One cell against its line. `below`: SQ1, SQ2 (support when the interval is wholly under it);
+    `above`: SQ3 (support when the lower bound reaches it). An interval that straddles, or that rests
+    on fewer than `MIN_CLUSTERS` clusters, is inconclusive and never a pass."""
+    if direction not in ("below", "above"):
+        raise ValueError("direction is 'below' or 'above'")
+    lo, hi = float(est.lo), float(est.hi)
+    if est.n_clusters < MIN_CLUSTERS or not (np.isfinite(lo) and np.isfinite(hi)):
+        return Outcome.INCONCLUSIVE
+    if direction == "below":
+        if hi < line:
+            return Outcome.SUPPORT
+        if lo > line:
+            return Outcome.EVIDENCE_AGAINST
+    else:
+        if lo >= line:
+            return Outcome.SUPPORT
+        if hi < line:
+            return Outcome.EVIDENCE_AGAINST
+    return Outcome.INCONCLUSIVE
+
+
+@dataclass(frozen=True)
+class CellRow:
+    """One pre-specified cell with its estimate, interval, line and outcome. `nodes` is 0 for a slope."""
+
+    kind: str  # slope, throughput or median
+    sq: str  # SQ1, SQ2, SQ3 or explore
+    outcome: Outcome | None  # None when the cell has no line (a median)
+    host: str = ""
+    os: str = ""
+    path: str = ""
+    history: int = 0
+    nodes: int = 0
+    run_location: str = "default"
+    point: float = float("nan")
+    lo: float = float("nan")
+    hi: float = float("nan")
+    line: float = float("nan")
+    n_clusters: int = 0
+    n_rows: int = 0
+    exploratory: bool = False
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class ShareRow:
+    """The stage shares of one cell; `labels` ends with `unattributed`, arrays are one per label."""
+
+    host: str
+    os: str
+    path: str
+    history: int
+    nodes: int
+    run_location: str
+    labels: tuple
+    point: np.ndarray
+    lo: np.ndarray
+    hi: np.ndarray
+    n_clusters: int
+    n_rows: int
+    closure_gap: float
+    closure_ok: bool
+
+
+@dataclass(frozen=True)
+class BatteryResult:
+    rows: list[CellRow]
+    shares: list[ShareRow]
+    pattern: dict[str, Pattern]  # per host, and "all"
+    attrition: dict[str, np.ndarray]
+    absent_hosts: tuple  # hosts of the expected cells that the dataset does not contain
+
+    def to_columns(self) -> dict[str, np.ndarray]:
+        """The rows as one numpy column per field, for the figures and the regenerate script."""
+        out = {}
+        for name in CellRow.__dataclass_fields__:
+            col = [getattr(r, name) for r in self.rows]
+            out[name] = np.array([c.value if isinstance(c, Outcome) else ("" if c is None else c) for c in col])
+        return out
+
+
+def pattern_of(rows: Sequence[CellRow]) -> Pattern:
+    """R01's pattern table over a set of cells (exploratory cells and cells without a line are not read)."""
+    read = [r for r in rows if not r.exploratory and r.outcome is not None]
+    if not read:
+        return Pattern.INCONCLUSIVE
+    if all(r.outcome is Outcome.SUPPORT for r in read):
+        return Pattern.SUPPORT
+    slopes = [r for r in read if r.sq in ("SQ1", "SQ2")]
+    sq3 = [r for r in read if r.sq == "SQ3"]
+    if slopes and all(r.outcome is Outcome.SUPPORT for r in slopes) and any(
+        r.outcome is Outcome.EVIDENCE_AGAINST for r in sq3
+    ):
+        return Pattern.FLEET_LIMITED_BY_HANDLE
+    if any(r.outcome is Outcome.EVIDENCE_AGAINST for r in read):
+        return Pattern.EVIDENCE_AGAINST
+    return Pattern.INCONCLUSIVE
+
+
+def _expected(expected: "Sequence[Mapping[str, str]] | str | Path | None") -> set[tuple]:
+    rows = load.read_expected(expected) if expected is None or isinstance(expected, (str, Path)) else list(expected)
+    return {
+        (str(r["host"]), str(r["path"]), int(r["nodes"]), int(r["history"]), str(r["build_profile"])) for r in rows
+    }
+
+
+def _span_matrix(ds: Dataset) -> tuple[np.ndarray, np.ndarray]:
+    """Stage names and a `(runs, stages)` matrix of the exclusive span time of each kept run."""
+    stages = ds.stages
+    spans = stages["kind"] == "span"
+    names, which = np.unique(stages["stage"][spans], return_inverse=True)
+    exclusive = stages["exclusive_ns"][spans]
+    if np.isnan(exclusive).any():
+        raise ValueError("stages: a span row has no exclusive_ns")
+    matrix = np.zeros((ds.runs["run_id"].size, names.size))
+    np.add.at(matrix, (ds.stage_run[spans], which), exclusive)
+    return names, matrix
+
+
+def run_battery(
+    ds: Dataset,
+    *,
+    lines: Mapping[str, float] = LINES,
+    B: int = 10_000,
+    seed: int = 0,
+    expected: "Sequence[Mapping[str, str]] | str | Path | None" = None,
+) -> BatteryResult:
+    """Every pre-specified cell of the hosts in `ds`, estimated by the one engine and read against its line.
+
+    `expected` is `cells_expected.csv` (a path, rows as dicts, or None for the study's file). A cell with
+    no kept run is still a row (`n_clusters = 0`, inconclusive); a host absent from `ds` has no rows and
+    is named in `absent_hosts`. Each cell draws from `[seed, ordinal in sorted key order]`, so a result
+    does not depend on the order cells are visited. Stage shares need `ds.stages`.
+    """
+    wanted = _expected(expected)
+    attrition = ds.attrition
+    hosts = {str(h) for h in np.unique(attrition["host"])}
+    absent = tuple(sorted({e[0] for e in wanted} - hosts))
+    wanted = {e for e in wanted if e[0] in hosts}
+    locations = {
+        h: sorted({str(v) for v in np.unique(attrition["run_location"][attrition["host"] == h])}) for h in hosts
+    }
+    os_of = {h: str(ds.runs["os"][ds.runs["host"] == h][0]) if np.any(ds.runs["host"] == h) else "" for h in hosts}
+
+    sizes: dict[tuple, set[int]] = {}
+    throughput, shares = set(), set()
+    for host, path, nodes, history, build in wanted:
+        if build == "off" and (path in EXPLORATORY_PATHS or any(path in p for p in SQ_PATHS.values())):
+            sizes.setdefault((host, path, history), set()).add(nodes)
+        elif build == "off" and path in SQ3_PATHS:
+            throughput.add((host, path, nodes, history))
+        elif build == "on" and nodes == SHARE_NODES and not path.startswith(("control", "ceiling")):
+            shares.add((host, path, nodes, history))
+
+    jobs = []
+    for (host, path, history), levels in sizes.items():
+        for loc in locations[host] or ["default"]:
+            jobs.append((("1slope", host, path, history, loc), tuple(sorted(levels))))
+            jobs.extend((("2median", host, path, history, n, loc), None) for n in sorted(levels))
+    for host, path, nodes, history in throughput:
+        jobs.extend((("3throughput", host, path, nodes, history, loc), None) for loc in locations[host] or ["default"])
+    if ds.stages is not None:
+        for host, path, nodes, history in shares:
+            jobs.extend((("4shares", host, path, nodes, history, loc), None) for loc in locations[host] or ["default"])
+        names, matrix = _span_matrix(ds)
+    jobs.sort(key=lambda job: job[0])
+
+    index = ds.cells()
+    rows, share_rows = [], []
+    for ordinal, (key, levels) in enumerate(jobs):
+        rng = [seed, ordinal]
+        kind, host = key[0], key[1]
+        common = {"host": host, "os": os_of[host], "path": key[2]}
+        if kind == "1slope":
+            rows.append(_slope_row(ds, index, key, levels, common, lines, B, rng))
+        elif kind == "2median":
+            rows.append(_median_row(ds, index, key, common, B, rng))
+        elif kind == "3throughput":
+            rows.append(_throughput_row(ds, index, key, common, lines, B, rng))
+        else:
+            share_rows.append(_share_row(ds, index, key, common, names, matrix, B, rng))
+    pattern = {h: pattern_of([r for r in rows if r.host == h]) for h in sorted(hosts)}
+    pattern["all"] = pattern_of(rows)
+    return BatteryResult(rows, share_rows, pattern, attrition, absent)
+
+
+def _sq_of(path: str) -> str:
+    return next((sq for sq, paths in SQ_PATHS.items() if path in paths), "explore")
+
+
+def _slope_row(ds, index, key, levels, common, lines, B, rng) -> CellRow:
+    _, host, path, history, loc = key
+    sq = _sq_of(path)
+    base = {**common, "kind": "slope", "sq": sq, "history": history, "run_location": loc, "exploratory": sq == "explore"}
+    base["line"] = lines.get(sq, lines["SQ1"])
+    parts = [index.get((host, path, n, history, "off", loc)) for n in levels]
+    if any(p is None for p in parts):
+        absent = [n for n, p in zip(levels, parts) if p is None]
+        return CellRow(**base, outcome=Outcome.INCONCLUSIVE, notes=f"no kept run at nodes {absent}")
+    rows = np.concatenate(parts)
+    values = _finite(ds.runs["median_ns"][rows], key)
+    nodes = ds.runs["nodes"][rows].astype(np.int64)
+    files = ds.runs["files"][rows]
+    x = []
+    for n in levels:
+        distinct = np.unique(files[nodes == n])
+        if distinct.size != 1:
+            raise ValueError(f"{key}: files is not one value at nodes {n}")
+        x.append(np.log(distinct[0]))
+    est = slope_ci(values, ds.cluster[rows], nodes, np.array(x), B=B, rng=rng)
+    return CellRow(
+        **base, outcome=classify(est, base["line"], "below"), point=est.point, lo=est.lo, hi=est.hi,
+        n_clusters=est.n_clusters, n_rows=est.n_rows,
+    )
+
+
+def _median_row(ds, index, key, common, B, rng) -> CellRow:
+    _, host, path, history, nodes, loc = key
+    sq = _sq_of(path)
+    base = {**common, "kind": "median", "sq": sq, "history": history, "nodes": nodes, "run_location": loc, "exploratory": sq == "explore"}
+    rows = index.get((host, path, nodes, history, "off", loc))
+    if rows is None:
+        return CellRow(**base, outcome=None, notes="no kept run")
+    est = median_ci(_finite(ds.runs["median_ns"][rows], key), ds.cluster[rows], B=B, rng=rng)
+    return CellRow(**base, outcome=None, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows)
+
+
+def _throughput_row(ds, index, key, common, lines, B, rng) -> CellRow:
+    _, host, path, nodes, history, loc = key
+    base = {**common, "kind": "throughput", "sq": "SQ3", "history": history, "nodes": nodes, "run_location": loc, "line": lines["SQ3"]}
+    rows = index.get((host, path, nodes, history, "off", loc))
+    if rows is None:
+        return CellRow(**base, outcome=Outcome.INCONCLUSIVE, notes="no kept run")
+    est = throughput_bound(_finite(ds.runs["reads_per_s"][rows], key), ds.cluster[rows], B=B, rng=rng)
+    return CellRow(
+        **base, outcome=classify(est, lines["SQ3"], "above"), point=est.point, lo=est.lo, hi=est.hi,
+        n_clusters=est.n_clusters, n_rows=est.n_rows,
+    )
+
+
+def _share_row(ds, index, key, common, names, matrix, B, rng) -> ShareRow:
+    _, host, path, nodes, history, loc = key
+    base = {**common, "history": history, "nodes": nodes, "run_location": loc}
+    rows = index.get((host, path, nodes, history, "on", loc))
+    if rows is None:
+        empty = np.zeros(0)
+        return ShareRow(**base, labels=(), point=empty, lo=empty, hi=empty, n_clusters=0, n_rows=0, closure_gap=float("nan"), closure_ok=False)
+    excl = matrix[rows]
+    used = excl.sum(axis=0) > 0
+    est = stage_shares(excl[:, used], _finite(ds.runs["wall_ns"][rows], key), ds.cluster[rows], tuple(names[used]), B=B, rng=rng)
+    return ShareRow(
+        **base, labels=est.labels, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows,
+        closure_gap=est.detail["closure_gap"], closure_ok=est.detail["closure_ok"],
+    )
+
+
+def _finite(values: np.ndarray, key: tuple) -> np.ndarray:
+    if not np.isfinite(values).all():
+        raise ValueError(f"{key}: a kept run has no value (NA) for the estimator")
+    return values
