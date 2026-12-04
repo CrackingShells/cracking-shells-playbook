@@ -8,6 +8,7 @@ array operations over all resamples at once. Nothing loops over resamples.
 from __future__ import annotations
 
 import enum
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal, Mapping, Sequence
@@ -24,7 +25,8 @@ SQ_PATHS = {"SQ1": ("single_node_read",), "SQ2": ("warm_read_nochange", "write_r
 EXPLORATORY_PATHS = ("cold_open", "warm_read_after_change", "diagnostics", "tree_rev")
 SQ3_PATHS = ("conc_threads_t30_w0", "conc_threads_t30_w1", "conc_procs_p30_w0", "conc_procs_p30_w1")
 SHARE_NODES = 16000  # P1 reads the stage shares at 16k
-MIN_CLUSTERS = 2  # one cluster gives a degenerate interval, which must never read as a result
+MIN_CLUSTERS = 3  # K = 2 has three distinct resamples: an interval on fewer clusters never reads as a result
+LOW_K = 5  # fewer clusters than this is flagged `low_k` (visible, and classified all the same)
 CLOSURE_TOLERANCE = 0.05  # R01's closure control: exclusive times sum to the wall time within 5%
 
 Direction = Literal["below", "above"]
@@ -60,6 +62,11 @@ class Estimate:
     n_rows: int
     labels: tuple | None = None
     detail: dict = field(default_factory=dict)
+
+    @property
+    def low_k(self) -> bool:
+        """Whether the interval rests on fewer than `LOW_K` clusters (for a slope, the smallest per-size count)."""
+        return self.n_clusters < LOW_K
 
 
 def cluster_bootstrap(
@@ -101,7 +108,7 @@ def cluster_bootstrap(
     of_cluster = strat[first]
     if np.any(strat != of_cluster[inverse]):
         raise ValueError("a cluster spans two strata")
-    perm = np.lexsort((np.arange(n_clusters), of_cluster))  # clusters by stratum, then first appearance
+    perm = np.lexsort((np.arange(n_clusters), of_cluster))  # clusters by stratum, then sorted id
     rank = np.empty(n_clusters, dtype=np.int64)
     rank[perm] = np.arange(n_clusters)
     slot = rank[inverse]  # slot of each row
@@ -320,10 +327,12 @@ class CellRow:
     lo: float = float("nan")
     hi: float = float("nan")
     line: float = float("nan")
-    n_clusters: int = 0
+    level: float = float("nan")  # two-sided coverage of [lo, hi]
+    n_clusters: int = 0  # for a slope, the smallest per-size count
     n_rows: int = 0
+    low_k: bool = True  # fewer than `LOW_K` clusters
     exploratory: bool = False
-    notes: str = ""
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -344,6 +353,7 @@ class ShareRow:
     n_rows: int
     closure_gap: float
     closure_ok: bool
+    level: float = 0.95
 
 
 @dataclass(frozen=True)
@@ -353,14 +363,35 @@ class BatteryResult:
     pattern: dict[str, Pattern]  # per host, and "all"
     attrition: dict[str, np.ndarray]
     absent_hosts: tuple  # hosts of the expected cells that the dataset does not contain
+    dataset_id: str = "runs"
+    origin: str = ""
+    seed: int = 0
+    B: int = 0
 
     def to_columns(self) -> dict[str, np.ndarray]:
-        """The rows as one numpy column per field, for the figures and the regenerate script."""
+        """The cell rows as one numpy column per `CellRow` field, then `dataset_id`; `outcome` is its value or ""."""
         out = {}
         for name in CellRow.__dataclass_fields__:
             col = [getattr(r, name) for r in self.rows]
             out[name] = np.array([c.value if isinstance(c, Outcome) else ("" if c is None else c) for c in col])
+        out["dataset_id"] = np.array([self.dataset_id] * len(self.rows))
         return out
+
+    def shares_to_columns(self) -> dict[str, np.ndarray]:
+        """The stage shares in long form, one row per cell and stage (a cell with no data is one row, stage "")."""
+        names = ("dataset_id", "host", "os", "path", "history", "nodes", "run_location", "stage", "share", "lo", "hi",
+                 "level", "n_clusters", "n_rows", "low_k", "closure_gap", "closure_ok")
+        out = {name: [] for name in names}
+        for r in self.shares:
+            labels = r.labels or ("",)
+            point, lo, hi = (r.point, r.lo, r.hi) if r.labels else (np.full(1, np.nan),) * 3
+            for i, label in enumerate(labels):
+                values = (self.dataset_id, r.host, r.os, r.path, r.history, r.nodes, r.run_location, label,
+                          point[i], lo[i], hi[i], r.level, r.n_clusters, r.n_rows, r.n_clusters < LOW_K,
+                          r.closure_gap, r.closure_ok)
+                for name, value in zip(names, values):
+                    out[name].append(value)
+        return {name: np.array(values) for name, values in out.items()}
 
 
 def pattern_of(rows: Sequence[CellRow]) -> Pattern:
@@ -413,8 +444,8 @@ def run_battery(
 
     `expected` is `cells_expected.csv` (a path, rows as dicts, or None for the study's file). A cell with
     no kept run is still a row (`n_clusters = 0`, inconclusive); a host absent from `ds` has no rows and
-    is named in `absent_hosts`. Each cell draws from `[seed, ordinal in sorted key order]`, so a result
-    does not depend on the order cells are visited. Stage shares need `ds.stages`.
+    is named in `absent_hosts`. Each cell draws from `[seed, crc32 of its key]`, so a result depends on
+    neither the order cells are visited nor which other cells exist. Stage shares need `ds.stages`.
     """
     wanted = _expected(expected)
     attrition = ds.attrition
@@ -451,8 +482,8 @@ def run_battery(
 
     index = ds.cells()
     rows, share_rows = [], []
-    for ordinal, (key, levels) in enumerate(jobs):
-        rng = [seed, ordinal]
+    for key, levels in jobs:
+        rng = [seed, zlib.crc32("|".join(map(str, key)).encode())]  # a stable function of the cell, not of the job list
         kind, host = key[0], key[1]
         common = {"host": host, "os": os_of[host], "path": key[2]}
         if kind == "1slope":
@@ -465,11 +496,18 @@ def run_battery(
             share_rows.append(_share_row(ds, index, key, common, names, matrix, B, rng))
     pattern = {h: pattern_of([r for r in rows if r.host == h]) for h in sorted(hosts)}
     pattern["all"] = pattern_of(rows)
-    return BatteryResult(rows, share_rows, pattern, attrition, absent)
+    holed = any(r.n_clusters == 0 and not r.exploratory for r in rows)
+    if (absent or holed) and pattern["all"] is Pattern.SUPPORT:
+        pattern["all"] = Pattern.INCONCLUSIVE  # R01 needs every cell on every OS: a missing one is no support
+    return BatteryResult(rows, share_rows, pattern, attrition, absent, ds.dataset_id, ds.origin, seed, B)
 
 
 def _sq_of(path: str) -> str:
     return next((sq for sq, paths in SQ_PATHS.items() if path in paths), "explore")
+
+
+def _clusters(ds, rows: np.ndarray) -> int:
+    return int(np.unique(ds.cluster[rows]).size)
 
 
 def _slope_row(ds, index, key, levels, common, lines, B, rng) -> CellRow:
@@ -477,12 +515,18 @@ def _slope_row(ds, index, key, levels, common, lines, B, rng) -> CellRow:
     sq = _sq_of(path)
     base = {**common, "kind": "slope", "sq": sq, "history": history, "run_location": loc, "exploratory": sq == "explore"}
     base["line"] = lines.get(sq, lines["SQ1"])
+    base["level"] = 0.90
     parts = [index.get((host, path, n, history, "off", loc)) for n in levels]
     if any(p is None for p in parts):
         absent = [n for n, p in zip(levels, parts) if p is None]
-        return CellRow(**base, outcome=Outcome.INCONCLUSIVE, notes=f"no kept run at nodes {absent}")
+        return CellRow(**base, outcome=Outcome.INCONCLUSIVE, note=f"no kept run at nodes {absent}")
     rows = np.concatenate(parts)
     values = _finite(ds.runs["median_ns"][rows], key)
+    if np.any(values <= 0):  # the slope is on the log scale; the timer's floor is an open pilot question
+        return CellRow(
+            **base, outcome=Outcome.INCONCLUSIVE, n_clusters=min(_clusters(ds, p) for p in parts), n_rows=rows.size,
+            low_k=True, note=f"non-positive median_ns in {int(np.sum(values <= 0))} run(s)",
+        )
     nodes = ds.runs["nodes"][rows].astype(np.int64)
     files = ds.runs["files"][rows]
     x = []
@@ -494,31 +538,45 @@ def _slope_row(ds, index, key, levels, common, lines, B, rng) -> CellRow:
     est = slope_ci(values, ds.cluster[rows], nodes, np.array(x), B=B, rng=rng)
     return CellRow(
         **base, outcome=classify(est, base["line"], "below"), point=est.point, lo=est.lo, hi=est.hi,
-        n_clusters=est.n_clusters, n_rows=est.n_rows,
+        n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k,
     )
 
 
 def _median_row(ds, index, key, common, B, rng) -> CellRow:
     _, host, path, history, nodes, loc = key
     sq = _sq_of(path)
-    base = {**common, "kind": "median", "sq": sq, "history": history, "nodes": nodes, "run_location": loc, "exploratory": sq == "explore"}
+    base = {**common, "kind": "median", "sq": sq, "history": history, "nodes": nodes, "run_location": loc, "exploratory": sq == "explore", "level": 0.95}
     rows = index.get((host, path, nodes, history, "off", loc))
     if rows is None:
-        return CellRow(**base, outcome=None, notes="no kept run")
-    est = median_ci(_finite(ds.runs["median_ns"][rows], key), ds.cluster[rows], B=B, rng=rng)
-    return CellRow(**base, outcome=None, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows)
+        return CellRow(**base, outcome=None, note="no kept run")
+    values = _finite(ds.runs["median_ns"][rows], key)
+    if np.any(values <= 0):
+        return CellRow(
+            **base, outcome=Outcome.INCONCLUSIVE, n_clusters=_clusters(ds, rows), n_rows=rows.size, low_k=True,
+            note=f"non-positive median_ns in {int(np.sum(values <= 0))} run(s)",
+        )
+    est = median_ci(values, ds.cluster[rows], B=B, rng=rng)
+    return CellRow(
+        **base, outcome=None, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k
+    )
 
 
 def _throughput_row(ds, index, key, common, lines, B, rng) -> CellRow:
     _, host, path, nodes, history, loc = key
-    base = {**common, "kind": "throughput", "sq": "SQ3", "history": history, "nodes": nodes, "run_location": loc, "line": lines["SQ3"]}
+    base = {**common, "kind": "throughput", "sq": "SQ3", "history": history, "nodes": nodes, "run_location": loc, "line": lines["SQ3"], "level": 0.90}
     rows = index.get((host, path, nodes, history, "off", loc))
     if rows is None:
-        return CellRow(**base, outcome=Outcome.INCONCLUSIVE, notes="no kept run")
-    est = throughput_bound(_finite(ds.runs["reads_per_s"][rows], key), ds.cluster[rows], B=B, rng=rng)
+        return CellRow(**base, outcome=Outcome.INCONCLUSIVE, note="no kept run")
+    values = _finite(ds.runs["reads_per_s"][rows], key)
+    if np.any(values < 0):  # zero reads/s is a measurement (a stalled fleet) and is read; a negative rate is a defect
+        return CellRow(
+            **base, outcome=Outcome.INCONCLUSIVE, n_clusters=_clusters(ds, rows), n_rows=rows.size, low_k=True,
+            note=f"negative reads_per_s in {int(np.sum(values < 0))} run(s)",
+        )
+    est = throughput_bound(values, ds.cluster[rows], B=B, rng=rng)
     return CellRow(
         **base, outcome=classify(est, lines["SQ3"], "above"), point=est.point, lo=est.lo, hi=est.hi,
-        n_clusters=est.n_clusters, n_rows=est.n_rows,
+        n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k,
     )
 
 
@@ -534,7 +592,7 @@ def _share_row(ds, index, key, common, names, matrix, B, rng) -> ShareRow:
     est = stage_shares(excl[:, used], _finite(ds.runs["wall_ns"][rows], key), ds.cluster[rows], tuple(names[used]), B=B, rng=rng)
     return ShareRow(
         **base, labels=est.labels, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows,
-        closure_gap=est.detail["closure_gap"], closure_ok=est.detail["closure_ok"],
+        closure_gap=est.detail["closure_gap"], closure_ok=est.detail["closure_ok"], level=est.level,
     )
 
 

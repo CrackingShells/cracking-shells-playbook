@@ -365,8 +365,10 @@ def test_classify_follows_the_pattern_table():
     assert battery.classify(est(200.0, 299.0), 300.0, "above") is O.EVIDENCE_AGAINST
     assert battery.classify(est(200.0, 300.0), 300.0, "above") is O.INCONCLUSIVE
     assert battery.classify(est(250.0, 350.0), 300.0, "above") is O.INCONCLUSIVE
-    # An interval resting on one cluster is degenerate and never a pass.
+    # An interval resting on fewer than three clusters (two have three distinct resamples) is never a pass.
     assert battery.classify(est(0.01, 0.01, n=1), 0.1, "below") is O.INCONCLUSIVE
+    assert battery.classify(est(0.01, 0.02, n=2), 0.1, "below") is O.INCONCLUSIVE
+    assert battery.classify(est(0.01, 0.02, n=3), 0.1, "below") is O.SUPPORT  # three is read, and flagged low_k below
     assert battery.classify(est(float("nan"), float("nan")), 0.1, "below") is O.INCONCLUSIVE
 
     def row(sq, outcome, exploratory=False):
@@ -388,14 +390,16 @@ def test_run_battery_returns_every_cell():
     result = battery.run_battery(world(), B=300, seed=1, expected=expected_cells(("mac", "dlb2", "bicmsi")))
     assert len(result.rows) == 38  # per host: 3 slopes, 15 medians, 1 throughput
     assert result.absent_hosts == ("bicmsi",)
+    assert result.pattern["all"] is battery.Pattern.INCONCLUSIVE  # R01 needs every OS: a missing host is no support
     assert {r.host for r in result.rows} == {"mac", "dlb2"}
     slopes = [r for r in result.rows if r.kind == "slope"]
     assert len(slopes) == 6 and all(0.04 < r.point < 0.06 and r.hi < 0.1 for r in slopes)
     assert all(r.outcome is battery.Outcome.SUPPORT for r in result.rows if r.kind != "median")
     throughput = [r for r in result.rows if r.kind == "throughput"]
     assert len(throughput) == 2 and all(r.lo >= 300 and r.line == 300.0 for r in throughput)
-    assert result.pattern == {"mac": battery.Pattern.SUPPORT, "dlb2": battery.Pattern.SUPPORT, "all": battery.Pattern.SUPPORT}
-    assert set(result.to_columns()) == set(battery.CellRow.__dataclass_fields__)
+    assert result.pattern["mac"] is battery.Pattern.SUPPORT and result.pattern["dlb2"] is battery.Pattern.SUPPORT
+    complete = battery.run_battery(world(), B=300, seed=1, expected=expected_cells(("mac", "dlb2")))
+    assert complete.absent_hosts == () and complete.pattern["all"] is battery.Pattern.SUPPORT
 
 
 def test_run_battery_returns_every_cell_even_when_all_its_runs_were_excluded():
@@ -409,9 +413,10 @@ def test_run_battery_returns_every_cell_even_when_all_its_runs_were_excluded():
     cell = by_key(result)[("mac", "single_node_read", 500, "median")]
     assert (cell.n_clusters, cell.outcome) == (0, None)
     slope = by_key(result)[("mac", "single_node_read", 0, "slope")]
-    assert (slope.n_clusters, slope.outcome) == (0, battery.Outcome.INCONCLUSIVE) and "500" in slope.notes
+    assert (slope.n_clusters, slope.outcome) == (0, battery.Outcome.INCONCLUSIVE) and "500" in slope.note
     assert result.pattern["mac"] is battery.Pattern.INCONCLUSIVE  # a dropped cell never reads as a pass
     assert result.pattern["dlb2"] is battery.Pattern.SUPPORT
+    assert result.pattern["all"] is battery.Pattern.INCONCLUSIVE  # a cell with no clusters blocks the overall support
     attrition = dict(zip(result.attrition["reason"].tolist(), result.attrition["n_runs"].tolist()))
     assert attrition["load_gate"] == 4
 
@@ -490,25 +495,30 @@ def test_mutant_excluded_runs_left_in_changes_the_estimate(monkeypatch):
 # --- Step 5: sizing from the upper spread limit ----------------------------------------------------
 
 Z90, Z95, Z80 = 1.6448536269514722, 1.959963984540054, 0.8416212335729143  # normal quantiles 0.95, 0.975, 0.80
+EFF = 1.2533141373155003  # sqrt(pi / 2)
 LOG_FILES = np.arange(5.0)  # Sxx = 10
 
 
 def test_size_runs_uses_the_upper_limit_not_the_observed_spread():
-    # The pilot saw sd 0.15 on 9 degrees of freedom; its 95% upper limit is 0.15 * sqrt(9 / 3.3251).
+    # Half-width at n runs per size: EFF * Z90 * s / sqrt(Sxx * n), EFF = sqrt(pi / 2) = 1.2533141 (the
+    # median's asymptotic efficiency under normal noise), Sxx = 10, so hw = 0.6184 * (s / 0.3) / sqrt(10 n).
+    # The pilot saw sd 0.15 on 9 degrees of freedom; its 95% upper limit is 0.15 * sqrt(9 / 3.3251) = 0.2468.
     ucl = sizing.spread_upper_limit(0.15, 9)
     assert ucl == pytest.approx(0.15 * (9 / 3.3251) ** 0.5, rel=1e-4) and ucl > 0.15
-    # Target half-width 10% of |1.0 - 0.1| = 0.09. Half-width at n runs per size: Z90 * s / sqrt(10 n).
+    hw = lambda n, s: EFF * Z90 * s / (10 * n) ** 0.5  # noqa: E731
+    # Target 10% of |1.0 - 0.1| = 0.09. At the limit: (1.2533 * 1.6449 * 0.2468 / 0.09)^2 / 10 = 3.195, so 4
+    # runs per size (hw(3) = 0.0929 > 0.09 >= hw(4) = 0.0804); at the observed 0.15 it is 1.18, so the floor of 2.
     n_ucl = sizing.size_runs(ucl, 1.0, 0.1, x=LOG_FILES)
     n_observed = sizing.size_runs(0.15, 1.0, 0.1, x=LOG_FILES)
-    assert (n_ucl, n_observed) == (3, 2)
-    hw = lambda n, s: Z90 * s / (10 * n) ** 0.5  # noqa: E731
-    assert hw(3, ucl) <= 0.09 < hw(2, ucl)
-    assert sizing.size_runs(0.3, 1.0, 0.1, x=LOG_FILES) == 4  # hw(3) = 0.0901 > 0.09 >= hw(4) = 0.0780
-    assert sizing.size_runs(0.3, 0.1 + 0.9 * 2, 0.1, x=LOG_FILES) == 2  # a larger distance needs fewer runs
-    # The nearest line decides, on either side of it.
-    assert sizing.size_runs(0.3, -0.8, 0.1, x=LOG_FILES) == 4
-    # A throughput interval has no sqrt(Sxx): Z90 * 100 / sqrt(n) <= 0.1 * 500 needs n >= 10.82.
-    assert sizing.size_runs(100.0, 800.0, 300.0, kind="throughput") == 11
+    assert (n_ucl, n_observed) == (4, 2)
+    assert hw(4, ucl) <= 0.09 < hw(3, ucl)
+    # s = 0.3: (1.2533 * 1.6449 * 0.3 / 0.09)^2 / 10 = 4.722, so 5 (hw(4) = 0.0978 > 0.09 >= hw(5) = 0.0875).
+    assert sizing.size_runs(0.3, 1.0, 0.1, x=LOG_FILES) == 5
+    assert hw(4, 0.3) > 0.09 >= hw(5, 0.3)
+    assert sizing.size_runs(0.3, 0.1 + 0.9 * 2, 0.1, x=LOG_FILES) == 2  # distance 1.8, target 0.18: hw(2) = 0.138
+    assert sizing.size_runs(0.3, -0.8, 0.1, x=LOG_FILES) == 5  # the distance to the line is 0.9 from below too
+    # A median of values has no sqrt(Sxx): 1.2533 * 1.6449 * 100 / sqrt(n) <= 0.1 * 500 needs n >= 16.998, so 17.
+    assert sizing.size_runs(100.0, 800.0, 300.0, kind="throughput") == 17
 
 
 def test_the_default_sizes_are_the_contract_nodes():
@@ -518,12 +528,116 @@ def test_the_default_sizes_are_the_contract_nodes():
 
 
 def test_min_detectable_slope_and_the_sensitivity_curve():
-    # SE = 0.3 / sqrt(10 * 10) = 0.03; the slope cleared with 80% power sits (Z90 + Z80) * SE under 0.1.
-    assert sizing.min_detectable_slope(10, 0.3, x=LOG_FILES) == pytest.approx(0.1 - (Z90 + Z80) * 0.03)
+    # SE = EFF * 0.3 / sqrt(10 * 10) = 0.037599; the slope cleared with 80% power sits (Z90 + Z80) * SE = 0.0935
+    # under 0.1, i.e. at 0.0065.
+    se = EFF * 0.3 / 10.0
+    assert sizing.min_detectable_slope(10, 0.3, x=LOG_FILES) == pytest.approx(0.1 - (Z90 + Z80) * se)
+    assert sizing.min_detectable_slope(10, 0.3, x=LOG_FILES) == pytest.approx(0.0065, abs=1e-4)
     curve = sizing.sensitivity_curve([0.2, 0.3], [5, 10, 20], x=LOG_FILES)
     assert curve["half_width"].shape == curve["min_detectable_slope"].shape == (2, 3)
-    assert curve["half_width"][1, 1] == pytest.approx(Z90 * 0.3 / 10.0)
+    assert curve["half_width"][1, 1] == pytest.approx(Z90 * se)
     assert curve["min_detectable_slope"][1, 1] == pytest.approx(sizing.min_detectable_slope(10, 0.3, x=LOG_FILES))
     assert np.all(np.diff(curve["min_detectable_slope"], axis=1) > 0)  # more runs, a closer slope is detectable
     assert np.all(np.diff(curve["half_width"], axis=0) > 0)  # more spread, a wider interval
-    assert sizing.half_width(10, 0.3, x=LOG_FILES, level=0.95) == pytest.approx(Z95 * 0.3 / 10.0)
+    assert sizing.half_width(10, 0.3, x=LOG_FILES, level=0.95) == pytest.approx(Z95 * se)
+
+
+# --- The verifier's fixes ------------------------------------------------------------------------
+
+
+def test_the_overall_pattern_is_never_support_while_a_host_or_a_cell_is_missing():
+    # A mac-only dataset against the cells of all three hosts: mac itself supports, the whole does not.
+    mac_only = battery.run_battery(world(hosts=("mac",)), B=300, seed=1, expected=expected_cells(("mac", "dlb2", "bicmsi")))
+    assert mac_only.absent_hosts == ("bicmsi", "dlb2")
+    assert mac_only.pattern["mac"] is battery.Pattern.SUPPORT
+    assert mac_only.pattern["all"] is battery.Pattern.INCONCLUSIVE
+
+    def drop(row):
+        if row["host"] == "mac" and row["path"] == "write_replace_process" and row["nodes"] == 160:
+            row.update(excluded=1, exclusion_reason="load_gate", signature_ok="NA", median_ns="NA", p95_ns="NA")
+        return row
+
+    holed = battery.run_battery(world(hosts=("mac",), tweak=drop), B=300, seed=1, expected=expected_cells(("mac",)))
+    assert holed.absent_hosts == () and holed.pattern["all"] is battery.Pattern.INCONCLUSIVE
+
+
+def test_non_positive_latency_is_an_inconclusive_row_with_a_note_not_a_crash():
+    def zero_one(row):
+        if row["host"] == "mac" and row["path"] == "single_node_read" and row["nodes"] == 500 and row["order_index"] % 4 == 1:
+            row.update(median_ns=0.0)  # contract-legal: the range is [0, 1e13]
+        return row
+
+    result = battery.run_battery(world(hosts=("mac",), tweak=zero_one), B=300, seed=1, expected=expected_cells(("mac",)))
+    rows = by_key(result)
+    slope, median = rows[("mac", "single_node_read", 0, "slope")], rows[("mac", "single_node_read", 500, "median")]
+    for row in (slope, median):
+        assert row.outcome is battery.Outcome.INCONCLUSIVE and "non-positive" in row.note
+        assert row.n_clusters == 4 and np.isnan(row.lo)  # counted as found, no interval
+    assert rows[("mac", "single_node_read", 1600, "median")].note == ""  # the other cells are untouched
+    assert rows[("mac", "warm_read_nochange", 0, "slope")].outcome is battery.Outcome.SUPPORT
+    assert result.pattern["mac"] is battery.Pattern.INCONCLUSIVE
+    assert result.to_columns()["note"].tolist().count("") == len(result.rows) - 2
+    # A kept NA is a loader bug, not data: it still raises.
+    na = lambda row: dict(row, median_ns="NA") if row["path"] == "single_node_read" and row["nodes"] == 500 else row  # noqa: E731
+    with pytest.raises(ValueError, match="NA"):
+        battery.run_battery(world(hosts=("mac",), tweak=na), B=300, seed=1, expected=expected_cells(("mac",)))
+    # Zero reads/s is a measurement (a stalled fleet), not a defect: it is evidence against.
+    stalled = lambda row: dict(row, reads_completed=0.0, reads_per_s=0.0) if row["path"] == "conc_threads_t30_w0" else row  # noqa: E731
+    fleet = by_key(battery.run_battery(world(hosts=("mac",), tweak=stalled), B=300, seed=1, expected=expected_cells(("mac",))))
+    assert fleet[("mac", "conc_threads_t30_w0", 16000, "throughput")].outcome is battery.Outcome.EVIDENCE_AGAINST
+
+
+def test_few_clusters_are_flagged_without_changing_the_classification():
+    assert est(0.01, 0.02, n=4).low_k and not est(0.01, 0.02, n=5).low_k and battery.LOW_K == 5
+    ci = battery.run_battery(world(hosts=("ubuntu",), dispatches=(3, 3)), B=300, seed=1, expected=expected_cells(("ubuntu",)))
+    host = battery.run_battery(world(hosts=("mac",)), B=300, seed=1, expected=expected_cells(("mac",)))
+    assert all(r.low_k for r in ci.rows)  # K = 3 per size
+    assert all(r.low_k for r in host.rows)  # the toy hosts have 4 runs; a real host cell has 10
+    assert all(r.outcome is battery.Outcome.SUPPORT for r in ci.rows if r.kind != "median")  # K = 3 is still read
+    assert ci.to_columns()["low_k"].dtype == bool
+
+
+def test_a_cells_draws_do_not_depend_on_which_other_cells_exist():
+    ds = world()
+    full = expected_cells(("mac", "dlb2"))
+    short = [e for e in full if not (e["host"] == "mac" and e["path"] == "single_node_read" and e["nodes"] == 500)]
+    a = by_key(battery.run_battery(ds, B=300, seed=3, expected=full))
+    b = by_key(battery.run_battery(ds, B=300, seed=3, expected=short))
+    gone = ("mac", "single_node_read", 500, "median")
+    assert gone in a and gone not in b
+    same = [k for k in b if k != ("mac", "single_node_read", 0, "slope")]  # that slope lost a size, so it changes
+    assert len(same) == len(b) - 1 and all(a[k] == b[k] for k in same)
+    assert a[("mac", "single_node_read", 0, "slope")] != b[("mac", "single_node_read", 0, "slope")]
+
+
+def test_result_columns_are_the_documented_set():
+    ds = world()
+    result = battery.run_battery(ds, B=300, seed=5, expected=expected_cells(("mac", "dlb2")))
+    assert (result.dataset_id, result.origin, result.seed, result.B) == ("runs", "simulated-null", 5, 300)
+    cols = result.to_columns()
+    assert list(cols) == [
+        "kind", "sq", "outcome", "host", "os", "path", "history", "nodes", "run_location", "point", "lo", "hi",
+        "line", "level", "n_clusters", "n_rows", "low_k", "exploratory", "note", "dataset_id",
+    ]
+    assert {len(v) for v in cols.values()} == {len(result.rows)}
+    levels = {(k, round(lv, 9)) for k, lv in zip(cols["kind"].tolist(), cols["level"].tolist())}
+    assert levels == {("slope", 0.9), ("median", 0.95), ("throughput", 0.9)}
+    assert set(cols["dataset_id"].tolist()) == {"runs"}
+    shares = result.shares_to_columns()
+    assert list(shares) == [
+        "dataset_id", "host", "os", "path", "history", "nodes", "run_location", "stage", "share", "lo", "hi",
+        "level", "n_clusters", "n_rows", "low_k", "closure_gap", "closure_ok",
+    ]
+    assert shares["stage"].tolist() == ["decode", "load_file.stat", "unattributed"] * 2  # one row per cell and stage
+    np.testing.assert_allclose(shares["share"][:3], [0.37, 0.6, 0.03])
+    assert shares["closure_ok"].dtype == bool and set(shares["level"].tolist()) == {0.95}
+    # A cell that failed closure keeps its flag, and a cell with no data is still one row.
+    failed = dataclasses.replace(result.shares[0], closure_ok=False, closure_gap=0.4)
+    nothing = battery.ShareRow(
+        host="mac", os="macos", path="diagnostics", history=1, nodes=16000, run_location="default", labels=(),
+        point=np.zeros(0), lo=np.zeros(0), hi=np.zeros(0), n_clusters=0, n_rows=0, closure_gap=float("nan"), closure_ok=False,
+    )
+    custom = dataclasses.replace(result, shares=[failed, nothing]).shares_to_columns()
+    assert custom["closure_ok"].tolist() == [False] * 4 and custom["closure_gap"][:3].tolist() == [0.4] * 3
+    assert custom["stage"].tolist()[-1] == "" and custom["n_clusters"][-1] == 0 and np.isnan(custom["share"][-1])
+    assert custom["low_k"].tolist() == [True] * 4  # 4 runs per cell in the toy world, and none at all
