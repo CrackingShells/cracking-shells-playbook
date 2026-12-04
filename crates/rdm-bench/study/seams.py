@@ -26,11 +26,11 @@ What it checks, and what it leaves to a guard that already exists (design note `
                        file, exclusive <= inclusive, min <= max, bytes and MB/s together
   check_today          `figures.TODAY` names the ceiling cells and cells of the grid
   check_data           `study_contract.py check` and `check_coverage.py`, run as they are
-  check_analysis_runs  the analysis loads the data and `run_battery` returns rows (on the profile-off data when given)
-  --data-off           a profile-off matrix (its own grid, --cells-off): it passes the contract and the coverage
-                       check too, its rows are syscall rows and no span rows with the same calls as the
-                       profile-on run of the same cell, and the analysis runs on it (the SQ cells are the
-                       profile-off build's; the profile-on data holds P1 and P3 only)
+  check_analysis_runs  the analysis loads the data and `run_battery` returns rows
+  --data-off           a profile-off matrix (its own grid, --cells-off). It is merged with --data into one directory,
+                       as a host's data is (both builds, distinct --run-id), and the contract, the coverage check
+                       and the analysis run once on that. check_off: its rows are syscall rows and no span rows,
+                       with the same calls per iteration as the profile-on run of the same cell
 
 The unit of a column, its type and its missing codes belong to `study_contract.py`; whether a cell was
 measured belongs to `check_coverage.py`. Neither is checked twice here.
@@ -83,6 +83,16 @@ def engine_sites():
     body = text[text.index("const EXPECTED"):]
     body = body[: body.index("];")]
     return re.findall(r'\(\s*"([a-z_]+\.rs)",\s*"([^"]+)",\s*"([A-Z]+)"\s*\)', body)
+
+
+def bench_sites():
+    """The allowlist of span names the bench itself opens (`ceiling.digest`), read from the `span!` sites of
+    crates/rdm-bench/src the way the engine's come from `span_sites.rs`. A name only the engine could have, and
+    that is gone from it, is not on it."""
+    names = set()
+    for source in sorted((STUDY.parent / "src").rglob("*.rs")):
+        names |= set(re.findall(r'span!\(\s*[\w:]+,\s*"([a-z_.]+)"', source.read_text(encoding="utf-8")))
+    return names
 
 
 def engine_tracks():
@@ -140,17 +150,18 @@ def check_names(stage_rows, sites=None, tracks=None):
     return sorted(set(problems))
 
 
-def check_stage_sites(stage_rows, sites=None, methods=None):
-    """Every stage of `stages.csv` has a site in the engine, or is a `CountingFs` row, or is the dictionary's own."""
+def check_stage_sites(stage_rows, sites=None, methods=None, own=None):
+    """Every stage of `stages.csv` has a site in the engine (or in a bench cell), or is a `CountingFs` row, or is
+    the dictionary's own."""
     sites = engine_sites() if sites is None else sites
     methods = fs_methods() if methods is None else methods
-    known = {name for _, name, _ in sites}
+    known = {name for _, name, _ in sites} | (bench_sites() if own is None else own)
     problems = []
     for row in stage_rows:
         kind, stage = row["kind"], row["stage"]
         if kind == "span":
             if stage not in known and stage not in HARNESS_STAGES and stage != OVERFLOW:
-                problems.append(f"span {stage}: no site in rdm-engine/src/span_sites.rs")
+                problems.append(f"span {stage}: no site in rdm-engine/src/span_sites.rs or in a bench cell")
         elif kind == "syscall":
             if stage not in methods:
                 problems.append(f"syscall {stage}: not a method of CountingFs")
@@ -261,6 +272,35 @@ def write_manifest(data, into):
     return path
 
 
+def merge(dirs, into):
+    """One directory out of several matrices (a host's data holds both builds): the rows of each CSV in turn,
+    one header. `rdm-bench matrix` rewrites its `--out` and cannot append a second build; the run ids must
+    differ (`--run-id`), and are not renamed here."""
+    into.mkdir(parents=True, exist_ok=True)
+    for name in ("runs.csv", "stages.csv", "throughput.csv"):
+        header, rows = None, []
+        for data in dirs:
+            these, found = read_table(data / name)
+            if header not in (None, these):
+                raise ValueError(f"{name} in {data} has another header than the other matrix: the two builds write one contract")
+            header = these
+            rows += found
+        with open(into / name, "w", newline="", encoding="utf-8") as out:
+            writer = csv.DictWriter(out, fieldnames=header, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+    return into
+
+
+def merge_grids(grids, into):
+    rows = [row for grid in grids for row in read_table(grid)[1]]
+    with open(into, "w", newline="", encoding="utf-8") as out:
+        writer = csv.DictWriter(out, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return into
+
+
 def run_script(script, *args):
     return subprocess.run(["uv", "run", str(script), *map(str, args)], capture_output=True, text=True)
 
@@ -302,15 +342,16 @@ def check_off(runs_on, stages_on, runs_off, stages_off):
     problems = []
     if any(r["build_profile"] != "off" for r in runs_off):
         problems.append("a run of the profile-off data is not build_profile off")
-    if any(r["kind"] == "span" for r in stages_off):
-        problems.append("the profile-off data holds span rows")
+    # The harness's own span rows (a writer's lock wait) are written in both builds.
+    if any(r["kind"] == "span" and r["stage"] not in HARNESS_STAGES for r in stages_off):
+        problems.append("the profile-off data holds engine span rows")
     if not any(r["kind"] == "syscall" for r in stages_off):
         problems.append("the profile-off data holds no syscall rows")
 
     def calls(runs, stages):
         by_run, found = stages_by_run(stages), {}
         for run in runs:
-            if run["excluded"] != "0":
+            if run["excluded"] != "0" or run["k"] in ("0", NA):
                 continue
             for r in by_run.get(run["run_id"], []):
                 if r["kind"] == "syscall":
@@ -481,6 +522,7 @@ def main(argv=None):
     p.add_argument("--contract", help="study_contract.py (default: STUDY_CONTRACT_PY, then the plugin cache)")
     p.add_argument("--negative-control", action="store_true")
     p.add_argument("--wait-quiet", action="store_true")
+    p.add_argument("--gate-tries", type=int, default=GATE_TRIES, help="tries of 30 s per wait (default: an hour)")
     p.add_argument("--scratch")
     p.add_argument("--pairs", type=int, default=12)
     p.add_argument("--max-pairs", type=int, default=40)
@@ -494,7 +536,7 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     if args.wait_quiet:
-        return 0 if wait_quiet() else 2
+        return 0 if wait_quiet(args.gate_tries) else 2
     if args.negative_control:
         return negative_control(args)
     if args.data is None:
@@ -511,11 +553,22 @@ def main(argv=None):
             print(f"PASS {name}")
 
     with tempfile.TemporaryDirectory(prefix="rdm-seams-") as scratch:
+        scratch = Path(scratch)
         contract = locate_contract(args.contract)
-        problems, manifest = check_data(args.data, args.host, grid, contract, args.runs,
-                                        args.allow_unsupported, Path(scratch) / "on")
+        data, cells = args.data, grid
+        off = args.data_off
+        if off:
+            # A host's data is one directory with both builds: the contract and the coverage run once, on that.
+            try:
+                data = merge([args.data, off], scratch / "merged")
+                cells = merge_grids([grid, args.cells_off or grid], scratch / "grid.csv")
+            except ValueError as why:
+                report("check_data", [str(why)])
+                off = None  # the contract's own verdict on the profile-on data follows
+        problems, manifest = check_data(data, args.host, cells, contract, args.runs,
+                                        args.allow_unsupported, scratch / "manifest")
         report("check_data", problems)
-        have = {name: read_table(args.data / f"{name}.csv") for name in ("runs", "stages")}
+        have = {name: read_table(data / f"{name}.csv") for name in ("runs", "stages")}
         if [c for c in STAGE_COLUMNS if c not in have["stages"][0]]:
             print("SKIP the other checks: stages.csv lacks a column (check_data says which)")
         else:
@@ -524,18 +577,13 @@ def main(argv=None):
             report("check_stage_sites", check_stage_sites(stages))
             report("check_units", check_units(runs, stages))
             report("check_take_shape", check_take_shape(stages))
-            report("check_today", check_today(read_table(grid)[1], read_table(STUDY / "cells_expected.csv")[1]))
-        analysed = (manifest, grid)
-        if args.data_off:
-            grid_off = args.cells_off or grid
-            problems, manifest_off = check_data(args.data_off, args.host, grid_off, contract, args.runs,
-                                                "", Path(scratch) / "off")
-            report("check_data_off", problems)
-            off_runs, off_stages = read_table(args.data_off / "runs.csv")[1], read_table(args.data_off / "stages.csv")[1]
-            report("check_off", check_off(have["runs"][1], have["stages"][1], off_runs, off_stages))
-            analysed = (manifest_off, grid_off)
-        if analysed[0] is not None:
-            report("check_analysis_runs", check_analysis_runs(*analysed))
+            report("check_today", check_today(read_table(cells)[1], read_table(STUDY / "cells_expected.csv")[1]))
+            if off:
+                report("check_off", check_off(read_table(args.data / "runs.csv")[1], read_table(args.data / "stages.csv")[1],
+                                              read_table(args.data_off / "runs.csv")[1],
+                                              read_table(args.data_off / "stages.csv")[1]))
+        if manifest is not None:
+            report("check_analysis_runs", check_analysis_runs(manifest, cells))
     print(f"seams: {len(failures)} failure(s) in {len(set(failures))} check(s)")
     return 1 if failures else 0
 
