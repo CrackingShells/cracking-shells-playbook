@@ -52,7 +52,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $fail++; "---- single run $i FAILED"; $out }
           }
           "SINGLE GUARD FAILURES: $fail / $n"
-      - name: Rename stress (C: temp, then D: workspace)
+      - name: "Rename stress (temp on C, then on D)"
         shell: pwsh
         run: |
           cargo build --release --manifest-path probe/stress/Cargo.toml
