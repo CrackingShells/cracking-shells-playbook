@@ -20,7 +20,7 @@ use crate::csv::{
     Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages, append_throughput,
     write_runs, write_stages, write_throughput,
 };
-use crate::generator::{Meta, Spec, bench_home, generate_master, master_path};
+use crate::generator::{Fnv1a, Meta, Spec, bench_home, generate_master, master_path};
 
 /// The seed of every master the study generates.
 pub const SEED: u64 = 20_261_204;
@@ -167,17 +167,12 @@ impl SplitMix64 {
     }
 }
 
-/// FNV-1a of a host name, so that each host has an order of its own from one study seed.
-fn host_hash(host: &str) -> u64 {
-    host.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 /// The seed of a host's order.
 #[must_use]
 pub fn order_seed(host: &str) -> u64 {
-    SEED ^ host_hash(host)
+    let mut hash = Fnv1a::new();
+    hash.write(host.as_bytes());
+    SEED ^ hash.finish()
 }
 
 /// Shuffle `items` in place, Fisher-Yates over SplitMix64 seeded with `seed`. The modulo bias of

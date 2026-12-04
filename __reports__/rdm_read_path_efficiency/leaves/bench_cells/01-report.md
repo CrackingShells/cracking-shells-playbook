@@ -109,8 +109,7 @@ the per-file slope times 208 000, not a measurement; the two sizes agree within 
 | the dictionaries and `cells_expected.csv` | embedded by `include_str!` (the grid); read by the tests |
 
 Written because nothing existed: `CountingFs`, the table, the run copy (`set_modified`), the gate, the seeded order, the
-child driver, the report parser. A 5-line FNV-1a of the host name duplicates the generator's private `Fnv1a` (`generator.rs`
-is not mine to edit); SplitMix64 is specified in `matrix.rs` because the order is recorded and must repeat on three OSes.
+child driver, the report parser. The host's order seed uses the generator's `Fnv1a` (made `pub(crate)` for it, so the study has one hasher); SplitMix64 is specified in `matrix.rs` because the order is recorded and must repeat on three OSes.
 
 ## Findings
 
