@@ -20,7 +20,7 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
 - ✅ `uv run crates/rdm-bench/study/hygiene.py pilot` passes
 
 ## Gotchas
-- The tag freezes `crates/rdm-bench/src`, `crates/rdm-engine`, `crates/stichotrope-rs` and `Cargo.lock`. A harness fix after it invalidates the runs and goes through an amendment.
+- The tag freezes `crates/rdm-bench/src`, `crates/rdm-engine`, `crates/stichotrope-rs` and `Cargo.lock`. A fix after it does not invalidate the runs (Eliott, 2026-12-06): it starts a new version. Runs stay comparable on every platform the fix does not touch, and runs on a platform it touches are read under the version they ran on (`harness_sha`), never pooled across it. The fix itself still goes through an amendment.
 - Runs start at n = 10 at the tag without waiting for the answer on n; the runs Eliott then approves are added.
 - No push happens without Eliott's word.
 - **From level 1, `rdm-bench` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md`), for `pilot`:**

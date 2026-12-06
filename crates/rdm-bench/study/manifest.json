@@ -133,6 +133,14 @@
       "change": "The negative control is split in two. Build overhead: the profile build with every track disabled (on_none) against the profile-off build must differ by 3% or less in wall time. Span overhead: reported per path as span hits times the measured open + close cost, and subtracted from P1 shares and P3 ceilings. The whole-build comparison (on_all against off) is still measured and reported, and stays red where it exceeds 3%.",
       "reason": "On the Mac (warm_read_nochange, 500 aged) on_all/off measured +5.76% [5.24, 6.54], which decomposes into on_none/off +0.62% [-0.33, 1.04] and on_all/on_none +5.04% [4.37, 5.56], about 37 ns per span at 2 spans per file. The 3% line tested whether the profiled build distorts what it measures; the build itself does not, and the span cost is known per hit, so it is corrected rather than hidden.",
       "effect_on_claim": "None on SQ1 to SQ3, which run on the profile-off build. P1 and P3 carry a per-path span correction. The pilot reruns the on_none arm (tests/seams.rs) on each host."
+    },
+    {
+      "date": "2026-12-06",
+      "stage": "before any real data (after seams, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "Two decisions. (1) The 2026-12-05 split of the negative control is accepted, and the whole-build overhead (+5.76% on warm_read_nochange, 500 aged, Mac) is accepted as it is and tracked as a possible optimisation of the profiler. (2) A code change after the pilot tag does not invalidate the runs: it starts a new version. Runs stay comparable on the platforms the change does not touch; runs on a platform it touches are read under the harness_sha they ran on and never pooled across versions. This replaces R01 Part 3's 'a harness fix after it invalidates the runs'.",
+      "reason": "Every run already records harness_sha, so a version boundary is visible in the data; discarding runs that the change cannot have affected would waste host time for nothing.",
+      "effect_on_claim": "None on SQ1 to SQ3 as long as each cell's runs share one harness_sha; the battery reads a cell whose runs span a version boundary per version, or reruns it."
     }
   ]
 }

@@ -33,6 +33,7 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
   - `ceiling_decode_typed` decodes into `Leaf` and falls back to `Directory`, because `Node` has no `Deserialize`. It is the cheapest correct ordering, not a measured tagged enum: adopting typed decode means giving the engine a tagged form, which the report costs separately.
   - The typed ceiling leaves out the engine's unknown-key scan, and includes pushing each record into a kept `Vec` and dropping the previous iteration's records.
   - First numbers (1.6k × 10×, profile-on, Mac at load about 5, orders of magnitude only): typed decode about 4× faster than the `Value` decode; the digest 4.2 GB/s, about 2% of the `Value` decode of the same bytes. Read the real ones from the runs.
+- **From level 2, `seams`, for `architecture_report` (Eliott, 2026-12-06):** the profile build costs +5.76% [5.24, 6.54] over the off build on `warm_read_nochange` at 500 aged, almost all of it span work (about 37 ns per span, 2 spans per file). Eliott accepts it as it is for this campaign; keep it tracked as a possible optimisation of `stichotrope-rs` (cheaper open + close, or fewer spans on the warm path), not a redesign target.
 
 ## Status
 ```mermaid
