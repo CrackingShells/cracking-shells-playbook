@@ -361,12 +361,7 @@ def check_data(data, host, grid, contract, runs, allow, scratch):
         args += ["--allow-unsupported", allow]
     done = run_script(STUDY / "check_coverage.py", *args)
     if done.returncode != 0:
-        # FINDING for bench_sessions (owner of check_coverage.py): its GATES table still fails a kept row at a load
-        # at or above the gate. Remove it there, and then this filter with it. Until then: a row kept at a load at or above
-        # it is no longer a fault (load is a covariate), so that line is not carried over.
-        kept = [line for line in done.stderr.strip().splitlines() if "at or above the gate" not in line]
-        if any(line.startswith("problem:") for line in kept):
-            problems.append("check_coverage.py failed: " + " | ".join(kept))
+        problems.append("check_coverage.py failed: " + " | ".join(done.stderr.strip().splitlines()))
     return problems, manifest
 
 

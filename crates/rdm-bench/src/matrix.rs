@@ -1,21 +1,22 @@
-//! The matrix: the grid of `cells_expected.csv` as randomized, load-gated process runs on run
-//! copies that keep the master's mtimes, written as the three contract CSVs.
-//! Owner: `bench_cells`.
+//! The matrix: the grid of `cells_expected.csv` as randomized runs, written as the three contract
+//! CSVs. Owner: `bench_sessions`.
 //!
-//! One run is one child process (`rdm-bench cell --campaign <run copy>`) on a fresh copy of the
-//! master of its campaign, so no run shares a page-cache-warm handle, an open file or a racy entry
-//! with another. The parent owns what is not a measurement: the order, the gate, the copy, the host
-//! facts and the rows. A run that is not measured is still a row, with `excluded` 1 and a reason, so
-//! that attrition is data and a missing cell is a defect `check_coverage.py` can see.
+//! There is no load gate: load is read and recorded on every row, the order is randomized from the
+//! study's seed, and only our own builders are kept off the host (`refuse_if_builders`). The parent
+//! owns what is not a measurement: the order, the copies, the host facts and the rows. A run that is
+//! not measured is still a row, with `excluded` 1 and a reason, so that attrition is data and a
+//! missing cell is a defect `check_coverage.py` can see.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
-use crate::cells::registry;
+#[path = "builders.rs"]
+mod builders;
+
+use crate::cells::{Family, PathDef, registry};
 use crate::csv::{
     Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages, append_throughput,
     write_runs, write_stages, write_throughput,
@@ -31,16 +32,11 @@ pub const HOSTS: [&str; 6] = ["mac", "dlb2", "bicmsi", "ubuntu", "macos", "windo
 /// The values of `origin` a matrix may write.
 pub const ORIGINS: [&str; 4] = ["simulated-null", "simulated-effect", "pilot", "real"];
 
+/// Runs of a cell when neither the grid nor `--runs` says: R01's 10.
+pub const DEFAULT_RUNS: u32 = 10;
+
 /// The expected cells of every host and build: `check_coverage.py` reads the same file.
 const EXPECTED: &str = include_str!("../study/cells_expected.csv");
-
-/// Attempts a run gets at an open gate, and the wait between them: 20 attempts of 30 s (R01).
-pub const GATE_ATTEMPTS: u32 = 20;
-/// The wait between two attempts at the gate, in seconds.
-pub const GATE_WAIT_S: u64 = 30;
-/// The longest the matrix waits, in seconds, for the load of its own busy job to decay before it
-/// starts gating the next one: 15 minutes.
-pub const OWN_LOAD_WAIT_S: u64 = 900;
 
 /// What a matrix run was asked for.
 #[derive(Clone, Debug, Default)]
@@ -55,7 +51,7 @@ pub struct MatrixArgs {
     pub nodes: u32,
     /// Run only this history multiplier; 0 for both.
     pub history: u32,
-    /// Runs of every cell of the grid.
+    /// Runs of every cell, replacing the grid's `runs` column; 0 keeps the grid's.
     pub runs: u32,
     /// Identifier of this matrix run: the `cluster_id` of its rows and the start of every `run_id`.
     pub run_id: String,
@@ -71,14 +67,9 @@ pub struct MatrixArgs {
     pub av_state: String,
     /// `simulated-null`, `simulated-effect`, `pilot` or `real`.
     pub origin: String,
-    /// Replaces the limit of the host's gate: a test of the gate sets it below any load.
-    pub gate_limit: Option<f64>,
-    /// Attempts at an open gate.
-    pub gate_attempts: u32,
-    /// Seconds between two attempts.
-    pub gate_wait_s: u64,
-    /// The longest wait, in seconds, for the matrix's own load to decay after a busy job.
-    pub own_load_wait_s: u64,
+    /// Start although another `cargo`, `rustc` or `rdm-bench generate` runs: for the tests of the matrix
+    /// itself, which cannot know what else the machine builds. A real run never sets it.
+    pub ignore_builders: bool,
     /// Passed to every child: iterations discarded.
     pub warmup: Option<u32>,
     /// Passed to every child: iterations summarised.
@@ -98,6 +89,10 @@ pub struct Expected {
     pub history: u32,
     pub path: String,
     pub build_profile: String,
+    /// The role of the cell (`battery`, `P1`..`P4`, `control`, `ci`); empty in a grid that has none.
+    pub role: String,
+    /// Runs the grid asks of the cell; 0 in a grid that has no `runs` column.
+    pub runs: u32,
 }
 
 /// Parse the text of `cells_expected.csv`.
@@ -115,6 +110,8 @@ pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
             .position(|c| *c == name)
             .ok_or_else(|| bad(format!("cells_expected.csv has no {name} column")))
     };
+    let optional = |name: &str| header.iter().position(|c| *c == name);
+    let (role, runs) = (optional("role"), optional("runs"));
     let (host, nodes, history, path, build) = (
         column("host")?,
         column("nodes")?,
@@ -140,9 +137,27 @@ pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
             history: number(history)?,
             path: at(path)?.to_owned(),
             build_profile: at(build)?.to_owned(),
+            role: role.map_or(Ok(""), at)?.to_owned(),
+            runs: match runs {
+                Some(i) if !at(i)?.is_empty() => number(i)?,
+                _ => 0,
+            },
         });
     }
     Ok(rows)
+}
+
+/// The runs of a cell: the `--runs` override when given, else the role's n from the grid, else the
+/// default of R01 (10) for a grid with no `runs` column.
+#[must_use]
+pub const fn runs_of(row: &Expected, over: u32) -> u32 {
+    if over > 0 {
+        over
+    } else if row.runs > 0 {
+        row.runs
+    } else {
+        DEFAULT_RUNS
+    }
 }
 
 /// The profile this binary was built with, as `build_profile` of the grid.
@@ -192,18 +207,7 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The gate
-
-/// What a host is gated on before a run starts.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Gate {
-    /// CI runners: the load is recorded and does not gate.
-    None,
-    /// The 1-minute load average must be below the limit (the Mac, dlb2).
-    LoadBelow(f64),
-    /// The CPU busy share over one second must be below the limit, in percent (bic-msi).
-    CpuBelow(f64),
-}
+// The load: recorded, never a gate
 
 /// The load of the machine at a moment: the one the host can read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -214,94 +218,32 @@ pub struct Load {
     pub cpu_busy_pct: Option<f64>,
 }
 
-/// The gate of a host: 1.5 on the Mac, 1.0 on dlb2, 10% CPU on bic-msi, none on CI.
+/// Read the load of this machine: each system has the number it has (the CPU share takes a second to
+/// read on Windows).
 #[must_use]
-pub fn gate_of(host: &str) -> Gate {
-    match host {
-        "mac" => Gate::LoadBelow(1.5),
-        "dlb2" => Gate::LoadBelow(1.0),
-        "bicmsi" => Gate::CpuBelow(10.0),
-        _ => Gate::None,
+pub fn read_load() -> Load {
+    Load {
+        avg_1m: host::load_average(),
+        cpu_busy_pct: host::cpu_busy_percent(),
     }
 }
 
-impl Gate {
-    /// The gate with its limit replaced, for a gated host.
-    #[must_use]
-    pub const fn with_limit(self, limit: Option<f64>) -> Self {
-        match (self, limit) {
-            (Self::LoadBelow(_), Some(l)) => Self::LoadBelow(l),
-            (Self::CpuBelow(_), Some(l)) => Self::CpuBelow(l),
-            _ => self,
-        }
-    }
-
-    /// Whether `load` is below the gate. A load the host could not read keeps a gated host shut.
-    #[must_use]
-    pub fn open(self, load: &Load) -> bool {
-        match self {
-            Self::None => true,
-            Self::LoadBelow(limit) => load.avg_1m.is_some_and(|l| l < limit),
-            Self::CpuBelow(limit) => load.cpu_busy_pct.is_some_and(|c| c < limit),
-        }
-    }
-}
-
-/// Read the load of this machine, and say whether the gate of `host` is open.
-///
-/// `limit` replaces the limit of the host's gate (see [`MatrixArgs::gate_limit`]).
+/// Refuse, naming the pids, while our own `cargo`, `rustc` or `rdm-bench generate` runs on this
+/// machine: they would be the load of the measurement. Load itself never refuses.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a host that is not one of [`HOSTS`].
-pub fn load_gate(host: &str, limit: Option<f64>) -> io::Result<(bool, Load)> {
-    if !HOSTS.contains(&host) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{host} is not a host of the study: {HOSTS:?}"),
-        ));
-    }
-    let gate = gate_of(host).with_limit(limit);
-    // Each system has the number it has: the CPU share takes a second to read on Windows.
-    let load = Load {
-        avg_1m: host::load_average(),
-        cpu_busy_pct: host::cpu_busy_percent(),
-    };
-    Ok((gate.open(&load), load))
+/// `Other` with the refusal, or with why the process listing could not be read.
+pub fn refuse_if_builders() -> io::Result<()> {
+    let procs = builders::scan().map_err(io::Error::other)?;
+    builders::refuse_if_builders(&procs, std::process::id(), None)
+        .map(|_| ())
+        .map_err(io::Error::other)
 }
 
 /// The error with the path it was about in its message, kind kept.
 fn with_path(e: io::Error, path: &Path) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
-}
-
-/// Whether a cell runs more than one busy thread or process: its load outlasts it.
-#[must_use]
-pub fn is_busy(cell: &str) -> bool {
-    registry()
-        .iter()
-        .map(|c| c.def())
-        .find(|d| d.name == cell)
-        .is_some_and(|d| d.threads > 1 || d.processes > 1)
-}
-
-/// Call `ready` until it says yes, `poll` apart, for at most `budget`; whether it did. It is called
-/// at least once, and a zero `budget` calls it once.
-fn wait_until(
-    budget: Duration,
-    poll: Duration,
-    mut ready: impl FnMut() -> io::Result<bool>,
-) -> io::Result<bool> {
-    let started = std::time::Instant::now();
-    loop {
-        if ready()? {
-            return Ok(true);
-        }
-        if started.elapsed() + poll > budget {
-            return Ok(false);
-        }
-        std::thread::sleep(poll);
-    }
 }
 
 /// How the run copy keeps the master's mtimes: each file is read, written to a new file, and given
@@ -497,6 +439,126 @@ pub mod host {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The sessions
+
+/// The cells that share one process and one open of a working copy (R03 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    /// Warm read, single node, `tree_rev`, diagnostics, after-change, closure and overhead.
+    Read,
+    /// The writes at the `Process` tier: one handle.
+    WProcess,
+    /// The writes at the `Fsync` tier: one handle of their own (the tier is an `Options` field).
+    WFsync,
+    /// The eight windows of threads on one handle.
+    ConcThreads,
+    /// The eight windows of processes, on the reader pool.
+    ConcProcs,
+    /// The ceilings: no open.
+    Ceiling,
+    /// `cold_open` and the planted-stat control: one process each, the open is the measurement.
+    Solo,
+    /// `ceiling_decode_value_mimalloc`: the other binary.
+    Alloc,
+}
+
+impl Group {
+    /// The name of the group, as a seed and in messages.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::WProcess => "w_process",
+            Self::WFsync => "w_fsync",
+            Self::ConcThreads => "conc_threads",
+            Self::ConcProcs => "conc_procs",
+            Self::Ceiling => "ceiling",
+            Self::Solo => "solo",
+            Self::Alloc => "alloc",
+        }
+    }
+}
+
+/// The group of a cell.
+#[must_use]
+pub fn group_of(def: &PathDef) -> Group {
+    match def.family {
+        Family::Read if def.name == "cold_open" => Group::Solo,
+        Family::Read => Group::Read,
+        Family::Write if def.durability_name() == "fsync" => Group::WFsync,
+        Family::Write => Group::WProcess,
+        Family::Concurrency if def.name.starts_with("conc_procs") => Group::ConcProcs,
+        Family::Concurrency => Group::ConcThreads,
+        Family::Ceiling if def.name.ends_with("_mimalloc") => Group::Alloc,
+        Family::Ceiling => Group::Ceiling,
+        Family::Control if def.stat_delay_us > 0 => Group::Solo,
+        Family::Control => Group::Read,
+    }
+}
+
+/// The group of a cell by name, `Solo` for a name no cell has (its rows are errors elsewhere).
+#[must_use]
+pub fn group_of_name(name: &str) -> Group {
+    registry()
+        .iter()
+        .map(|c| c.def())
+        .find(|d| d.name == name)
+        .map_or(Group::Solo, group_of)
+}
+
+/// One session: the cells of a group that one process runs on one master, for one run index, in the
+/// order the draw gave them.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub master: (u32, u32),
+    pub run: u32,
+    pub group: Group,
+    pub cells: Vec<Expected>,
+}
+
+/// The seed of a session's inner order: the host's, mixed with the session's key, so that a rerun of
+/// one session (a filter, a resumed matrix) draws the same inner order.
+fn inner_seed(host: &str, master: (u32, u32), run: u32, group: Group) -> u64 {
+    let mut hash = Fnv1a::new();
+    hash.write(format!("{},{},{run},{}", master.0, master.1, group.name()).as_bytes());
+    order_seed(host) ^ hash.finish()
+}
+
+/// Build the sessions of a host's grid and draw both orders from the study's seed: the sessions
+/// are shuffled by the host's seed, the cells of each by its own.
+///
+/// A cell asked for `n` runs is in the sessions of run indexes `0..n`, so a probe of 3 runs and a
+/// battery cell of 10 on one master share the first three of their sessions.
+#[must_use]
+pub fn session_plan(rows: &[Expected], over: u32, host: &str) -> Vec<Session> {
+    let mut keyed: BTreeMap<((u32, u32), u32, Group), Vec<Expected>> = BTreeMap::new();
+    for row in rows {
+        let group = group_of_name(&row.path);
+        for run in 0..runs_of(row, over) {
+            keyed
+                .entry(((row.nodes, row.history), run, group))
+                .or_default()
+                .push(row.clone());
+        }
+    }
+    let mut sessions: Vec<Session> = keyed
+        .into_iter()
+        .map(|((master, run, group), cells)| Session {
+            master,
+            run,
+            group,
+            cells,
+        })
+        .collect();
+    shuffle(&mut sessions, order_seed(host));
+    for session in &mut sessions {
+        let seed = inner_seed(host, session.master, session.run, session.group);
+        shuffle(&mut session.cells, seed);
+    }
+    sessions
+}
+
+// ---------------------------------------------------------------------------------------------
 // The run of the grid
 
 /// What the machine and the build are, the same on every row of a matrix.
@@ -562,6 +624,22 @@ impl Facts {
 /// One run to make: a row of the grid, and which of its repeats.
 struct Job {
     row: Expected,
+    /// The session the run belongs to, in the host's order of sessions.
+    session: u32,
+    /// Its position inside the session.
+    pos: u32,
+}
+
+/// The three machines of the lab: a run is their unit. The others are CI runners, whose unit is the
+/// dispatch.
+#[must_use]
+pub fn is_lab(host: &str) -> bool {
+    matches!(host, "mac" | "dlb2" | "bicmsi")
+}
+
+/// The id of a run: the matrix, the session and the position in it.
+fn run_id_of(matrix: &str, job: &Job) -> String {
+    format!("{matrix}-{:05}-{:02}", job.session, job.pos)
 }
 
 /// The writers of the three CSVs, flushed after every job so that a matrix that dies keeps what it
@@ -618,10 +696,6 @@ struct Matrix<'a> {
     refused: BTreeMap<(String, u32, u32), String>,
     /// Runs that failed in a way that is a defect, not attrition.
     failures: u32,
-    /// The last job ran more than one busy thread or process: its load is in the next gate reading.
-    busy: bool,
-    /// Readings of the load taken while waiting for the matrix's own load to decay.
-    own_load_polls: u32,
 }
 
 /// The reason a row carries for a cell that said `Unsupported`: `memory` keeps its own word.
@@ -637,6 +711,12 @@ impl Matrix<'_> {
     /// The row every run of this matrix shares, with the outcome of the run still to fill.
     fn base_row(&self, job: &Job, order: u32, run_id: &str, load: &Load) -> RunRow {
         let args = self.args;
+        // On a host the run is the unit of the bootstrap; on CI the dispatch is.
+        let cluster_id = if is_lab(&self.facts.host) {
+            run_id.to_owned()
+        } else {
+            args.run_id.clone()
+        };
         let def = registry()
             .into_iter()
             .map(|c| c.def())
@@ -644,7 +724,7 @@ impl Matrix<'_> {
         let master = self.masters.get(&(job.row.nodes, job.row.history));
         RunRow {
             run_id: run_id.to_owned(),
-            cluster_id: args.run_id.clone(),
+            cluster_id,
             host: self.facts.host.clone(),
             os: self.facts.os.to_owned(),
             filesystem: args.filesystem.clone(),
@@ -668,6 +748,7 @@ impl Matrix<'_> {
             copy_method: None,
             run_location: args.run_location.clone(),
             order_index: order,
+            session_pos: Some(job.pos),
             origin: args.origin.clone(),
             ..RunRow::default()
         }
@@ -680,75 +761,21 @@ impl Matrix<'_> {
         self.out.append(&row, &[], &[])
     }
 
-    /// Run one job: wait at the gate, copy the master, run the cell in a child, write what came back.
+    /// Run one job: read the load, copy the master, run the cell in a child, write what came back.
     fn run_job(&mut self, job: &Job, order: u32) -> io::Result<()> {
         let args = self.args;
         let key = (job.row.path.clone(), job.row.nodes, job.row.history);
+        let run_id = run_id_of(&args.run_id, job);
         if let Some((_, reason)) = args.skips.iter().find(|(name, _)| *name == job.row.path) {
-            let row = self.base_row(
-                job,
-                order,
-                &format!("{}-{order:05}-0", args.run_id),
-                &Load::default(),
-            );
+            let row = self.base_row(job, order, &run_id, &Load::default());
             return self.exclude(row, reason);
         }
         if let Some(reason) = self.refused.get(&key).cloned() {
-            let row = self.base_row(
-                job,
-                order,
-                &format!("{}-{order:05}-0", args.run_id),
-                &Load::default(),
-            );
+            let row = self.base_row(job, order, &run_id, &Load::default());
             return self.exclude(row, &reason);
         }
-        if std::mem::take(&mut self.busy) {
-            self.wait_for_own_load()?;
-        }
-        for attempt in 0..args.gate_attempts {
-            let run_id = format!("{}-{order:05}-{attempt}", args.run_id);
-            let (open, load) = load_gate(&self.facts.host, args.gate_limit)?;
-            let row = self.base_row(job, order, &run_id, &load);
-            if open {
-                self.busy = is_busy(&job.row.path);
-                return self.run_once(job, row, &key);
-            }
-            self.exclude(row, "load_gate")?;
-            if attempt + 1 < args.gate_attempts {
-                std::thread::sleep(Duration::from_secs(args.gate_wait_s));
-            }
-        }
-        Ok(())
-    }
-
-    /// A window of 16 or 30 readers raises the 1-minute load by 7 to 13, and the gate stays shut
-    /// for minutes after it. That load is the matrix's own, not the outside world's, so it is waited
-    /// out here, up to `own_load_wait_s`, without a row: an excluded row records load that persists
-    /// after this, which is the attrition the gate exists to record.
-    fn wait_for_own_load(&mut self) -> io::Result<()> {
-        let args = self.args;
-        let waited = wait_until(
-            Duration::from_secs(args.own_load_wait_s),
-            Duration::from_secs(args.gate_wait_s),
-            || {
-                self.own_load_polls += 1;
-                let (open, load) = load_gate(&self.facts.host, args.gate_limit)?;
-                if !open {
-                    eprintln!(
-                        "rdm-bench: waiting for the matrix's own load to decay (load {:?}, cpu {:?})",
-                        load.avg_1m, load.cpu_busy_pct
-                    );
-                }
-                Ok(open)
-            },
-        )?;
-        if !waited {
-            eprintln!(
-                "rdm-bench: the load did not decay in {} s; the gate decides now",
-                args.own_load_wait_s
-            );
-        }
-        Ok(())
+        let row = self.base_row(job, order, &run_id, &read_load());
+        self.run_once(job, row, &key)
     }
 
     fn run_once(&mut self, job: &Job, mut row: RunRow, key: &(String, u32, u32)) -> io::Result<()> {
@@ -876,9 +903,6 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
     if !ORIGINS.contains(&args.origin.as_str()) {
         return Err(invalid(format!("--origin must be one of {ORIGINS:?}")));
     }
-    if args.runs == 0 {
-        return Err(invalid("--runs must be at least 1".to_owned()));
-    }
     let names: Vec<&str> = registry().iter().map(|c| c.name()).collect();
     for (name, reason) in &args.skips {
         if !names.contains(&name.as_str()) {
@@ -938,11 +962,15 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
             }
         }
     }
-    let mut jobs: Vec<Job> = rows
-        .iter()
-        .flat_map(|row| (0..args.runs).map(|_| Job { row: row.clone() }))
-        .collect();
-    shuffle(&mut jobs, order_seed(&args.host));
+    if !args.ignore_builders {
+        refuse_if_builders()?;
+    }
+    let mut jobs: Vec<Job> = Vec::new();
+    for (session, planned) in (0u32..).zip(session_plan(&rows, args.runs, &args.host)) {
+        for (pos, row) in (0u32..).zip(planned.cells) {
+            jobs.push(Job { row, session, pos });
+        }
+    }
 
     let mut masters = Masters::new();
     for job in &jobs {
@@ -979,19 +1007,16 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         out: Outputs::create(&args.out)?,
         refused: BTreeMap::new(),
         failures: 0,
-        busy: false,
-        own_load_polls: 0,
     };
     for (order, job) in (0u32..).zip(&jobs) {
         matrix.run_job(job, order)?;
     }
     println!(
-        "jobs={} host={} build_profile={} failures={} own_load_polls={}",
+        "jobs={} host={} build_profile={} failures={}",
         jobs.len(),
         args.host,
         build_profile(),
-        matrix.failures,
-        matrix.own_load_polls
+        matrix.failures
     );
     if matrix.failures > 0 {
         return Err(io::Error::other(format!(
@@ -1008,11 +1033,13 @@ mod tests {
 
     #[test]
     fn the_grid_has_its_cells_per_host_and_build() {
-        // 178 shared cells, plus the wide P3 ceilings each OS supports (two sizes each) and the
-        // 1.6k aged rows of `ceiling_list_stat_nodes` and `ceiling_decode_value`: Linux has
-        // `statx_loop` and `statx_uring`, macOS `list_bulk_attr`, Windows `stat_by_name`.
+        // The role grid of `budget.py --emit-grid` for the three machines, and the CI runners' rows
+        // as they were, each with `role` ci and `runs` 10 until `run_ci` decides its n.
         let expected = |host: &str| match host {
-            "dlb2" | "ubuntu" => 188,
+            "mac" => 126,
+            "dlb2" => 128,
+            "bicmsi" => 82,
+            "ubuntu" => 188,
             _ => 186,
         };
         let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
@@ -1020,6 +1047,65 @@ mod tests {
             let n = rows.iter().filter(|r| r.host == host).count();
             assert_eq!(n, expected(host), "{host}");
         }
+        for row in &rows {
+            assert!(row.runs > 0 && !row.role.is_empty(), "{row:?}");
+            let ci = !is_lab(&row.host);
+            assert_eq!(row.role == "ci", ci, "{row:?}");
+            let n = match row.role.as_str() {
+                "battery" | "control" | "ci" => (row.runs == 10) || row.role == "control",
+                _ => row.runs == 3,
+            };
+            assert!(n, "the role's n: {row:?}");
+        }
+    }
+
+    #[test]
+    fn the_runs_of_a_cell_are_the_roles_unless_overridden() {
+        let row = |runs| Expected {
+            host: "mac".to_owned(),
+            nodes: 160,
+            history: 1,
+            path: "tree_rev".to_owned(),
+            build_profile: "off".to_owned(),
+            role: "P1".to_owned(),
+            runs,
+        };
+        assert_eq!(runs_of(&row(3), 0), 3, "a probe's n");
+        assert_eq!(runs_of(&row(10), 0), 10, "a battery cell's n");
+        assert_eq!(runs_of(&row(3), 7), 7, "--runs replaces it");
+        assert_eq!(
+            runs_of(&row(0), 0),
+            DEFAULT_RUNS,
+            "a grid with no runs column"
+        );
+    }
+
+    /// A canned Windows listing (what `scan_windows` asks PowerShell for), so the Windows refusal is
+    /// checked on every host: names with `.exe` and any case, a command line with commas, a null one.
+    #[test]
+    fn a_windows_listing_names_our_builders_and_load_is_no_reason_to_refuse() {
+        let listing = "4,0,System,\n\
+            900,4,Cargo.EXE,cargo test -p rdm-bench\n\
+            901,900,rdm-bench.exe,rdm-bench.exe matrix --host bicmsi\n\
+            902,901,rdm-bench.exe,rdm-bench.exe cell --cell cold_open\n\
+            7001,4,CARGO.exe,cargo build\n\
+            7002,7001,rustc.exe,rustc --crate-name a,b\n\
+            7003,4,rdm-bench.exe,\"C:\\b\\rdm-bench.exe\" generate --nodes 16000\n\
+            7004,4,rdm-bench.exe,rdm-bench.exe cell --cell cold_open\n\
+            7005,4,cargo-watch.exe,\n\
+            garbage line\n";
+        let procs = builders::parse_windows(listing);
+        assert_eq!(procs.len(), 9, "the garbage line is skipped");
+        assert_eq!(
+            builders::builders_among(&procs, 901),
+            vec![7001, 7002, 7003]
+        );
+        let refused = builders::refuse_if_builders(&procs, 901, Some(10.0)).expect_err("builders");
+        assert!(refused.contains("7001"), "{refused}");
+        let quiet = &procs[..3];
+        let started =
+            builders::refuse_if_builders(quiet, 901, Some(10.0)).expect("load 10 is fine");
+        assert_eq!(started.load_avg_1m, Some(10.0), "the load is recorded");
     }
 
     #[test]
@@ -1042,86 +1128,6 @@ mod tests {
         let mut sorted = a;
         sorted.sort_unstable();
         assert_eq!(sorted, ordered, "a shuffle keeps every element once");
-    }
-
-    #[test]
-    fn each_gate_opens_below_its_limit_only() {
-        let load = |avg, cpu| Load {
-            avg_1m: avg,
-            cpu_busy_pct: cpu,
-        };
-        assert!(gate_of("mac").open(&load(Some(1.49), None)));
-        assert!(
-            !gate_of("mac").open(&load(Some(1.5), None)),
-            "at the limit is shut"
-        );
-        assert!(!gate_of("dlb2").open(&load(Some(1.0), None)));
-        assert!(gate_of("dlb2").open(&load(Some(0.99), None)));
-        assert!(gate_of("bicmsi").open(&load(None, Some(9.9))));
-        assert!(!gate_of("bicmsi").open(&load(None, Some(10.0))));
-        assert!(
-            !gate_of("mac").open(&load(None, None)),
-            "a load that cannot be read keeps a gated host shut"
-        );
-        for runner in ["ubuntu", "macos", "windows"] {
-            assert!(
-                gate_of(runner).open(&load(Some(99.0), Some(99.0))),
-                "{runner}"
-            );
-        }
-        assert!(
-            !gate_of("mac")
-                .with_limit(Some(0.0))
-                .open(&load(Some(0.0), None))
-        );
-    }
-
-    #[test]
-    fn only_a_cell_with_many_readers_leaves_load_behind() {
-        for busy in [
-            "conc_threads_t4_w0",
-            "conc_threads_t30_w1",
-            "conc_procs_p16_w0",
-        ] {
-            assert!(is_busy(busy), "{busy}");
-        }
-        for quiet in [
-            "conc_threads_t1_w1",
-            "conc_procs_p1_w0",
-            "warm_read_nochange",
-            "cold_open",
-        ] {
-            assert!(!is_busy(quiet), "{quiet}");
-        }
-    }
-
-    #[test]
-    fn a_wait_for_load_to_decay_polls_until_it_is_ready_and_stops_at_its_budget() {
-        let mut polls = 0;
-        let ready = wait_until(Duration::from_secs(10), Duration::ZERO, || {
-            polls += 1;
-            Ok(polls == 3)
-        })
-        .expect("polls");
-        assert!(ready);
-        assert_eq!(polls, 3);
-
-        let mut polls = 0;
-        let ready = wait_until(Duration::from_millis(20), Duration::from_millis(10), || {
-            polls += 1;
-            Ok(false)
-        })
-        .expect("polls");
-        assert!(!ready, "a load that does not decay is the gate's to judge");
-        assert!((1..=3).contains(&polls), "{polls} polls in 20 ms at 10 ms");
-
-        let mut polls = 0;
-        wait_until(Duration::ZERO, Duration::from_secs(1), || {
-            polls += 1;
-            Ok(false)
-        })
-        .expect("polls");
-        assert_eq!(polls, 1, "a zero budget reads the load once");
     }
 
     #[test]

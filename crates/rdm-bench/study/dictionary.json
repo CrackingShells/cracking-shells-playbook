@@ -317,6 +317,20 @@
       ]
     },
     {
+      "name": "session_pos",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Position of the run's cell inside its session (one process per master, run index and cell group), 0-based; the session is the prefix of run_id. NA in data taken before sessions.",
+      "units": "position",
+      "range": [
+        0,
+        100.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
       "name": "warmup",
       "type": "integer",
       "role": "covariate",

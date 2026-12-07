@@ -14,15 +14,16 @@ It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
 
   - an expected cell (host, nodes, history, path, build_profile) has no row in runs.csv
   - an expected cell has no kept row, unless every one of its rows carries a declared skip: a
-    reason that is not a fault. The faults are load_gate, signature_mismatch, child_failed...,
+    reason that is not a fault. The faults are signature_mismatch, copy_dirty, child_failed...,
     and unsupported: ... (a cell that was never measured); ci_budget, memory... and the text given
     to `matrix --skip` are declared. --allow-unsupported accepts the named cells' unsupported rows
-  - with --runs N, an expected cell has fewer than N kept rows (per run location on windows),
-    unless it is declared skipped as above
+  - an expected cell has fewer kept rows than its `runs` (the role's n of the grid's `runs` column;
+    `--runs N` replaces it for every cell; per run location on windows), unless it is declared
+    skipped as above
   - `excluded` is not 0 or 1
   - an excluded row has no reason (empty, blank or NA)
-  - a kept row's load is at or above the host's gate (1.5 load on mac, 1.0 on dlb2, 10 percent CPU
-    on bicmsi), or is missing on a host that is gated
+  - a kept row of a host that can read its load (the load average on mac, dlb2, ubuntu and macos; the
+    CPU share on bicmsi and windows) has none. Load is a covariate and never a fault by its value
   - a kept row's signature_ok is not 1
   - on host windows, a cell has no row for one of the two run locations, runner_temp and
     workspace (the Defender pass of R01), or a row from another location
@@ -41,11 +42,14 @@ from pathlib import Path
 
 STUDY = Path(__file__).resolve().parent
 
-# Host -> (column of runs.csv the gate reads, limit). A kept row must be strictly below the limit.
-GATES = {
-    "mac": ("load_avg_1m", 1.5),
-    "dlb2": ("load_avg_1m", 1.0),
-    "bicmsi": ("cpu_busy_pct", 10.0),
+# Host -> the column of runs.csv that records its load: a kept row must have it.
+LOAD_COLUMN = {
+    "mac": "load_avg_1m",
+    "dlb2": "load_avg_1m",
+    "ubuntu": "load_avg_1m",
+    "macos": "load_avg_1m",
+    "bicmsi": "cpu_busy_pct",
+    "windows": "cpu_busy_pct",
 }
 
 # The two passes a Windows host runs: the Defender pass on the runner's temp, and one in the workspace.
@@ -87,7 +91,7 @@ def number(text):
 
 
 FAULT_PREFIXES = ("child_failed", "unsupported")
-FAULTS = ("load_gate", "signature_mismatch")
+FAULTS = ("signature_mismatch", "copy_dirty")
 
 
 def blank(text):
@@ -144,13 +148,14 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
         if not kept and not skipped:
             reasons = sorted({row["exclusion_reason"] for row in rows})
             problems.append(f"never measured: {label}; its rows are excluded for {', '.join(reasons)}")
-        elif runs and not skipped:
+        elif not skipped:
+            runs_needed = runs or int(cell.get("runs") or 0)
             places = sorted({row["run_location"] for row in rows}) if host == "windows" else [None]
             for place in places:
                 n = sum(1 for row in kept if place is None or row["run_location"] == place)
-                if n < runs:
+                if n < runs_needed:
                     where = "" if place is None else f" at {place}"
-                    problems.append(f"{n} kept rows of {runs}{where}: {label}")
+                    problems.append(f"{n} kept rows of {runs_needed}{where}: {label}")
 
     for row in mine:
         label = "{path} {run_id}".format(**row)
@@ -160,15 +165,9 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
             continue
         if row["signature_ok"] != "1":
             problems.append(f"a kept row whose signature_ok is {row['signature_ok']}: {label}")
-        gate = GATES.get(host)
-        if gate is None:
-            continue
-        column, limit = gate
-        value = number(row[column])
-        if value is None:
-            problems.append(f"a kept row with no {column} on a gated host: {label}")
-        elif value >= limit:
-            problems.append(f"a kept row with {column} {value} at or above the gate {limit}: {label}")
+        column = LOAD_COLUMN.get(host)
+        if column is not None and number(row[column]) is None:
+            problems.append(f"a kept row with no {column}, the load of {host}: {label}")
     wrote_nothing = starved(throughput_rows)
     for row in mine:
         if row["excluded"] == "0" and row["path"].endswith("_w1") and row["run_id"] in wrote_nothing:

@@ -808,6 +808,8 @@ fn matrix(home: &Path, host: &str, grid: &Path, out: &Path, extra: &[&str]) -> O
         "3",
         "--run-id",
         "m",
+        // Other agents build on this machine; the refusal has its own test.
+        "--ignore-builders",
     ];
     args.extend_from_slice(extra);
     bench(home, &args)
@@ -986,50 +988,149 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
     assert_eq!(leftovers, 0, "every run copy was removed");
 }
 
+#[cfg(unix)]
 #[test]
-fn a_shut_gate_excludes_each_attempt_and_copies_nothing() {
+fn load_is_recorded_on_every_kept_run() {
     let home = Home::new();
     let out = home.path().join("out");
-    let grid = write_grid(home.path(), "mac", &[("warm_read_nochange", 160, 1)]);
-    let ran = matrix(
+    let grid = write_grid(
         home.path(),
         "mac",
-        &grid,
-        &out,
-        &[
-            "--runs",
-            "1",
-            "--gate-limit",
-            "0",
-            "--gate-attempts",
-            "3",
-            "--gate-wait-s",
-            "0",
-        ],
+        &[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)],
     );
+    let ran = matrix(home.path(), "mac", &grid, &out, &["--runs", "2"]);
     assert!(ran.status.success(), "{ran:?}");
     let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(
-        runs.len(),
-        3,
-        "an excluded row for each attempt, new run_id each"
-    );
-    let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
-    assert_eq!(ids.len(), 3);
+    assert_eq!(runs.len(), 4, "every run is a row");
     for row in &runs {
-        assert_eq!(row["excluded"], "1");
-        assert_eq!(row["exclusion_reason"], "load_gate");
-        assert_eq!(row["master_hash"], "NA", "the run never started");
-        assert_eq!(row["copy_method"], "NA");
-        assert_eq!(row["order_index"], "0");
-        if cfg!(unix) {
-            assert_ne!(
-                row["load_avg_1m"], "NA",
-                "the load that shut the gate is recorded"
-            );
-        }
+        assert_eq!(
+            row["excluded"], "0",
+            "no run is excluded for the load, whatever it is: {row:?}"
+        );
+        assert_ne!(row["load_avg_1m"], "NA", "the load is recorded: {row:?}");
+        let load: f64 = row["load_avg_1m"].parse().expect("a load");
+        assert!(load >= 0.0);
     }
-    assert!(!home.path().join("runs").exists(), "nothing was copied");
+}
+
+#[test]
+fn session_pos_is_written() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("tree_rev", 160, 1),
+        ("single_node_read", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "2"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 6, "three cells, two run indexes");
+    // Two sessions of three cells each: a position is inside its session, not the row's index.
+    for (index, row) in runs.iter().enumerate() {
+        let pos: usize = row["session_pos"].parse().expect("a position");
+        assert_eq!(pos, index % 3, "row {index}: {row:?}");
+        let session = index / 3;
+        assert_eq!(
+            row["run_id"],
+            format!("m-{session:05}-{pos:02}"),
+            "the session is the prefix of the run_id, the position its end"
+        );
+        assert_eq!(row["order_index"], index.to_string());
+    }
+    let names: BTreeSet<&str> = runs[..3].iter().map(|r| r["path"].as_str()).collect();
+    assert_eq!(names.len(), 3, "each cell once in a session");
+}
+
+#[test]
+fn lab_host_cluster_id_equals_run_id() {
+    let cells = [("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)];
+    let rows_of = |host: &str| {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let grid = write_grid(home.path(), host, &cells);
+        let ran = matrix(home.path(), host, &grid, &out, &["--runs", "2"]);
+        assert!(ran.status.success(), "{ran:?}");
+        read_csv(&out.join("runs.csv"))
+    };
+    for row in rows_of("mac") {
+        assert_eq!(
+            row["cluster_id"], row["run_id"],
+            "a run is a lab host's unit"
+        );
+    }
+    let ci = rows_of("macos");
+    for row in &ci {
+        assert_eq!(row["cluster_id"], "m", "the dispatch is CI's unit");
+        assert!(row["run_id"].starts_with("m-"), "{row:?}");
+    }
+    let ids: BTreeSet<&str> = ci.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), ci.len(), "run ids stay unique");
+}
+
+/// A process planted under the name `rustc`, started by a shell that exits at once so that it is
+/// nobody's descendant: the pid of the plant.
+#[cfg(unix)]
+fn plant_builder(dir: &Path) -> u32 {
+    let planted = dir.join("rustc");
+    std::fs::copy("/bin/sleep", &planted).expect("copies sleep");
+    // macOS kills a copied system binary whose signature no longer fits its path.
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("codesign")
+            .args(["-s", "-", "-f"])
+            .arg(&planted)
+            .output()
+            .expect("codesign runs")
+            .status
+            .success()
+    );
+    let started = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "'{}' 30 >/dev/null 2>&1 & echo $!",
+            planted.display()
+        ))
+        .output()
+        .expect("runs");
+    let pid = String::from_utf8_lossy(&started.stdout)
+        .trim()
+        .parse()
+        .expect("a pid");
+    std::thread::sleep(Duration::from_millis(300));
+    pid
+}
+
+#[cfg(unix)]
+#[test]
+fn matrix_refuses_while_our_builders_run() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let plant = tempfile::tempdir().expect("a temp dir");
+    let pid = plant_builder(plant.path());
+    // Without the flag the matrix looks at the machine, as a real run does.
+    let args = [
+        "matrix",
+        "--host",
+        "macos",
+        "--cells",
+        grid.to_str().expect("UTF-8 path"),
+        "--out",
+        out.to_str().expect("UTF-8 path"),
+        "--runs",
+        "1",
+    ];
+    let refused = bench(home.path(), &args);
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("our own builders run") && said.contains(&pid.to_string()),
+        "the refusal names the plant {pid}: {said}"
+    );
+    assert!(!out.join("runs.csv").exists(), "nothing ran");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1243,11 +1344,8 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
         ("ceiling_digest", 160, 1),
         ("ceiling_list_only", 160, 1),
     ];
-    // The rows are fixtures of the check, made by a host whose gate does not depend on the machine
-    // under the test: `macos` has none. The gate of `mac` reads the load average, which Windows has
-    // not, and a gate that cannot read its load stays shut whatever its limit, so a matrix run as
-    // `mac` there excludes every row for `load_gate`. The rows are given to `mac` below, with a load
-    // set by the test, as they are given to `bicmsi` at the end.
+    // The rows are fixtures of the check, made by a host that runs anywhere (`macos`), then given to
+    // `mac` below with a load set by the test, as they are given to `bicmsi` at the end.
     let grid = write_grid(home.path(), "macos", &cells);
     let ran = matrix(
         home.path(),
@@ -1271,11 +1369,11 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
         rows,
     };
     let path_is = |name: &'static str| move |r: &[String]| r.get(11).is_some_and(|p| p == name);
-    let kept = |r: &[String]| r.get(27).is_some_and(|e| e == "0");
+    let kept = |r: &[String]| r.get(28).is_some_and(|e| e == "0");
     // The columns the closures above read are the contract's: `path` and `excluded`.
     assert_eq!(data.column("path"), 11);
-    assert_eq!(data.column("excluded"), 27);
-    // The rows are the Mac's, with a load under its gate on every kept row.
+    assert_eq!(data.column("excluded"), 28);
+    // The rows are the Mac's, with a load on every kept row.
     data.set("host", "mac", |_| true);
     let grid = write_grid(home.path(), "mac", &cells);
     data.set("load_avg_1m", "0.5", kept);
@@ -1308,25 +1406,21 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
     );
     data.rows = all.clone();
 
-    // A load at the gate, and the same row just under it.
-    data.set("load_avg_1m", "1.49", path_is("tree_rev"));
+    // A load is a covariate: a high one is no fault, a missing one on a host that reads it is.
+    data.set("load_avg_1m", "10.0", path_is("tree_rev"));
     assert!(
         data.check("mac", &grid).status.success(),
-        "1.49 is under the gate of the Mac"
+        "a load of 10 is not a fault: {}",
+        problems(&data.check("mac", &grid))
     );
-    data.set("load_avg_1m", "1.5", path_is("tree_rev"));
-    let loaded = data.check("mac", &grid);
-    assert!(!loaded.status.success());
-    assert!(
-        problems(&loaded).contains("at or above the gate"),
-        "{}",
-        problems(&loaded)
-    );
-    data.rows = all.clone();
-
-    // A load that was not read on a gated host.
     data.set("load_avg_1m", "NA", path_is("tree_rev"));
-    assert!(!data.check("mac", &grid).status.success());
+    let unread = data.check("mac", &grid);
+    assert!(!unread.status.success());
+    assert!(
+        problems(&unread).contains("no load_avg_1m"),
+        "{}",
+        problems(&unread)
+    );
     data.rows = all.clone();
 
     // A kept row that did not hold its signature.
@@ -1340,17 +1434,17 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
     );
     data.rows = all;
 
-    // bic-msi is gated on the CPU share, not on the load.
+    // bic-msi records the CPU share, not the load average.
     data.set("host", "bicmsi", |_| true);
     let bic_grid = write_grid(home.path(), "bicmsi", &cells);
-    data.set("cpu_busy_pct", "9.9", kept);
+    data.set("cpu_busy_pct", "99.0", kept);
     data.set("load_avg_1m", "NA", |_| true);
     assert!(
         data.check("bicmsi", &bic_grid).status.success(),
         "{}",
         problems(&data.check("bicmsi", &bic_grid))
     );
-    data.set("cpu_busy_pct", "10.0", path_is("tree_rev"));
+    data.set("cpu_busy_pct", "NA", path_is("tree_rev"));
     assert!(!data.check("bicmsi", &bic_grid).status.success());
 }
 
@@ -1383,6 +1477,8 @@ fn a_windows_host_needs_both_of_its_passes() {
     };
     rows.extend(workspace_rows);
     data.rows = rows;
+    // Windows records the CPU share, which this Unix machine cannot read: a fixture value.
+    data.set("cpu_busy_pct", "5.0", |_| true);
     let ok = data.check("windows", &grid);
     assert!(ok.status.success(), "two passes hold: {ok:?}");
 
@@ -1695,7 +1791,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
         .position(|r| r[path] == "tree_rev")
         .expect("a row");
     data.rows[first][excluded] = "1".to_owned();
-    data.set("exclusion_reason", "load_gate", |r| {
+    data.set("exclusion_reason", "copy_dirty", |r| {
         r[excluded] == "1" && r[path] == "tree_rev"
     });
     let lost = check(
@@ -1710,9 +1806,9 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     );
     data.rows = original.clone();
 
-    // Every run of a cell shut out by the gate: never measured, whatever the reason said.
+    // Every run of a cell excluded as a fault: never measured, whatever the reason said.
     data.set("excluded", "1", |r| r[path] == "tree_rev");
-    data.set("exclusion_reason", "load_gate", |r| r[path] == "tree_rev");
+    data.set("exclusion_reason", "copy_dirty", |r| r[path] == "tree_rev");
     data.set("signature_ok", "NA", |r| r[path] == "tree_rev");
     let gated = check(&data, &UNSUPPORTED_OK);
     assert!(!gated.status.success());
@@ -1721,7 +1817,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
         "{}",
         problems(&gated)
     );
-    for fault in ["signature_mismatch", "child_failed: it broke"] {
+    for fault in ["signature_mismatch", "copy_dirty", "child_failed: it broke"] {
         data.set("exclusion_reason", fault, |r| r[path] == "tree_rev");
         assert!(!check(&data, &UNSUPPORTED_OK).status.success(), "{fault}");
     }
@@ -1831,7 +1927,7 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
             .args([
                 "matrix", "--host", "macos", "--runs", "1", "--origin", origin,
             ])
-            .args(["--k", "5", "--warmup", "1", "--out"])
+            .args(["--k", "5", "--warmup", "1", "--ignore-builders", "--out"])
             .arg(&out)
             .arg("--cells")
             .arg(&grid)
@@ -1870,52 +1966,10 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
 }
 
 #[test]
-fn a_busy_job_is_followed_by_a_wait_for_its_own_load_and_a_quiet_one_is_not() {
-    let polls = |cells: &[(&str, u32, u32)]| -> u32 {
-        let home = Home::new();
-        let out = home.path().join("out");
-        let grid = write_grid(home.path(), "macos", cells);
-        let ran = matrix(
-            home.path(),
-            "macos",
-            &grid,
-            &out,
-            &[
-                "--runs",
-                "2",
-                "--gate-limit",
-                "1000",
-                "--own-load-wait-s",
-                "1",
-            ],
-        );
-        assert!(ran.status.success(), "{ran:?}");
-        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
-        said.split_whitespace()
-            .find_map(|t| t.strip_prefix("own_load_polls="))
-            .expect("the summary says how often the own load was read")
-            .parse()
-            .expect("a number")
-    };
-    assert_eq!(
-        polls(&[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)]),
-        0,
-        "a quiet job leaves nothing to wait for"
-    );
-    // Four jobs in a seeded order, two of them windows of 4 threads: each that is not the last job
-    // is followed by one reading of the load, which finds it under the (lifted) gate at once.
-    let busy = polls(&[("conc_threads_t4_w0", 160, 1), ("tree_rev", 160, 1)]);
-    assert!(
-        (1..=2).contains(&busy),
-        "{busy} readings after 2 busy jobs of 4"
-    );
-}
-
-#[test]
 fn a_stale_run_copy_is_a_row_that_names_it_and_is_left_alone() {
     let home = Home::new();
     let out = home.path().join("out");
-    let stale = home.path().join("runs").join("m-00000-0");
+    let stale = home.path().join("runs").join("m-00000-00");
     std::fs::create_dir_all(&stale).expect("a stale copy");
     std::fs::write(stale.join("marker"), b"not made by this run").expect("a marker");
     let grid = write_grid(
@@ -1935,7 +1989,7 @@ fn a_stale_run_copy_is_a_row_that_names_it_and_is_left_alone() {
     assert_eq!((excluded.len(), kept.len()), (1, 1));
     let reason = &excluded[0]["exclusion_reason"];
     assert!(
-        reason.starts_with("child_failed: stale run copy ") && reason.contains("m-00000-0"),
+        reason.starts_with("child_failed: stale run copy ") && reason.contains("m-00000-00"),
         "{reason}"
     );
     assert!(

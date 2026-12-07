@@ -9,7 +9,7 @@ use std::fmt::Display;
 use std::io::{self, Write};
 
 /// Header of `runs.csv`: one row per run of one cell.
-pub const RUNS_HEADER: [&str; 38] = [
+pub const RUNS_HEADER: [&str; 39] = [
     "run_id",
     "cluster_id",
     "host",
@@ -35,6 +35,7 @@ pub const RUNS_HEADER: [&str; 38] = [
     "copy_method",
     "run_location",
     "order_index",
+    "session_pos",
     "warmup",
     "k",
     "excluded",
@@ -154,6 +155,8 @@ pub struct RunRow {
     pub run_location: String,
     /// Position of the run in the host's randomized order.
     pub order_index: u32,
+    /// Position of the run's cell inside its session; `NA` for a run that was not in one.
+    pub session_pos: Option<u32>,
     /// Iterations discarded.
     pub warmup: u32,
     /// Iterations summarised.
@@ -210,6 +213,7 @@ impl RunRow {
             opt(&self.copy_method),
             self.run_location.clone(),
             self.order_index.to_string(),
+            opt(&self.session_pos),
             self.warmup.to_string(),
             self.k.to_string(),
             self.excluded.to_string(),
