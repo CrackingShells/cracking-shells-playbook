@@ -61,3 +61,23 @@ started by a shell that exits so it is nobody's descendant); it passes and was n
   naming this and goes with it.
 - Windows records no `load_avg_1m` (`load_1m()` is `None` there); the CPU share is `analysis_load_sensitivity`'s and the
   matrix's concern. The Windows listing was tested only on a canned listing, not on a Windows host.
+
+## Coordinator run (2026-12-07, feat at b111872, no sibling build)
+
+- `cargo test -p rdm-bench --features profile --test seams --locked`: 8 passed, 2 ignored (the two timed tests),
+  78.7 s, with no load wait; `load_avg_1m` 5.2 at the start.
+- `seams.py --negative-control --seed 1`: `control_overhead` 500 x 1, 12 pairs in randomized order (off first 6,
+  on first 6), k = 20, load 7.9 to 8.3. Cell `median_ns` on/off: **+7.44%, 95% interval [+4.06%, +10.26%]**,
+  RESULT over, exit 1. Whole-process wall +6.17% [+3.70%, +10.66%]. Spans per read: `load_file` 1 000 (track 0),
+  `load_file.stat` 1 000 (track 1), modelled at 44 ns each as 2.54% + 2.54% of the off median.
+- **Reading, under the ruling at 9e1c0b6.** `seams.py --negative-control` compares the build with every track on
+  against the profile-off build. That is the whole-build line the ruling keeps reported and red where it exceeds
+  3%: +7.44% here, against +5.76% and +6.64% at the seams verification and +3.35% at load 10 to 11 in this
+  leaf's own run. The modelled span work (about 5.1% at 2 spans per file) accounts for most of it. The 3% verdict is
+  the build with every track off against the off build (+0.62% at 9e1c0b6), which the pilot measures on each host
+  through `tests/seams.rs`. So this run neither moves the verdict nor finds a new cost; the gate's mechanics
+  (randomized pairs, at least 10, an interval instead of a wait) are met.
+- The `GATES` finding is carried by `bench_sessions`'s "No gate remains" gate, which also removes the interim filter
+  in `seams.py`.
+- Scratch at `negctl/` in the coordinator's scratchpad was made read-only by the master's permissions; the
+  coordinator removes it with the write bit restored.
