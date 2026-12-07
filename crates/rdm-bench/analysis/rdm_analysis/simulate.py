@@ -144,7 +144,8 @@ _DESCENDANTS = _descendants()
 _READ_PATHS = ("cold_open", "warm_read_nochange", "warm_read_after_change", "single_node_read", "diagnostics", "tree_rev")
 _WRITE_KINDS = ("create", "replace", "move", "comment", "delete_subtree_10", "batch_10")
 _CEILINGS = ("list_only", "list_stat_nodes", "read_no_revalidate", "decode_typed", "decode_value",
-             "rev_one_encode", "rev_two_encodes", "digest")
+             "rev_one_encode", "rev_two_encodes", "digest", "list_with_meta", "stat_by_name", "list_bulk_attr",
+             "list_statx_loop", "list_statx_uring", "decode_value_mimalloc")
 _CONTROLS = ("control_planted_stat", "control_closure", "control_overhead")
 _CONC_DEGREES = (1, 4, 16, 30)
 _TOUCH_BOUNDED = {"warm_read_nochange", "warm_read_after_change", "single_node_read"}
@@ -160,7 +161,24 @@ _WRITE_BASE_REDESIGN = {"create": 3.5e5, "replace": 3.0e5, "move": 4.0e5, "comme
                         "delete_subtree_10": 9.0e5, "batch_10": 1.4e6}
 _FSYNC_FACTOR = {"today": 1.5, "redesign": 3.0}
 _CEILING_BASE = {"list_only": 4.0e5, "list_stat_nodes": 2.4e6, "read_no_revalidate": 5.0e4, "decode_typed": 3.0e6,
-                 "decode_value": 7.5e6, "rev_one_encode": 2.1e6, "rev_two_encodes": 4.2e6, "digest": 3.4e6}
+                 "decode_value": 7.5e6, "rev_one_encode": 2.1e6, "rev_two_encodes": 4.2e6, "digest": 3.4e6,
+                 # the six wide ceilings, as ratios to the planted anchors above (see the comment below)
+                 "list_with_meta": 2.71e6, "stat_by_name": 2.71e6, "list_bulk_attr": 8.2e5, "list_statx_loop": 2.71e6,
+                 "list_statx_uring": 2.71e6, "decode_value_mimalloc": 4.65e6}
+# Sources of the six wide ceilings' planted values (all slope 1.0, like every ceiling that touches each file).
+# Measured on the Mac at 1.6k aged (leaves/cells_ceilings_wide/01-report.md, "First numbers"):
+#   list_with_meta 84.8 ms against list_only 12.51 ms: 6.78 x 4.0e5 = 2.71e6; its shares are the listing's
+#   602 ns of 4 077 ns per file (entries.list .15) and the rest metadata.
+#   list_bulk_attr 25.6 ms: 2.05 x 4.0e5 = 8.2e5; listing 602 of 1 232 ns per file (entries.list .48).
+#   decode_value_mimalloc 11.03 ms against decode_value 17.79 ms: 0.62 x 7.5e6 = 4.65e6.
+# Not measured (the cells have not run on Windows or Linux; assumptions, no gain is planted):
+#   stat_by_name (Windows only): the by-name call skips the open that stat by path pays for (02-findings
+#   R02: 235 us by path against 1.2 us of DirEntry metadata on bic-msi), so it is planted at list_with_meta's
+#   base; entries.list .60 from R02's bic-msi list_names 1 853 ns against a metadata cost of 1 226 ns.
+#   list_statx_loop (Linux only): one statx per file costs about a path stat, which R02 puts at list_with_meta's
+#   level on dlb2 (965 against 961 ns); entries.list .25 from R02's dlb2 list_names 243 of 965 ns.
+#   list_statx_uring (Linux only): planted equal to the loop. No batching gain is planted; the pilot measures it.
+# Which hosts run which cell is cells_expected.csv's per-host rows, not a planted choice.
 _CONTROL_BASE = 3.5e6
 _HOST_FACTOR = {"mac": 1.0, "dlb2": 0.8, "bicmsi": 1.5, "ubuntu": 1.0, "macos": 1.25, "windows": 1.9}
 
@@ -212,6 +230,12 @@ _CEILING_WEIGHTS = {
     "rev_one_encode": {"load_file.rev": .95, "cached_campaign.read": .05},
     "rev_two_encodes": {"load_file.rev": .95, "cached_campaign.read": .05},
     "digest": {"load_file.digest": .95, "cached_campaign.read": .05},
+    "list_with_meta": {"entries.list": .15, "load_file.stat": .82, "cached_campaign.read": .03},
+    "stat_by_name": {"entries.list": .60, "load_file.stat": .37, "cached_campaign.read": .03},
+    "list_bulk_attr": {"entries.list": .48, "load_file.stat": .49, "cached_campaign.read": .03},
+    "list_statx_loop": {"entries.list": .25, "load_file.stat": .72, "cached_campaign.read": .03},
+    "list_statx_uring": {"entries.list": .25, "load_file.stat": .72, "cached_campaign.read": .03},
+    "decode_value_mimalloc": {"load_file.decode": .95, "cached_campaign.read": .05},
 }
 _CONTROL_WEIGHTS = {
     "control_planted_stat": {"cached_campaign.read": .01, "entries.revalidate": .01, "entries.list": .02, "load_file.stat": .96},

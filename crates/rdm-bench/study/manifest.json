@@ -165,6 +165,14 @@
       "change": "role_based_n: n depends on a cell's role. The battery (SQ1 to SQ3 cells, profile-off build) runs n = 10; the probes (P1 stages, P2 writes, P3 ceilings, P4 concurrency) run n = 3. bic-msi's n at 16k aged is agreed with Eliott after phase C, from what the measured run costs are by then.",
       "reason": "One n for every cell does not fit the wall-clock budget of bic-msi (the SQ3 cell alone is 2h54 at n = 10), while the battery's intervals are the ones the lines are read against and need the sample the sizing gave.",
       "effect_on_claim": "The lines and the battery's n are unchanged. Probe intervals rest on 3 clusters and are flagged low_k by the battery, so a probe is read as a profile of where time goes, never as a test against a line."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "coordinator",
+      "change": "Six wide P3 ceiling paths join the grid and the dictionary: ceiling_list_with_meta, ceiling_stat_by_name (Windows), ceiling_list_bulk_attr (macOS), ceiling_list_statx_loop and ceiling_list_statx_uring (Linux), ceiling_decode_value_mimalloc. dictionary.json lists them in path and ceiling_mode; cells_expected.csv asks each host only for the cells it can run, at 1.6k and 16k aged. The simulator plants a base, slope and stage shares for each (planted.json).",
+      "reason": "Eliott's ruling of 2026-12-07 that no gain is dismissed as small: the listing, by-name, bulk and batched metadata calls and the allocator in decode are measured on every OS they exist on, as ceilings.",
+      "effect_on_claim": "None on SQ1 to SQ3 or their lines; the new cells are P3 ceilings (profile-on, n = 3). The planted values for the Windows and Linux cells and for the io_uring batching are assumptions, as the planted.json source comments say, and claim no gain."
     }
   ]
 }
