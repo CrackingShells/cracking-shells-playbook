@@ -35,7 +35,7 @@ graph TD
     joined[Joined harness]:::amendment
     bench_generator_shards[Bench generator: sharded generation]:::inprogress
     cells_ceilings_wide[Cells: the wide P3 ceilings]:::inprogress
-    analysis_load_sensitivity[Analysis: load as a covariate]:::inprogress
+    analysis_load_sensitivity[Analysis: load as a covariate]:::done
     seams_gate_free[Seams: no load gate]:::inprogress
     cost_model[Cost model: the per-cell cost table]:::done
     classDef done       fill:#166534,color:#bbf7d0
@@ -51,7 +51,7 @@ graph TD
 | `joined/` | 📁 Directory | 🔵 Amendment |
 | `bench_generator_shards.md` | 📄 Leaf Task | 🔄 In Progress |
 | `cells_ceilings_wide.md` | 📄 Leaf Task | 🔄 In Progress |
-| `analysis_load_sensitivity.md` | 📄 Leaf Task | 🔄 In Progress |
+| `analysis_load_sensitivity.md` | 📄 Leaf Task | ✅ Done |
 | `seams_gate_free.md` | 📄 Leaf Task | 🔄 In Progress |
 | `cost_model.md` | 📄 Leaf Task | ✅ Done |
 
