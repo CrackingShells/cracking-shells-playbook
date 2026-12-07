@@ -820,3 +820,23 @@ def test_load_sensitive_ignores_a_decisive_verdict_that_only_lost_power():
     assert differs(I, est(0.0, 0.2), est(0.01, 0.07), S)  # inconclusive that becomes decisive
     assert not differs(S, primary, est(0.02, 0.08), S) and not differs(None, primary, est(0.02, 0.08), S)
     assert not differs(S, primary, None, None)  # an estimate that could not be made flags nothing
+
+
+def test_load_cut_and_reference_are_the_hosts_90th_and_10th_percentiles():
+    """Start load cycles 0 to 9 along the host's runs (17 runs at each load on mac): the cut is the 90th
+    percentile (8.1) so the one run of a cell at load 9 is set aside, and the regression reads every run
+    at the 10th percentile (0.9). The cell's medians follow 1e5 * exp(0.1 * load) exactly."""
+
+    def cycling(row):
+        load = int(row["run_id"][1:]) % 10
+        row["load_avg_1m"] = load
+        if row["path"] == "single_node_read" and row["nodes"] == 500:
+            row.update(median_ns=1e5 * float(np.exp(0.1 * load)), p95_ns=3e5)
+        return row
+
+    result = run_of(cycling)
+    cell = by_key(result)[("mac", "single_node_read", 500, "median")]
+    assert cell.load_n_trimmed == 1
+    assert cell.load_slope == pytest.approx(0.1)
+    assert cell.load_adj_point == pytest.approx(1e5 * np.exp(0.1 * 0.9))
+    assert by_key(result)[("mac", "single_node_read", 1600, "median")].load_n_trimmed == 1
