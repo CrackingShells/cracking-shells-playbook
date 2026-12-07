@@ -597,6 +597,14 @@ def test_few_clusters_are_flagged_without_changing_the_classification():
     assert ci.to_columns()["low_k"].dtype == bool
 
 
+def same_row(a, b):
+    """Two cell rows equal field by field, a missing number (nan) equal to a missing number."""
+    return all(
+        (isinstance(x, float) and isinstance(y, float) and x != x and y != y) or x == y
+        for x, y in zip(dataclasses.astuple(a), dataclasses.astuple(b))
+    )
+
+
 def test_a_cells_draws_do_not_depend_on_which_other_cells_exist():
     ds = world()
     full = expected_cells(("mac", "dlb2"))
@@ -606,8 +614,15 @@ def test_a_cells_draws_do_not_depend_on_which_other_cells_exist():
     gone = ("mac", "single_node_read", 500, "median")
     assert gone in a and gone not in b
     same = [k for k in b if k != ("mac", "single_node_read", 0, "slope")]  # that slope lost a size, so it changes
-    assert len(same) == len(b) - 1 and all(a[k] == b[k] for k in same)
-    assert a[("mac", "single_node_read", 0, "slope")] != b[("mac", "single_node_read", 0, "slope")]
+    assert len(same) == len(b) - 1 and all(same_row(a[k], b[k]) for k in same)
+    assert not same_row(a[("mac", "single_node_read", 0, "slope")], b[("mac", "single_node_read", 0, "slope")])
+
+
+LOAD_COLUMNS = [
+    "load_trim_point", "load_trim_lo", "load_trim_hi", "load_trim_outcome", "load_n_trimmed", "load_slope",
+    "load_slope_lo", "load_slope_hi", "load_adj_point", "load_adj_lo", "load_adj_hi", "load_adj_outcome",
+    "load_sensitive", "load_note",
+]
 
 
 def test_result_columns_are_the_documented_set():
@@ -617,7 +632,7 @@ def test_result_columns_are_the_documented_set():
     cols = result.to_columns()
     assert list(cols) == [
         "kind", "sq", "outcome", "host", "os", "path", "history", "nodes", "run_location", "point", "lo", "hi",
-        "line", "level", "n_clusters", "n_rows", "low_k", "exploratory", "note", "dataset_id",
+        "line", "level", "n_clusters", "n_rows", "low_k", "exploratory", "note", *LOAD_COLUMNS, "dataset_id",
     ]
     assert {len(v) for v in cols.values()} == {len(result.rows)}
     levels = {(k, round(lv, 9)) for k, lv in zip(cols["kind"].tolist(), cols["level"].tolist())}
@@ -641,3 +656,187 @@ def test_result_columns_are_the_documented_set():
     assert custom["closure_ok"].tolist() == [False] * 4 and custom["closure_gap"][:3].tolist() == [0.4] * 3
     assert custom["stage"].tolist()[-1] == "" and custom["n_clusters"][-1] == 0 and np.isnan(custom["share"][-1])
     assert custom["low_k"].tolist() == [True] * 4  # 4 runs per cell in the toy world, and none at all
+
+
+# --- Load as a covariate (amendment A2): every run is read, load is shown beside each estimate ----
+# Eliott, 2026-12-07: a benchmark never waits for an idle machine. Load is recorded per run, and a run
+# that started on a busy host is a sensitivity analysis, never a silent exclusion.
+
+
+def ten_runs(tweak=lambda row: row, hosts=("mac",), **kw):
+    """The toy world with ten runs per cell, one cluster each (`cluster_id` is `d0` to `d9`)."""
+    return world(hosts=hosts, dispatches=(10, 1), tweak=tweak, **kw)
+
+
+def run_of(tweak=lambda row: row, hosts=("mac",), **kw):
+    return battery.run_battery(ten_runs(tweak, hosts, **kw), B=300, seed=1, expected=expected_cells(hosts))
+
+
+def run_index(row):
+    return int(row["cluster_id"][1:])
+
+
+def test_high_load_run_is_kept():
+    """A run that started at load 99 is read: it stays in the data, moves the primary estimate, and is not
+    filtered by `load_avg_1m` (the old `check_coverage.py` rule of a kept row below the gate is not mirrored)."""
+
+    def hot(row):
+        if row["path"] == "single_node_read" and row["nodes"] == 500 and run_index(row) == 0:
+            row.update(load_avg_1m=99, median_ns=row["median_ns"] * 3, p95_ns=row["p95_ns"] * 3)
+        return row
+
+    calm_ds, hot_ds = ten_runs(), ten_runs(hot)
+    assert hot_ds.runs["run_id"].size == calm_ds.runs["run_id"].size and 99.0 in hot_ds.runs["load_avg_1m"]
+    calm = by_key(run_of())[("mac", "single_node_read", 500, "median")]
+    cell = by_key(run_of(hot))[("mac", "single_node_read", 500, "median")]
+    level = 1e5 * 1000**0.05  # the toy world's median at 500 nodes, files = 2 * nodes
+    assert (calm.n_rows, cell.n_rows) == (10, 10)
+    assert calm.point == pytest.approx(level) and cell.point == pytest.approx(level * 1.005)  # the 99 run moved the median
+    assert cell.load_n_trimmed == 1  # and the sensitivity estimate is where it is set aside, beside the primary
+
+
+def test_load_trimmed_interval():
+    values = np.array([10, 11, 12, 13, 14, 15, 16, 17, 18, 100.0])
+    ids, strata = np.arange(10), np.zeros(10, dtype=np.int64)
+    load = np.array([0.1] * 9 + [5.0])
+
+    def estimate(v, c, s):
+        return battery.median_ci(v, c, B=200, rng=3)
+
+    primary = estimate(values, ids, strata)
+    trimmed, dropped = battery.load_trimmed_ci(estimate, values, ids, strata, load, 1.0, primary)
+    assert (primary.point, trimmed.point, dropped, trimmed.n_rows) == (14.5, 14.0, 1, 9)  # the run above the cut is gone
+    assert trimmed.lo <= trimmed.point <= trimmed.hi
+    same, none = battery.load_trimmed_ci(estimate, values, ids, strata, np.full(10, 0.1), 1.0, primary)
+    assert same is primary and none == 0  # nothing above the cut: the primary itself, so resampling noise never separates them
+    unknown, dropped = battery.load_trimmed_ci(estimate, values, ids, strata, np.where(load > 1, np.nan, load), 1.0, primary)
+    assert dropped == 0  # a run with no load is not above anything
+    both = np.repeat([0, 1], 5)
+    assert battery.load_trimmed_ci(estimate, values, ids, both, np.where(both == 1, 5.0, 0.1), 1.0, primary) is None  # a size emptied
+    # in the battery: the cut is the host's 90th percentile of start load, per build
+    def hot(row):
+        if row["path"] == "single_node_read" and row["nodes"] == 500 and run_index(row) == 9:
+            row.update(load_avg_1m=99, median_ns=row["median_ns"] * 3, p95_ns=row["p95_ns"] * 3)
+        return row
+
+    cell = by_key(run_of(hot))[("mac", "single_node_read", 500, "median")]
+    level = 1e5 * 1000**0.05
+    assert cell.load_n_trimmed == 1 and cell.load_trim_point == pytest.approx(level * 0.995)
+    assert cell.point == pytest.approx(level) and cell.load_trim_lo <= cell.load_trim_point <= cell.load_trim_hi
+
+
+def test_load_regression():
+    load = np.arange(10, dtype=float)
+    ids = np.arange(10)
+    exact = battery.load_slope_ci(100 * np.exp(0.1 * load), ids, load, B=200, rng=2)
+    assert (exact.point, exact.lo, exact.hi) == (pytest.approx(0.1),) * 3 and exact.n_rows == 10
+    # a size with a higher level and a higher load would fake a slope: sizes are fixed effects
+    strata = np.repeat([0, 1], 5)
+    values = np.where(strata == 0, 100.0, 1000.0) * np.exp(0.1 * load)
+    pooled = np.polyfit(load, np.log(values), 1)[0]
+    assert pooled > 0.3  # the naive pooled fit, which a missing fixed effect would report
+    fixed = battery.load_slope_ci(values, ids, load, strata, B=200, rng=2)
+    assert fixed.point == pytest.approx(0.1) and fixed.lo == pytest.approx(0.1) and fixed.hi == pytest.approx(0.1)
+    # with noise the interval has a width and covers the truth; runs with no load are left out of the fit
+    gen = np.random.default_rng(5)
+    x = gen.uniform(0, 4, 40)
+    noisy = 50 * np.exp(0.2 * x + 0.1 * gen.standard_normal(40))
+    noisy_x = np.where(np.arange(40) == 7, np.nan, x)
+    est = battery.load_slope_ci(noisy, np.arange(40), noisy_x, B=1000, rng=4)
+    assert est.n_rows == 39 and est.lo < est.point < est.hi and est.lo < 0.2 < est.hi and est.hi - est.lo < 0.2
+    flat = battery.load_slope_ci(noisy, np.arange(40), np.full(40, 0.3), B=100, rng=4)
+    assert np.isnan(flat.point) and np.isnan(flat.lo)  # a load that never moved says nothing
+    with pytest.raises(ValueError, match="positive"):
+        battery.load_slope_ci(np.array([1.0, -1.0, 2.0]), np.arange(3), np.arange(3.0), rng=1)
+    # the rows carry it: reads/s falls by exp(-0.3) per unit of load in the starved throughput world
+    starved = by_key(run_of(starve_throughput))[("mac", "conc_threads_t30_w0", 16000, "throughput")]
+    assert starved.load_slope == pytest.approx(-0.3) and starved.load_slope_lo <= starved.load_slope <= starved.load_slope_hi
+
+
+def starve_throughput(row):
+    """Reads/s of mac's SQ3 cell falls with start load as 400 * exp(-0.3 * load); load climbs with the run."""
+    if row["path"] == "conc_threads_t30_w0":
+        load = 0.1 + 0.2 * run_index(row)
+        rate = 400.0 * float(np.exp(-0.3 * load))
+        row.update(load_avg_1m=load, reads_per_s=rate, reads_completed=rate * 10)
+    return row
+
+
+def test_load_sensitive_flag():
+    calm = run_of()
+    starved = run_of(starve_throughput)
+    assert len(starved.rows) == len(calm.rows) == 19  # no row is removed
+    assert not any(r.load_sensitive for r in calm.rows)  # a host whose load never moved flags nothing
+    cell = by_key(starved)[("mac", "conc_threads_t30_w0", 16000, "throughput")]
+    # primary: runs that started loaded read 226 to 388 reads/s, the median 296: not above 300
+    assert cell.outcome is not battery.Outcome.SUPPORT
+    # at the host's quiet load every run reads 388: above 300
+    assert cell.load_adj_outcome is battery.Outcome.SUPPORT and cell.load_adj_lo > 300
+    assert cell.load_sensitive
+    assert [(r.host, r.path, r.kind) for r in starved.rows if r.load_sensitive] == [("mac", "conc_threads_t30_w0", "throughput")]
+    assert starved.to_columns()["load_sensitive"].dtype == bool
+    # the primary estimate is the same one with or without the load analysis: it reads every run
+    assert (cell.point, cell.lo, cell.hi) == (pytest.approx(296.4, abs=0.1), cell.lo, cell.hi)
+
+
+def test_loader_tolerates_session_pos():
+    """`session_pos` joins the runs dictionary when `bench_sessions` lands; older data have no such column."""
+    declared = {**DICTS["runs"], "variables": [*DICTS["runs"]["variables"], {
+        "name": "session_pos", "type": "integer", "missing_codes": ["NA"], "description": "Place in the session.",
+    }]}
+    rows = [run_row(i) for i in range(3)]
+    old = columns_of(rows, RUN_COLUMNS)
+    absent = load.from_columns({"runs": old}, {**DICTS, "runs": declared})
+    assert np.isnan(absent.runs["session_pos"]).all() and absent.runs["run_id"].size == 3
+    na = load.from_columns({"runs": {**old, "session_pos": ["NA"] * 3}}, {**DICTS, "runs": declared})
+    assert np.isnan(na.runs["session_pos"]).all()
+    given = load.from_columns({"runs": {**old, "session_pos": [0, 1, "NA"]}}, {**DICTS, "runs": declared})
+    assert given.runs["session_pos"][:2].tolist() == [0.0, 1.0] and np.isnan(given.runs["session_pos"][2])
+    plain = load.from_columns({"runs": old}, DICTS)
+    assert "session_pos" not in plain.runs  # not declared: not invented
+    with pytest.raises(ValueError, match="session_pos"):
+        load.from_columns({"runs": {**old, "session_pos": [0, 1, 2]}}, DICTS)  # a column the dictionary does not list is still an error
+    with pytest.raises(ValueError, match="load_avg_1m"):  # and only the optional column may be absent
+        load.from_columns({"runs": {k: v for k, v in old.items() if k != "load_avg_1m"}}, {**DICTS, "runs": declared})
+
+
+def test_start_load_is_the_unix_load_or_the_windows_cpu_share():
+    rows = [run_row(0), run_row(1, load_avg_1m="NA", cpu_busy_pct=37.5), run_row(2, load_avg_1m="NA")]
+    ds = dataset_of(rows)
+    got = load.start_load(ds.runs)
+    assert got[:2].tolist() == [0.1, 37.5] and np.isnan(got[2])
+
+
+def test_load_sensitive_ignores_a_decisive_verdict_that_only_lost_power():
+    """Dropping the busiest runs leaves fewer runs: a support that turns inconclusive with a wider interval
+    that still holds the primary point is the cost of fewer runs, not load. A support that turns inconclusive
+    with the primary point outside the new interval, or any verdict that becomes decisive, is load."""
+    S, I, A = battery.Outcome.SUPPORT, battery.Outcome.INCONCLUSIVE, battery.Outcome.EVIDENCE_AGAINST
+    primary = est(0.01, 0.07)  # support against 0.1, point 0.04
+    differs = battery._verdict_differs
+    assert not differs(S, primary, est(0.00, 0.16), I)  # wider, and the primary point is inside it
+    assert differs(S, primary, est(0.06, 0.16), I)  # the primary point is outside the new interval
+    assert differs(S, primary, est(0.12, 0.20), A)  # decisive the other way
+    assert differs(I, est(0.0, 0.2), est(0.01, 0.07), S)  # inconclusive that becomes decisive
+    assert not differs(S, primary, est(0.02, 0.08), S) and not differs(None, primary, est(0.02, 0.08), S)
+    assert not differs(S, primary, None, None)  # an estimate that could not be made flags nothing
+
+
+def test_load_cut_and_reference_are_the_hosts_90th_and_10th_percentiles():
+    """Start load cycles 0 to 9 along the host's runs (17 runs at each load on mac): the cut is the 90th
+    percentile (8.1) so the one run of a cell at load 9 is set aside, and the regression reads every run
+    at the 10th percentile (0.9). The cell's medians follow 1e5 * exp(0.1 * load) exactly."""
+
+    def cycling(row):
+        load = int(row["run_id"][1:]) % 10
+        row["load_avg_1m"] = load
+        if row["path"] == "single_node_read" and row["nodes"] == 500:
+            row.update(median_ns=1e5 * float(np.exp(0.1 * load)), p95_ns=3e5)
+        return row
+
+    result = run_of(cycling)
+    cell = by_key(result)[("mac", "single_node_read", 500, "median")]
+    assert cell.load_n_trimmed == 1
+    assert cell.load_slope == pytest.approx(0.1)
+    assert cell.load_adj_point == pytest.approx(1e5 * np.exp(0.1 * 0.9))
+    assert by_key(result)[("mac", "single_node_read", 1600, "median")].load_n_trimmed == 1

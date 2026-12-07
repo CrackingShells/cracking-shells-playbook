@@ -1278,5 +1278,24 @@
         ]
       }
     }
+  },
+  "load_effect": {
+    "share": 0.8,
+    "from_nodes": 5000,
+    "gate_multiple": [
+      3.0,
+      9.0
+    ],
+    "log_per_gate": 0.15,
+    "cells": [
+      {
+        "host": "dlb2",
+        "path": "single_node_read"
+      },
+      {
+        "host": "bicmsi",
+        "path": "warm_read_nochange"
+      }
+    ]
   }
 }

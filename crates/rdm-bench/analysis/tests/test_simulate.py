@@ -419,3 +419,99 @@ def test_cluster_effect_acts_only_with_several_runs_per_dispatch(planted):
 
     assert np.array_equal(medians(spec, 9, 1), medians(loud, 9, 1), equal_nan=True)
     assert not np.array_equal(medians(spec, 3, 3), medians(loud, 3, 3), equal_nan=True)
+
+
+# --- Load as a covariate (amendment A2) ------------------------------------------------------------
+# Only here is the analysis imported: the question is whether the sensitivity analysis finds what the
+# simulator plants. The simulator itself still shares nothing with the estimators (test above).
+
+LOAD_HOSTS = ("mac", "dlb2", "bicmsi")  # a unix host and a windows host carry the effect, one unix host is the control
+LOAD_PATHS = (*SQ_PATHS, "conc_threads_t30_w0")
+
+
+@pytest.fixture(scope="module")
+def load_cells():
+    with open(STUDY / "cells_expected.csv", newline="") as handle:
+        return [r for r in csv.DictReader(handle) if r["host"] in LOAD_HOSTS and r["build_profile"] == "off" and r["path"] in LOAD_PATHS]
+
+
+def clear_of_the_line(spec):
+    """The effect scenario with every path's slope at 0: a cell is then far under the 0.1 line, so a
+    verdict that flips is a load effect and not a draw that landed on the line."""
+    spec = json.loads(json.dumps(spec))
+    spec["slope"]["by_path"] = {path: 0.0 for path in spec["slope"]["by_path"]}
+    return spec
+
+
+def load_battery(spec, seed, cells, load_effect=None, B=300):
+    from rdm_analysis import battery, load
+
+    tables = simulate.simulate_dataset(spec, None, seed, cells=cells, load_effect=load_effect)
+    dictionary = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    return battery.run_battery(load.from_columns({"runs": tables["runs"]}, dictionary), B=B, seed=seed, expected=cells)
+
+
+def test_planted_load_effect_is_flagged(planted, load_cells):
+    effect = planted["load_effect"]
+    named = {(c["host"], c["path"]) for c in effect["cells"]}
+    spec = clear_of_the_line(planted["scenarios"]["sim_effect"])
+    for seed in range(4):
+        flagged = {(r.host, r.path, r.kind, r.history) for r in load_battery(spec, seed, load_cells, effect).rows if r.load_sensitive}
+        # exactly the planted cells: every slope row of a planted (host, path), and nothing else
+        expected = {(h, p, "slope", hist) for h, p in named for hist in (1, 10)}
+        assert flagged == expected, (seed, flagged ^ expected)
+    # the planted runs are what was loaded: they start far above the unplanted runs of their cell
+    tables = simulate.simulate_dataset(spec, None, 0, cells=load_cells, load_effect=effect)
+    runs = tables["runs"]
+    mine = (runs["host"] == "dlb2") & (runs["path"] == "single_node_read") & (runs["nodes"] >= effect["from_nodes"])
+    assert (runs["load_avg_1m"][mine] > 2.0).mean() == pytest.approx(effect["share"], abs=0.2)
+    kept = runs["excluded"] == 0  # the old gate's excluded rows are recorded at their high load
+    assert (runs["load_avg_1m"][kept & ~mine & (runs["host"] == "dlb2")] < 1.0).all()
+
+
+def test_load_effect_leaves_the_other_cells_alone(planted, load_cells):
+    spec = planted["scenarios"]["sim_effect"]
+    effect = planted["load_effect"]
+    plain = simulate.simulate_dataset(spec, None, 3, cells=load_cells)["runs"]
+    loaded = simulate.simulate_dataset(spec, None, 3, cells=load_cells, load_effect=effect)["runs"]
+    named = np.isin(np.char.add(np.char.add(plain["host"], "/"), plain["path"]), [f"{c['host']}/{c['path']}" for c in effect["cells"]])
+    assert named.any() and not named.all()
+    for column, values in plain.items():
+        same = values[~named] == loaded[column][~named]
+        assert (same | (values[~named] != values[~named])).all(), column  # a draw of the effect never touches another cell
+    assert (plain["median_ns"][named] != loaded["median_ns"][named]).any()
+
+
+def test_no_load_effect_flags_nothing(planted, load_cells):
+    """Nothing is planted, so nothing is flagged: 200 draws of the battery at the planted spread (0.15)."""
+    spec = clear_of_the_line(planted["scenarios"]["sim_effect"])
+    flagged = [(seed, r.host, r.path, r.history) for seed in range(200)
+               for r in load_battery(spec, 1000 + seed, load_cells).rows if r.load_sensitive]
+    assert flagged == []
+
+
+def test_session_pos_is_written_only_when_the_dictionary_declares_it(tmp_path, planted):
+    runs = json.loads((STUDY / "dictionary.json").read_text())
+    declared = {**runs, "variables": [*runs["variables"], {"name": "session_pos", "type": "integer", "missing_codes": ["NA"], "description": "x"}]}
+    path = tmp_path / "declared.json"
+    path.write_text(json.dumps(declared))
+    spec = planted["scenarios"]["sim_null"]
+    cells = [{"host": "mac", "nodes": "160", "history": "1", "path": p, "build_profile": "off"} for p in ("cold_open", "conc_threads_t30_w0")]
+    without = simulate.simulate_dataset(spec, None, 1, cells=cells, runs_per_cell=2)
+    with_it = simulate.simulate_dataset(spec, None, 1, cells=cells, runs_per_cell=2, dictionary=path)
+    assert "session_pos" not in without["runs"] and "session_pos" in with_it["runs"]
+    assert simulate.RUNS_HEADER == [v["name"] for v in runs["variables"]]  # the contract's own header is unchanged
+    simulate.write_dataset(with_it, {name: tmp_path / f"{name}.csv" for name in with_it})
+    header = (tmp_path / "runs.csv").read_text().splitlines()[0].split(",")
+    assert "session_pos" in header and header.index("session_pos") == header.index("order_index") + 1
+    assert set(read_csv(tmp_path / "runs.csv")["session_pos"]) == {"NA"}
+    simulate.write_dataset(without, {name: tmp_path / f"w_{name}.csv" for name in without})
+    assert "session_pos" not in (tmp_path / "w_runs.csv").read_text().splitlines()[0]
+
+
+def test_cells_without_concurrency_simulate(planted):
+    """A cell list with no `conc_` path has no throughput rows and is not an error."""
+    cells = [{"host": "mac", "nodes": "160", "history": "1", "path": "cold_open", "build_profile": "off"}]
+    tables = simulate.simulate_dataset(planted["scenarios"]["sim_null"], None, 1, cells=cells, runs_per_cell=3)
+    assert len(tables["runs"]["run_id"]) >= 3 and len(tables["throughput"]["run_id"]) == 0
+    assert (tables["runs"]["threads"] == 1).all() and (tables["runs"]["processes"] == 1).all()

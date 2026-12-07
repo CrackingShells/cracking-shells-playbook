@@ -26,6 +26,11 @@ CELL_KEY = ("host", "path", "nodes", "history", "build_profile", "run_location")
 # `load_dataset` reads `dataset_id` as the runs table and these ids as its siblings.
 SIBLINGS = ("stages", "throughput")
 
+# Columns of the runs table that older data do not carry: absent from a table whose dictionary
+# declares them, they read as all-missing. `session_pos` (the place of a run inside its session) is
+# added to the dictionary by `bench_sessions`; the loader is ready for it before that.
+OPTIONAL_RUN_COLUMNS = ("session_pos",)
+
 
 @dataclass(frozen=True)
 class Dataset:
@@ -62,6 +67,17 @@ class Dataset:
             )
             out[key] = sel[group]
         return out
+
+
+def start_load(runs: Mapping[str, np.ndarray]) -> np.ndarray:
+    """The load each run started under, one number per run: `load_avg_1m` on Unix, `cpu_busy_pct` on
+    Windows (the other column is `nan` there), `nan` where a run has neither.
+
+    A covariate and nothing else: no row is kept or dropped by it. The two scales are not comparable,
+    so a reading of it is always within one host.
+    """
+    unix, windows = runs["load_avg_1m"], runs["cpu_busy_pct"]
+    return np.where(np.isfinite(unix), unix, windows)
 
 
 def read_dictionary(path: str | Path) -> dict:
@@ -101,7 +117,7 @@ def from_columns(
     """Build a `Dataset` from raw columns: keys `runs` (required), `stages` and `throughput`."""
     if "runs" not in tables:
         raise KeyError("from_columns needs a 'runs' table")
-    runs_all = _typed(tables["runs"], dictionaries["runs"], "runs")
+    runs_all = _typed(tables["runs"], dictionaries["runs"], "runs", optional=OPTIONAL_RUN_COLUMNS)
     if np.unique(runs_all["run_id"]).size != runs_all["run_id"].size:
         raise ValueError("runs: run_id is not unique")
     kept = _kept_mask(runs_all["excluded"], runs_all["signature_ok"])
@@ -157,13 +173,26 @@ def _check_kept(runs: dict[str, np.ndarray], kept: np.ndarray) -> None:
             raise ValueError("runs: reads_per_s differs from reads_completed over window_ns")
 
 
-def _typed(table: Mapping[str, Sequence], dictionary: Mapping, name: str) -> dict[str, np.ndarray]:
+def _typed(
+    table: Mapping[str, Sequence], dictionary: Mapping, name: str, optional: Sequence[str] = ()
+) -> dict[str, np.ndarray]:
     specs = {v["name"]: v for v in dictionary["variables"]}
-    missing = [c for c in specs if c not in table]
+    absent_ok = [c for c in optional if c in specs and c not in table]
+    missing = [c for c in specs if c not in table and c not in absent_ok]
     extra = [c for c in table if c not in specs]
     if missing or extra:
         raise ValueError(f"{name}: columns missing {missing}, not in the dictionary {extra}")
-    return {col: _column(table[col], specs[col], f"{name}.{col}") for col in specs}
+    rows = len(next(iter(table.values()))) if table else 0
+    typed = {}
+    for col, spec in specs.items():
+        if col in absent_ok:  # an older table: the column is all missing
+            typed[col] = np.full(rows, "") if spec["type"] == "string" else np.full(rows, np.nan)
+        elif col in optional:  # an older table may spell the same thing NA without declaring the code
+            codes = [*spec.get("missing_codes", []), "NA"]
+            typed[col] = _column(table[col], {**spec, "missing_codes": codes}, f"{name}.{col}")
+        else:
+            typed[col] = _column(table[col], spec, f"{name}.{col}")
+    return typed
 
 
 def _column(raw: Sequence, spec: Mapping, label: str) -> np.ndarray:

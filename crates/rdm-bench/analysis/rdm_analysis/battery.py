@@ -27,6 +27,8 @@ SQ3_PATHS = ("conc_threads_t30_w0", "conc_threads_t30_w1", "conc_procs_p30_w0", 
 SHARE_NODES = 16000  # P1 reads the stage shares at 16k
 MIN_CLUSTERS = 3  # K = 2 has three distinct resamples: an interval on fewer clusters never reads as a result
 LOW_K = 5  # fewer clusters than this is flagged `low_k` (visible, and classified all the same)
+LOAD_TRIM_Q = 0.90  # the sensitivity estimate drops runs that started above this quantile of their host's load
+LOAD_REF_Q = 0.10  # the regression estimate reads a run as if it had started at this quantile (a quiet host)
 CLOSURE_TOLERANCE = 0.05  # R01's closure control: exclusive times sum to the wall time within 5%
 
 Direction = Literal["below", "above"]
@@ -288,6 +290,149 @@ def stage_shares(
     )
 
 
+def _load_regression_columns(values: np.ndarray, load: np.ndarray, stratum: np.ndarray):
+    """Per-run `(x*y, x*x)` of log(value) and load, each centred within its stratum (fixed effects of
+    size), over the runs that have a load; and those runs' mask. The centring is done once on the
+    sample, so the pooled slope of a resample is a ratio of cluster sums."""
+    ok = np.isfinite(load)
+    y = np.log(values)
+    cx, cy = np.zeros_like(load), np.zeros_like(load)
+    for s in np.unique(stratum[ok]):
+        rows = ok & (stratum == s)
+        cx[rows] = load[rows] - load[rows].mean()
+        cy[rows] = y[rows] - y[rows].mean()
+    return ok, np.column_stack([cx * cy, cx * cx])[ok]
+
+
+def load_slope_ci(
+    values: np.ndarray,
+    cluster_index: np.ndarray,
+    load: np.ndarray,
+    stratum: np.ndarray | None = None,
+    *,
+    level: float = 0.95,
+    B: int = 10_000,
+    rng: "np.random.Generator | int | Sequence[int]",
+) -> Estimate:
+    """OLS of log(per-run value) on start load, size fixed effects (`stratum`) taken out, with a
+    percentile interval resampling clusters (within a stratum). `point` is the change of log(value)
+    per unit of load; the load is the host's own scale (load average on Unix, CPU busy percent on
+    Windows). Runs with no load are left out of the fit. `nan` (with `n_rows` of the runs used) when
+    the load has no spread in any stratum. One call of the one engine, on its counts kernel."""
+    vals = np.asarray(values, dtype=np.float64)
+    ids = np.asarray(cluster_index)
+    strat = np.zeros(vals.shape, dtype=np.int64) if stratum is None else np.asarray(stratum)
+    if np.any(vals <= 0):
+        raise ValueError("load_slope_ci takes the log of the values: they must be positive")
+    ok, table = _load_regression_columns(vals, np.asarray(load, dtype=np.float64), strat)
+    n_clusters = int(np.unique(ids[ok]).size)
+    total = table.sum(axis=0) if table.size else np.zeros(2)
+    if total[1] <= 0.0 or n_clusters < 2:
+        nan = float("nan")
+        return Estimate(nan, nan, nan, level, n_clusters, int(ok.sum()))
+
+    def statistic(sums: np.ndarray) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return sums[:, 0] / sums[:, 1]
+
+    draws = cluster_bootstrap(table, ids[ok], statistic, B, rng, stratum=strat[ok], counts=True)
+    lo, hi = _interval(draws[np.isfinite(draws)], (1 - level) / 2, 1 - (1 - level) / 2)
+    return Estimate(float(total[0] / total[1]), float(lo), float(hi), level, n_clusters, int(ok.sum()))
+
+
+def load_trimmed_ci(
+    estimate: Callable[[np.ndarray, np.ndarray, np.ndarray], Estimate],
+    values: np.ndarray,
+    cluster_index: np.ndarray,
+    stratum: np.ndarray,
+    load: np.ndarray,
+    cut: float,
+    primary: Estimate,
+) -> tuple[Estimate, int] | None:
+    """The cell's estimate again without the runs that started above `cut` (the host's 90th
+    percentile of start load), and how many that is. `estimate(values, clusters, stratum)` is the
+    cell's own estimator. A run with no load is kept. With nothing above `cut` the answer is
+    `primary` itself, so resampling noise alone never separates the two. `None` when a size loses
+    every run: a slope over fewer sizes would answer another question."""
+    drop = np.asarray(load) > cut
+    if not drop.any():
+        return primary, 0
+    keep = ~drop
+    if keep.sum() == 0 or np.unique(stratum[keep]).size < np.unique(stratum).size:
+        return None
+    return estimate(values[keep], cluster_index[keep], stratum[keep]), int(drop.sum())
+
+
+def _adjusted_to_load(values: np.ndarray, load: np.ndarray, beta: float, ref: float) -> np.ndarray:
+    """`values` as if every run had started at load `ref`, under the fitted `beta` (a run with no load stays)."""
+    return np.where(np.isfinite(load), values * np.exp(-beta * (load - ref)), values)
+
+
+def _verdict_differs(primary_outcome: Outcome | None, primary: Estimate, other: Estimate | None, other_outcome: Outcome | None) -> bool:
+    """Whether a sensitivity estimate reads differently from the primary one.
+
+    A verdict that becomes decisive, or decisive the other way, always differs. A decisive verdict that
+    only becomes inconclusive differs when the primary point is outside the sensitivity interval: when it
+    is inside, the two estimates agree and the wider interval is the cost of fewer runs, not of load."""
+    if other is None or other_outcome is None or primary_outcome is None or other_outcome is primary_outcome:
+        return False
+    if other_outcome is Outcome.INCONCLUSIVE:
+        return not (other.lo <= primary.point <= other.hi)
+    return True
+
+
+def _load_fields(
+    fit: Callable[..., Estimate],
+    values: np.ndarray,
+    clusters: np.ndarray,
+    stratum: np.ndarray,
+    load: np.ndarray,
+    cut: float,
+    ref: float,
+    primary: Estimate,
+    outcome: Outcome | None,
+    line: float,
+    direction: Direction,
+    B: int,
+    rng: list,
+) -> dict:
+    """The `load_*` fields of one cell: trimmed, regression and adjusted estimates, and the flag.
+    `fit(values, clusters, stratum, rng)` is the cell's estimator with its draws seeded by `rng`.
+    Three extra engine calls at most; the primary estimate is not touched."""
+    out: dict = {}
+    notes = []
+    read = outcome is not None
+    trim_est = adj_est = None
+
+    def read_outcome(est: Estimate) -> Outcome | None:
+        return classify(est, line, direction) if read and est.n_clusters >= MIN_CLUSTERS else None
+
+    trimmed = load_trimmed_ci(lambda v, c, s: fit(v, c, s, [*rng, 1]), values, clusters, stratum, load, cut, primary)
+    if trimmed is None:
+        notes.append("trimmed estimate not made: a size has no run at or below the 90th percentile of load")
+    else:
+        trim_est, dropped = trimmed
+        out.update(load_trim_point=float(trim_est.point), load_trim_lo=float(trim_est.lo), load_trim_hi=float(trim_est.hi),
+                   load_trim_outcome=read_outcome(trim_est), load_n_trimmed=dropped)
+    if not (np.all(values > 0) and np.isfinite(load).any()):
+        notes.append("load slope not made: a non-positive value or no start load")
+    else:
+        beta = load_slope_ci(values, clusters, load, stratum, B=B, rng=[*rng, 2])
+        out.update(load_slope=beta.point, load_slope_lo=beta.lo, load_slope_hi=beta.hi)
+        if np.isfinite(beta.point):
+            adj = adj_est = fit(_adjusted_to_load(values, load, beta.point, ref), clusters, stratum, [*rng, 3])
+            out.update(load_adj_point=float(adj.point), load_adj_lo=float(adj.lo), load_adj_hi=float(adj.hi),
+                       load_adj_outcome=read_outcome(adj))
+        else:
+            notes.append("load has no spread")
+    changed = [
+        _verdict_differs(outcome, primary, est, o)
+        for est, o in ((trim_est, out.get("load_trim_outcome")), (adj_est, out.get("load_adj_outcome")))
+    ]
+    out.update(load_sensitive=read and any(changed), load_note="; ".join(notes))
+    return out
+
+
 def classify(est: Estimate, line: float, direction: Direction) -> Outcome:
     """One cell against its line. `below`: SQ1, SQ2 (support when the interval is wholly under it);
     `above`: SQ3 (support when the lower bound reaches it). An interval that straddles, or that rests
@@ -333,6 +478,25 @@ class CellRow:
     low_k: bool = True  # fewer than `LOW_K` clusters
     exploratory: bool = False
     note: str = ""
+    # Load as a covariate (R01 amended 2026-12-07: no run is dropped for its load, so each estimate is
+    # shown beside how much it depends on it). `trim`: the estimate without the runs above the host's
+    # 90th percentile of start load. `slope`: OLS of log(per-run value) on start load, with its
+    # interval. `adj`: the estimate with every run read at the host's 10th-percentile load. The
+    # outcomes are None where a cell has no line or the estimate cannot be made (see `load_note`).
+    load_trim_point: float = float("nan")
+    load_trim_lo: float = float("nan")
+    load_trim_hi: float = float("nan")
+    load_trim_outcome: Outcome | None = None
+    load_n_trimmed: int = 0
+    load_slope: float = float("nan")  # change of log(value) per unit of start load
+    load_slope_lo: float = float("nan")
+    load_slope_hi: float = float("nan")
+    load_adj_point: float = float("nan")
+    load_adj_lo: float = float("nan")
+    load_adj_hi: float = float("nan")
+    load_adj_outcome: Outcome | None = None
+    load_sensitive: bool = False  # the verdict against the line differs under `trim` or `adj`; the row stays
+    load_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -481,17 +645,18 @@ def run_battery(
     jobs.sort(key=lambda job: job[0])
 
     index = ds.cells()
+    lc = _load_context(ds)
     rows, share_rows = [], []
     for key, levels in jobs:
         rng = [seed, zlib.crc32("|".join(map(str, key)).encode())]  # a stable function of the cell, not of the job list
         kind, host = key[0], key[1]
         common = {"host": host, "os": os_of[host], "path": key[2]}
         if kind == "1slope":
-            rows.append(_slope_row(ds, index, key, levels, common, lines, B, rng))
+            rows.append(_slope_row(ds, index, key, levels, common, lines, B, rng, lc))
         elif kind == "2median":
-            rows.append(_median_row(ds, index, key, common, B, rng))
+            rows.append(_median_row(ds, index, key, common, B, rng, lc))
         elif kind == "3throughput":
-            rows.append(_throughput_row(ds, index, key, common, lines, B, rng))
+            rows.append(_throughput_row(ds, index, key, common, lines, B, rng, lc))
         else:
             share_rows.append(_share_row(ds, index, key, common, names, matrix, B, rng))
     pattern = {h: pattern_of([r for r in rows if r.host == h]) for h in sorted(hosts)}
@@ -502,6 +667,30 @@ def run_battery(
     return BatteryResult(rows, share_rows, pattern, attrition, absent, ds.dataset_id, ds.origin, seed, B)
 
 
+@dataclass(frozen=True)
+class _LoadContext:
+    """Start load of every kept run, and each (host, build)'s cut and reference quantiles of it."""
+
+    load: np.ndarray  # one per kept run, `nan` where a run has none
+    cuts: dict  # (host, build_profile) -> (90th percentile, 10th percentile)
+
+    def of(self, host: str, build: str) -> tuple[float, float]:
+        return self.cuts.get((host, build), (float("inf"), float("nan")))
+
+
+def _load_context(ds: Dataset) -> _LoadContext:
+    """Load is read here only to be shown beside the estimates: nothing is filtered by it."""
+    load_all = load.start_load(ds.runs)
+    cuts = {}
+    for host in np.unique(ds.runs["host"]):
+        for build in np.unique(ds.runs["build_profile"]):
+            seen = load_all[(ds.runs["host"] == host) & (ds.runs["build_profile"] == build)]
+            seen = seen[np.isfinite(seen)]
+            if seen.size:
+                cuts[(str(host), str(build))] = tuple(float(q) for q in np.quantile(seen, [LOAD_TRIM_Q, LOAD_REF_Q]))
+    return _LoadContext(load_all, cuts)
+
+
 def _sq_of(path: str) -> str:
     return next((sq for sq, paths in SQ_PATHS.items() if path in paths), "explore")
 
@@ -510,7 +699,7 @@ def _clusters(ds, rows: np.ndarray) -> int:
     return int(np.unique(ds.cluster[rows]).size)
 
 
-def _slope_row(ds, index, key, levels, common, lines, B, rng) -> CellRow:
+def _slope_row(ds, index, key, levels, common, lines, B, rng, lc) -> CellRow:
     _, host, path, history, loc = key
     sq = _sq_of(path)
     base = {**common, "kind": "slope", "sq": sq, "history": history, "run_location": loc, "exploratory": sq == "explore"}
@@ -536,13 +725,20 @@ def _slope_row(ds, index, key, levels, common, lines, B, rng) -> CellRow:
             raise ValueError(f"{key}: files is not one value at nodes {n}")
         x.append(np.log(distinct[0]))
     est = slope_ci(values, ds.cluster[rows], nodes, np.array(x), B=B, rng=rng)
+    outcome = classify(est, base["line"], "below")
+
+    def fit(v, c, s, seed):
+        return slope_ci(v, c, s, np.array(x), B=B, rng=seed)
+
+    cut, ref = lc.of(host, "off")
+    extra = _load_fields(fit, values, ds.cluster[rows], nodes, lc.load[rows], cut, ref, est, outcome, base["line"], "below", B, rng)
     return CellRow(
-        **base, outcome=classify(est, base["line"], "below"), point=est.point, lo=est.lo, hi=est.hi,
-        n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k,
+        **base, outcome=outcome, point=est.point, lo=est.lo, hi=est.hi,
+        n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k, **extra,
     )
 
 
-def _median_row(ds, index, key, common, B, rng) -> CellRow:
+def _median_row(ds, index, key, common, B, rng, lc) -> CellRow:
     _, host, path, history, nodes, loc = key
     sq = _sq_of(path)
     base = {**common, "kind": "median", "sq": sq, "history": history, "nodes": nodes, "run_location": loc, "exploratory": sq == "explore", "level": 0.95}
@@ -556,12 +752,18 @@ def _median_row(ds, index, key, common, B, rng) -> CellRow:
             note=f"non-positive median_ns in {int(np.sum(values <= 0))} run(s)",
         )
     est = median_ci(values, ds.cluster[rows], B=B, rng=rng)
+
+    def fit(v, c, s, seed):
+        return median_ci(v, c, B=B, rng=seed)
+
+    cut, ref = lc.of(host, "off")
+    extra = _load_fields(fit, values, ds.cluster[rows], np.zeros(rows.size, np.int64), lc.load[rows], cut, ref, est, None, float("nan"), "below", B, rng)
     return CellRow(
-        **base, outcome=None, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k
+        **base, outcome=None, point=est.point, lo=est.lo, hi=est.hi, n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k, **extra
     )
 
 
-def _throughput_row(ds, index, key, common, lines, B, rng) -> CellRow:
+def _throughput_row(ds, index, key, common, lines, B, rng, lc) -> CellRow:
     _, host, path, nodes, history, loc = key
     base = {**common, "kind": "throughput", "sq": "SQ3", "history": history, "nodes": nodes, "run_location": loc, "line": lines["SQ3"], "level": 0.90}
     rows = index.get((host, path, nodes, history, "off", loc))
@@ -574,9 +776,16 @@ def _throughput_row(ds, index, key, common, lines, B, rng) -> CellRow:
             note=f"negative reads_per_s in {int(np.sum(values < 0))} run(s)",
         )
     est = throughput_bound(values, ds.cluster[rows], B=B, rng=rng)
+    outcome = classify(est, lines["SQ3"], "above")
+
+    def fit(v, c, s, seed):
+        return throughput_bound(v, c, B=B, rng=seed)
+
+    cut, ref = lc.of(host, "off")
+    extra = _load_fields(fit, values, ds.cluster[rows], np.zeros(rows.size, np.int64), lc.load[rows], cut, ref, est, outcome, lines["SQ3"], "above", B, rng)
     return CellRow(
-        **base, outcome=classify(est, lines["SQ3"], "above"), point=est.point, lo=est.lo, hi=est.hi,
-        n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k,
+        **base, outcome=outcome, point=est.point, lo=est.lo, hi=est.hi,
+        n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k, **extra,
     )
 
 

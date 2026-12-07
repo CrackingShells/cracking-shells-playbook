@@ -141,6 +141,30 @@
       "change": "Two decisions. (1) The 2026-12-05 split of the negative control is accepted, and the whole-build overhead (+5.76% on warm_read_nochange, 500 aged, Mac) is accepted as it is and tracked as a possible optimisation of the profiler. (2) A code change after the pilot tag does not invalidate the runs: it starts a new version. Runs stay comparable on the platforms the change does not touch; runs on a platform it touches are read under the harness_sha they ran on and never pooled across versions. This replaces R01 Part 3's 'a harness fix after it invalidates the runs'.",
       "reason": "Every run already records harness_sha, so a version boundary is visible in the data; discarding runs that the change cannot have affected would waste host time for nothing.",
       "effect_on_claim": "None on SQ1 to SQ3 as long as each cell's runs share one harness_sha; the battery reads a cell whose runs span a version boundary per version, or reruns it."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "load_gate_removed: The load gate is removed everywhere. A run starts whatever the host's load: load_avg_1m (Unix) or cpu_busy_pct (Windows) is recorded per run as a covariate, the cell order is randomized and seeded, and only our own heavy jobs (builds, generations) are kept off a host during its matrix. The analysis reads every kept run and shows beside each estimate a trimmed one (the runs above the host's 90th percentile of start load dropped, per host and build) and a regression of log(per-run median) on load; a cell whose verdict differs under either is flagged load_sensitive, never dropped. The pilot's data, taken under the gate, stay as pilot data.",
+      "reason": "The gate spent about 2 h 10 of a 2 h 20 Mac matrix waiting for an idle machine. A benchmark that waits for idle says nothing about a host that is never idle, and a silent exclusion hides what load does; a starved run is a sensitivity analysis.",
+      "effect_on_claim": "None on SQ1 to SQ3 or their lines. Runs that the gate would have excluded now count in the primary estimate; the load_sensitive flag shows which cells depend on them. exclusion_reason load_gate appears only in pilot data."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "bicmsi_av_state_corrected: bic-msi's antivirus state is corrected. It runs CrowdStrike Falcon active (CSAgent, 7 instances in fltmc) with Defender real-time protection off. The pilot recorded Defender only (av_state off). The Mac also runs CrowdStrike; dlb2 runs neither.",
+      "reason": "R02 found that the filter stack sets the open cost on Windows and that the probe cannot separate CrowdStrike from the other filters; the pilot manifest's note named Defender alone and so understated the condition under which bic-msi was measured.",
+      "effect_on_claim": "None on the lines. CrowdStrike is a fixed, IT-managed condition of bic-msi and the Mac: the host comparison is read with it named, and av_state keeps meaning Defender's real-time protection only."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "role_based_n: n depends on a cell's role. The battery (SQ1 to SQ3 cells, profile-off build) runs n = 10; the probes (P1 stages, P2 writes, P3 ceilings, P4 concurrency) run n = 3. bic-msi's n at 16k aged is agreed with Eliott after phase C, from what the measured run costs are by then.",
+      "reason": "One n for every cell does not fit the wall-clock budget of bic-msi (the SQ3 cell alone is 2h54 at n = 10), while the battery's intervals are the ones the lines are read against and need the sample the sizing gave.",
+      "effect_on_claim": "The lines and the battery's n are unchanged. Probe intervals rest on 3 clusters and are flagged low_k by the battery, so a probe is read as a profile of where time goes, never as a test against a line."
     }
   ]
 }
