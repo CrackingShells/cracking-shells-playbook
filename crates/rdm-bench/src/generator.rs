@@ -266,7 +266,8 @@ fn hash_tree(root: &Path) -> io::Result<Tree> {
 // ---------------------------------------------------------------------------------------------
 // The file system the generator hands the store
 
-type Mirror = BTreeMap<PathBuf, BTreeMap<String, FileStat>>;
+/// The files of each mirrored record directory, by directory name.
+type Mirror = BTreeMap<&'static str, BTreeMap<String, FileStat>>;
 
 /// An `Fs` that forwards every call to the real file system and answers `list_dir` and `stat` of
 /// the three record directories of one campaign from a mirror.
@@ -283,7 +284,9 @@ type Mirror = BTreeMap<PathBuf, BTreeMap<String, FileStat>>;
 /// open on the plain file system read the files, never the mirror.
 struct GenFs {
     inner: RealFs,
-    root: PathBuf,
+    /// The root as text, without a trailing separator. A path that is not UTF-8 is never one of
+    /// the mirrored, so a root that is not is mirrored nowhere.
+    root_text: String,
     dirs: Mutex<Mirror>,
 }
 
@@ -291,7 +294,10 @@ impl GenFs {
     fn new(root: &Path) -> Self {
         Self {
             inner: RealFs,
-            root: root.to_path_buf(),
+            root_text: root
+                .to_string_lossy()
+                .trim_end_matches(std::path::MAIN_SEPARATOR)
+                .to_owned(),
             dirs: Mutex::new(BTreeMap::new()),
         }
     }
@@ -300,18 +306,20 @@ impl GenFs {
         self.dirs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is_record_dir(&self, path: &Path) -> bool {
-        path.parent() == Some(self.root.as_path())
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| RECORD_DIRS.contains(&n))
+    /// The record directory `text` (a path) is, when it is one of the campaign's: read from the text, which is what the store builds by joining names to the root, so that a lookup does
+    /// not parse the path into components.
+    fn record_dir(&self, text: &str) -> Option<&'static str> {
+        let rest = text.strip_prefix(self.root_text.as_str())?;
+        let name = rest.strip_prefix(std::path::MAIN_SEPARATOR)?;
+        RECORD_DIRS.iter().copied().find(|dir| *dir == name)
     }
 
     /// The record directory and the file name, when `path` is a file of a record directory.
-    fn entry<'a>(&self, path: &'a Path) -> Option<(&'a Path, &'a str)> {
-        let dir = path.parent().filter(|d| self.is_record_dir(d))?;
-        Some((dir, path.file_name()?.to_str()?))
+    fn entry<'a>(&self, path: &'a Path) -> Option<(&'static str, &'a str)> {
+        let text = path.to_str()?;
+        let (dir, name) = text.rsplit_once(std::path::MAIN_SEPARATOR)?;
+        let dir = self.record_dir(dir)?;
+        Some((dir, name))
     }
 
     /// Records the file now at `path`, if its directory is mirrored.
@@ -387,11 +395,11 @@ impl Fs for GenFs {
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<String>> {
-        if !self.is_record_dir(path) {
+        let Some(dir) = path.to_str().and_then(|text| self.record_dir(text)) else {
             return self.inner.list_dir(path);
-        }
+        };
         let mut dirs = self.held();
-        if let Some(files) = dirs.get(path) {
+        if let Some(files) = dirs.get(dir) {
             return Ok(files.keys().cloned().collect());
         }
         let mut files = BTreeMap::new();
@@ -405,7 +413,7 @@ impl Fs for GenFs {
             }
         }
         let names = files.keys().cloned().collect();
-        dirs.insert(path.to_path_buf(), files);
+        dirs.insert(dir, files);
         Ok(names)
     }
 
