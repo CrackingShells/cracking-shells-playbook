@@ -1229,3 +1229,54 @@ fn every_record_of_a_sharded_master_is_in_the_stores_own_encoding() {
     }
     assert_eq!(checked, 13 * 500);
 }
+
+/// A campaign small enough to write in a moment as 20 shards, with every kind of record.
+#[cfg(unix)]
+const FEW: generator::Spec = generator::Spec {
+    nodes: 45,
+    history: 10,
+    seed: SEED,
+};
+
+/// A shard that cannot be written fails the whole generation, with the shard's own error, and the
+/// `<dest>.shards` sibling is gone afterwards.
+#[cfg(unix)]
+#[test]
+fn a_failing_shard_fails_the_generation_and_removes_its_shard_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Scratch::new();
+    let dest = root.path().join("c");
+    let siblings = root.path().join("c.shards");
+    // An empty directory nobody may write into: the pool starts, every shard fails to be created.
+    fs::create_dir(&siblings).expect("the shard directory");
+    fs::set_permissions(&siblings, fs::Permissions::from_mode(0o555)).expect("read-only");
+    let err = generator::generate_sharded_by(&FEW, &dest, 3).expect_err("no shard can be written");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+    assert!(!siblings.exists(), "the shard directories are removed");
+    assert!(
+        !dest.join("nodes").is_dir() || record_files(&dest, "nodes").is_empty(),
+        "nothing was merged into the destination"
+    );
+}
+
+/// A generator killed during a sharded build leaves `.tmp-<name>-<pid>.shards` next to its
+/// temporary master; the next generation of the key removes it, read-only files included.
+#[test]
+fn a_killed_sharded_run_leaves_a_sibling_that_the_next_generation_removes() {
+    let home = Scratch::new();
+    let spec = small(SEED);
+    let name = generator::master_name(&spec, &generator::generator_sha());
+    let masters = home.path().join("masters");
+    let killed = masters.join(format!(".tmp-{name}-4242.shards"));
+    let other_key = masters.join(".tmp-n1-h1-s1-gabc-4242.shards");
+    generator::generate(&small(SEED + 1), &killed).expect("a campaign");
+    generator::generate(&small(SEED + 2), &other_key).expect("a campaign of another key");
+    generator::make_read_only(&killed).expect("read-only");
+    let (master, _) = generator::generate_master_in(home.path(), &spec).expect("a master");
+    assert!(master.is_dir());
+    assert!(
+        !killed.exists(),
+        "the killed run's shard directory is removed"
+    );
+    assert!(other_key.exists(), "another key's leftover is not touched");
+}

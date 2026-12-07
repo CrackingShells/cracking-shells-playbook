@@ -1249,6 +1249,20 @@ pub(crate) fn generate_with(spec: &Spec, dest: &Path, force: Option<bool>) -> io
     generate_on(spec, dest, Arc::new(GenFs::new(dest)), force, None).map(|(meta, _)| meta)
 }
 
+/// `generate` written as shards by exactly `jobs` workers, for the test that the bytes do not
+/// depend on the pool.
+#[cfg(test)]
+pub(crate) fn generate_sharded_by(spec: &Spec, dest: &Path, jobs: usize) -> io::Result<Meta> {
+    generate_on(
+        spec,
+        dest,
+        Arc::new(GenFs::new(dest)),
+        Some(true),
+        Some(jobs),
+    )
+    .map(|(meta, _)| meta)
+}
+
 /// The directory holding masters, run copies and scratch: `RDM_BENCH_HOME`, else `.rdm-bench` in the
 /// working directory. Ignored by git.
 #[must_use]
@@ -1877,5 +1891,173 @@ mod tests {
         assert_eq!(tree.hash, "c3f84f9fa3c6b7e2");
         put("nodes", "a.json", b"changed");
         assert_ne!(hash_tree(root.path()).expect("a tree").hash, tree.hash);
+    }
+
+    fn spec_of(nodes: u32, history: u32) -> Spec {
+        Spec {
+            nodes,
+            history,
+            seed: 5,
+        }
+    }
+
+    #[test]
+    fn the_worker_count_is_the_rule_of_the_cores_and_the_environment() {
+        // No override: half the cores, at most 6, at least 1, at most the shards.
+        assert_eq!(workers(20, 12, None), 6);
+        assert_eq!(workers(20, 64, None), 6);
+        assert_eq!(workers(20, 8, None), 4);
+        assert_eq!(workers(20, 3, None), 1);
+        assert_eq!(workers(20, 1, None), 1);
+        assert_eq!(workers(20, 0, None), 1);
+        assert_eq!(workers(2, 12, None), 2);
+        assert_eq!(workers(0, 12, None), 1);
+        // RDM_BENCH_JOBS wins when it is a number, spaces ignored, then is clamped to 1..=shards.
+        assert_eq!(workers(20, 12, Some("4")), 4);
+        assert_eq!(workers(20, 12, Some(" 9 ")), 9);
+        assert_eq!(workers(20, 2, Some("12")), 12);
+        assert_eq!(workers(20, 12, Some("99")), 20);
+        assert_eq!(workers(20, 12, Some("0")), 1);
+        // Anything else is ignored, as if it were not set.
+        assert_eq!(workers(20, 12, Some("")), 6);
+        assert_eq!(workers(20, 12, Some("many")), 6);
+        assert_eq!(workers(20, 12, Some("-2")), 6);
+        assert_eq!(workers(20, 12, Some("2.5")), 6);
+        assert_eq!(workers(20, 8, Some("x")), 4);
+    }
+
+    #[test]
+    fn the_sharding_threshold_is_1600_aged_and_5000_fresh() {
+        assert!(!sharded(&spec_of(1_599, 10), None));
+        assert!(sharded(&spec_of(1_600, 10), None));
+        assert!(sharded(&spec_of(16_000, 10), None));
+        assert!(!sharded(&spec_of(4_999, 1), None));
+        assert!(sharded(&spec_of(5_000, 1), None));
+        // The aged threshold does not apply to a fresh campaign, nor the fresh to an aged one.
+        assert!(!sharded(&spec_of(1_600, 1), None));
+        assert!(sharded(&spec_of(1_600, 10), None) && sharded(&spec_of(5_000, 10), None));
+        // A caller that decides is obeyed either way.
+        assert!(sharded(&spec_of(3, 1), Some(true)));
+        assert!(!sharded(&spec_of(16_000, 10), Some(false)));
+    }
+
+    /// The depth of node `i`: the length of its chain of parents.
+    fn depth_in(layout: &Layout, mut i: usize) -> usize {
+        let mut depth = 0;
+        while let Some(Some(parent)) = layout.parents.get(i) {
+            depth += 1;
+            i = *parent;
+        }
+        depth
+    }
+
+    /// `(nodes at each depth)` of the nodes in `which`.
+    fn per_depth(layout: &Layout, which: impl Iterator<Item = usize>) -> Vec<usize> {
+        let mut counts = Vec::new();
+        for i in which {
+            let d = depth_in(layout, i);
+            if counts.len() <= d {
+                counts.resize(d + 1, 0);
+            }
+            if let Some(c) = counts.get_mut(d) {
+                *c += 1;
+            }
+        }
+        counts
+    }
+
+    /// The tree, derived by hand from the balanced fill and written out as numbers, not from
+    /// `layout()`: 16 000 nodes are the root, 20 level-1 nodes, and 15 979 below them shared as
+    /// 799 for each of the first 19 subtrees and 798 for the last (15 979 = 20 x 798 + 19). In a
+    /// subtree of `L` nodes below its level-1 node, local nodes 1 to 20 are level 2 (20 nodes),
+    /// 21 to 420 level 3 (400 nodes), 421 to `L` level 4 (`L - 420`: 379, or 378 in the last).
+    /// Level-3 node `j` has the children `20 j + 1` to `min(20 j + 20, L)`: 18 level-3 nodes per
+    /// subtree (21 to 38) have 20, node 39 has 19 (or 18 in the last subtree), the others none.
+    #[test]
+    fn the_layout_of_16k_nodes_is_the_balanced_fill_to_depth_4() {
+        let l = layout(16_000);
+        assert_eq!(l.parents.len(), 16_000);
+        assert_eq!(l.spine, 21);
+        assert_eq!(per_depth(&l, 0..16_000), [1, 20, 400, 8_000, 7_579]);
+        // 1 + 20 + 400 directories above level 3, and 19 of the 40 level-3 nodes of each subtree.
+        assert_eq!(
+            l.has_children.iter().filter(|d| **d).count(),
+            1 + 20 + 400 + 20 * 19
+        );
+        let mut kids = vec![0usize; 16_000];
+        for parent in l.parents.iter().flatten() {
+            if let Some(k) = kids.get_mut(*parent) {
+                *k += 1;
+            }
+        }
+        let histogram = |n: usize| kids.iter().filter(|k| **k == n).count();
+        assert_eq!(
+            (histogram(20), histogram(19), histogram(18), histogram(0)),
+            (1 + 20 + 400 + 20 * 18, 19, 1, 16_000 - 801)
+        );
+        assert_eq!(l.own.len(), 20);
+        for (s, own) in l.own.iter().enumerate() {
+            let len = if s < 19 { 799 } else { 798 };
+            assert_eq!(own.len(), len, "subtree {s}");
+            // Its level-1 node (position s + 1) and its own nodes: 1, 20, 400, then the rest.
+            let nodes = std::iter::once(s + 1).chain(own.clone());
+            assert_eq!(
+                per_depth(&l, nodes),
+                [0, 1, 20, 400, len - 420],
+                "subtree {s}"
+            );
+        }
+        // Creation order: a parent always comes before its children, subtrees one after the other.
+        assert_eq!(l.own.first().map(|r| r.start), Some(21));
+        assert_eq!(l.own.last().map(|r| r.end), Some(16_000));
+        for (i, parent) in l.parents.iter().enumerate() {
+            assert!(parent.is_none_or(|p| p < i), "node {i}");
+        }
+    }
+
+    #[test]
+    fn the_layout_of_500_and_of_a_few_nodes() {
+        // 500 = 21 + 479 = 21 + 20 x 23 + 19: 24 below the first 19 level-1 nodes, 23 below the
+        // last; 20 at level 2 and the rest (4, or 3) at level 3.
+        let l = layout(500);
+        assert_eq!(per_depth(&l, 0..500), [1, 20, 400, 79]);
+        assert_eq!(l.has_children.iter().filter(|d| **d).count(), 1 + 20 + 20);
+        assert_eq!(l.own.iter().map(|r| r.len()).collect::<Vec<_>>(), {
+            let mut v = vec![24; 19];
+            v.push(23);
+            v
+        });
+        // Below 21 nodes only part of level 1 exists, and the subtrees are empty.
+        let l = layout(10);
+        assert_eq!(per_depth(&l, 0..10), [1, 9]);
+        assert!(l.own.iter().all(|r| r.is_empty()));
+        assert_eq!(l.has_children.iter().filter(|d| **d).count(), 1);
+        // 21 nodes: the spine and nothing else.
+        assert_eq!(per_depth(&layout(21), 0..21), [1, 20]);
+    }
+
+    /// The bytes of a merged master do not depend on how many workers wrote its shards.
+    #[test]
+    fn the_master_hash_is_the_same_for_every_worker_count() {
+        let spec = spec_of(45, 10);
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let metas: Vec<_> = [1usize, 3, 20]
+            .iter()
+            .map(|jobs| {
+                let dest = root.path().join(format!("w{jobs}"));
+                (
+                    jobs,
+                    generate_sharded_by(&spec, &dest, *jobs).expect("sharded"),
+                )
+            })
+            .collect();
+        for (jobs, meta) in &metas {
+            assert_eq!((meta.nodes, meta.amendments, meta.comments), (45, 450, 90));
+            assert_eq!(
+                Some(&meta.master_hash),
+                metas.first().map(|(_, first)| &first.master_hash),
+                "{jobs} workers wrote other bytes"
+            );
+        }
     }
 }
