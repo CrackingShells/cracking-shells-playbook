@@ -1186,17 +1186,20 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
         ("ceiling_digest", 160, 1),
         ("ceiling_list_only", 160, 1),
     ];
-    let grid = write_grid(home.path(), "mac", &cells);
+    // The rows are fixtures of the check, made by a host whose gate does not depend on the machine
+    // under the test: `macos` has none. The gate of `mac` reads the load average, which Windows has
+    // not, and a gate that cannot read its load stays shut whatever its limit, so a matrix run as
+    // `mac` there excludes every row for `load_gate`. The rows are given to `mac` below, with a load
+    // set by the test, as they are given to `bicmsi` at the end.
+    let grid = write_grid(home.path(), "macos", &cells);
     let ran = matrix(
         home.path(),
-        "mac",
+        "macos",
         &grid,
         &out,
         &[
             "--runs",
             "1",
-            "--gate-limit",
-            "1000",
             "--skip",
             "ceiling_list_only",
             "--reason",
@@ -1215,7 +1218,9 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
     // The columns the closures above read are the contract's: `path` and `excluded`.
     assert_eq!(data.column("path"), 11);
     assert_eq!(data.column("excluded"), 27);
-    // A load under the gate on every kept row: the machine's own may be above 1.5.
+    // The rows are the Mac's, with a load under its gate on every kept row.
+    data.set("host", "mac", |_| true);
+    let grid = write_grid(home.path(), "mac", &cells);
     data.set("load_avg_1m", "0.5", kept);
     let baseline = data.check("mac", &grid);
     assert!(
