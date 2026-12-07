@@ -175,6 +175,15 @@ Readers take no lock and write nothing (I11).
 completely under another name first and then renamed into place, so a reader opening a path gets the
 old file or the new one, never a torn one. Guarded by `reader_sees_old_or_new_never_partial`.
 
+**Known limit (Eliott, 2026-12-07):** the promise holds on a file system whose rename is atomic to
+the processes opening the file. On GitHub's `windows-latest` (Windows Server 2025, build 26100) it
+does not: while a rename-over completes, a concurrent open can get "file not found" or "access
+denied" for milliseconds to hundreds of milliseconds, although the rename succeeds on its first
+attempt. The gap is inside the operating system's rename, not in rdm's publish, and was not seen on
+Windows 11 (build 26300) or macOS (`__reports__/m1-core-foundation/05-windows_replace_gap_v0.md`).
+The guard and the hammer `many_readers_never_see_the_name_in_transition` are ignored on Windows and
+run there with `--ignored`.
+
 What a reader is **not** given is a snapshot across files. During a multi-file operation it can read
 some files before and some after. The write order below makes every such mixture a valid campaign
 (no node names a missing parent, no later step is needed to make the files parse), and that is all it

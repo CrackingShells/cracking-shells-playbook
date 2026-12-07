@@ -255,7 +255,24 @@ fn replace_under_reader(fs: &Spy, test_name: &str, load: &Load) -> (String, usiz
     (result, ticks, diagnosis)
 }
 
+/// A reader opening a file while a writer replaces it gets the old file or the new one, never
+/// neither and never a part.
+///
+/// Known limit (Eliott, 2026-12-07): on GitHub's `windows-latest` (Windows Server 2025, build
+/// 26100) the operating system's rename-over can make the name missing, or the open denied, for
+/// a few ms to a few hundred ms while other processes open the file. The replace itself succeeds on
+/// its first attempt, so rdm cannot close the gap. For this guard it is rare (one CI failure, then
+/// 0 of 900 reruns on the same runner); the hammer below hits it on almost every run. It was not
+/// seen on Windows 11 (build 26300) or macOS. The guard is ignored on Windows so that this rare
+/// failure does not turn CI red; run it there with `--ignored`. The diagnosis is in
+/// `__reports__/m1-core-foundation/05-windows_replace_gap_v0.md`.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "known limit: the OS rename on windows-latest (Server 2025, build 26100) rarely hides \
+              the name from concurrent readers; see \
+              __reports__/m1-core-foundation/05-windows_replace_gap_v0.md"
+)]
 fn reader_sees_old_or_new_never_partial() {
     if let Some((role, dir)) = child_role() {
         assert_eq!(role, "reader");

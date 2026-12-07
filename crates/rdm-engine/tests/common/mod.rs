@@ -49,12 +49,20 @@ pub fn spawn_child(
     extra_env: &[(&str, &str)],
 ) -> ChildProc {
     let mut cmd = Command::new(std::env::current_exe().expect("current_exe"));
-    cmd.args([test_name, "--exact", "--nocapture", "--test-threads=1"])
-        .env(ROLE, role)
-        .env(DIR, dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+    // `--include-ignored`: a parent run with `--ignored` must still find its child, which carries
+    // the same `#[ignore]`.
+    cmd.args([
+        test_name,
+        "--exact",
+        "--include-ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(ROLE, role)
+    .env(DIR, dir)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::inherit());
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
