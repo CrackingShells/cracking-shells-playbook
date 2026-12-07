@@ -14,7 +14,7 @@
 - ⬜ [static] A verifier checks that the numbers regenerate, that inconclusive is not read as a pass, the P-labels, and SQ3 on its lower bound (R01 verifier table, plus the sanity line: an equivalent of each new helper that already existed, leftovers in the diff, the script's measured cost on the real datasets, fit to the architecture report)
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py findings_report` passes
 - ⬜ [static] Its consumers (`architecture_report`, the redesign's rerun) can use the output as it is
-**References**: [R01 Part 1, hypotheses, pattern-of-outcomes table and "Multiplicity"](../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — how each outcome is read and what the conjunction means; [R01 Part 3, findings_report row](../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the regeneration rule; the writing-reports skill, findings type — data first, tables, charts, steering questions
+**References**: [R01 Part 1, hypotheses, pattern-of-outcomes table and "Multiplicity"](../../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — how each outcome is read and what the conjunction means; [R01 Part 3, findings_report row](../../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the regeneration rule; the writing-reports skill, findings type — data first, tables, charts, steering questions
 
 ## Step 1: The regeneration script
 **Goal**: One script turns the datasets into every table the report holds, each row with a dataset id and a stable row id.

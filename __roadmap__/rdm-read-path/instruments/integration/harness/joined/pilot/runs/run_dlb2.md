@@ -1,21 +1,22 @@
 # Run: dlb2
 
-**Goal**: The full matrix is measured on dlb2 (Linux, i9-10940X, ext4 SSD) over `ssh dlb2` at n = 10 or more, P1 and P3 cells first, load-gated, from the tagged release build copied to a SHA-named path, supervised by the detached session `rdm-run-dlb2`.
+**Goal**: The full matrix is measured on dlb2 (Linux, i9-10940X, ext4 SSD) over `ssh dlb2` at its role's n (battery 10, probes 3), P1 and P3 cells first, gate-free (load recorded, order randomized, sessions), projected at about 28 min, from the tagged release build copied to a SHA-named path, supervised by the detached session `rdm-run-dlb2`.
 **Pre-conditions**:
 - [ ] The pilot tag `rdm-bench-pilot` exists and `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes
 - [ ] The pilot's n is recorded in `crates/rdm-bench/study/manifest.json`; the run starts at n = 10 without waiting for Eliott's answer on n, and the runs he then approves are added
 - [ ] Eliott has answered the Phase 0 ask for dlb2 (rustup, stable and 1.88); until then nothing is installed on the host
-- [ ] dlb2 is quiet (1-minute load below 1.0) and nothing else builds on it
+- [ ] The masters are shipped, not generated here: `rdm-bench unpack` verified the archive's SHA-256, the file count and the master's `master_hash`, the clock-skew preflight passed (every mtime at least 60 s old), and the projected duration printed before the matrix is within the host's budget (runtime table: 28m00)
+- [ ] Nothing of ours builds or generates on the host during the matrix (the matrix refuses to start while our own `cargo`, `rustc` or `rdm-bench generate` runs); background load is recorded per row and never waited for
 **Success Gates**:
 - ⬜ [run] `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes at the end of the leaf: the code that ran is the code the pilot tag froze
-- ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host dlb2 --data crates/rdm-bench/study/data/real/dlb2` passes: every cell of `cells_expected.csv` for this host is in `runs.csv` at n = 10 or more, each exclusion carries its reason, and every kept row starts below the load gate (1-minute load average below 1.0)
+- ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host dlb2 --data crates/rdm-bench/study/data/real/dlb2` passes: every cell of `cells_expected.csv` for this host is in `runs.csv` at its role's n, each exclusion carries its reason, and every kept row has `load_avg_1m` recorded (a covariate, not a gate)
 - ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/dlb2/manifest.json` prints `RESULT=OK` for the `real` datasets under `crates/rdm-bench/study/data/real/dlb2`
 - ⬜ [static] Every row's `harness_sha` and `master_hash` match the tagged build and its master, the SHA-named binary path is recorded in `__reports__/rdm_read_path_efficiency/leaves/run_dlb2/01-report.md`, and the P1 and P3 cells were run first
-- ⬜ [static] No other build and no simulation ran on the host during the matrix, and every excluded run (load gate, signature mismatch) was rerun and recorded as attrition
+- ⬜ [static] No other build and no simulation ran on the host during the matrix, and every excluded run (signature mismatch, `copy_dirty`) was rerun and recorded as attrition
 - ⬜ [static] The host's release target directory `~/rdm-bench-target` and the masters are recorded for removal when the findings report lands and when the campaign closes
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py run_dlb2` passes
 - ⬜ [static] Its consumers (`findings_report`, `architecture_report`, the redesign's rerun) can use the output as it is
-**References**: [R01 Part 1, "Protocol and cohort"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — cells, load gate, order, inclusion; [R01 Part 3, run_* row and "Shared resources"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — release builds, SHA-named binaries, one cell at a time; [R01 Part 2, "Which build measures what"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — SQ cells on the profile-off build, P1 to P3 on the profile-on build
+**References**: [R01 Part 1, "Protocol and cohort"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — cells, load gate, order, inclusion; [R01 Part 3, run_* row and "Shared resources"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — release builds, SHA-named binaries, one cell at a time; [R01 Part 2, "Which build measures what"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — SQ cells on the profile-off build, P1 to P3 on the profile-on build
 
 ## Step 1: Build the tagged release and run the P1 and P3 cells
 **Goal**: The tagged build exists on the host and the cells the architecture report needs first are measured.

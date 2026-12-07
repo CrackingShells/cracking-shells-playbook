@@ -4,7 +4,7 @@
 Level 5 of the `rdm-read-path` campaign. The findings report is the first reading of the data against the study's lines: SQ1 to SQ3 with their intervals, and P1 to P7 labelled exploratory. It needs every run and G7 merged; its consumer is the architecture report, and it is rerun on the redesign as the closing evidence.
 
 ## Reference Documents
-- [R01 Measurement plan](../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — Part 1 (hypotheses, pattern-of-outcomes table), Part 3 (`findings_report` row, verifier table)
+- [R01 Measurement plan](../../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — Part 1 (hypotheses, pattern-of-outcomes table), Part 3 (`findings_report` row, verifier table)
 - [R02 writing-reports skill](https://github.com/CrackingShells/Pinion) — the findings report type
 
 ## Goal

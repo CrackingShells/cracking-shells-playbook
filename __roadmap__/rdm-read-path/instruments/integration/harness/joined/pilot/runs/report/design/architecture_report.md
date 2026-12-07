@@ -12,7 +12,7 @@
 - ⬜ [behavioral] Eliott has read the report and approved it, recorded in its header with his name and the date; a rejected report goes back to its author
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py architecture_report` passes
 - ⬜ [static] Its consumers (Eliott's approval, the amendment that adds the redesign leaves) can use the output as it is
-**References**: [R01 Part 1, RQ and probes P1 to P6](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — what each option removes and how each is bounded; [R01 Part 3, architecture_report row](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the citation rule and the approval gate; the findings report `02-findings_baseline_v0.md` — the numbers this report may use
+**References**: [R01 Part 1, RQ and probes P1 to P6](../../../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — what each option removes and how each is bounded; [R01 Part 3, architecture_report row](../../../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the citation rule and the approval gate; the findings report `02-findings_baseline_v0.md` — the numbers this report may use
 
 ## Step 1: Draft from the numbers
 **Goal**: The options are compared on the baseline, not on argument.

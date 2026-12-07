@@ -143,9 +143,92 @@ globs = [
     "__reports__/rdm_read_path_efficiency/leaves/cells_ceilings/**",
 ]
 
-[owner.pilot]
+# Amendment A2 (2026-12-07): the harness redesign. `harness/` leaves are level 3 and `harness/joined/`
+# is level 4; the pilot and everything below it move down two levels (pilot 5 ... architecture_report 8).
+# These entries share files with done leaves of other levels (seams.py, matrix.rs ...) because the
+# overlap check is per level.
+
+[owner.bench_generator_shards]
 kind = "leaf"
 level = 3
+globs = [
+    "crates/rdm-bench/src/generator.rs",
+    "crates/rdm-bench/tests/generator.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/bench_generator_shards/**",
+]
+
+[owner.cells_ceilings_wide]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/tests/ceilings_wide.rs",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/tests/test_figures.py",
+    "__reports__/rdm_read_path_efficiency/leaves/cells_ceilings_wide/**",
+]
+
+[owner.analysis_load_sensitivity]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/load.py",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/analysis/tests/test_battery.py",
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
+    "crates/rdm-bench/study/planted.json",
+    "crates/rdm-bench/study/manifest*.json",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_load_sensitivity/**",
+]
+
+[owner.seams_gate_free]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/tests/seams.rs",
+    "crates/rdm-bench/study/seams.py",
+    "__reports__/rdm_read_path_efficiency/leaves/seams_gate_free/**",
+]
+
+[owner.cost_model]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/host_probe.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/cost_table.csv",
+    "__reports__/rdm_read_path_efficiency/leaves/cost_model/**",
+]
+
+[owner.bench_sessions]
+kind = "leaf"
+level = 4
+globs = [
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/controls.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/check_coverage.py",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/dictionary*.json",
+    "crates/rdm-bench/study/data/sample/**",
+    "crates/rdm-bench/study/data/simulated/**",
+    "__reports__/rdm_read_path_efficiency/leaves/bench_sessions/**",
+]
+
+[owner.pilot]
+kind = "leaf"
+level = 5
 globs = [
     "crates/rdm-bench/study/data/pilot/**",
     "crates/rdm-bench/study/manifest.json",
@@ -154,7 +237,7 @@ globs = [
 
 [owner.run_mac]
 kind = "leaf"
-level = 4
+level = 6
 globs = [
     "crates/rdm-bench/study/data/real/mac/**",
     "__reports__/rdm_read_path_efficiency/leaves/run_mac/**",
@@ -162,7 +245,7 @@ globs = [
 
 [owner.run_dlb2]
 kind = "leaf"
-level = 4
+level = 6
 globs = [
     "crates/rdm-bench/study/data/real/dlb2/**",
     "__reports__/rdm_read_path_efficiency/leaves/run_dlb2/**",
@@ -170,7 +253,7 @@ globs = [
 
 [owner.run_bicmsi]
 kind = "leaf"
-level = 4
+level = 6
 globs = [
     "crates/rdm-bench/study/data/real/bicmsi/**",
     "__reports__/rdm_read_path_efficiency/leaves/run_bicmsi/**",
@@ -178,16 +261,17 @@ globs = [
 
 [owner.run_ci]
 kind = "leaf"
-level = 4
+level = 6
 globs = [
     ".github/workflows/rust.yml",
+    "crates/rdm-bench/study/cells_expected.csv",
     "crates/rdm-bench/study/data/real/ci/**",
     "__reports__/rdm_read_path_efficiency/leaves/run_ci/**",
 ]
 
 [owner.analysis_truth]
 kind = "leaf"
-level = 4
+level = 6
 globs = [
     "crates/rdm-bench/analysis/rdm_analysis/truth.py",
     "crates/rdm-bench/analysis/tests/test_truth.py",
@@ -196,7 +280,7 @@ globs = [
 
 [owner.findings_report]
 kind = "leaf"
-level = 5
+level = 7
 globs = [
     "crates/rdm-bench/study/regenerate_findings.py",
     "__reports__/rdm_read_path_efficiency/02-findings_baseline_v0.md",
@@ -206,7 +290,7 @@ globs = [
 
 [owner.architecture_report]
 kind = "leaf"
-level = 6
+level = 8
 globs = [
     "__reports__/rdm_read_path_efficiency/03-architecture_read_path_v0.md",
     "__reports__/rdm_read_path_efficiency/leaves/architecture_report/**",
@@ -234,10 +318,10 @@ globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-probes.md"]
 
 [owner.rdm-run-dlb2]
 kind = "session"
-level = 4
+level = 6
 globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-run-dlb2.md"]
 
 [owner.rdm-run-bicmsi]
 kind = "session"
-level = 4
+level = 6
 globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-run-bicmsi.md"]

@@ -4,10 +4,10 @@
 Level 4 of the `rdm-read-path` campaign. The four run leaves collect the baseline on the Mac, dlb2, bic-msi and GitHub's runners; `analysis_truth` runs the known-truth run (G7) at the pilot's spread; `report/` turns the numbers into the findings and the architecture report. Everything here runs on the code the pilot tag froze.
 
 ## Reference Documents
-- [R01 Measurement plan](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — Part 1 (protocol, cohort, load gate, Defender), Part 3 (run leaves, `analysis_truth`, execution model, shared resources)
+- [R01 Measurement plan](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — Part 1 (protocol, cohort, Defender; its load gate is removed by amendment A2), Part 3 (run leaves, `analysis_truth`, execution model, shared resources)
 
 ## Goal
-Every pre-specified cell of the matrix is measured on each host and CI OS at n = 10 or more, the analysis is shown to recover known truth, and nothing is yet read against the lines.
+Every pre-specified cell of the matrix is measured on each host and CI OS at its role's n (battery 10, probes 3; CI by dispatch), the analysis is shown to recover known truth, and nothing is yet read against the lines.
 
 ## Pre-conditions
 - [ ] The pilot tag exists and `git diff --quiet <tag> HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes
@@ -20,7 +20,7 @@ Every pre-specified cell of the matrix is measured on each host and CI OS at n =
 - ✅ No host build or simulation ran on a host mid-matrix
 
 ## Gotchas
-- The Mac's load gate means no other session builds while `run_mac` runs; the coordinator schedules it when the machine is quiet. `rdm-run-dlb2` and `rdm-run-bicmsi` are detached sessions that supervise their host over ssh.
+- **No load gate (Eliott, 2026-12-07).** Load is a covariate recorded on every run; the order is randomized; only our own heavy jobs are kept off a host during its matrix, so no session of ours builds or generates while `run_mac` runs. `rdm-run-dlb2` and `rdm-run-bicmsi` are detached sessions that supervise their host over ssh.
 - G7 is never run on a host mid-matrix. It runs in CI through `run_ci`'s step, with a reduced simulation count locally for the mutants.
 - **From level 1, `rdm-analysis` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-analysis.md`), for `analysis_truth`, `run_ci` and the reports:**
   - **G7's mutants.** With one run per dispatch, resampling runs and resampling clusters are the same operation, so the cluster-unit mutant changes nothing on the default 9 × 1 CI data. `analysis_truth` adds one 3 × 3 CI-shaped dataset (`--dispatches 3 --runs-per-dispatch 3`, in a directory of its own). "Excluded runs left in" shows as a raised error, not a shifted estimate, because excluded rows carry NA by contract. A flipped sign shows only on `sim_null`. The dropped-cell mutant needs G7's own cell list, independent of the battery's reading of `cells_expected.csv`.
@@ -33,7 +33,8 @@ Every pre-specified cell of the matrix is measured on each host and CI OS at n =
 - **From level 1, `rdm-bench` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md`), for the run leaves and `run_ci`:**
   - Every matrix call passes `--filesystem` and `--av-state` (`--run-location` on CI), because the defaults are `unknown` and `na`; real runs pass `--origin real` (the default is `pilot`) and set `RDM_BENCH_SHA`, `RDM_BENCH_RUSTC` (a real run refuses `unknown`) and `RDM_BENCH_HOME`.
   - `check_coverage.py --host windows` enforces the two Windows passes (`runner_temp`, `workspace`). The memory gate refuses a process count needing more than 70% of physical RAM (an excluded row `memory`: `p30` at 16k × 10× on the 36 GB Mac); Windows has no memory gate.
-  - After a busy job the matrix waits, bounded to 15 min and without rows, for its own load to decay, so attrition records external load only.
+  - The wait for the matrix's own load to decay is gone with the gate. Attrition records `signature_mismatch` and `copy_dirty` only; a run starved by external load stays in the data and is read by the sensitivity analysis (`analysis_load_sensitivity`).
+  - **Runtime table (A2):** matrix wall-clock per host from the campaign README: Mac about 32 min, dlb2 about 28 min, bic-msi about 7 h 16 (inherent: its per-stat cost is the defect under study). Each run prints its projected duration first and refuses above the host's budget, so a run that exceeds its row reports it. Masters are shipped, never regenerated on a host; the pilot's table rows are assumptions (89% A) until the first full run refits them.
   - CI cannot generate a 5k aged master or larger inside a job; the 16k × 10× cell is dropped from CI with an evolution-log entry, as R01 foresees.
 - **From level 1, `rdm-bench`, for `analysis_truth` and the reports:**
   - A `conc_threads_*_w1` row is read with its `writes` and `writer_locks`: with one handle behind a plain `Mutex` the writer starved (0 writes in 6 to 8 s at 4 and 16 readers, 160 aged), so its `reads_per_s` can be a writer-less number. `check_coverage.py` warns on a `_w1` cell whose writer wrote nothing; the writer's wait is the `harness.writer_lock_wait` row.

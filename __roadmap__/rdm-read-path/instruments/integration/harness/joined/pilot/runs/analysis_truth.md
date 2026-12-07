@@ -13,7 +13,7 @@
 - ⬜ [static] A verifier attacks circularity between the simulator and the fitter, and whether the planted effects are honest (R01 verifier table, plus the sanity line: an equivalent of each new helper that already existed, leftovers in the diff, the run's measured cost at 1 000 simulations, fit to consumers)
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py analysis_truth` passes
 - ⬜ [static] Its consumers (`findings_report`) can use the output as it is
-**References**: [R01 Part 1, "Known-truth run"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — what is planted and what is reported; [R01 Part 2, G7](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the mutants that must turn it red; [R01 Part 1, test-choices table](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the coverage fallback (BCa or more runs below 93%)
+**References**: [R01 Part 1, "Known-truth run"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — what is planted and what is reported; [R01 Part 2, G7](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the mutants that must turn it red; [R01 Part 1, test-choices table](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — the coverage fallback (BCa or more runs below 93%)
 
 ## Step 1: Tests first
 **Goal**: The recovery and the mutants are tests that fail before `truth.py` exists.

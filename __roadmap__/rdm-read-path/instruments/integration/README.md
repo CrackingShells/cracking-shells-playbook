@@ -22,7 +22,7 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
 
 ## Gotchas
 - The coordinator keeps all three leaves: `seams` and `analysis_figures` are the seams, where judgement across leaves is needed, and P5 needs the merged generator.
-- Nothing builds on the Mac while the controls time anything; the controls and the load gate need a quiet machine.
+- Nothing of ours builds on the Mac while the controls time anything. **Superseded by amendment A2 (2026-12-07):** the load gate is removed (load is recorded, order randomized); `seams_gate_free` removes the quiet wait from `seams`, and the pilot now sits under `harness/joined/`, after the redesigned harness.
 - **From level 1, `rdm-profiler` (hand-off `__reports__/rdm_read_path_efficiency/sessions/rdm-profiler.md`), for `seams` and `pilot`:**
   - `seams.py` sums by (stage, track): `apply_plan.intent` has two span sites and `run.tree_rev` three. List, fsync and dir sync have no span; they sit in the exclusive time of `sync_kind`, `apply_plan.intent` and `apply_plan.publish`, and `CountingFs` times them at the `Fs` boundary.
   - `take()` is called only after the threads join (a live `take()` over-counts, measured +6.7%), and between waves of threads. It restarts the wall clock, so successive takes are windows. Rows come in registration order; sort them before a diff.
@@ -47,9 +47,9 @@ The level-1 instruments are shown to work together on the Mac, and the figure co
 graph TD
     seams[Seams]:::done
     analysis_figures[Analysis figures]:::done
-    pilot[Pilot]:::planned
     probe_amendment_rewrites[Probe P5: amendment rewrites]:::done
     cells_ceilings[Cells: the two D ceilings]:::done
+    harness[Harness redesign]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -62,14 +62,15 @@ graph TD
 |:-----|:-----|:-------|
 | `seams.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_figures.md` | 📄 Leaf Task | ✅ Done |
-| `pilot/` | 📁 Directory | ⬜ Planned |
 | `probe_amendment_rewrites.md` | 📄 Leaf Task | ✅ Done |
 | `cells_ceilings.md` | 📄 Leaf Task | ✅ Done |
+| `harness/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
 |:---|:-----|:-------|:------------|:----------|
 | A1 | 2026-12-04 | `rdm-bench` hand-off, findings 1 and 5 (C2) | `cells_ceilings.md` | The two D ceilings were `Unsupported` inside the frozen files; the coordinator moved `serde_json` to a normal dependency and exposed the cache digest in profile builds, and this leaf builds the cells. The racy warm-read cell is ruled out instead (manifest evolution log) |
+| A2 | 2026-12-07 | `__reports__/rdm_read_path_efficiency/03-design_harness_budget_v0.md`; Eliott's rulings of 2026-12-07 (no idle gate, wall-clock budget, no small gains, option C stays dropped) | `harness/`, `harness/joined/`, `bench_generator_shards.md`, `cells_ceilings_wide.md`, `analysis_load_sensitivity.md`, `seams_gate_free.md`, `cost_model.md`, `bench_sessions.md` | The harness is rebuilt to a wall-clock budget per host (Mac 32m28, dlb2 28m00, bic-msi 7h16); the pilot and everything below it move under `harness/joined/`, unchanged in name and status |
 
 ## Progress
 | Node | Branch | Commits | Notes |

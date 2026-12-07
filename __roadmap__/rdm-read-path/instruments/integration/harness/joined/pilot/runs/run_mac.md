@@ -1,19 +1,20 @@
 # Run: Mac
 
-**Goal**: The full matrix is measured on this Mac (M3 Pro, APFS) at n = 10 or more, P1 and P3 cells first, load-gated, from the tagged release build copied to a SHA-named path.
+**Goal**: The full matrix is measured on this Mac (M3 Pro, APFS) at its role's n (battery 10, probes 3), P1 and P3 cells first, gate-free (load recorded, order randomized, sessions), from the tagged release build copied to a SHA-named path, projected at about 32 min.
 **Pre-conditions**:
 - [ ] The pilot tag `rdm-bench-pilot` exists and `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes
 - [ ] The pilot's n is recorded in `crates/rdm-bench/study/manifest.json`; the run starts at n = 10 without waiting for Eliott's answer on n, and the runs he then approves are added
-- [ ] The Mac is quiet and the coordinator has scheduled the run: no other session builds while it runs (the load gate would exclude every run), and `df -h /System/Volumes/Data` shows room for the masters and the run copies
+- [ ] The coordinator has scheduled the run: no session of ours builds or generates while it runs (our own interference, not the machine's load), and `df -h /System/Volumes/Data` shows room for the masters and the working copies
+- [ ] The matrix's projected duration is printed before it starts and is within the Mac's budget (1 h; runtime table 32m28 for 120 cells)
 **Success Gates**:
 - ⬜ [run] `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes at the end of the leaf: the code that ran is the code the pilot tag froze
-- ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host mac --data crates/rdm-bench/study/data/real/mac` passes: every cell of `cells_expected.csv` for this host is in `runs.csv` at n = 10 or more, each exclusion carries its reason, and every kept row starts below the load gate (1-minute load average below 1.5)
+- ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host mac --data crates/rdm-bench/study/data/real/mac` passes: every cell of `cells_expected.csv` for this host is in `runs.csv` at its role's n (battery 10, probes 3), each exclusion carries its reason, and every kept row has `load_avg_1m` recorded (a covariate, not a gate)
 - ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/real/mac/manifest.json` prints `RESULT=OK` for the `real` datasets under `crates/rdm-bench/study/data/real/mac`
 - ⬜ [static] Every row's `harness_sha` and `master_hash` match the tagged build and its master, the SHA-named binary path is recorded in `__reports__/rdm_read_path_efficiency/leaves/run_mac/01-report.md`, and the P1 and P3 cells were run first
-- ⬜ [static] No other build and no simulation ran on the host during the matrix, and every excluded run (load gate, signature mismatch) was rerun and recorded as attrition
+- ⬜ [static] No other build and no simulation ran on the host during the matrix, and every excluded run (signature mismatch, `copy_dirty`) was rerun and recorded as attrition
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py run_mac` passes
 - ⬜ [static] Its consumers (`findings_report`, `architecture_report`, the redesign's rerun) can use the output as it is
-**References**: [R01 Part 1, "Protocol and cohort"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — cells, load gate, order, inclusion; [R01 Part 3, run_* row and "Shared resources"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — release builds, SHA-named binaries, one cell at a time; [R01 Part 2, "Which build measures what"](../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — SQ cells on the profile-off build, P1 to P3 on the profile-on build
+**References**: [R01 Part 1, "Protocol and cohort"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — cells, load gate, order, inclusion; [R01 Part 3, run_* row and "Shared resources"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — release builds, SHA-named binaries, one cell at a time; [R01 Part 2, "Which build measures what"](../../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — SQ cells on the profile-off build, P1 to P3 on the profile-on build
 
 ## Step 1: Build the tagged release and run the P1 and P3 cells
 **Goal**: The tagged build exists on the host and the cells the architecture report needs first are measured.

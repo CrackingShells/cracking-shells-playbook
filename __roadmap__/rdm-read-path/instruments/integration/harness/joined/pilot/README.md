@@ -4,7 +4,7 @@
 Level 3 of the `rdm-read-path` campaign. The pilot (probe P7) runs the controls on all three hosts, measures the run-to-run spread, the timer resolution and the generation time, tags the release build that freezes the harness, and proposes the run count n. It needs `seams` merged and Eliott's Phase 0 answers for the two remote hosts; it feeds every run leaf and the known-truth run.
 
 ## Reference Documents
-- [R01 Measurement plan](../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — Part 1 (P7, sample size and budget, controls), Part 3 ("The pilot's tag freezes the code")
+- [R01 Measurement plan](../../../../../../../__reports__/rdm_read_path_efficiency/01-measurement_plan_v0.md) — Part 1 (P7, sample size and budget, controls), Part 3 ("The pilot's tag freezes the code")
 
 ## Goal
 The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Mac, the spread and a proposed n are recorded in the manifest, and Eliott has agreed n.
@@ -12,6 +12,7 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
 ## Pre-conditions
 - [ ] `seams` is merged and its verifier's verdict is in its leaf report
 - [ ] Eliott has answered the Phase 0 asks for dlb2 (rustup, stable and 1.88) and bic-msi (`.cargo\bin` on the ssh PATH)
+- [ ] The redesigned harness is merged (`bench_sessions` and the level-3 leaves of `harness/`, amendment A2), so the tag freezes it
 
 ## Success Gates
 - ✅ The controls pass on all three hosts: the planted delay is recovered within 5%, the profiler overhead is at most 3% of wall time, and closure is within 5%
@@ -35,6 +36,7 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
   - Write cells need a fresh campaign, and a master is usable about 3 s after `generate` (the racy window is 2 s).
   - **Fidelity note, mechanism unknown:** a campaign written by `generate --dest` reads `warm_read_nochange` at about 2.9 ms where the master copy reads at 1.54 ms (500 aged, Mac). Runs read the master copy, as designed; never compare a number taken on a `--dest` campaign with one taken on a copy.
   - The quiet gate is implemented three times (`seams.py`, `tests/seams.rs`, `matrix.rs`); a change to the load threshold changes all three.
+- **Superseded by amendment A2 (2026-12-07), where the pilot began on the older harness:** the bullets above that say the pilot generates 16k × 10× on each host, that the run copy costs about 24 s per 208k files, and that the quiet gate is implemented three times describe the harness before the redesign. Now: the masters are generated once on the Mac (sharded) and shipped; there is one working copy per master per host; there is no load gate, only recorded load and a randomized order. The pilot's data taken under the old harness stay as measured rows of the cost model, under their own `harness_sha`, and are never pooled with the baseline. bic-msi's antivirus state is CrowdStrike Falcon active with Defender real-time protection off (the pilot recorded Defender only): the manifest's evolution log says so (`analysis_load_sensitivity`). Eliott, 2026-12-07: the Windows store will revalidate from the listing; it lands with the redesign leaves after the architecture report, and the baseline runs keep today's path so the gain is measured.
 
 ## Status
 ```mermaid
