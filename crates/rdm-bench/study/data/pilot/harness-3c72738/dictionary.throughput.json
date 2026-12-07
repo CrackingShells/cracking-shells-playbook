@@ -1,0 +1,43 @@
+{
+  "variables": [
+    {
+      "name": "run_id",
+      "type": "string",
+      "role": "id",
+      "description": "The run (a row of runs.csv)."
+    },
+    {
+      "name": "second",
+      "type": "integer",
+      "role": "id",
+      "description": "Second of the measurement window, from 0.",
+      "units": "s",
+      "range": [
+        0,
+        86400
+      ]
+    },
+    {
+      "name": "reads",
+      "type": "integer",
+      "role": "outcome",
+      "description": "Reads completed in that second.",
+      "units": "reads",
+      "range": [
+        0,
+        1000000000.0
+      ]
+    },
+    {
+      "name": "writes",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Writes completed in that second by the concurrent writer.",
+      "units": "writes",
+      "range": [
+        0,
+        1000000000.0
+      ]
+    }
+  ]
+}
