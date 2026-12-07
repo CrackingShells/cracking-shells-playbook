@@ -1981,9 +1981,32 @@ impl Matrix<'_> {
 
     /// The session's cells that are not run at all: a skip, or a cell that already said it cannot run
     /// at this campaign, are rows of their own, written here.
+    /// Write the rows of the cells that did not run whose `order_index` is below `before`.
+    fn write_excluded(
+        &mut self,
+        excluded: &mut std::collections::VecDeque<(Job, u32, String)>,
+        before: u32,
+    ) -> io::Result<()> {
+        while excluded
+            .front()
+            .is_some_and(|(_, order, _)| *order < before)
+        {
+            let Some((job, order, reason)) = excluded.pop_front() else {
+                break;
+            };
+            let run_id = run_id_of(&self.args.run_id, &job);
+            let row = self.base_row(&job, order, &run_id, &Load::default());
+            self.exclude(row, &reason)?;
+        }
+        Ok(())
+    }
+
     fn run_session(&mut self, session: &Session, number: u32, first_order: u32) -> io::Result<()> {
         let args = self.args;
         let mut sent: Vec<(Job, u32)> = Vec::new();
+        // Cells that are not run (skipped, refused, no allocator binary): their rows are written at
+        // their place in the session's order, among the rows of the cells that ran.
+        let mut excluded: std::collections::VecDeque<(Job, u32, String)> = Default::default();
         for (pos, row) in (0u32..).zip(&session.cells) {
             let job = Job {
                 row: row.clone(),
@@ -1991,28 +2014,25 @@ impl Matrix<'_> {
                 pos,
             };
             let order = first_order + pos;
-            let run_id = run_id_of(&args.run_id, &job);
             let key = (row.path.clone(), row.nodes, row.history);
             if let Some((_, reason)) = args.skips.iter().find(|(name, _)| *name == row.path) {
-                let row = self.base_row(&job, order, &run_id, &Load::default());
-                self.exclude(row, reason)?;
+                excluded.push_back((job, order, reason.clone()));
             } else if let Some(reason) = self.refused.get(&key).cloned() {
-                let row = self.base_row(&job, order, &run_id, &Load::default());
-                self.exclude(row, &reason)?;
+                excluded.push_back((job, order, reason));
             } else if session.group == Group::Alloc && args.bin_mimalloc.is_none() {
-                let row = self.base_row(&job, order, &run_id, &Load::default());
-                self.exclude(row, "allocator")?;
+                excluded.push_back((job, order, "allocator".to_owned()));
             } else {
                 sent.push((job, order));
             }
         }
         if sent.is_empty() {
-            return Ok(());
+            return self.write_excluded(&mut excluded, u32::MAX);
         }
         let key = session.master;
         let (blocks, failed) = self.child(session, &sent)?;
         let mut blocks = blocks.into_iter();
         for (job, order) in &sent {
+            self.write_excluded(&mut excluded, *order)?;
             let run_id = run_id_of(&args.run_id, job);
             let key3 = (job.row.path.clone(), job.row.nodes, job.row.history);
             let block = blocks.next();
@@ -2047,6 +2067,7 @@ impl Matrix<'_> {
             };
             self.record(row, outcome, &key3)?;
         }
+        self.write_excluded(&mut excluded, u32::MAX)?;
         if !failed.is_empty() {
             // The child died, or said it failed: what it left of the copy is given back from the
             // journal it wrote as it went, so that the next session starts from the master.
@@ -2280,12 +2301,6 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
 /// child that failed, or whose signature did not hold, is a row and then an error at the end: the
 /// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
-    if args.ignore_builders && args.origin == "real" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--ignore-builders is for tests: a real run keeps our builders off the host",
-        ));
-    }
     let rows = selected(args)?;
     let facts = Facts::probe(&args.host);
     if args.origin == "real" {
@@ -2300,6 +2315,12 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
                 ));
             }
         }
+    }
+    if args.ignore_builders && args.origin == "real" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--ignore-builders is for tests: a real run keeps our builders off the host",
+        ));
     }
     if !args.ignore_builders {
         refuse_if_builders()?;
