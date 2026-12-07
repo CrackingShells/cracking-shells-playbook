@@ -334,7 +334,6 @@ def iteration(host, path, n, h):
         return t, arm, lab + "/A"
     if path.startswith("ceiling_"):
         m = host.m
-        lst = lambda: 0.0
         s = min(n, 1000) / 160  # the compute ceilings run over a sample of at most 1000 node files; the pilot's 160 nodes were all of them
         base = {"ceiling_decode_typed": ("ceiling_decode_typed", s), "ceiling_decode_value": ("ceiling_decode_value", s),
                 "ceiling_digest": ("ceiling_digest", s), "ceiling_rev_one_encode": ("ceiling_rev_one_encode", s),
@@ -472,8 +471,7 @@ def fixtures(args):
             tbl = GEN_AGED if h == 10 else GEN_FRESH
             mono = loglog(tbl, n, 1.0 if h == 10 else 1.7) * (1.0)
             if h == 10 and n in (5000, 16000):
-                nn = n
-                a = max(GEN_AGED); mono = GEN_AGED[1600] * (n / 1600) ** 2.23  # quadratic extrapolation, as bench_generator section 4
+                mono = GEN_AGED[1600] * (n / 1600) ** 2.23  # quadratic extrapolation, as bench_generator section 4
             f = files_of(n, h)
             out["masters"].append(dict(n=n, h=h, files=f, shards=shards, cpu=cpu, mono=mono, gz_mb=f * GZ_BYTES_PER_FILE / 1e6, raw_mb=f * RAW_BYTES_PER_FILE / 1e6))
             cpu_total += cpu; mono_total += mono
@@ -715,7 +713,6 @@ def main(argv=None):
         for key in sorted(g, key=lambda k: (k[0], k[1], k[2], k[3])):
             items = g[key]
             rs = [a for a, _ in items]
-            labs = "".join(sorted(set("/".join(x["label"] for x in rs).replace("/", ""))))
             lab = "/".join(sorted({x["label"] for x in rs}))
             kk = f"{rs[0]['w']}+{rs[0]['k']}" if rs[0]["fam"] not in ("conc_threads", "conc_procs") else "window"
             full.append(f"| {key[0]} | {key[1]} | {len(rs)} | {key[2]} | {key[3]} | {st.mean(x['iter'] for x in rs):.4g} | {lab} | {kk} | {sum(x['runs'] for x in rs)} | "

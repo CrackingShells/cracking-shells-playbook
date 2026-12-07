@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Rates that budget.py assumes for dlb2 and bic-msi: copy, unpack, stat walk and hash per file.
-Run by the coordinator, NOT by the agent:  python3 -I host_probe.py <empty scratch dir> [files=10000]
-Prints one line of us per file for each step; paste it back and set COPY_US / UNPACK_US / HASH_US per host in budget.py.
-Uses the 480-byte JSON-like files of a real master, files spread over 3 directories like nodes/_amendments/_comments."""
-import hashlib, os, shutil, subprocess, sys, tarfile, time
-root, n = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 10000
+Run on a host by the coordinator:  python3 -I host_probe.py <empty scratch dir> [files]
+Prints one line of us per file for each step (working copy, unpack, hash): replace COPY_US_MAC / UNPACK_US_MAC /
+HASH_US of budget.py (scaled per host through FS_FACTOR) with them. Uses the 480-byte JSON-like files of a real
+master, spread over 3 directories like nodes/_amendments/_comments. It removes what it created."""
+import argparse, hashlib, os, shutil, subprocess, tarfile, time
+ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+ap.add_argument("root", help="an empty scratch directory on the host's data disk")
+ap.add_argument("files", nargs="?", type=int, default=10000, help="number of files to create (default 10000)")
+_a = ap.parse_args()
+root, n = _a.root, _a.files
 assert not os.path.exists(root) or not os.listdir(root), "give an empty directory"
 src = os.path.join(root, "src"); body = (b'{"k":"' + b"x" * 460 + b'"}')
 for d in ("nodes", "_amendments", "_comments"): os.makedirs(os.path.join(src, d))
