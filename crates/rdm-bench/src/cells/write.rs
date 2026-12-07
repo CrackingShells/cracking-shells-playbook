@@ -76,10 +76,20 @@ const BACKDATE: Duration = Duration::from_secs(10);
 /// before. A write cell measures a writer's steady state: the iterations write fresh files, which
 /// are racy as they are written; only the state `prepare` leaves is aged, as 2 s of waiting would.
 fn settle_aged(write: &mut Write) -> io::Result<()> {
+    backdate(write, 0)?;
+    if read::settle_now(&mut write.handle, &write.fs)? {
+        Ok(())
+    } else {
+        read::settle(&mut write.handle, &write.fs)
+    }
+}
+
+/// Stamp the record files the journal holds from entry `from` on into the past, journaling each stamp.
+fn backdate(write: &Write, from: usize) -> io::Result<()> {
     let past = SystemTime::now() - BACKDATE;
     let rdm = write.dir.join(".rdm");
     let mut seen = std::collections::BTreeSet::new();
-    for path in write.fs.journal_paths() {
+    for path in write.fs.journal_paths().into_iter().skip(from) {
         if !path.starts_with(&write.dir) || path.starts_with(&rdm) || !seen.insert(path.clone()) {
             continue;
         }
@@ -91,11 +101,7 @@ fn settle_aged(write: &mut Write) -> io::Result<()> {
                 .and_then(|f| f.set_modified(past))?;
         }
     }
-    if read::settle_now(&mut write.handle, &write.fs)? {
-        Ok(())
-    } else {
-        read::settle(&mut write.handle, &write.fs)
-    }
+    Ok(())
 }
 
 /// Give the handle of a write cell back to the session, at its tier.
@@ -223,11 +229,20 @@ pub(super) fn extend(state: &mut State, total: u32) -> io::Result<()> {
     if write.kind != Kind::Delete || total <= have {
         return Ok(());
     }
+    // Only what this call writes is aged. The first iteration's delete was written a moment ago, and
+    // the iterations after it re-read it while it is inside the racily-clean window, as a real run
+    // does: backdating it would hide that read.
+    let mark = write.fs.journal_paths().len();
     let mut roots = Vec::new();
     for i in have..total {
         roots.push(subtree(write, i)?);
     }
-    settle_aged(write)?;
+    backdate(write, mark)?;
+    // Two reads take the new mtimes into the cache; the file of the first iteration is racy and is
+    // read again each time, so there is no read-free read to wait for. Untimed, uncounted.
+    for _ in 0..2 {
+        write.handle.read().map_err(store_error)?;
+    }
     take_subtree_revs(write, roots)
 }
 
@@ -657,8 +672,23 @@ mod tests {
             _ => usize::MAX,
         };
         assert_eq!(held(&state), 1, "an adaptive run starts with one");
+        (def.action.iterate)(def, &mut state).expect("the first iteration");
         extend(&mut state, 5).expect("extends");
         assert_eq!(held(&state), 5, "the count the rule decided");
+        // The first iteration's delete was written just now and is not aged: the iterations that
+        // follow re-read it while it is racy, as a real run does.
+        let newest_amendment = std::fs::read_dir(dir.join("_amendments"))
+            .expect("amendments")
+            .filter_map(Result::ok)
+            .filter_map(|e| e.metadata().ok()?.modified().ok())
+            .max()
+            .expect("an amendment");
+        assert!(
+            newest_amendment
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(2)),
+            "the write of the first iteration keeps its mtime"
+        );
         extend(&mut state, 3).expect("extends");
         assert_eq!(held(&state), 5, "a smaller count makes none");
         // Everything prepare wrote is older than the generator's own files (3 s): no file waits the

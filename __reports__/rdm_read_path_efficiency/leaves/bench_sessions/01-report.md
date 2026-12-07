@@ -171,9 +171,26 @@ past) then settling without waiting: the cache re-reads each file once for its n
 file still reads again the window is waited out as before. It accounts for the whole saving: with (a) alone,
 and the 12 batches still up front, the 12 runs took 21.4 s. (b) saves nothing on this master: k is 10 and
 the delete cells need 12 subtrees either way; it saves where k is smaller (the 16k x 10 cells, whose first
-iteration is over 0.1 s). Observed difference, not explained: the two delete cells make 185 `read` calls
-(839 KB) in the timed iterations with (b) and 195 (972 KB) without, one fewer a timed iteration; the
-signature holds in both.
+iteration is over 0.1 s).
+
+### The 185 reads of the delete cells (found by the coordinator, explained and fixed)
+
+On a 160x10 master, one `write_delete_subtree_10_process`, adaptive (warm-up 2, k 10), with a temporary per-call
+read log (not committed) at 9340ade7 and at 797193a8: the timed iterations read the same `.rdm/.gitignore`
+(10), `.rdm/intent` (10) and node files (110) in both, and differ in `_amendments`: 65 reads before, 55 after,
+195 and 185 in all. Each iteration `i` re-reads `i` amendment files before and `i - 1` after: the amendment
+of each delete already made, which the next iterations find inside the cache's 2 s racily-clean window and
+read again. The one that went away is the first iteration's. Cause: `extend` aged every journaled file, and
+the journal then held the delete the first iteration had just written, so its mtime was stamped 10 s into the
+past and the engine no longer saw it as racy. That hid a read a real agent's second and later deletes make,
+so the new count was wrong, and the 195 was the faithful one.
+
+Fix (the commit after 797193a8): `extend` ages only what it writes itself (from a mark of the journal taken
+before it), and takes the new mtimes into the cache with two untimed reads instead of settling to a read-free
+read, which the first iteration's racy file would never allow. The same run reads 195 calls and 972 135 bytes
+again (972 151 before; the 16 bytes are the ids), `signature_ok` 1. Guard seen red:
+`a_delete_cell_makes_the_subtrees_the_run_needs_and_no_more` now runs the first iteration and asserts its
+write keeps its mtime; with the mark taken as 0 it fails.
 
 ### Notes
 
