@@ -1339,8 +1339,10 @@ pub enum Group {
     ConcProcs,
     /// The ceilings: no open.
     Ceiling,
-    /// `cold_open` and the planted-stat control: one process each, the open is the measurement.
+    /// `cold_open`: a process of its own, the open is the measurement.
     Solo,
+    /// The planted-stat control: a process of its own, the delay is on every stat.
+    Planted,
     /// `ceiling_decode_value_mimalloc`: the other binary.
     Alloc,
 }
@@ -1357,6 +1359,7 @@ impl Group {
             Self::ConcProcs => "conc_procs",
             Self::Ceiling => "ceiling",
             Self::Solo => "solo",
+            Self::Planted => "planted",
             Self::Alloc => "alloc",
         }
     }
@@ -1374,7 +1377,7 @@ pub fn group_of(def: &PathDef) -> Group {
         Family::Concurrency => Group::ConcThreads,
         Family::Ceiling if def.name.ends_with("_mimalloc") => Group::Alloc,
         Family::Ceiling => Group::Ceiling,
-        Family::Control if def.stat_delay_us > 0 => Group::Solo,
+        Family::Control if def.stat_delay_us > 0 => Group::Planted,
         Family::Control => Group::Read,
     }
 }

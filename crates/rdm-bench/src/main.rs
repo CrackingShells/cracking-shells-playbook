@@ -337,13 +337,14 @@ fn run_session(args: &Args) -> io::Result<()> {
         window_s: args.window_s,
     };
     cells::begin_session();
+    let alone = names.split(',').filter(|n| !n.is_empty()).count() == 1;
     for name in names.split(',').filter(|n| !n.is_empty()) {
         let mut cell = registry()
             .into_iter()
             .find(|c| c.name() == name)
             .ok_or_else(|| io::Error::other(format!("no cell is named {name}")))?;
         let def = cell.def();
-        if def.stat_delay_us > 0 {
+        if def.stat_delay_us > 0 && !alone {
             return Err(io::Error::other(format!(
                 "{name} plants a delay on every stat: it runs alone, not in a session"
             )));

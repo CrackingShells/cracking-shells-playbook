@@ -1087,6 +1087,22 @@ fn session_pos_is_written() {
 }
 
 #[test]
+fn the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [("control_planted_stat", 160, 1), ("cold_open", 160, 1)];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for row in &runs {
+        assert_eq!(row["excluded"], "0", "a solo cell is measured: {row:?}");
+        assert_eq!(row["session_pos"], "0", "alone in its session: {row:?}");
+    }
+}
+
+#[test]
 fn lab_host_cluster_id_equals_run_id() {
     let cells = [("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)];
     let rows_of = |host: &str| {
