@@ -427,6 +427,14 @@ impl SplitMix {
         Self(seed ^ stream.wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
 
+    /// A stream unrelated to the others of the seed. The streams of [`SplitMix::new`] are the same
+    /// sequence shifted (stream `a` at draw `k` is stream `b` at draw `k + a - b`, up to the
+    /// seed's low bits), so shards drawing from neighbouring streams would draw the same ids;
+    /// one draw of the stream is mixed into the start of this one.
+    fn apart(seed: u64, stream: u64) -> Self {
+        Self(Self::new(seed, stream).draw())
+    }
+
     fn draw(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -744,20 +752,19 @@ fn layout(nodes: usize) -> Layout {
     }
 }
 
-/// The store on `dest`, at `Durability::Process`, with the ULIDs drawn from the stream `stream` of
-/// the seed and a clock that starts `clock_offset` seconds after [`CLOCK_START_SECS`].
+/// The store on `dest`, at `Durability::Process`, with the ULIDs drawn from `rng` and a clock that
+/// starts `clock_offset` seconds after [`CLOCK_START_SECS`].
 fn open_store(
-    spec: &Spec,
     dest: &Path,
     fs: Arc<dyn Fs + Send + Sync>,
-    stream: u64,
+    rng: SplitMix,
     clock_offset: u64,
 ) -> io::Result<CachedCampaign> {
     let options = Options {
         durability: Durability::Process,
         fs,
         // TRAIT_OBJECT: Options.rng is a boxed IdRng, the store's seam for the ULIDs it mints
-        rng: Box::new(SplitMix::new(spec.seed, stream)),
+        rng: Box::new(rng),
         clock: counter_clock(clock_offset),
         ..Options::default()
     };
@@ -880,7 +887,7 @@ impl<'a> Pass<'a> {
 fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io::Result<()> {
     let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
     let layout = layout(nodes);
-    let mut store = open_store(spec, dest, fs, 1, 0)?;
+    let mut store = open_store(dest, fs, SplitMix::new(spec.seed, 1), 0)?;
     Pass::new(spec, &layout, dest, SplitMix::new(spec.seed, 2)).write(&mut store, 0..nodes)
 }
 
@@ -971,18 +978,22 @@ pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<B
         .ok_or_else(|| io::Error::other(format!("no shard {shard}")))?;
     let stream = u64::try_from(shard).map_err(io::Error::other)?;
     let mut pass = Pass::new(spec, &layout, dir, SplitMix::new(spec.seed, 2));
-    let mut store = open_store(spec, dir, Arc::new(GenFs::new(dir)), 1, 0)?;
+    let mut store = open_store(
+        dir,
+        Arc::new(GenFs::new(dir)),
+        SplitMix::new(spec.seed, 1),
+        0,
+    )?;
     pass.write(&mut store, 0..layout.spine)?;
     drop(store);
     let spine = listed(dir)?;
     let mut store = open_store(
-        spec,
         dir,
         Arc::new(GenFs::new(dir)),
-        1_000 + stream,
+        SplitMix::apart(spec.seed, 1_000 + stream),
         (stream + 1) * SPAN_SECS,
     )?;
-    pass.rng = SplitMix::new(spec.seed, 2_000 + stream);
+    pass.rng = SplitMix::apart(spec.seed, 2_000 + stream);
     pass.infix = format!("s{shard}-");
     pass.write(&mut store, own)?;
     drop(store);
