@@ -15,7 +15,7 @@
 
 use std::hint::black_box;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rdm_engine::cache::CachedCampaign;
@@ -47,6 +47,8 @@ const TEN: usize = 10;
 /// State of a write cell: the handle that writes, and what its kind writes to.
 pub struct Write {
     handle: CachedCampaign,
+    /// The campaign the handle is on.
+    dir: PathBuf,
     /// Counts the writes made, for the retry key and the names each one needs.
     writes: u64,
     /// The directory every created node and every subtree lives under.
@@ -58,6 +60,11 @@ pub struct Write {
     /// The subtrees of 10 nodes made ready for the deletes, and the next one to delete.
     subtrees: Vec<(NodeId, SubtreeRev)>,
     next: usize,
+}
+
+/// Give the handle of a write cell back to the session, at its tier.
+pub(super) fn give_back(def: &PathDef, write: Write) {
+    super::give_shared(&write.dir, def.durability.unwrap_or_default(), write.handle);
 }
 
 impl Write {
@@ -91,7 +98,7 @@ fn prepare(
     iterations: u32,
 ) -> io::Result<(State, Shape)> {
     let tier = def.durability.unwrap_or_default();
-    let mut handle = read::open(dir, fs, tier)?;
+    let mut handle = read::settled_handle(dir, fs, tier)?;
     let (root, leaves) = {
         let store = handle.read().map_err(store_error)?;
         let campaign = store.campaign();
@@ -112,6 +119,7 @@ fn prepare(
     }
     let mut write = Write {
         handle,
+        dir: dir.to_path_buf(),
         writes: 0,
         scratch: fresh_id()?,
         target: leaves.first().cloned(),

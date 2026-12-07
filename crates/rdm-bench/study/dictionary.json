@@ -289,7 +289,7 @@
       "name": "copy_method",
       "type": "string",
       "role": "covariate",
-      "description": "How the run copy kept the master's mtimes; NA when the run did not start.",
+      "description": "How the host's one working copy of the master was made and kept the master's mtimes: clonefile (the Mac) or copy_set_modified; NA when the run did not start.",
       "missing_codes": [
         "NA"
       ]

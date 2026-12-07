@@ -21,7 +21,9 @@ use crate::csv::{
     Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages, append_throughput,
     write_runs, write_stages, write_throughput,
 };
-use crate::generator::{Fnv1a, Meta, Spec, bench_home, generate_master, master_path};
+use crate::generator::{
+    Fnv1a, Meta, Spec, bench_home, generate_master, make_writable, master_path,
+};
 
 /// The seed of every master the study generates.
 pub const SEED: u64 = 20_261_204;
@@ -67,6 +69,9 @@ pub struct MatrixArgs {
     pub av_state: String,
     /// `simulated-null`, `simulated-effect`, `pilot` or `real`.
     pub origin: String,
+    /// The binary built with `--features mimalloc` that runs `ceiling_decode_value_mimalloc`; without
+    /// it that cell is an excluded row with the reason `allocator`.
+    pub bin_mimalloc: Option<PathBuf>,
     /// Start although another `cargo`, `rustc` or `rdm-bench generate` runs: for the tests of the matrix
     /// itself, which cannot know what else the machine builds. A real run never sets it.
     pub ignore_builders: bool,
@@ -286,8 +291,352 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// The working copy: made once per master, restored after a writing cell, checked by a manifest
+
+/// What the checkpoint compares of one path: its size and its modification time to the nanosecond
+/// (a directory: its presence only, since directory mtimes are not restored and the engine never
+/// reads them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub size: u64,
+    pub mtime_ns: u128,
+    pub dir: bool,
+}
+
+/// Every path under a campaign, relative and `/`-separated, with its [`Entry`].
+pub type Manifest = BTreeMap<String, Entry>;
+
+/// The modification time of a file as nanoseconds since the epoch.
+fn mtime_ns(meta: &std::fs::Metadata) -> io::Result<u128> {
+    let since = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(since.as_nanos())
+}
+
+/// Walk `root` and record every path: one `stat` of each file, one listing of each directory.
+///
+/// # Errors
+///
+/// The error of the first entry that cannot be listed or read.
+pub fn manifest(root: &Path) -> io::Result<Manifest> {
+    let mut out = Manifest::new();
+    walk(root, "", &mut out)?;
+    Ok(out)
+}
+
+fn walk(dir: &Path, rel: &str, out: &mut Manifest) -> io::Result<()> {
+    for entry in std::fs::read_dir(dir).map_err(|e| with_path(e, dir))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            out.insert(
+                path.clone(),
+                Entry {
+                    size: 0,
+                    mtime_ns: 0,
+                    dir: true,
+                },
+            );
+            walk(&entry.path(), &path, out)?;
+        } else {
+            out.insert(
+                path,
+                Entry {
+                    size: meta.len(),
+                    mtime_ns: mtime_ns(&meta)?,
+                    dir: false,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The first `limit` differences between two manifests, as text: a path in one only, or an entry that
+/// differs. Empty when they are equal.
+#[must_use]
+pub fn manifest_diff(want: &Manifest, got: &Manifest, limit: usize) -> Vec<String> {
+    let mut diffs = Vec::new();
+    for (path, entry) in want {
+        match got.get(path) {
+            None => diffs.push(format!("missing: {path}")),
+            Some(other) if other != entry => diffs.push(format!(
+                "differs: {path} (size {} mtime {} against size {} mtime {})",
+                entry.size, entry.mtime_ns, other.size, other.mtime_ns
+            )),
+            Some(_) => {}
+        }
+    }
+    for path in got.keys().filter(|p| !want.contains_key(*p)) {
+        diffs.push(format!("extra: {path}"));
+    }
+    diffs.truncate(limit);
+    diffs
+}
+
+/// How much older than the host clock every file of a shipped master must be, in seconds: the engine
+/// reads again any file younger than its racily-clean window (2 s), and a clock that disagrees with
+/// the one that stamped the master by up to a minute must not make one of them racy.
+pub const MIN_AGE_S: u64 = 60;
+
+/// Refuse a master with a file younger than [`MIN_AGE_S`] before `now` (or stamped in its future),
+/// naming the youngest.
+///
+/// # Errors
+///
+/// The refusal, with the path and its age.
+pub fn preflight_mtimes(
+    manifest: &Manifest,
+    now: std::time::SystemTime,
+    min_age_s: u64,
+) -> Result<(), String> {
+    let now_ns = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("the host clock is before 1970: {e}"))?
+        .as_nanos();
+    let limit = now_ns.saturating_sub(u128::from(min_age_s) * 1_000_000_000);
+    let youngest = manifest
+        .iter()
+        .filter(|(_, e)| !e.dir)
+        .max_by_key(|(_, e)| e.mtime_ns);
+    match youngest {
+        Some((path, entry)) if entry.mtime_ns > limit => {
+            let age_s = (now_ns as f64 - entry.mtime_ns as f64) / 1e9;
+            Err(format!(
+                "{path} is {age_s:.1} s old, under the {min_age_s} s a shipped master must be older than the host clock: \
+                 a clock that disagrees with the one that stamped the master would make it racy"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Copy one file, keeping its mtime to the nanosecond: a new file with the default (writable)
+/// permissions, written, and stamped before it is closed.
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let bytes = std::fs::read(from)?;
+    let mut file = File::create(to)?;
+    file.write_all(&bytes)?;
+    file.set_modified(std::fs::metadata(from)?.modified()?)
+}
+
+/// Make the directories of `from` under `to` and list every file to copy.
+fn plan_copy(from: &Path, to: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
+    std::fs::create_dir(to).map_err(|e| with_path(e, to))?;
+    for entry in std::fs::read_dir(from).map_err(|e| with_path(e, from))? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            plan_copy(&entry.path(), &target, files)?;
+        } else {
+            files.push((entry.path(), target));
+        }
+    }
+    Ok(())
+}
+
+/// Workers of the threaded copy: one thread costs 5.8 ms a file on bic-msi and eight 0.39 ms (R03
+/// Appendix D).
+const COPY_THREADS: usize = 8;
+
+/// The copy of a master where no `clonefile` is offered: every directory made first, then the files
+/// copied by [`COPY_THREADS`] workers, each stamped with the master's mtime.
+///
+/// # Errors
+///
+/// The error of the first file that cannot be copied; `AlreadyExists` when `to` exists.
+pub fn copy_threaded(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut files = Vec::new();
+    plan_copy(from, to, &mut files)?;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(COPY_THREADS);
+    let results: Vec<io::Result<()>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| -> io::Result<()> {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((src, dst)) = files.get(i) else {
+                            return Ok(());
+                        };
+                        copy_file(src, dst).map_err(|e| with_path(e, src))?;
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(io::Error::other("a copy worker panicked")))
+            })
+            .collect()
+    });
+    results.into_iter().collect()
+}
+
+/// `copy_method` of a working copy made by `clonefile(2)` of the directory.
+pub const COPY_CLONEFILE: &str = "clonefile";
+/// `copy_method` of a working copy made by [`copy_threaded`].
+pub const COPY_THREADED: &str = "copy_set_modified";
+
+/// The file `unpack` leaves beside a master it put on this host: the master was stamped by another
+/// clock, so the matrix holds it to the clock-skew preflight.
+#[must_use]
+pub fn shipped_marker(master: &Path) -> PathBuf {
+    master.with_file_name(format!(
+        "{}.shipped",
+        master.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// Where the working copy of the master at `master` lives: beside the masters, under `work/`.
+#[must_use]
+pub fn work_path(master: &Path) -> PathBuf {
+    bench_home()
+        .join("work")
+        .join(master.file_name().unwrap_or_default())
+}
+
+/// Make the working copy of `master` at `work`, which must not exist, and hold it to the master's
+/// manifest: `clonefile` of the directory and `chmod -R u+w` on the Mac, the threaded copy elsewhere
+/// or when the clone does not keep a nanosecond. Returns the `copy_method`.
+///
+/// # Errors
+///
+/// The error of the copy, or the first differences when even the threaded copy is not the master.
+pub fn make_working_copy(master: &Path, work: &Path, want: &Manifest) -> io::Result<&'static str> {
+    if let Some(parent) = work.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if host::clonefile(master, work).is_ok() {
+        make_writable(work)?;
+        if manifest(work)? == *want {
+            return Ok(COPY_CLONEFILE);
+        }
+        // A clone that lost a mtime or a path is not the master: give it back and copy instead.
+        make_writable(work)?;
+        std::fs::remove_dir_all(work)?;
+    }
+    copy_threaded(master, work)?;
+    let got = manifest(work)?;
+    let diffs = manifest_diff(want, &got, 5);
+    if diffs.is_empty() {
+        Ok(COPY_THREADED)
+    } else {
+        Err(io::Error::other(format!(
+            "the working copy {} is not the master: {}",
+            work.display(),
+            diffs.join("; ")
+        )))
+    }
+}
+
+/// Give the working copy back to the master's bytes, from the paths the journal says were touched:
+/// remove `.rdm/`; for every touched path the master has as a file, copy the master's bytes over it
+/// and stamp the master's mtime; for every other touched path, remove what the run created. Returns
+/// the number of paths looked at. Directory mtimes are not restored.
+///
+/// # Errors
+///
+/// The error of the first path that cannot be restored.
+pub fn restore(master: &Path, copy: &Path, touched: &[PathBuf]) -> io::Result<usize> {
+    match std::fs::remove_dir_all(copy.join(".rdm")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(with_path(e, &copy.join(".rdm"))),
+    }
+    let mut rels: Vec<&Path> = touched
+        .iter()
+        .filter_map(|p| p.strip_prefix(copy).ok())
+        .filter(|rel| !rel.starts_with(".rdm"))
+        .collect();
+    rels.sort_unstable();
+    rels.dedup();
+    for rel in &rels {
+        let (from, to) = (master.join(rel), copy.join(rel));
+        if from.is_file() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            copy_file(&from, &to).map_err(|e| with_path(e, &to))?;
+        } else if from.is_dir() {
+            // A directory the master has: the run made nothing of it to give back.
+        } else {
+            match std::fs::symlink_metadata(&to) {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&to)?,
+                Ok(_) => std::fs::remove_file(&to)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(with_path(e, &to)),
+            }
+        }
+    }
+    Ok(rels.len())
+}
+
+/// The paths a journal file holds, one a line.
+///
+/// # Errors
+///
+/// The error of reading the file; a journal that does not exist is empty.
+pub fn read_journal(file: &Path) -> io::Result<Vec<PathBuf>> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(text.lines().map(PathBuf::from).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// What the host says about this process and itself: the only `unsafe` of the crate, in one module.
 pub mod host {
+    /// `clonefile(2)` of a directory tree: a copy-on-write copy that keeps every mtime. The Mac only;
+    /// elsewhere it says `Unsupported` and the caller copies.
+    ///
+    /// # Errors
+    ///
+    /// The error of the call, or `Unsupported`.
+    #[cfg(target_os = "macos")]
+    pub fn clonefile(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let cstr = |p: &std::path::Path| {
+            std::ffi::CString::new(p.as_os_str().as_bytes())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+        };
+        let (src, dst) = (cstr(from)?, cstr(to)?);
+        // SAFETY: both pointers are NUL-terminated C strings that live through the call, and
+        // `clonefile` reads them and nothing else; flags 0 asks for the default clone.
+        let status = unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    /// No `clonefile` outside the Mac: the caller copies.
+    ///
+    /// # Errors
+    ///
+    /// Always `Unsupported`.
+    #[cfg(not(target_os = "macos"))]
+    pub fn clonefile(_: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
     /// The resident set peak of this process, in bytes.
     #[cfg(unix)]
     #[must_use]
@@ -642,12 +991,22 @@ fn run_id_of(matrix: &str, job: &Job) -> String {
     format!("{matrix}-{:05}-{:02}", job.session, job.pos)
 }
 
-/// The writers of the three CSVs, flushed after every job so that a matrix that dies keeps what it
+/// One run as written: its row and the rows of the other two files. Kept in memory as well, so that
+/// the rows since a checkpoint that failed can be rewritten as `copy_dirty`.
+struct Logged {
+    run: RunRow,
+    stages: Vec<StageRow>,
+    throughput: Vec<ThroughputRow>,
+}
+
+/// The writers of the three CSVs, flushed after every row so that a matrix that dies keeps what it
 /// measured.
 struct Outputs {
+    dir: PathBuf,
     runs: BufWriter<File>,
     stages: BufWriter<File>,
     throughput: BufWriter<File>,
+    log: Vec<Logged>,
 }
 
 impl Outputs {
@@ -657,9 +1016,11 @@ impl Outputs {
             Ok(BufWriter::new(File::create(dir.join(name))?))
         };
         let mut out = Self {
+            dir: dir.to_path_buf(),
             runs: open("runs.csv")?,
             stages: open("stages.csv")?,
             throughput: open("throughput.csv")?,
+            log: Vec::new(),
         };
         // Each file starts with its header, which an empty set of rows writes.
         write_runs(&mut out.runs, &[])?;
@@ -679,23 +1040,85 @@ impl Outputs {
         append_throughput(&mut self.throughput, throughput)?;
         self.runs.flush()?;
         self.stages.flush()?;
-        self.throughput.flush()
+        self.throughput.flush()?;
+        self.log.push(Logged {
+            run: run.clone(),
+            stages: stages.to_vec(),
+            throughput: throughput.to_vec(),
+        });
+        Ok(())
+    }
+
+    /// Rewrite the three files with the runs `dirty` excluded as `copy_dirty`: what was measured on a
+    /// copy that was not the master is not a measurement.
+    fn mark_dirty(&mut self, dirty: &[String]) -> io::Result<()> {
+        let mut runs = Vec::new();
+        let (mut stages, mut throughput) = (Vec::new(), Vec::new());
+        for logged in &mut self.log {
+            if dirty.contains(&logged.run.run_id) {
+                let run = &mut logged.run;
+                run.excluded = 1;
+                run.exclusion_reason = Some("copy_dirty".to_owned());
+                run.signature_ok = None;
+                run.median_ns = None;
+                run.p95_ns = None;
+                run.wall_ns = None;
+                run.reads_completed = None;
+                run.window_ns = None;
+                run.reads_per_s = None;
+                logged.stages.clear();
+                logged.throughput.clear();
+            }
+            runs.push(logged.run.clone());
+            stages.extend(logged.stages.iter().cloned());
+            throughput.extend(logged.throughput.iter().cloned());
+        }
+        write_runs(
+            &mut BufWriter::new(File::create(self.dir.join("runs.csv"))?),
+            &runs,
+        )?;
+        write_stages(
+            &mut BufWriter::new(File::create(self.dir.join("stages.csv"))?),
+            &stages,
+        )?;
+        write_throughput(
+            &mut BufWriter::new(File::create(self.dir.join("throughput.csv"))?),
+            &throughput,
+        )
     }
 }
 
 /// The master a spec's runs copy, and what its generator counted.
 type Masters = HashMap<(u32, u32), (PathBuf, Meta)>;
 
+/// A master's working copy during a matrix: where it is, how it was made, what it must equal, and
+/// the runs since it was last checked.
+struct Copy {
+    work: PathBuf,
+    method: &'static str,
+    manifest: Manifest,
+    /// Restores since the last checkpoint.
+    restores: u32,
+    /// The runs made on the copy since the last checkpoint that passed.
+    since: Vec<String>,
+}
+
+/// Restores between two checkpoints of a copy (R03 §4).
+pub const CHECKPOINT_EVERY: u32 = 25;
+
 struct Matrix<'a> {
     args: &'a MatrixArgs,
     facts: Facts,
     masters: Masters,
+    copies: HashMap<(u32, u32), Copy>,
     out: Outputs,
     /// Cells that said `Unsupported`, or did not fit in memory, at one campaign: the same answer
     /// for their other runs without a copy of the master.
     refused: BTreeMap<(String, u32, u32), String>,
     /// Runs that failed in a way that is a defect, not attrition.
     failures: u32,
+    /// Checkpoints made, and seconds they took.
+    checkpoints: (u32, f64),
 }
 
 /// The reason a row carries for a cell that said `Unsupported`: `memory` keeps its own word.
@@ -761,65 +1184,120 @@ impl Matrix<'_> {
         self.out.append(&row, &[], &[])
     }
 
-    /// Run one job: read the load, copy the master, run the cell in a child, write what came back.
-    fn run_job(&mut self, job: &Job, order: u32) -> io::Result<()> {
+    /// The session's cells that are not run at all: a skip, or a cell that already said it cannot run
+    /// at this campaign, are rows of their own, written here.
+    fn run_session(&mut self, session: &Session, number: u32, first_order: u32) -> io::Result<()> {
         let args = self.args;
-        let key = (job.row.path.clone(), job.row.nodes, job.row.history);
-        let run_id = run_id_of(&args.run_id, job);
-        if let Some((_, reason)) = args.skips.iter().find(|(name, _)| *name == job.row.path) {
-            let row = self.base_row(job, order, &run_id, &Load::default());
-            return self.exclude(row, reason);
+        let mut sent: Vec<(Job, u32)> = Vec::new();
+        for (pos, row) in (0u32..).zip(&session.cells) {
+            let job = Job {
+                row: row.clone(),
+                session: number,
+                pos,
+            };
+            let order = first_order + pos;
+            let run_id = run_id_of(&args.run_id, &job);
+            let key = (row.path.clone(), row.nodes, row.history);
+            if let Some((_, reason)) = args.skips.iter().find(|(name, _)| *name == row.path) {
+                let row = self.base_row(&job, order, &run_id, &Load::default());
+                self.exclude(row, reason)?;
+            } else if let Some(reason) = self.refused.get(&key).cloned() {
+                let row = self.base_row(&job, order, &run_id, &Load::default());
+                self.exclude(row, &reason)?;
+            } else if session.group == Group::Alloc && args.bin_mimalloc.is_none() {
+                let row = self.base_row(&job, order, &run_id, &Load::default());
+                self.exclude(row, "allocator")?;
+            } else {
+                sent.push((job, order));
+            }
         }
-        if let Some(reason) = self.refused.get(&key).cloned() {
-            let row = self.base_row(job, order, &run_id, &Load::default());
-            return self.exclude(row, &reason);
+        if sent.is_empty() {
+            return Ok(());
         }
-        let row = self.base_row(job, order, &run_id, &read_load());
-        self.run_once(job, row, &key)
+        let key = session.master;
+        let (blocks, failed) = self.child(session, &sent)?;
+        let mut blocks = blocks.into_iter();
+        for (job, order) in &sent {
+            let run_id = run_id_of(&args.run_id, job);
+            let key3 = (job.row.path.clone(), job.row.nodes, job.row.history);
+            let block = blocks.next();
+            let load = block.as_deref().map_or_else(Load::default, load_of);
+            let mut row = self.base_row(job, *order, &run_id, &load);
+            if let Some(copy) = self.copies.get_mut(&key) {
+                row.master_hash = self.masters.get(&key).map(|(_, m)| m.master_hash.clone());
+                row.copy_method = Some(copy.method.to_owned());
+                copy.since.push(run_id.clone());
+                if block.as_deref().is_some_and(|b| b.contains("restored=")) {
+                    copy.restores += 1;
+                }
+            }
+            let outcome = match block {
+                Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
+                    Some(message) => Err(format!("child_failed: {message}")),
+                    None => Report::parse(&text).map_err(|e| format!("child_failed: {e}")),
+                },
+                None => Err(format!(
+                    "child_failed: the session ended before this cell: {failed}"
+                )),
+            };
+            self.record(row, outcome, &key3)?;
+        }
+        if !failed.is_empty() {
+            // The child died, or said it failed: what it left of the copy is given back from the
+            // journal it wrote as it went, so that the next session starts from the master.
+            let journal = self.journal_path(number);
+            if let (Some(copy), Some((master, _))) = (self.copies.get(&key), self.masters.get(&key))
+            {
+                restore(master, &copy.work, &read_journal(&journal)?)?;
+            }
+        }
+        if self
+            .copies
+            .get(&key)
+            .is_some_and(|c| c.restores >= CHECKPOINT_EVERY)
+        {
+            self.checkpoint(key)?;
+        }
+        Ok(())
     }
 
-    fn run_once(&mut self, job: &Job, mut row: RunRow, key: &(String, u32, u32)) -> io::Result<()> {
-        let (master, meta) = self
+    fn journal_path(&self, session: u32) -> PathBuf {
+        bench_home()
+            .join("scratch")
+            .join(format!("journal-{}-{session:05}", self.args.run_id))
+    }
+
+    /// Run the session's cells in one child process on the master's working copy, in the order drawn,
+    /// and split what it printed into one block a cell. The second value is why the child failed, empty
+    /// when it did not; a child that failed leaves fewer blocks than cells.
+    fn child(&self, session: &Session, sent: &[(Job, u32)]) -> io::Result<(Vec<String>, String)> {
+        let args = self.args;
+        let copy = self
+            .copies
+            .get(&session.master)
+            .ok_or_else(|| io::Error::other("a session has no working copy"))?;
+        let (master, _) = self
             .masters
-            .get(&(job.row.nodes, job.row.history))
-            .ok_or_else(|| io::Error::other("a job has no master"))?;
-        row.master_hash = Some(meta.master_hash.clone());
-        let run_dir = bench_home().join("runs").join(&row.run_id);
-        // A run copy that is already there is not ours: a dead matrix left it, or another is
-        // running. It is neither used nor deleted; the run is a row that names it.
-        if run_dir.exists() {
-            let reason = format!("child_failed: stale run copy {}", run_dir.display());
-            eprintln!("rdm-bench: {} {}: {reason}", row.path, row.run_id);
-            self.failures += 1;
-            return self.exclude(row, &reason);
-        }
-        let outcome = copy_preserving_mtimes(master, &run_dir).and_then(|method| {
-            row.copy_method = Some(method.to_owned());
-            self.child(&job.row.path, &run_dir, &row.run_id)
-        });
-        // The run copy was made here, so it is given back whatever the run did.
-        let removed = if run_dir.exists() {
-            std::fs::remove_dir_all(&run_dir)
-        } else {
-            Ok(())
+            .get(&session.master)
+            .ok_or_else(|| io::Error::other("a session has no master"))?;
+        let exe = match (&session.group, &args.bin_mimalloc) {
+            (Group::Alloc, Some(path)) => path.clone(),
+            _ => std::env::current_exe()?,
         };
-        let outcome = outcome?;
-        removed.map_err(|e| with_path(e, &run_dir))?;
-        self.record(row, outcome, key)
-    }
-
-    /// Run the cell in a child process on the run copy and parse what it printed.
-    fn child(
-        &self,
-        cell: &str,
-        run_dir: &Path,
-        run_id: &str,
-    ) -> io::Result<Result<Report, String>> {
-        let args = self.args;
-        let mut command = Command::new(std::env::current_exe()?);
+        let journal = self.journal_path(sent.first().map_or(0, |(j, _)| j.session));
+        if let Some(parent) = journal.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let names: Vec<&str> = sent.iter().map(|(j, _)| j.row.path.as_str()).collect();
+        let mut command = Command::new(exe);
         command
-            .args(["cell", "--cell", cell, "--run-id", run_id, "--campaign"])
-            .arg(run_dir);
+            .args(["session", "--campaign"])
+            .arg(&copy.work)
+            .arg("--master")
+            .arg(master)
+            .arg("--journal")
+            .arg(&journal)
+            .args(["--cells", &names.join(",")]);
         for (flag, value) in [
             ("--warmup", args.warmup),
             ("--k", args.k),
@@ -830,13 +1308,46 @@ impl Matrix<'_> {
             }
         }
         let output = command.output()?;
-        if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let blocks: Vec<String> = text
+            .split("\n---\n")
+            .filter(|b| !b.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        let failed = if output.status.success() && blocks.len() == sent.len() {
+            String::new()
+        } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let said = stderr.lines().last().unwrap_or("no message").to_owned();
-            return Ok(Err(format!("child_failed: {said}")));
+            stderr.lines().last().unwrap_or("no message").to_owned()
+        };
+        Ok((blocks, failed))
+    }
+
+    /// Walk the working copy of a master and hold it to the master's manifest. A copy that differs
+    /// ends the matrix: every run made on it since the last good checkpoint is rewritten as
+    /// `copy_dirty`.
+    fn checkpoint(&mut self, key: (u32, u32)) -> io::Result<()> {
+        let started = std::time::Instant::now();
+        let Some(copy) = self.copies.get_mut(&key) else {
+            return Ok(());
+        };
+        let got = manifest(&copy.work)?;
+        let diffs = manifest_diff(&copy.manifest, &got, 5);
+        self.checkpoints.0 += 1;
+        self.checkpoints.1 += started.elapsed().as_secs_f64();
+        if diffs.is_empty() {
+            copy.restores = 0;
+            copy.since.clear();
+            return Ok(());
         }
-        Ok(Report::parse(&String::from_utf8_lossy(&output.stdout))
-            .map_err(|e| format!("child_failed: {e}")))
+        let dirty = std::mem::take(&mut copy.since);
+        self.out.mark_dirty(&dirty)?;
+        Err(io::Error::other(format!(
+            "copy_dirty: the working copy {} is not the master after {} runs: {}",
+            copy.work.display(),
+            dirty.len(),
+            diffs.join("; ")
+        )))
     }
 
     /// Write the rows of a run that started: kept, or excluded for what the child said.
@@ -886,6 +1397,20 @@ impl Matrix<'_> {
         let stages = report.stage_rows(&row.run_id);
         let throughput = report.throughput_rows(&row.run_id);
         self.out.append(&row, &stages, &throughput)
+    }
+}
+
+/// The load a session child read just before a cell: its `load_avg_1m=` and `cpu_busy_pct=` lines.
+fn load_of(block: &str) -> Load {
+    let value = |key: &str| {
+        block
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.parse().ok())
+    };
+    Load {
+        avg_1m: value("load_avg_1m="),
+        cpu_busy_pct: value("cpu_busy_pct="),
     }
 }
 
@@ -965,17 +1490,15 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
     if !args.ignore_builders {
         refuse_if_builders()?;
     }
-    let mut jobs: Vec<Job> = Vec::new();
-    for (session, planned) in (0u32..).zip(session_plan(&rows, args.runs, &args.host)) {
-        for (pos, row) in (0u32..).zip(planned.cells) {
-            jobs.push(Job { row, session, pos });
-        }
-    }
+    let sessions = session_plan(&rows, args.runs, &args.host);
 
     let mut masters = Masters::new();
-    for job in &jobs {
-        let skipped = args.skips.iter().any(|(name, _)| *name == job.row.path);
-        let key = (job.row.nodes, job.row.history);
+    for session in &sessions {
+        let key = session.master;
+        let skipped = session
+            .cells
+            .iter()
+            .all(|c| args.skips.iter().any(|(name, _)| *name == c.path));
         if skipped || masters.contains_key(&key) {
             continue;
         }
@@ -1000,23 +1523,40 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         masters.insert(key, (path, meta));
     }
 
+    let mut copies = HashMap::new();
+    for (key, (master, _)) in &masters {
+        copies.insert(*key, prepare_copy(master)?);
+    }
     let mut matrix = Matrix {
         args,
         facts,
         masters,
+        copies,
         out: Outputs::create(&args.out)?,
         refused: BTreeMap::new(),
         failures: 0,
+        checkpoints: (0, 0.0),
     };
-    for (order, job) in (0u32..).zip(&jobs) {
-        matrix.run_job(job, order)?;
+    let mut order = 0u32;
+    let mut runs = 0usize;
+    for (number, session) in (0u32..).zip(&sessions) {
+        matrix.run_session(session, number, order)?;
+        let n = u32::try_from(session.cells.len()).map_err(io::Error::other)?;
+        order += n;
+        runs += session.cells.len();
+    }
+    let keys: Vec<(u32, u32)> = matrix.copies.keys().copied().collect();
+    for key in keys {
+        matrix.checkpoint(key)?;
     }
     println!(
-        "jobs={} host={} build_profile={} failures={}",
-        jobs.len(),
+        "jobs={runs} sessions={} host={} build_profile={} failures={} checkpoints={} checkpoint_s={:.2}",
+        sessions.len(),
         args.host,
         build_profile(),
-        matrix.failures
+        matrix.failures,
+        matrix.checkpoints.0,
+        matrix.checkpoints.1
     );
     if matrix.failures > 0 {
         return Err(io::Error::other(format!(
@@ -1025,6 +1565,65 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// The working copy of a master, ready: the one a previous matrix (or `unpack`) left if it still
+/// equals the master, else made now. The master's manifest is walked first, which is also the
+/// clock-skew preflight: no file of a shipped master may be younger than a minute.
+fn prepare_copy(master: &Path) -> io::Result<Copy> {
+    let want = manifest(master)?;
+    // A master the generator made here was stamped by this clock; one `unpack` put here was stamped
+    // by another host's, and must be old enough that the two clocks cannot make a file racy.
+    if shipped_marker(master).exists() {
+        preflight_mtimes(&want, std::time::SystemTime::now(), MIN_AGE_S).map_err(|why| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {why}", master.display()),
+            )
+        })?;
+    }
+    let work = work_path(master);
+    let method_file = work.with_file_name(format!(
+        "{}.method",
+        work.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    if work.exists() {
+        if let (true, Ok(method)) = (
+            manifest_diff(&want, &manifest(&work)?, 1).is_empty(),
+            std::fs::read_to_string(&method_file),
+        ) {
+            let method = if method.trim() == COPY_CLONEFILE {
+                COPY_CLONEFILE
+            } else {
+                COPY_THREADED
+            };
+            return Ok(Copy {
+                work,
+                method,
+                manifest: want,
+                restores: 0,
+                since: Vec::new(),
+            });
+        }
+        // A working copy that is not the master (a killed matrix left it dirty) is made again.
+        make_writable(&work)?;
+        std::fs::remove_dir_all(&work)?;
+    }
+    let started = std::time::Instant::now();
+    let method = make_working_copy(master, &work, &want)?;
+    eprintln!(
+        "rdm-bench: working copy {} by {method} in {:.1} s",
+        work.display(),
+        started.elapsed().as_secs_f64()
+    );
+    std::fs::write(&method_file, method)?;
+    Ok(Copy {
+        work,
+        method,
+        manifest: want,
+        restores: 0,
+        since: Vec::new(),
+    })
 }
 
 #[cfg(test)]

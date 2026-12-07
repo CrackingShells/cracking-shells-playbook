@@ -156,6 +156,44 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
 }
 
 #[test]
+fn the_journal_holds_every_mutating_call_and_the_harness_s_own_writes() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let root = dir.path();
+    let file = tempfile::tempfile().expect("a temp file");
+    let fs = CountingFs::new();
+    fs.journal_to(file);
+    fs.create_dir_all(&root.join("a")).expect("dirs");
+    fs.write_new(&root.join("a/f1"), b"x").expect("write");
+    fs.hard_link(&root.join("a/f1"), &root.join("a/f2"))
+        .expect("link");
+    fs.rename(&root.join("a/f2"), &root.join("a/f3"))
+        .expect("rename");
+    fs.remove_file(&root.join("a/f3")).expect("remove");
+    // Calls that change nothing are not journaled, and a failed mutating call is: it may have
+    // created what the restore must remove.
+    fs.sync_file(&root.join("a/f1"), Durability::Fsync)
+        .expect("sync");
+    fs.sync_dir(&root.join("a"), Durability::Fsync)
+        .expect("sync");
+    fs.read(&root.join("a/f1")).expect("read");
+    fs.list_dir(&root.join("a")).expect("list");
+    fs.stat(&root.join("a/f1")).expect("stat");
+    assert!(fs.write_new(&root.join("a/f1"), b"y").is_err(), "exists");
+    // The harness's own `std::fs` write registers itself.
+    fs.touch(&root.join("a/own"));
+    // Resetting the counters does not forget what was changed.
+    fs.reset();
+    // In the order of the calls: `hard_link` records its link, `rename` both paths, `remove_file` its
+    // path, the failed `write_new` its path, and the harness's own write what it registered.
+    let want: Vec<PathBuf> = ["a", "a/f1", "a/f2", "a/f2", "a/f3", "a/f3", "a/f1", "a/own"]
+        .iter()
+        .map(|p| root.join(p))
+        .collect();
+    assert_eq!(fs.take_journal(), want);
+    assert!(fs.take_journal().is_empty(), "taking clears it");
+}
+
+#[test]
 fn planted_stat_delay_equals_stat_calls() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = plain_file(dir.path(), "f", b"x");
@@ -880,7 +918,12 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
                 "{cell}: a kept row held its signature"
             );
             assert_ne!(row["master_hash"], "NA", "{cell}");
-            assert_eq!(row["copy_method"], "set_modified", "{cell}");
+            let method = if cfg!(target_os = "macos") {
+                "clonefile"
+            } else {
+                "copy_set_modified"
+            };
+            assert_eq!(row["copy_method"], method, "{cell}");
             assert_ne!(row["wall_ns"], "NA", "{cell}");
         } else {
             let reason = &row["exclusion_reason"];
@@ -1131,6 +1174,357 @@ fn matrix_refuses_while_our_builders_run() {
         "the refusal names the plant {pid}: {said}"
     );
     assert!(!out.join("runs.csv").exists(), "nothing ran");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions: the working copy, the journal, the restore, the order
+
+/// A plain campaign of 160 nodes written at `dir` by `generate --dest`, aged by the generator.
+fn plain_campaign(home: &Path, dir: &Path) {
+    let made = bench(
+        home,
+        &[
+            "generate",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--dest",
+            dir.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// The `session` child on `copy`, restoring from `master`, over `cells`.
+fn session(home: &Path, copy: &Path, master: &Path, cells: &str, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "session",
+        "--campaign",
+        copy.to_str().expect("UTF-8 path"),
+        "--master",
+        master.to_str().expect("UTF-8 path"),
+        "--cells",
+        cells,
+        "--k",
+        "3",
+        "--warmup",
+        "1",
+    ];
+    args.extend_from_slice(extra);
+    bench(home, &args)
+}
+
+/// The blocks a session printed, one map of `key=value` for each cell.
+fn blocks(output: &Output) -> Vec<BTreeMap<String, String>> {
+    String::from_utf8_lossy(&output.stdout)
+        .split("\n---\n")
+        .filter(|b| !b.trim().is_empty())
+        .map(|block| {
+            block
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn restore_returns_the_master() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    // Every way a cell changes the copy: the harness's own rewrite of a node (after_change), a
+    // created node and a renamed-over one (create, replace, move), a comment, and a window with a
+    // writer. The matrix ends with a checkpoint of the working copy against the master's manifest,
+    // so a restore that leaves anything behind ends it.
+    let cells = [
+        ("warm_read_after_change", 160, 1),
+        ("write_create_process", 160, 1),
+        ("write_replace_process", 160, 1),
+        ("write_move_process", 160, 1),
+        ("write_comment_fsync", 160, 1),
+        ("write_delete_subtree_10_process", 160, 1),
+        ("conc_threads_t4_w1", 160, 1),
+        ("conc_procs_p1_w1", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &["--runs", "2", "--window-s", "2"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    for row in read_csv(&out.join("runs.csv")) {
+        assert_eq!(row["excluded"], "0", "{row:?}");
+        assert_ne!(row["copy_method"], "NA", "{row:?}");
+    }
+    let masters = home.path().join("masters");
+    let master = std::fs::read_dir(&masters)
+        .expect("a masters directory")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| p.is_dir())
+        .expect("a master");
+    let work = std::fs::read_dir(home.path().join("work"))
+        .expect("a work directory")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| p.is_dir())
+        .expect("a working copy");
+    let same = bench(
+        home.path(),
+        &[
+            "verify-copy",
+            "--master",
+            master.to_str().expect("UTF-8"),
+            "--campaign",
+            work.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(same.status.success(), "the copy is the master: {same:?}");
+
+    // The check sees what it is for: one byte of one node, then a stray file.
+    let node = std::fs::read_dir(work.join("nodes"))
+        .expect("nodes")
+        .next()
+        .expect("a node")
+        .expect("an entry")
+        .path();
+    let kept = std::fs::read(&node).expect("a node file");
+    let mtime = std::fs::metadata(&node)
+        .and_then(|m| m.modified())
+        .expect("a mtime");
+    let touch = |bytes: &[u8], at: SystemTime| {
+        std::fs::write(&node, bytes).expect("writes");
+        std::fs::File::options()
+            .write(true)
+            .open(&node)
+            .and_then(|f| f.set_modified(at))
+            .expect("stamps");
+    };
+    let verify = || {
+        bench(
+            home.path(),
+            &[
+                "verify-copy",
+                "--master",
+                master.to_str().expect("UTF-8"),
+                "--campaign",
+                work.to_str().expect("UTF-8"),
+            ],
+        )
+    };
+    let mut bigger = kept.clone();
+    bigger.push(b' ');
+    touch(&bigger, mtime);
+    assert!(!verify().status.success(), "a changed size is seen");
+    touch(&kept, mtime + Duration::from_nanos(1));
+    assert!(
+        !verify().status.success(),
+        "one nanosecond of mtime is seen"
+    );
+    touch(&kept, mtime);
+    assert!(
+        verify().status.success(),
+        "put back, the copy is the master"
+    );
+    std::fs::write(work.join("nodes").join("stray.json"), b"{}").expect("a stray");
+    assert!(
+        !verify().status.success(),
+        "a path the master lacks is seen"
+    );
+}
+
+#[test]
+fn pure_cells_leave_the_copy_alone() {
+    let home = Home::new();
+    let master = home.path().join("master");
+    let copy = home.path().join("copy");
+    plain_campaign(home.path(), &master);
+    plain_campaign(home.path(), &copy);
+    // A fresh campaign is racy for the cache's 2 s window, and a copy that is racy fails the cells.
+    std::thread::sleep(Duration::from_secs(3));
+
+    // The registry's own word about each cell, and the journal's: a cell is registered pure exactly
+    // when its run touched nothing, so no writing cell can pass for a pure one.
+    let listing = bench(home.path(), &["cells"]);
+    let text = String::from_utf8_lossy(&listing.stdout).into_owned();
+    let class: BTreeMap<&str, bool> = text
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            Some((w.next()?, w.nth(1)? == "pure"))
+        })
+        .collect();
+    assert_eq!(class.len(), 51);
+    let audited: Vec<&str> = class
+        .keys()
+        .copied()
+        .filter(|n| {
+            // The latency cells, and the four windows that are one of each kind.
+            !n.starts_with("conc_")
+                || [
+                    "conc_threads_t1_w0",
+                    "conc_threads_t1_w1",
+                    "conc_procs_p1_w0",
+                    "conc_procs_p1_w1",
+                ]
+                .contains(n)
+        })
+        .filter(|n| *n != "control_planted_stat")
+        .collect();
+    let ran = session(
+        home.path(),
+        &copy,
+        &master,
+        &audited.join(","),
+        &["--window-s", "2"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let got = blocks(&ran);
+    assert_eq!(got.len(), audited.len(), "a block for every cell");
+    for (name, block) in audited.iter().zip(&got) {
+        if block.contains_key("unsupported") {
+            continue;
+        }
+        let touched: usize = block["journal"].parse().expect("a count");
+        // A registered pure cell touched nothing. A registered writing cell touched something,
+        // except a window whose writer starved, which is data and not a registration defect.
+        if class[name] {
+            assert_eq!(
+                touched, 0,
+                "{name}: registered pure, but its journal held {touched}"
+            );
+        } else if !name.starts_with("conc_") {
+            assert!(
+                touched > 0,
+                "{name}: registered as writing, its journal is empty"
+            );
+        }
+        assert_eq!(
+            block.contains_key("restored"),
+            !class[name],
+            "{name}: only a writing cell is restored"
+        );
+    }
+    // After all of them, restored, the copy is the master's files again (the mtimes of two
+    // separately generated plain campaigns differ, so compare bytes of every record file).
+    for dir in ["nodes", "_comments", "_amendments"] {
+        let names = |root: &Path| -> BTreeSet<String> {
+            std::fs::read_dir(root.join(dir))
+                .map(|d| {
+                    d.map(|e| {
+                        e.expect("an entry")
+                            .file_name()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(names(&copy), names(&master), "{dir}");
+    }
+    assert!(!copy.join(".rdm").exists(), "the writer's scratch is gone");
+}
+
+#[test]
+fn preflight_refuses_a_young_mtime() {
+    let home = Home::new();
+    let dir = home.path().join("master");
+    std::fs::create_dir_all(dir.join("nodes")).expect("a directory");
+    let stamp = |name: &str, age: u64| {
+        let file = dir.join("nodes").join(name);
+        std::fs::write(&file, b"{}").expect("a file");
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(age)))
+            .expect("stamps");
+    };
+    stamp("old.json", 3600);
+    let preflight = || {
+        bench(
+            home.path(),
+            &["preflight", "--master", dir.to_str().expect("UTF-8 path")],
+        )
+    };
+    assert!(preflight().status.success(), "an hour old is fine");
+    stamp("young.json", 10);
+    let refused = preflight();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("young.json"), "it names the file: {said}");
+    assert!(!said.contains("old.json"), "and only that one: {said}");
+    stamp("young.json", 61);
+    assert!(
+        preflight().status.success(),
+        "a minute and a second is old enough"
+    );
+}
+
+#[test]
+fn session_order_is_randomized() {
+    // Five ceilings, four run indexes: four sessions of five cells, none of which needs the
+    // profile or a window.
+    let cells = [
+        ("ceiling_list_only", 160, 1),
+        ("ceiling_list_stat_nodes", 160, 1),
+        ("ceiling_read_no_revalidate", 160, 1),
+        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_decode_value", 160, 1),
+    ];
+    let table: Vec<&str> = cells.iter().map(|c| c.0).collect();
+    let order = |host: &str| -> Vec<Vec<String>> {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let grid = write_grid(home.path(), host, &cells);
+        let ran = matrix(home.path(), host, &grid, &out, &["--runs", "4"]);
+        assert!(ran.status.success(), "{ran:?}");
+        let rows = read_csv(&out.join("runs.csv"));
+        let mut sessions: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+        for row in &rows {
+            let session = row["run_id"]
+                .rsplit_once('-')
+                .expect("a position")
+                .0
+                .to_owned();
+            let pos = row["session_pos"].parse().expect("a position");
+            sessions
+                .entry(session)
+                .or_default()
+                .push((pos, row["path"].clone()));
+        }
+        // The sessions in the host's order (their number is in the run_id), each by position.
+        sessions
+            .into_values()
+            .map(|mut s| {
+                s.sort();
+                s.into_iter().map(|(_, p)| p).collect()
+            })
+            .collect()
+    };
+    let mac = order("macos");
+    assert_eq!(mac.len(), 4);
+    for session in &mac {
+        let mut sorted = session.clone();
+        sorted.sort();
+        let mut want: Vec<String> = table.iter().map(|s| (*s).to_owned()).collect();
+        want.sort();
+        assert_eq!(sorted, want, "each session has each cell once");
+    }
+    let in_table_order = |s: &Vec<String>| s.iter().map(String::as_str).eq(table.iter().copied());
+    assert!(
+        !mac.iter().all(in_table_order),
+        "the cells do not keep the order of the table in every session"
+    );
+    assert!(
+        mac.windows(2).any(|w| w[0] != w[1]),
+        "a session of its own: the inner order is drawn for each"
+    );
+    assert_eq!(order("macos"), mac, "the same seed draws the same order");
+    assert_ne!(order("ubuntu"), mac, "another host has an order of its own");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1966,34 +2360,38 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
 }
 
 #[test]
-fn a_stale_run_copy_is_a_row_that_names_it_and_is_left_alone() {
+fn a_working_copy_that_is_not_the_master_is_made_again() {
     let home = Home::new();
     let out = home.path().join("out");
-    let stale = home.path().join("runs").join("m-00000-00");
-    std::fs::create_dir_all(&stale).expect("a stale copy");
-    std::fs::write(stale.join("marker"), b"not made by this run").expect("a marker");
     let grid = write_grid(
         home.path(),
         "macos",
         &[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)],
     );
-    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    let first = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(first.status.success(), "{first:?}");
+    let work = std::fs::read_dir(home.path().join("work"))
+        .expect("a work directory")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| p.is_dir())
+        .expect("a working copy");
+    // A killed matrix left the copy dirty: a node is gone and a stray file is there.
+    let node = std::fs::read_dir(work.join("nodes"))
+        .expect("nodes")
+        .next()
+        .expect("a node")
+        .expect("an entry")
+        .path();
+    std::fs::remove_file(&node).expect("removes a node");
+    std::fs::write(work.join("stray"), b"x").expect("a stray");
+    let again = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
     assert!(
-        !ran.status.success(),
-        "a stale copy is a defect the matrix ends on: {ran:?}"
+        again.status.success(),
+        "it is made again, not run on: {again:?}"
     );
-
-    let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(runs.len(), 2, "the matrix went on to the next job");
-    let (excluded, kept): (Vec<_>, Vec<_>) = runs.iter().partition(|r| r["excluded"] == "1");
-    assert_eq!((excluded.len(), kept.len()), (1, 1));
-    let reason = &excluded[0]["exclusion_reason"];
-    assert!(
-        reason.starts_with("child_failed: stale run copy ") && reason.contains("m-00000-00"),
-        "{reason}"
-    );
-    assert!(
-        stale.join("marker").is_file(),
-        "what the run did not make is not deleted"
-    );
+    assert!(node.is_file(), "the node is back");
+    assert!(!work.join("stray").exists(), "the stray is gone");
+    for row in read_csv(&out.join("runs.csv")) {
+        assert_eq!(row["excluded"], "0", "{row:?}");
+    }
 }

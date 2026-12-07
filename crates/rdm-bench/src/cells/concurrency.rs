@@ -8,10 +8,11 @@
 //! steady-state check of SQ3. The signature is held to one probe read of the parent's handle,
 //! before any reader or writer starts.
 
+use std::cell::RefCell;
 use std::hint::black_box;
 use std::io::{self, BufRead, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -58,8 +59,7 @@ fn prepare_window(
     fs: &Arc<CountingFs>,
     _: u32,
 ) -> io::Result<(State, Shape)> {
-    let mut handle = read::open(dir, fs, Durability::default())?;
-    read::settle_copy(&mut handle, fs)?;
+    let mut handle = read::settled_handle(dir, fs, Durability::default())?;
     let node = read::first_leaf(&mut handle)?;
     let window = Window {
         dir: dir.to_path_buf(),
@@ -250,62 +250,80 @@ struct ChildCounted {
     stats: u64,
 }
 
-/// The child processes of a window, ready and waiting for the signal to start.
-struct Readers {
-    children: Vec<Child>,
+/// One reader process: its handle is open and settled, and it waits for `go <seconds>`.
+struct Reader {
+    child: Child,
+    out: io::BufReader<ChildStdout>,
+    stdin: ChildStdin,
 }
 
-impl Readers {
-    /// Start `count` `reader` processes on `dir` and wait until each has opened its handle.
-    fn spawn(count: u32, dir: &Path, seconds: u32) -> io::Result<Self> {
+/// The reader processes of a session (or of one window outside a session), each of which opened its
+/// handle once. A window wakes the first `P` of them with `go`, so the opens are paid once per pool
+/// and not once per window. A reader still running when the pool is dropped is killed.
+#[derive(Default)]
+struct ReaderPool {
+    dir: PathBuf,
+    readers: Vec<Reader>,
+}
+
+thread_local! {
+    static READERS: RefCell<Option<ReaderPool>> = const { RefCell::new(None) };
+}
+
+impl ReaderPool {
+    /// Make sure `count` readers are open on `dir`: start the missing ones together and wait until
+    /// each says `ready`.
+    fn ensure(&mut self, count: u32, dir: &Path) -> io::Result<()> {
+        if self.dir != dir {
+            self.quit();
+            dir.clone_into(&mut self.dir);
+        }
+        let have = u32::try_from(self.readers.len()).map_err(io::Error::other)?;
         let exe = std::env::current_exe()?;
-        let mut readers = Self {
-            children: Vec::new(),
-        };
-        for _ in 0..count {
-            let child = Command::new(&exe)
+        let first_new = self.readers.len();
+        for _ in have..count {
+            let mut child = Command::new(&exe)
                 .arg("reader")
                 .arg("--campaign")
                 .arg(dir)
-                .arg("--window-s")
-                .arg(seconds.to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?;
-            readers.children.push(child);
-        }
-        for child in &mut readers.children {
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("a reader has no stdin"))?;
             let out = child
                 .stdout
-                .as_mut()
+                .take()
                 .ok_or_else(|| io::Error::other("a reader has no stdout"))?;
+            self.readers.push(Reader {
+                child,
+                out: io::BufReader::new(out),
+                stdin,
+            });
+        }
+        for reader in self.readers.iter_mut().skip(first_new) {
             let mut line = String::new();
-            io::BufReader::new(out).read_line(&mut line)?;
+            reader.out.read_line(&mut line)?;
             if line.trim() != "ready" {
                 return Err(io::Error::other(format!(
                     "a reader did not get ready: {line:?}"
                 )));
             }
         }
-        Ok(readers)
+        Ok(())
     }
 
-    /// Tell every reader to start, and return when they have all finished, with their series.
-    fn run(mut self, seconds: usize) -> io::Result<Vec<ChildCounted>> {
-        for child in &mut self.children {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| io::Error::other("a reader has no stdin"))?;
-            writeln!(stdin, "go")?;
-            stdin.flush()?;
+    /// Tell the first `count` readers to start, and return when they have all finished, with their series.
+    fn run(&mut self, count: u32, seconds: usize) -> io::Result<Vec<ChildCounted>> {
+        let count = usize::try_from(count).map_err(io::Error::other)?;
+        for reader in self.readers.iter_mut().take(count) {
+            writeln!(reader.stdin, "go {seconds}")?;
+            reader.stdin.flush()?;
         }
         let mut series = Vec::new();
-        for child in self.children.drain(..) {
-            let output = child.wait_with_output()?;
-            if !output.status.success() {
-                return Err(io::Error::other("a reader failed"));
-            }
+        for reader in self.readers.iter_mut().take(count) {
             let mut child_counted = ChildCounted {
                 counted: Counted {
                     seconds: vec![0u64; seconds],
@@ -314,7 +332,15 @@ impl Readers {
                 stats: 0,
             };
             let counts = &mut child_counted.counted.seconds;
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
+            loop {
+                let mut line = String::new();
+                if reader.out.read_line(&mut line)? == 0 {
+                    return Err(io::Error::other("a reader failed"));
+                }
+                let line = line.trim();
+                if line == "end" {
+                    break;
+                }
                 if let Some(late) = line.strip_prefix("late_reads=") {
                     child_counted.counted.late = late.parse().map_err(io::Error::other)?;
                     continue;
@@ -338,15 +364,40 @@ impl Readers {
         }
         Ok(series)
     }
+
+    /// Tell every reader to quit and wait for it.
+    fn quit(&mut self) {
+        for reader in &mut self.readers {
+            let _ = writeln!(reader.stdin, "quit");
+            let _ = reader.stdin.flush();
+        }
+        for mut reader in self.readers.drain(..) {
+            let _ = reader.child.wait();
+        }
+    }
 }
 
-impl Drop for Readers {
-    /// A reader still running when the window fails is killed, not left on a shared machine.
+impl Drop for ReaderPool {
+    /// A reader still running when a window fails is killed, not left on a shared machine.
     fn drop(&mut self) {
-        for child in &mut self.children {
-            let _ = child.kill();
-            let _ = child.wait();
+        for reader in &mut self.readers {
+            let _ = reader.child.kill();
+            let _ = reader.child.wait();
         }
+    }
+}
+
+/// Close the session's reader pool: every reader is told to quit and waited for.
+pub fn end_reader_pool() {
+    if let Some(mut pool) = READERS.with(|r| r.borrow_mut().take()) {
+        pool.quit();
+    }
+}
+
+/// Give the handle of a window cell back to the session.
+pub(super) fn give_back(window: Window) {
+    if let Some(handle) = window.handle {
+        super::give_shared(&window.dir, Durability::default(), handle);
     }
 }
 
@@ -380,7 +431,11 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     if !def.writer {
         writer_handle = None;
     }
-    let readers = Readers::spawn(def.processes, &window.dir, window.seconds)?;
+    // The pool of the session, or one made for this window and closed after it.
+    let kept = READERS.with(|r| r.borrow_mut().take());
+    let in_session = kept.is_some() || super::in_session();
+    let mut pool = kept.unwrap_or_default();
+    pool.ensure(def.processes, &window.dir)?;
     let start = Instant::now();
     let node = window.node.clone();
     let writes = std::thread::scope(|scope| {
@@ -391,12 +446,17 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
                 })
             })
         });
-        let reads = readers.run(seconds);
+        let reads = pool.run(def.processes, seconds);
         let elapsed = start.elapsed();
         let writes = writer.map(|t| t.join());
         (reads, elapsed, writes)
     });
     let (reads, elapsed, writes) = writes;
+    if in_session && reads.is_ok() {
+        READERS.with(|r| *r.borrow_mut() = Some(pool));
+    } else {
+        pool.quit();
+    }
     let reads = reads?;
     let writes = match writes {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
@@ -433,14 +493,15 @@ pub(super) const fn action(sharing: Sharing) -> Action {
     }
 }
 
-/// The `reader` subcommand: open a handle on `dir`, say `ready`, wait for `go` on the standard
-/// input, then read for `seconds` and print `second=<i> reads=<n>` for each second, then
-/// `late_reads=<n>` and the `stat_calls=<n>` its counted file system saw since it started reading.
+/// The `reader` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
+/// `go <seconds>` it reads for that many seconds and prints `second=<i> reads=<n>` for each second,
+/// then `late_reads=<n>`, the `stat_calls=<n>` its counted file system saw since the `go`, and `end`;
+/// on `quit` (or the end of its input) it exits.
 ///
 /// # Errors
 ///
 /// The error of opening or reading the campaign, or of the standard streams.
-pub fn reader_main(dir: &Path, seconds: u32) -> io::Result<()> {
+pub fn reader_main(dir: &Path) -> io::Result<()> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
     let fs = Arc::new(CountingFs::new());
     let options = Options {
@@ -453,20 +514,29 @@ pub fn reader_main(dir: &Path, seconds: u32) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "ready")?;
     out.flush()?;
-    let mut go = String::new();
-    io::stdin().lock().read_line(&mut go)?;
-    let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
-    fs.reset();
-    let counted = read_loop(Instant::now(), seconds, || {
-        black_box(handle.read().map_err(store_error)?);
-        Ok(())
-    })?;
-    for (second, reads) in counted.seconds.iter().enumerate() {
-        writeln!(out, "second={second} reads={reads}")?;
+    let mut stdin = io::stdin().lock();
+    loop {
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let Some(seconds) = line.trim().strip_prefix("go ") else {
+            return Ok(());
+        };
+        let seconds: usize = seconds.parse().map_err(io::Error::other)?;
+        fs.reset();
+        let counted = read_loop(Instant::now(), seconds, || {
+            black_box(handle.read().map_err(store_error)?);
+            Ok(())
+        })?;
+        for (second, reads) in counted.seconds.iter().enumerate() {
+            writeln!(out, "second={second} reads={reads}")?;
+        }
+        writeln!(out, "late_reads={}", counted.late)?;
+        writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
+        writeln!(out, "end")?;
+        out.flush()?;
     }
-    writeln!(out, "late_reads={}", counted.late)?;
-    writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
-    Ok(())
 }
 
 /// Hold the counts of a window to what its reads must have made: every read, in a second or after

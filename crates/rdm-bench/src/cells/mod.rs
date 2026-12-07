@@ -14,17 +14,90 @@ mod controls;
 mod read;
 mod write;
 
+use std::cell::RefCell;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
 use rdm_schema::error::StoreError;
 
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
 
-pub use concurrency::reader_main;
+pub use concurrency::{end_reader_pool, reader_main};
+
+// ---------------------------------------------------------------------------------------------
+// The session's shared handles
+
+/// What a session keeps between its cells: the handles that a cell gave back, by campaign and
+/// tier. Outside a session (`rdm-bench cell`) nothing is kept: every cell opens its own.
+#[derive(Default)]
+struct Shared {
+    on: bool,
+    handles: Vec<(PathBuf, bool, CachedCampaign)>,
+}
+
+thread_local! {
+    static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
+}
+
+/// Start sharing handles between the cells that follow, on this thread: a session's.
+pub fn begin_session() {
+    SHARED.with(|s| s.borrow_mut().on = true);
+}
+
+/// Stop sharing and drop what was kept, and the reader pool with it.
+pub fn end_session() {
+    SHARED.with(|s| *s.borrow_mut() = Shared::default());
+    end_reader_pool();
+}
+
+/// Whether cells share handles now: a session is running on this thread.
+pub(crate) fn in_session() -> bool {
+    SHARED.with(|s| s.borrow().on)
+}
+
+/// The handle a previous cell of the session gave back for `dir` at `tier`, if there is one.
+pub(crate) fn take_shared(dir: &Path, tier: Durability) -> Option<CachedCampaign> {
+    let fsync = tier != Durability::Process;
+    SHARED.with(|s| {
+        let mut shared = s.borrow_mut();
+        let at = shared
+            .handles
+            .iter()
+            .position(|(d, f, _)| d == dir && *f == fsync)?;
+        Some(shared.handles.swap_remove(at).2)
+    })
+}
+
+/// Give a handle back to the session when a cell is done with it; outside a session it is dropped.
+pub(crate) fn give_shared(dir: &Path, tier: Durability, handle: CachedCampaign) {
+    let fsync = tier != Durability::Process;
+    SHARED.with(|s| {
+        let mut shared = s.borrow_mut();
+        if shared.on {
+            shared.handles.push((dir.to_path_buf(), fsync, handle));
+        }
+    });
+}
+
+/// Whether a cell can leave the working copy as it found it, without a restore: its signature
+/// makes no `write_new`, `rename`, `hard_link` or `remove_file`, it has no concurrent writer, and
+/// it is not the one cell that rewrites a file through `std::fs` itself. Registration only: the
+/// restore itself is driven by the journal, and the checkpoint is what proves the registration.
+#[must_use]
+pub fn is_pure(def: &PathDef) -> bool {
+    let calls = (def.calls)(&Shape {
+        nodes: 1,
+        comments: 0,
+        amendments: 0,
+    });
+    calls.write_new + calls.rename + calls.hard_link + calls.remove_file == 0
+        && !def.writer
+        && def.name != "warm_read_after_change"
+}
 
 /// The family of a path: the module that holds its functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,6 +684,10 @@ pub trait Cell {
     /// Set how many iterations the run will make, warm-up included, before `prepare`: a cell that
     /// uses one thing up in each iteration (a delete) makes that many.
     fn set_iterations(&mut self, iterations: u32);
+
+    /// The cell is done: give the handle it opened back to the session, which the next cell of its
+    /// group takes instead of opening one. Nothing outside a session.
+    fn release(&mut self);
 }
 
 /// The time of one iteration of a cell that loops inside it (see [`Cell::reported`]).
@@ -707,6 +784,15 @@ impl Cell for Row {
 
     fn set_iterations(&mut self, iterations: u32) {
         self.iterations = iterations;
+    }
+
+    fn release(&mut self) {
+        match std::mem::replace(&mut self.state, State::Nothing) {
+            State::Warm(warm) => read::give_back(*warm),
+            State::Write(write) => write::give_back(self.def, *write),
+            State::Window(window) => concurrency::give_back(*window),
+            _ => {}
+        }
     }
 }
 

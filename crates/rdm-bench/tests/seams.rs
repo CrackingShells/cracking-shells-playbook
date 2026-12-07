@@ -752,3 +752,22 @@ fn overhead_by_track() {
         }
     }
 }
+
+/// The journal of the working copy is outside every measurement: a change recorded in it is not an
+/// `Fs` call, and the counts a seam test reads are the same with a journal file attached.
+#[test]
+fn a_journal_is_not_a_system_call() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let fs = CountingFs::new();
+    fs.journal_to(tempfile::tempfile().expect("a temp file"));
+    fs.touch(&dir.path().join("own"));
+    fs.write_new(&dir.path().join("f"), b"x").expect("writes");
+    let counts = fs.snapshot();
+    assert_eq!(counts.write_new.calls, 1, "the call is counted once");
+    assert_eq!(counts.stat.calls, 0, "the journal made no call of its own");
+    assert_eq!(
+        fs.take_journal().len(),
+        2,
+        "both changes are in the journal"
+    );
+}

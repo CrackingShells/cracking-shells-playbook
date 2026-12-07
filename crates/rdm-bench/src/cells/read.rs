@@ -45,6 +45,8 @@ pub struct Cold {
 /// State of a warm cell: the open handle, and what its path needs besides.
 pub struct Warm {
     pub(super) handle: CachedCampaign,
+    /// The campaign the handle is on.
+    dir: PathBuf,
     /// A leaf: the node of the single-node read, and the file the external change rewrites.
     pub(super) node: NodeId,
     change: Option<Change>,
@@ -177,13 +179,47 @@ fn prepare_cold(
     Ok((State::Cold(Box::new(cold)), shape_of(dir)?))
 }
 
+/// A handle on `dir` at `tier`, settled: the one a previous cell of the session gave back, revalidated
+/// (a restore changed files under it; their mtimes are the master's, so no entry is racy and reads
+/// follow at once until none is made), or a new one, opened and held to keep the master's mtimes.
+///
+/// # Errors
+///
+/// The store's error, or an error naming a copy that does not keep mtimes or never settles.
+pub(super) fn settled_handle(
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    tier: Durability,
+) -> io::Result<CachedCampaign> {
+    if let Some(mut handle) = super::take_shared(dir, tier) {
+        for _ in 0..SETTLE_TRIES {
+            let before = fs.snapshot().read.calls;
+            handle.read().map_err(store_error)?;
+            if fs.snapshot().read.calls == before {
+                return Ok(handle);
+            }
+        }
+        return Err(io::Error::other(
+            "a shared handle never settled after the restore: its files keep being read again",
+        ));
+    }
+    let mut handle = open(dir, fs, tier)?;
+    settle_copy(&mut handle, fs)?;
+    Ok(handle)
+}
+
+/// Give the handle of a warm cell back to the session.
+pub(super) fn give_back(warm: Warm) {
+    super::give_shared(&warm.dir, Durability::default(), warm.handle);
+}
+
 /// Open a handle, settle it, and pick a leaf.
 fn warm_handle(dir: &Path, fs: &Arc<CountingFs>) -> io::Result<(Warm, Shape)> {
-    let mut handle = open(dir, fs, Durability::default())?;
-    settle_copy(&mut handle, fs)?;
+    let mut handle = settled_handle(dir, fs, Durability::default())?;
     let node = first_leaf(&mut handle)?;
     let warm = Warm {
         handle,
+        dir: dir.to_path_buf(),
         node,
         change: None,
         reported: None,
@@ -253,6 +289,8 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     if change.changed {
         bytes.push(b' ');
     }
+    // The harness's own write: it registers with the journal, as every change to the copy does.
+    warm.fs.touch(&change.file);
     std::fs::write(&change.file, bytes)
 }
 
