@@ -65,6 +65,12 @@
           "ceiling_rev_one_encode": 1.0,
           "ceiling_rev_two_encodes": 1.0,
           "ceiling_digest": 1.0,
+          "ceiling_list_with_meta": 1.0,
+          "ceiling_stat_by_name": 1.0,
+          "ceiling_list_bulk_attr": 1.0,
+          "ceiling_list_statx_loop": 1.0,
+          "ceiling_list_statx_uring": 1.0,
+          "ceiling_decode_value_mimalloc": 1.0,
           "control_planted_stat": 1.0,
           "control_closure": 1.0,
           "control_overhead": 1.0
@@ -97,6 +103,12 @@
         "ceiling_rev_one_encode": 2100000.0,
         "ceiling_rev_two_encodes": 4200000.0,
         "ceiling_digest": 3400000.0,
+        "ceiling_list_with_meta": 2710000.0,
+        "ceiling_stat_by_name": 2710000.0,
+        "ceiling_list_bulk_attr": 820000.0,
+        "ceiling_list_statx_loop": 2710000.0,
+        "ceiling_list_statx_uring": 2710000.0,
+        "ceiling_decode_value_mimalloc": 4650000.0,
         "control_planted_stat": 3500000.0,
         "control_closure": 3500000.0,
         "control_overhead": 3500000.0
@@ -368,6 +380,35 @@
           "cached_campaign.read": 0.049,
           "load_file.digest": 0.931
         },
+        "ceiling_list_with_meta": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.147,
+          "load_file.stat": 0.8036
+        },
+        "ceiling_stat_by_name": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.588,
+          "load_file.stat": 0.3626
+        },
+        "ceiling_list_bulk_attr": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.4704,
+          "load_file.stat": 0.4802
+        },
+        "ceiling_list_statx_loop": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.245,
+          "load_file.stat": 0.7056
+        },
+        "ceiling_list_statx_uring": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.245,
+          "load_file.stat": 0.7056
+        },
+        "ceiling_decode_value_mimalloc": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
+        },
         "control_planted_stat": {
           "cached_campaign.read": 0.0098,
           "entries.list": 0.0196,
@@ -488,6 +529,12 @@
           "ceiling_rev_one_encode": 1.0,
           "ceiling_rev_two_encodes": 1.0,
           "ceiling_digest": 1.0,
+          "ceiling_list_with_meta": 1.0,
+          "ceiling_stat_by_name": 1.0,
+          "ceiling_list_bulk_attr": 1.0,
+          "ceiling_list_statx_loop": 1.0,
+          "ceiling_list_statx_uring": 1.0,
+          "ceiling_decode_value_mimalloc": 1.0,
           "control_planted_stat": 1.0,
           "control_closure": 1.0,
           "control_overhead": 1.0
@@ -520,6 +567,12 @@
         "ceiling_rev_one_encode": 2100000.0,
         "ceiling_rev_two_encodes": 4200000.0,
         "ceiling_digest": 3400000.0,
+        "ceiling_list_with_meta": 2710000.0,
+        "ceiling_stat_by_name": 2710000.0,
+        "ceiling_list_bulk_attr": 820000.0,
+        "ceiling_list_statx_loop": 2710000.0,
+        "ceiling_list_statx_uring": 2710000.0,
+        "ceiling_decode_value_mimalloc": 4650000.0,
         "control_planted_stat": 3500000.0,
         "control_closure": 3500000.0,
         "control_overhead": 3500000.0
@@ -792,6 +845,35 @@
         "ceiling_digest": {
           "cached_campaign.read": 0.049,
           "load_file.digest": 0.931
+        },
+        "ceiling_list_with_meta": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.147,
+          "load_file.stat": 0.8036
+        },
+        "ceiling_stat_by_name": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.588,
+          "load_file.stat": 0.3626
+        },
+        "ceiling_list_bulk_attr": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.4704,
+          "load_file.stat": 0.4802
+        },
+        "ceiling_list_statx_loop": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.245,
+          "load_file.stat": 0.7056
+        },
+        "ceiling_list_statx_uring": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.245,
+          "load_file.stat": 0.7056
+        },
+        "ceiling_decode_value_mimalloc": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
         },
         "control_planted_stat": {
           "cached_campaign.read": 0.0098,
@@ -913,6 +995,12 @@
           "ceiling_rev_one_encode": 1.0,
           "ceiling_rev_two_encodes": 1.0,
           "ceiling_digest": 1.0,
+          "ceiling_list_with_meta": 1.0,
+          "ceiling_stat_by_name": 1.0,
+          "ceiling_list_bulk_attr": 1.0,
+          "ceiling_list_statx_loop": 1.0,
+          "ceiling_list_statx_uring": 1.0,
+          "ceiling_decode_value_mimalloc": 1.0,
           "control_planted_stat": 1.0,
           "control_closure": 1.0,
           "control_overhead": 1.0
@@ -945,6 +1033,12 @@
         "ceiling_rev_one_encode": 2100000.0,
         "ceiling_rev_two_encodes": 4200000.0,
         "ceiling_digest": 3400000.0,
+        "ceiling_list_with_meta": 2710000.0,
+        "ceiling_stat_by_name": 2710000.0,
+        "ceiling_list_bulk_attr": 820000.0,
+        "ceiling_list_statx_loop": 2710000.0,
+        "ceiling_list_statx_uring": 2710000.0,
+        "ceiling_decode_value_mimalloc": 4650000.0,
         "control_planted_stat": 3500000.0,
         "control_closure": 3500000.0,
         "control_overhead": 3500000.0
@@ -1217,6 +1311,35 @@
         "ceiling_digest": {
           "cached_campaign.read": 0.049,
           "load_file.digest": 0.931
+        },
+        "ceiling_list_with_meta": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.147,
+          "load_file.stat": 0.8036
+        },
+        "ceiling_stat_by_name": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.588,
+          "load_file.stat": 0.3626
+        },
+        "ceiling_list_bulk_attr": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.4704,
+          "load_file.stat": 0.4802
+        },
+        "ceiling_list_statx_loop": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.245,
+          "load_file.stat": 0.7056
+        },
+        "ceiling_list_statx_uring": {
+          "cached_campaign.read": 0.0294,
+          "entries.list": 0.245,
+          "load_file.stat": 0.7056
+        },
+        "ceiling_decode_value_mimalloc": {
+          "cached_campaign.read": 0.049,
+          "load_file.decode": 0.931
         },
         "control_planted_stat": {
           "cached_campaign.read": 0.0098,
