@@ -7,12 +7,14 @@
 
     seams.py --data DIR --cells GRID [--data-off DIR --cells-off GRID] [--host mac] [--runs N]
              [--allow-unsupported name[,name]] [--contract PATH]
-    seams.py --negative-control [--scratch DIR] [--pairs 12] [--max-pairs 40] [--clean]
-    seams.py --wait-quiet
+    seams.py --self-test
+    seams.py --negative-control [--scratch DIR] [--pairs 12] [--max-pairs 40] [--seed N] [--clean]
 
 A data directory holds the three CSVs of a matrix (`runs.csv`, `stages.csv`, `throughput.csv`), made on
 the Mac by the small matrix of the `seams` leaf or on a host by the pilot. Exit code 0 when every check
-passes, 1 when any fails (each failure is one `FAIL <check>: ...` line), 2 when the machine never became quiet.
+passes, 1 when any fails (each failure is one `FAIL <check>: ...` line), 2 when our own builders (`cargo`, `rustc`,
+`rdm-bench generate`) run on the machine: the negative control refuses, naming their pids. The load never refuses and never
+waits (Eliott, 2026-12-07): it is recorded as `load_avg_1m`, and a loaded pair widens the interval.
 
 What it checks, and what it leaves to a guard that already exists (design note `leaves/seams/00-design.md`):
 
@@ -55,7 +57,6 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path, PureWindowsPath
 
 STUDY = Path(__file__).resolve().parent
@@ -73,9 +74,9 @@ STAGE_COLUMNS = ["run_id", "kind", "stage", "track", "file", "line", "hits",
                  "inclusive_ns", "exclusive_ns", "min_ns", "max_ns", "bytes", "mb_per_s"]
 NA = "NA"
 
-GATE_LOAD = 1.5
-GATE_TRIES = 120  # of 30 s: an hour, so a busy afternoon does not fail the run
-GATE_WAIT_S = 30
+BUILDER_NAMES = ("cargo", "rustc")
+BENCH_NAMES = ("rdm-bench",)
+MIN_PAIRS = 10
 
 
 # --- reading ----------------------------------------------------------------------------------
@@ -360,7 +361,12 @@ def check_data(data, host, grid, contract, runs, allow, scratch):
         args += ["--allow-unsupported", allow]
     done = run_script(STUDY / "check_coverage.py", *args)
     if done.returncode != 0:
-        problems.append("check_coverage.py failed: " + done.stderr.strip().replace("\n", " | "))
+        # FINDING for bench_sessions (owner of check_coverage.py): its GATES table still fails a kept row at a load
+        # at or above the gate. Remove it there, and then this filter with it. Until then: a row kept at a load at or above
+        # it is no longer a fault (load is a covariate), so that line is not carried over.
+        kept = [line for line in done.stderr.strip().splitlines() if "at or above the gate" not in line]
+        if any(line.startswith("problem:") for line in kept):
+            problems.append("check_coverage.py failed: " + " | ".join(kept))
     return problems, manifest
 
 
@@ -409,41 +415,138 @@ def check_off(runs_on, stages_on, runs_off, stages_off):
     return problems
 
 
-# --- the quiet machine -------------------------------------------------------------------------
+# --- our own builders --------------------------------------------------------------------------
 
-def other_builders():
-    """Pids of `cargo` and `rustc` that are not this process's ancestors (exact command basename, not a search
-    of the command lines, which would find the search itself)."""
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True).stdout
-    parent, named = {}, []
-    for line in out.splitlines():
+class ScanError(Exception):
+    """The platform's process listing failed: the start-up check refuses rather than pass blind."""
+
+
+def normal(name):
+    """A process name as compared: lower case, without `.exe`, so the Windows and Unix listings agree."""
+    lower = name.strip().lower()
+    return lower[:-4] if lower.endswith(".exe") else lower
+
+
+def parse_windows(listing):
+    """`pid,ppid,name,commandline` lines, as `scan_windows` asks PowerShell for them (the command line may hold commas)."""
+    procs = []
+    for line in listing.splitlines():
+        fields = line.strip().split(",", 3)
+        if len(fields) < 3 or not (fields[0].strip().isdigit() and fields[1].strip().isdigit()):
+            continue
+        procs.append((int(fields[0]), int(fields[1]), normal(fields[2]), fields[3] if len(fields) > 3 else ""))
+    return procs
+
+
+def scan_windows():
+    script = ("Get-CimInstance Win32_Process | ForEach-Object { "
+              "'{0},{1},{2},{3}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,$_.CommandLine }")
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                              capture_output=True, text=True)
+    except OSError as why:
+        raise ScanError(f"the process listing (powershell) did not start: {why}")
+    if done.returncode != 0:
+        raise ScanError(f"the process listing (powershell) failed with {done.returncode}")
+    return parse_windows(done.stdout)
+
+
+def scan_ps():
+    """`(pid, ppid, basename, args)` from one `ps`, and one more for the arguments of each `rdm-bench`."""
+    try:
+        done = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True)
+    except OSError as why:
+        raise ScanError(f"the process listing (ps) did not start: {why}")
+    if done.returncode != 0:
+        raise ScanError(f"the process listing (ps) failed with {done.returncode}")
+    procs = []
+    for line in done.stdout.splitlines():
         words = line.split(None, 2)
         if len(words) < 3 or not (words[0].isdigit() and words[1].isdigit()):
             continue
-        pid, ppid = int(words[0]), int(words[1])
-        parent[pid] = ppid
-        if re.split(r"[\\/]", words[2])[-1] in ("cargo", "rustc", "cargo.exe", "rustc.exe"):
-            named.append(pid)
-    mine, at = {os.getpid()}, os.getpid()
+        name = normal(re.split(r"[\\/]", words[2].strip())[-1])
+        args = ""
+        if name in BENCH_NAMES:
+            args = subprocess.run(["ps", "-o", "args=", "-p", words[0]], capture_output=True, text=True).stdout
+        procs.append((int(words[0]), int(words[1]), name, args))
+    return procs
+
+
+def scan():
+    """The processes of the machine by the platform's own listing; ScanError when it fails or comes back empty."""
+    procs = scan_windows() if os.name == "nt" else scan_ps()
+    if not procs:
+        raise ScanError("the process listing was empty")
+    return procs
+
+
+def builders_among(procs, me):
+    """Pids of our own builders in `procs`: `cargo`, `rustc`, and `rdm-bench` run with the argument `generate`, by
+    exact name (a search of the command lines would find the search itself). This process, its ancestors and its
+    descendants are not "others"."""
+    parent = {pid: ppid for pid, ppid, _, _ in procs}
+    mine, at = {me}, me
     while parent.get(at, 0) > 1 and parent[at] not in mine:
         at = parent[at]
         mine.add(at)
-    return [pid for pid in named if pid not in mine]
+
+    def descends(pid):
+        for _ in range(len(procs)):
+            up = parent.get(pid, 0)
+            if up == me:
+                return True
+            if up <= 1:
+                return False
+            pid = up
+        return False
+
+    return sorted(pid for pid, _, name, args in procs
+                  if (name in BUILDER_NAMES or (name in BENCH_NAMES and "generate" in args.split()))
+                  and pid not in mine and not descends(pid))
 
 
-def wait_quiet(tries=GATE_TRIES, wait=GATE_WAIT_S):
-    """Block until the 1-minute load is below 1.5 and no other cargo or rustc runs; False after `tries` waits."""
-    seen = ""
-    for attempt in range(tries):
-        load, builders = os.getloadavg()[0], other_builders()
-        if load < GATE_LOAD and not builders:
-            return True
-        seen = f"load {load:.2f}, other cargo or rustc pids {builders}"
-        if attempt == 0:
-            print(f"waiting for a quiet machine: {seen}", flush=True)
-        time.sleep(wait)
-    print(f"the machine was not quiet: {seen}", file=sys.stderr)
-    return False
+def refuse_if_builders(procs=None, me=None):
+    """The start-up check: None when the run may start, else the refusal naming the pids. Load never refuses."""
+    try:
+        procs = scan() if procs is None else procs
+    except ScanError as why:
+        return f"cannot tell whether our own builders run: {why}"
+    pids = builders_among(procs, os.getpid() if me is None else me)
+    if pids:
+        return f"our own builders run (cargo, rustc or rdm-bench generate), pids {pids}; keep them off this host while the seams run"
+    return None
+
+
+CANNED_WINDOWS = (
+    "4,0,System,\n900,4,Cargo.EXE,cargo test\n901,900,py.exe,py seams.py\n"
+    "902,901,rdm-bench.exe,rdm-bench.exe generate --nodes 160\n7001,4,CARGO.exe,cargo build\n"
+    "7002,7001,rustc.exe,rustc --crate-name a,b\n7003,4,rdm-bench.exe,\"C:\\b\\rdm-bench.exe\" generate --nodes 16000\n"
+    "7004,4,rdm-bench.exe,rdm-bench.exe cell --cell cold_open\n7005,4,cargo-watch.exe,\ngarbage line\n")
+
+
+def self_test():
+    """The refusal on canned listings, no Windows host and no second builder needed: `seams.py --self-test`."""
+    unix = [(1, 0, "launchd", ""), (50, 1, "cargo", ""), (100, 50, "py", ""), (101, 100, "rdm-bench", "generate --n 1"),
+            (7001, 1, "cargo", ""), (7002, 7001, "rustc", ""), (7003, 1, "rdm-bench", "generate x"),
+            (7004, 1, "rdm-bench", "cell --cell c"), (7005, 1, "cargo-watch", "")]
+    win = parse_windows(CANNED_WINDOWS)
+    problems = []
+    if builders_among(unix, 100) != [7001, 7002, 7003]:
+        problems.append(f"unix listing: {builders_among(unix, 100)}")
+    if len(win) != 9 or builders_among(win, 901) != [7001, 7002, 7003]:
+        problems.append(f"windows listing: {len(win)} rows, {builders_among(win, 901)}")
+    if "7001" not in (refuse_if_builders(win, 901) or ""):
+        problems.append("a Windows listing with builders did not refuse")
+    if refuse_if_builders(unix[:3], 100) is not None:
+        problems.append("no builder, yet it refused")  # load never refuses: it is not an input here
+    return problems
+
+
+def load_avg_1m():
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
 
 
 # --- the negative control ----------------------------------------------------------------------
@@ -491,6 +594,10 @@ def verdict(ratios, line):
 
 
 def negative_control(args):
+    refused = refuse_if_builders()
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
     scratch = Path(args.scratch or tempfile.mkdtemp(prefix="rdm-seams-"))
     scratch.mkdir(parents=True, exist_ok=True)
     home = scratch / "home"
@@ -500,15 +607,17 @@ def negative_control(args):
     extra = ["--warmup", str(args.warmup), "--k", str(args.k)]
     cell = "control_overhead"
     one_cell(off, home, cell, args.nodes, args.history, extra)  # the master is made once, outside the timing
-    if not wait_quiet(args.gate_tries):
-        return 2
-    cells, walls, spans, off_medians, i = [], [], [], [], 0
+    rng = random.Random(args.seed)
+    cells, walls, spans, off_medians, loads, i = [], [], [], [], [], 0
+    orders = {"off_first": 0, "on_first": 0}
     result = ("undecided", 0.0, 0.0, 0.0)
     while i < args.max_pairs:
-        if not wait_quiet(args.gate_tries):
-            return 2
+        loads.append(load_avg_1m())
         pair = {}
-        for build_name, binary in (("off", off), ("on", on)) if i % 2 == 0 else (("on", on), ("off", off)):
+        order = [("off", off), ("on", on)]
+        rng.shuffle(order)  # the order of each pair is drawn: no pair is waited for, and none is favoured
+        orders["off_first" if order[0][0] == "off" else "on_first"] += 1
+        for build_name, binary in order:
             median, wall, rows = one_cell(binary, home, cell, args.nodes, args.history, extra)
             pair[build_name] = (median, wall)
             if build_name == "off":
@@ -525,7 +634,11 @@ def negative_control(args):
     result = verdict(cells, args.line)
     state, over, lo, hi = result
     pct = lambda x: f"{100 * x:+.2f}%"
-    print(f"negative control: {cell} at {args.nodes}x{args.history}, {len(cells)} pairs (ABBA), k={args.k}")
+    print(f"negative control: {cell} at {args.nodes}x{args.history}, {len(cells)} pairs in randomized order "
+          f"(seed {args.seed}, off first {orders['off_first']}, on first {orders['on_first']}), k={args.k}")
+    seen = [x for x in loads if x is not None]
+    if seen:
+        print(f"load_avg_1m at the start of each pair: min {min(seen):.2f} median {statistics.median(seen):.2f} max {max(seen):.2f}")
     print(f"median_ns on/off per pair: {' '.join(f'{r:.4f}' for r in cells)}")
     print(f"overhead of the cell's median_ns: median {pct(over)}, 95% interval [{pct(lo)}, {pct(hi)}], line {pct(args.line)}")
     print(f"whole-process wall (secondary, no line): median {pct(statistics.median(walls) - 1)}, "
@@ -561,8 +674,8 @@ def main(argv=None):
     p.add_argument("--allow-unsupported", default="")
     p.add_argument("--contract", help="study_contract.py (default: STUDY_CONTRACT_PY, then the plugin cache)")
     p.add_argument("--negative-control", action="store_true")
-    p.add_argument("--wait-quiet", action="store_true")
-    p.add_argument("--gate-tries", type=int, default=GATE_TRIES, help="tries of 30 s per wait (default: an hour)")
+    p.add_argument("--self-test", action="store_true", help="check the refusal on canned process listings")
+    p.add_argument("--seed", type=int, default=0, help="seed of the pairs' order")
     p.add_argument("--scratch")
     p.add_argument("--pairs", type=int, default=12)
     p.add_argument("--max-pairs", type=int, default=40)
@@ -575,9 +688,16 @@ def main(argv=None):
     p.add_argument("--clean", action="store_true")
     args = p.parse_args(argv)
 
-    if args.wait_quiet:
-        return 0 if wait_quiet(args.gate_tries) else 2
+    if args.self_test:
+        problems = self_test()
+        for line in problems:
+            print(f"FAIL self_test: {line}")
+        print(f"self_test: {len(problems)} failure(s)")
+        return 1 if problems else 0
+    print(f"load_avg_1m={load_avg_1m()}")
     if args.negative_control:
+        if args.pairs < MIN_PAIRS:
+            p.error(f"--pairs must be at least {MIN_PAIRS}")
         return negative_control(args)
     if args.data is None:
         p.error("--data is required")

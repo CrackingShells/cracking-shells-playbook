@@ -3,7 +3,8 @@
 //! The unit half of G3 is in `stichotrope-rs/tests`; this half runs the real engine, the real profiler
 //! and the real `CountingFs`: a delay planted on `stat` must land in the block `load_file.stat`, in
 //! proportion to the calls made, and in no other block. The profiler is process-wide, so the tests
-//! take turns (`serial`), and a test that times anything first waits for a quiet machine (`quiet`).
+//! take turns (`serial`), and a test that times anything first refuses to start while our own builders
+//! run (`start_up`) and records the load; it never waits for the load to fall.
 //!
 //! The file is empty without the `profile` feature: the spans do not exist then.
 #![cfg(feature = "profile")]
@@ -38,7 +39,7 @@ const TOLERANCE: f64 = 0.05;
 const AGE: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------------------------
-// The two gates: take turns, and wait for a quiet machine.
+// The one gate: take turns.
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -65,18 +66,105 @@ fn load_1m() -> Option<f64> {
     None
 }
 
-/// The pids of `cargo` and `rustc` processes that are not this process's own ancestors (the
-/// `cargo test` that runs this test is one). An exact match on the command's basename, never a
-/// search of the whole command line, which would match the search itself.
-fn other_builders() -> Vec<u32> {
-    let Ok(out) = Command::new("ps")
+// ---------------------------------------------------------------------------------------------
+// The start-up check (Eliott, 2026-12-07: load is a covariate, not a gate).
+
+/// One process of the machine, as the start-up check sees it.
+#[derive(Clone, Debug)]
+struct Proc {
+    pid: u32,
+    ppid: u32,
+    /// The command's basename.
+    name: String,
+    /// The arguments, read only for `rdm-bench`.
+    args: String,
+}
+
+/// What `refuse_if_builders` lets through: the load to record.
+#[derive(Debug, PartialEq)]
+struct StartUp {
+    load_avg_1m: Option<f64>,
+}
+
+/// A process name as compared: lower case, without `.exe`, so the Windows and Unix listings agree.
+fn normal(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+}
+
+fn is_bench(name: &str) -> bool {
+    name == "rdm-bench"
+}
+
+/// The processes of the machine, by the platform's own listing. A listing that fails is an error,
+/// never an empty list: the check refuses rather than pass blind.
+fn scan() -> Result<Vec<Proc>, String> {
+    #[cfg(windows)]
+    {
+        scan_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        scan_ps()
+    }
+}
+
+/// Windows: one PowerShell listing of `ProcessId,ParentProcessId,Name,CommandLine`.
+#[cfg(windows)]
+fn scan_windows() -> Result<Vec<Proc>, String> {
+    let script = "Get-CimInstance Win32_Process | ForEach-Object { \
+                  '{0},{1},{2},{3}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,$_.CommandLine }";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|e| format!("the process listing (powershell) did not start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the process listing (powershell) failed: {:?}",
+            out.status
+        ));
+    }
+    let procs = parse_windows(&String::from_utf8_lossy(&out.stdout));
+    if procs.is_empty() {
+        return Err("the process listing (powershell) was empty".to_owned());
+    }
+    Ok(procs)
+}
+
+/// Parses `pid,ppid,name,commandline` lines (the command line may hold commas).
+fn parse_windows(listing: &str) -> Vec<Proc> {
+    let mut procs = Vec::new();
+    for line in listing.lines() {
+        let mut fields = line.trim().splitn(4, ',');
+        let (Some(pid), Some(ppid), Some(name)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(pid), Ok(ppid)) = (pid.trim().parse::<u32>(), ppid.trim().parse::<u32>()) else {
+            continue;
+        };
+        procs.push(Proc {
+            pid,
+            ppid,
+            name: normal(name),
+            args: fields.next().unwrap_or_default().to_owned(),
+        });
+    }
+    procs
+}
+
+/// Unix: `pid`, `ppid` and the command's basename from one `ps`, and the arguments of the
+/// `rdm-bench` processes from one more each.
+#[cfg(not(windows))]
+fn scan_ps() -> Result<Vec<Proc>, String> {
+    let out = Command::new("ps")
         .args(["-axo", "pid=,ppid=,comm="])
         .output()
-    else {
-        return Vec::new();
-    };
-    let mut parent = BTreeMap::new();
-    let mut named = Vec::new();
+        .map_err(|e| format!("the process listing (ps) did not start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("the process listing (ps) failed: {:?}", out.status));
+    }
+    let mut procs = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut words = line.split_whitespace();
         let (Some(pid), Some(ppid)) = (words.next(), words.next()) else {
@@ -86,41 +174,200 @@ fn other_builders() -> Vec<u32> {
             continue;
         };
         let command = words.collect::<Vec<_>>().join(" ");
-        let base = command.rsplit(['/', '\\']).next().unwrap_or_default();
-        parent.insert(pid, ppid);
-        if matches!(base, "cargo" | "rustc" | "cargo.exe" | "rustc.exe") {
-            named.push(pid);
-        }
+        let name = normal(command.rsplit(['/', '\\']).next().unwrap_or_default());
+        let args = if is_bench(&name) {
+            Command::new("ps")
+                .args(["-o", "args=", "-p", &pid.to_string()])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        procs.push(Proc {
+            pid,
+            ppid,
+            name,
+            args,
+        });
     }
-    let mut mine = vec![std::process::id()];
+    if procs.is_empty() {
+        return Err("the process listing (ps) was empty".to_owned());
+    }
+    Ok(procs)
+}
+
+/// The pids of our own builders in `procs`: `cargo`, `rustc`, and `rdm-bench` run with the argument
+/// `generate`, by exact name (never a search of the command line, which would match the search
+/// itself). This process, its ancestors (the `cargo test` that runs it) and its descendants (the
+/// `generate` a campaign starts) are not "others".
+fn builders_among(procs: &[Proc], me: u32) -> Vec<u32> {
+    let parent: BTreeMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut mine = vec![me];
     while let Some(up) = mine.last().and_then(|p| parent.get(p)).copied() {
         if up == 0 || mine.contains(&up) {
             break;
         }
         mine.push(up);
     }
-    named.retain(|pid| !mine.contains(pid));
+    // A process is a descendant when walking up from it reaches `me`; the walk is bounded by the
+    // table's size, so a cycle ends it.
+    let descends = |start: u32| {
+        let mut at = start;
+        for _ in 0..procs.len() {
+            match parent.get(&at) {
+                Some(&up) if up == me => return true,
+                Some(&up) if up != 0 => at = up,
+                _ => return false,
+            }
+        }
+        false
+    };
+    let mut named: Vec<u32> = procs
+        .iter()
+        .filter(|p| {
+            matches!(p.name.as_str(), "cargo" | "rustc")
+                || (is_bench(&p.name) && p.args.split_whitespace().any(|a| a == "generate"))
+        })
+        .map(|p| p.pid)
+        .filter(|pid| !mine.contains(pid) && !descends(*pid))
+        .collect();
+    named.sort_unstable();
     named
 }
 
-/// Wait until the 1-minute load is below 1.5 and no other `cargo` or `rustc` runs: 120 tries of
-/// 30 s, the matrix's own gate with a longer patience. It fails, naming what it saw, and never
-/// lets a timed test run on a busy machine.
-fn quiet() {
-    let mut seen = String::new();
-    for attempt in 0..120 {
-        let load = load_1m();
-        let builders = other_builders();
-        if load.is_none_or(|l| l < 1.5) && builders.is_empty() {
-            return;
-        }
-        seen = format!("load {load:?}, other cargo or rustc pids {builders:?}");
-        if attempt == 0 {
-            eprintln!("waiting for a quiet machine: {seen}");
-        }
-        std::thread::sleep(Duration::from_secs(30));
+/// Refuses, naming the pids, when our own builders run; otherwise lets the run start and hands back
+/// the load to record. The load never refuses: it is a covariate.
+fn refuse_if_builders(
+    procs: &[Proc],
+    me: u32,
+    load_avg_1m: Option<f64>,
+) -> Result<StartUp, String> {
+    let pids = builders_among(procs, me);
+    if pids.is_empty() {
+        Ok(StartUp { load_avg_1m })
+    } else {
+        Err(format!(
+            "our own builders run (cargo, rustc or rdm-bench generate), pids {pids:?}; \
+             keep them off this host while the seams run"
+        ))
     }
-    panic!("the machine was not quiet for 60 minutes: {seen}");
+}
+
+/// The start-up check of every timed test: refuse while our own builders run, record `load_avg_1m`.
+/// No wait: a busy machine widens the intervals, it does not delay the run.
+fn start_up() {
+    let procs = scan().unwrap_or_else(|why| panic!("{why}"));
+    match refuse_if_builders(&procs, std::process::id(), load_1m()) {
+        Ok(started) => println!("load_avg_1m={:?}", started.load_avg_1m),
+        Err(why) => panic!("{why}"),
+    }
+}
+
+fn proc(pid: u32, ppid: u32, name: &str, args: &str) -> Proc {
+    Proc {
+        pid,
+        ppid,
+        name: name.to_owned(),
+        args: args.to_owned(),
+    }
+}
+
+#[test]
+fn own_builders_block_the_run() {
+    let procs = [
+        proc(1, 0, "launchd", ""),
+        proc(50, 1, "cargo", ""),        // runs this test: an ancestor
+        proc(100, 50, "seams-test", ""), // this process
+        proc(101, 100, "rdm-bench", "generate --nodes 160"), // our own child
+        proc(7001, 1, "cargo", ""),
+        proc(7002, 7001, "rustc", ""),
+        proc(7003, 1, "rdm-bench", "generate --nodes 16000"),
+        proc(7004, 1, "rdm-bench", "cell --cell cold_open"), // a measurement, not a builder
+        proc(7005, 1, "cargo-watch", ""),                    // not an exact name
+    ];
+    let err = refuse_if_builders(&procs, 100, Some(0.1)).expect_err("a second builder refuses");
+    for pid in [7001, 7002, 7003] {
+        assert!(err.contains(&pid.to_string()), "{pid} missing from: {err}");
+    }
+    for pid in [50, 101, 7004, 7005] {
+        assert!(
+            !err.split(|c: char| !c.is_ascii_digit())
+                .any(|w| w == pid.to_string()),
+            "{pid} must not be named: {err}"
+        );
+    }
+}
+
+#[test]
+fn load_alone_does_not_block_the_run() {
+    let procs = [proc(1, 0, "launchd", ""), proc(100, 1, "seams-test", "")];
+    let started = refuse_if_builders(&procs, 100, Some(10.0)).expect("load 10 and no builder runs");
+    assert_eq!(started.load_avg_1m, Some(10.0), "the load is recorded");
+}
+
+/// A canned Windows listing (what `scan_windows` asks PowerShell for): names with `.exe` and any
+/// case, a command line with commas, a null command line.
+#[test]
+fn a_windows_listing_names_our_builders() {
+    let listing = "4,0,System,\n\
+        900,4,Cargo.EXE,cargo test -p rdm-bench\n\
+        901,900,seams-abc.exe,C:\\t\\seams-abc.exe\n\
+        902,901,rdm-bench.exe,rdm-bench.exe generate --nodes 160\n\
+        7001,4,CARGO.exe,cargo build\n\
+        7002,7001,rustc.exe,rustc --crate-name a,b\n\
+        7003,4,rdm-bench.exe,\"C:\\b\\rdm-bench.exe\" generate --nodes 16000\n\
+        7004,4,rdm-bench.exe,rdm-bench.exe cell --cell cold_open\n\
+        7005,4,cargo-watch.exe,\n\
+        garbage line\n";
+    let procs = parse_windows(listing);
+    assert_eq!(procs.len(), 9, "the garbage line is skipped");
+    assert_eq!(builders_among(&procs, 901), vec![7001, 7002, 7003]);
+    assert!(refuse_if_builders(&procs, 901, Some(10.0)).is_err());
+}
+
+/// The real scan: a process planted under the name `rustc` is found, and this test's own
+/// ancestors are not.
+#[cfg(unix)]
+#[test]
+fn a_planted_process_named_rustc_is_seen() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let planted = dir.path().join("rustc");
+    std::fs::copy("/bin/sleep", &planted).expect("copies sleep");
+    // macOS kills a copied system binary whose signature no longer fits its path.
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("codesign")
+            .args(["-s", "-", "-f"])
+            .arg(&planted)
+            .output()
+            .expect("codesign runs")
+            .status
+            .success()
+    );
+    // Planted by a shell that exits at once, so the process is nobody's descendant: this test's own
+    // children are never "other" builders.
+    let started = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "'{}' 30 >/dev/null 2>&1 & echo $!",
+            planted.display()
+        ))
+        .output()
+        .expect("runs");
+    let planted_pid: u32 = String::from_utf8_lossy(&started.stdout)
+        .trim()
+        .parse()
+        .expect("a pid");
+    std::thread::sleep(Duration::from_millis(300));
+    let found = builders_among(&scan().expect("a listing"), std::process::id());
+    let _ = Command::new("kill").arg(planted_pid.to_string()).status();
+    assert!(
+        found.contains(&planted_pid),
+        "{planted_pid} not in {found:?}"
+    );
+    let me = std::process::id();
+    assert!(!found.contains(&me));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -312,7 +559,7 @@ fn planted_stat_delay_lands_in_load_file_stat() {
     let mut grown = Vec::new();
     for (nodes, history) in [(160, 1), (160, 10)] {
         let campaign = Campaign::new(nodes, history);
-        // The counts first: they are exact, and need no quiet machine.
+        // The counts first: they are exact, and need no check.
         let (base, base_calls) = warm_reads(&campaign, Duration::ZERO, reads);
         assert_eq!(
             base_calls,
@@ -324,8 +571,8 @@ fn planted_stat_delay_lands_in_load_file_stat() {
             Some(base_calls),
             "the block's hits are the stat calls CountingFs counted"
         );
-        // What follows is timed: a stat's own cost is measured again, on the quiet machine.
-        quiet();
+        // What follows is timed: a stat's own cost is measured again, with the builders checked.
+        start_up();
         let (base, _) = warm_reads(&campaign, Duration::ZERO, reads);
         let (planted, calls) = warm_reads(&campaign, delay, reads);
         assert_eq!(calls, base_calls);
@@ -422,7 +669,7 @@ fn every_listed_stage_has_a_block() {
 #[test]
 fn positive_control_recovers_the_planted_delay() {
     let _turn = serial();
-    quiet();
+    start_up();
     let campaign = Campaign::new(160, 10);
     let args = ["--warmup", "1", "--k", "5"];
     let base = campaign.cell("warm_read_nochange", &args);
@@ -449,7 +696,7 @@ fn positive_control_recovers_the_planted_delay() {
 #[test]
 fn closure_control_sums_to_the_root() {
     let _turn = serial();
-    quiet();
+    start_up();
     let campaign = Campaign::new(160, 1);
     // Closure is per thread: each thread runs alone between two takes, so its window is its own.
     for _ in 0..2 {
@@ -527,7 +774,7 @@ fn bootstrap_median(values: &[f64]) -> (f64, f64) {
 #[ignore = "timed: run by hand in release"]
 fn open_close_cost_ns() {
     let _turn = serial();
-    quiet();
+    start_up();
     const BATCH: u64 = 1_000_000;
     const BATCHES: usize = 11;
 
@@ -595,7 +842,7 @@ fn open_close_cost_ns() {
 #[ignore = "timed: run by hand in release"]
 fn overhead_by_track() {
     let _turn = serial();
-    quiet();
+    start_up();
     let campaign = Campaign::new(500, 1);
     let fs = Arc::new(CountingFs::new());
     let mut handle = campaign.open(&fs);
