@@ -1139,10 +1139,19 @@ fn lab_host_cluster_id_equals_run_id() {
 
 /// A process planted under the name `rustc`, started by a shell that exits at once so that it is
 /// nobody's descendant: the pid of the plant.
+///
+/// On Linux the plant is a copy of bash, not of sleep: Ubuntu 26.04's sleep is the uutils multicall
+/// binary, which exits at once under any name but its own (CI showed it under `exec -a` too), and
+/// bash is no multicall binary. Its command is a loop, which bash cannot replace by `exec`.
 #[cfg(unix)]
 fn plant_builder(dir: &Path) -> u32 {
     let planted = dir.join("rustc");
-    std::fs::copy("/bin/sleep", &planted).expect("copies sleep");
+    let source = if cfg!(target_os = "linux") {
+        "/bin/bash"
+    } else {
+        "/bin/sleep"
+    };
+    std::fs::copy(source, &planted).expect("copies the plant's binary");
     // macOS kills a copied system binary whose signature no longer fits its path.
     #[cfg(target_os = "macos")]
     assert!(
@@ -1154,11 +1163,8 @@ fn plant_builder(dir: &Path) -> u32 {
             .status
             .success()
     );
-    // Where the coreutils are one multicall binary (Ubuntu 26.04 ships uutils), the copy picks its tool
-    // by the name it is run as, and one run as `rustc` exits at once, with no plant to see: run it
-    // under the name `sleep`. The process keeps the file's name, `rustc`, which is what the scan reads.
     let run = if cfg!(target_os = "linux") {
-        format!("bash -c \"exec -a sleep '{}' 30\"", planted.display())
+        format!("'{}' -c 'while :; do sleep 1; done'", planted.display())
     } else {
         format!("'{}' 30", planted.display())
     };
@@ -2862,11 +2868,13 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
         &["--runs", "3", "--allow-unsupported", "ceiling_digest"],
     );
     assert!(!few.status.success());
-    assert!(
-        problems(&few).contains("2 kept rows of 3: warm_read_nochange"),
-        "{}",
-        problems(&few)
-    );
+    // A Windows host counts the runs of each of its two passes, and names the pass.
+    let short = if cfg!(windows) {
+        "2 kept rows of 3 at runner_temp: warm_read_nochange"
+    } else {
+        "2 kept rows of 3: warm_read_nochange"
+    };
+    assert!(problems(&few).contains(short), "{}", problems(&few));
 
     // One kept row of two: a cell that lost a run.
     let first = data
@@ -2963,7 +2971,17 @@ fn check_coverage_warns_about_a_writer_that_wrote_nothing_and_does_not_fail() {
         problems(&starved)
     );
 
-    rows[0][writes] = "1".to_owned();
+    // One write in each run: a Windows host has a run per pass, and each is judged on its own.
+    let run_id = header
+        .iter()
+        .position(|c| c == "run_id")
+        .expect("a run_id column");
+    let mut seen = BTreeSet::new();
+    for row in &mut rows {
+        if seen.insert(row[run_id].clone()) {
+            row[writes] = "1".to_owned();
+        }
+    }
     write_table(&throughput, &header, &rows);
     assert!(
         !problems(&run(&data.dir)).contains("wrote nothing"),
