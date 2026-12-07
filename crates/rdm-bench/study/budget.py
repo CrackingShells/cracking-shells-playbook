@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""Runtime budget of the rdm read-path benchmark: the per-cell cost table and the role-based grid.
+
+    python3 -I budget.py [--full runtime_table.md] [--sweep] [--emit cost_table.csv] [--emit-grid [grid.csv]]
+
+Everything the model needs is in this file or named by an argument: the measured pilot rows are the
+`MEASURED` table below (regenerate it with `--print-measured` from the pilot's run directories given
+by `--runs-dir`), the cell names come from `--cells` (default: `cells_expected.csv` beside this script).
+Constants are tagged MEASURED (with source), OWNER (the brief) or ASSUMED (to be replaced by a probe,
+`host_probe.py`, on the host; the table says which rows depend on it).
+
+Provenance letters in the tables: M measured at that very cell, I interpolated between measured sizes,
+E extrapolated beyond the measured sizes, A resting on an assumption (no pilot data for that path).
+The model lives here only; the Rust harness embeds `cost_table.csv` and holds no model of its own.
+"""
+import argparse, csv, collections, math, statistics as st, sys
+from pathlib import Path
+
+STUDY = Path(__file__).resolve().parent
+HOSTS = ["mac", "dlb2", "bicmsi"]
+# cells_expected.csv names a machine by its hostname or by its CI runner label; both mean the same model host.
+HOST_ALIASES = {"mac": {"mac", "macos"}, "dlb2": {"dlb2", "ubuntu"}, "bicmsi": {"bicmsi", "windows"}}
+
+# ---- constants --------------------------------------------------------------------------------------
+# Cores that a parallel phase may use (the owner keeps the rest). OWNER/ASSUMED.
+CORES = {"mac": 12, "dlb2": 14, "bicmsi": 14}
+# File-system speed relative to the Mac, from MEASURED generation of 1.6k aged: 225 s Mac, 432 s dlb2, 45.9 min bic-msi.
+FS_FACTOR = {"mac": 1.0, "dlb2": 432 / 225, "bicmsi": 45.9 * 60 / 225}
+# Process start + first allocation, s. ASSUMED (Windows slower).
+T_START = {"mac": 0.03, "dlb2": 0.03, "bicmsi": 0.15}
+# MEASURED today on the Mac (n800 aged master, 10,400 files, APFS): copy with the harness's method
+# (read, create, write, set_modified), us per file; tar+gzip pack and unpack, us per file;
+# directory clonefile(2), us per file. Other hosts: x FS_FACTOR (ASSUMED until probed).
+COPY_US_MAC, PACK_US_MAC, UNPACK_US_MAC, CLONE_US_MAC = 140.0, 423.0, 450.0, 20.0
+CHMOD_US_MAC = 10.0                       # ASSUMED: chmod u+w of a cloned read-only tree
+GZ_BYTES_PER_FILE = 1_834_605 / 10_400    # MEASURED: tar (pax) + gzip of the n800 aged master
+RAW_BYTES_PER_FILE = 4_985_796 / 10_400   # MEASURED: bytes of the same master
+LINK_MB_S = 20.0                          # ASSUMED ssh throughput; the archive is tens of MB so this barely matters
+D_CLONE_DERIVE = 4.5e-6                   # MEASURED (bench_generator 00-design section 4): clone + derive, s per node per store call
+OWNER_BICMSI_WARM_16K_AGED_S = 36.0       # OWNER: "a 16k warm read there ~36 s per iteration"
+WINDOW_DEFAULT = 35                       # cells/mod.rs WINDOW_S
+# Generation on the Mac, MEASURED, seconds, store API with GenFs, Process tier (bench_generator 00-design section 4;
+# n=800 rows measured for this note, load 2).
+GEN_AGED = {160: 4.5, 500: 29.0, 800: 60.3, 1600: 282.6}
+GEN_FRESH = {800: 2.4, 1600: 7.7, 16000: 845.8}
+SHARDS, SPINE = 20, 21                    # level-1 subtrees of the fanout-20 tree; root + 20 level-1 nodes
+GEN_WORKERS, GEN_EFF = 6, 0.8             # ASSUMED parallel efficiency of generation workers
+READONLY_US, HASH_US, UNION_US = 42.0, 33.0, 20.0   # MEASURED (readonly, hash) / ASSUMED (union by rename) per file
+SETTLE_S = 3.0
+# Wide ceilings (cells_ceilings_wide), us per file, ASSUMED until the pilot runs them: R02 probe 1.2 us for the
+# listing's metadata on bic-msi, about 1 us each way on the Mac and dlb2.
+LISTMETA_US = {"mac": 1.0, "dlb2": 1.0, "bicmsi": 1.2}
+BULK_US = 1.0
+# Today's harness (cells/mod.rs): warmup 2, k 10, budget 30 s, MIN_K 5; cold_open warmup 0, k 1.
+# ------------------------------------------------------------------------------------------------------
+
+# ---- measured pilot rows ----------------------------------------------------------------------------
+# {host: {build_frac, rows}}: rows are the median over kept runs of the per-run median, seconds, build off
+# preferred; build_frac is the share of a cold open spent in `entries.build.*` (profile-on, 1.6k aged).
+# Source: the pilot's runs.csv and stages.csv of the Mac, dlb2 and bic-msi (recompute: --print-measured).
+MEASURED = {
+    "mac": {"build_frac": 0.1089770710988946, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.000391,
+        ('ceiling_decode_value', 160, 1): 0.001887583,
+        ('ceiling_digest', 160, 1): 3.83335e-05,
+        ('ceiling_list_only', 160, 1): 0.000143188,
+        ('ceiling_list_stat_nodes', 160, 1): 0.000233646,
+        ('ceiling_read_no_revalidate', 160, 1): 1.0050415e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.0007653545,
+        ('ceiling_rev_two_encodes', 160, 1): 0.0009365205,
+        ('cold_open', 160, 1): 0.0101088955,
+        ('cold_open', 160, 10): 0.059400375,
+        ('cold_open', 1600, 1): 0.114920188,
+        ('cold_open', 1600, 10): 0.652155854,
+        ('control_closure', 1600, 10): 0.055962396,
+        ('control_overhead', 1600, 10): 0.0541577915,
+        ('control_planted_stat', 1600, 10): 1.110272375,
+        ('diagnostics', 160, 1): 0.0011740625,
+        ('single_node_read', 160, 1): 0.0005925835,
+        ('tree_rev', 160, 1): 0.000585896,
+        ('warm_read_nochange', 160, 1): 0.000509375,
+        ('warm_read_nochange', 160, 10): 0.003875771,
+        ('warm_read_nochange', 1600, 1): 0.005565354,
+        ('warm_read_nochange', 1600, 10): 0.054052521,
+        ('write_comment_fsync', 160, 1): 0.0021237495,
+        ('write_comment_process', 160, 1): 0.0024317915,
+        ('write_create_process', 160, 1): 0.0034010205,
+        ('write_replace_process', 160, 1): 0.0031027915,
+    }},
+    "dlb2": {"build_frac": 0.27822483569438844, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.0010494785,
+        ('ceiling_decode_value', 160, 1): 0.0028150765,
+        ('ceiling_digest', 160, 1): 0.0001109825,
+        ('ceiling_list_only', 160, 1): 0.0003716065,
+        ('ceiling_list_stat_nodes', 160, 1): 0.00028348,
+        ('ceiling_read_no_revalidate', 160, 1): 1.0972435e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.0019119635,
+        ('ceiling_rev_two_encodes', 160, 1): 0.0026009275,
+        ('cold_open', 160, 1): 0.008613288,
+        ('cold_open', 160, 10): 0.0324752095,
+        ('cold_open', 1600, 1): 0.089701232,
+        ('cold_open', 1600, 10): 0.354430548,
+        ('control_closure', 1600, 10): 0.044620305,
+        ('control_overhead', 1600, 10): 0.042541593,
+        ('control_planted_stat', 1600, 10): 1.0896532355,
+        ('diagnostics', 160, 1): 0.001291379,
+        ('single_node_read', 160, 1): 0.000640774,
+        ('tree_rev', 160, 1): 0.000600138,
+        ('warm_read_nochange', 160, 1): 0.0006175805,
+        ('warm_read_nochange', 160, 10): 0.0033354235,
+        ('warm_read_nochange', 1600, 1): 0.0047497915,
+        ('warm_read_nochange', 1600, 10): 0.0425266815,
+        ('write_comment_fsync', 160, 1): 0.003407039,
+        ('write_comment_process', 160, 1): 0.0020927585,
+        ('write_create_process', 160, 1): 0.002682007,
+        ('write_replace_process', 160, 1): 0.0027272085,
+    }},
+    "bicmsi": {"build_frac": 0.02703909670593038, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.0008302,
+        ('ceiling_decode_value', 160, 1): 0.0026077,
+        ('ceiling_digest', 160, 1): 2.68e-05,
+        ('ceiling_list_only', 160, 1): 0.0002287,
+        ('ceiling_list_stat_nodes', 160, 1): 0.00326805,
+        ('ceiling_read_no_revalidate', 160, 1): 1.0227499999999998e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.00098875,
+        ('ceiling_rev_two_encodes', 160, 1): 0.00119165,
+        ('cold_open', 160, 1): 0.04653965,
+        ('cold_open', 160, 10): 0.2744713,
+        ('cold_open', 1600, 1): 3.2947687,
+        ('cold_open', 1600, 10): 26.0866475,
+        ('control_closure', 1600, 10): 3.8996518,
+        ('control_overhead', 1600, 10): 4.958632,
+        ('control_planted_stat', 1600, 10): 5.07693565,
+        ('diagnostics', 160, 1): 0.00760365,
+        ('single_node_read', 160, 1): 0.00686595,
+        ('tree_rev', 160, 1): 0.00690965,
+        ('warm_read_nochange', 160, 1): 0.00718585,
+        ('warm_read_nochange', 160, 10): 0.0504484,
+        ('warm_read_nochange', 1600, 1): 0.07605575,
+        ('warm_read_nochange', 1600, 10): 4.8047878,
+        ('write_comment_fsync', 160, 1): 0.0162722,
+        ('write_comment_process', 160, 1): 0.0119852,
+        ('write_create_process', 160, 1): 0.01597205,
+        ('write_replace_process', 160, 1): 0.0144838,
+    }},
+}
+
+def files_of(n, h):  # record files of a master: 2N fresh, 13N aged
+    return 2 * n if h == 1 else 13 * n
+
+def dir_of(n, h):    # entries of the biggest record directory (_amendments)
+    return n * h
+
+def gm(xs):
+    return math.exp(sum(math.log(x) for x in xs) / len(xs))
+
+def loglog(points, x, tail_slope=1.0):
+    """Piecewise log-log interpolation of {x: y}; below the range slope `tail_slope`, above it the last slope is the caller's."""
+    xs = sorted(points)
+    if x in points:
+        return points[x]
+    if x < xs[0]:
+        return points[xs[0]] * (x / xs[0]) ** tail_slope
+    for a, b in zip(xs, xs[1:]):
+        if a < x < b:
+            s = math.log(points[b] / points[a]) / math.log(b / a)
+            return points[a] * (x / a) ** s
+    a, b = xs[-2], xs[-1]
+    s = math.log(points[b] / points[a]) / math.log(b / a)
+    return points[b] * (x / b) ** s
+
+# ---- pilot data (only to regenerate MEASURED) -------------------------------------------------------
+def load_runs(dirs_by_host):
+    """{host: {(path, nodes, history, build): [run rows]}} from the runs.csv of each directory of the host."""
+    out = {}
+    for host, dirs in dirs_by_host.items():
+        groups = collections.defaultdict(list)
+        for d in dirs:
+            with open(Path(d) / "runs.csv", newline="") as fh:
+                for r in csv.DictReader(fh):
+                    if r["excluded"] == "0" and r["median_ns"] not in ("NA", ""):
+                        groups[(r["path"], int(r["nodes"]), int(r["history"]), r["build_profile"])].append(r)
+        out[host] = groups
+    return out
+
+def measured_table(groups):
+    """{(path, nodes, history): seconds}, the median over runs of the per-run median; build off preferred."""
+    t = {}
+    for (p, n, h, b), rs in sorted(groups.items(), key=lambda kv: kv[0][3] != "off"):
+        if (p, n, h) not in t or b == "off":
+            t[(p, n, h)] = st.median(float(r["median_ns"]) for r in rs) / 1e9
+    return t
+
+def build_fraction_from(d):
+    """Share of a cold open that is `entries.build.*` (inclusive), from the profile-on stages of cold_open at 1.6k aged."""
+    d = Path(d)
+    with open(d / "runs.csv", newline="") as fh:
+        runs = {r["run_id"]: r for r in csv.DictReader(fh) if r["excluded"] == "0"}
+    wall = {k: float(r["wall_ns"]) for k, r in runs.items() if r["path"] == "cold_open" and r["nodes"] == "1600" and r["history"] == "10" and r["build_profile"] == "on"}
+    with open(d / "stages.csv", newline="") as fh:
+        inc = sum(float(s["inclusive_ns"]) for s in csv.DictReader(fh)
+                  if s["run_id"] in wall and s["kind"] == "span" and s["stage"].startswith("entries.build.") and s["inclusive_ns"] != "NA")
+    return inc / sum(wall.values())
+
+def measure_from(dirs_by_host):
+    """The MEASURED structure from run directories; the first directory of a host holds its stages.csv."""
+    runs = load_runs(dirs_by_host)
+    return {h: {"build_frac": build_fraction_from(dirs_by_host[h][0]), "rows": measured_table(runs[h])} for h in dirs_by_host}
+
+def print_measured(meas):
+    print("MEASURED = {")
+    for h in HOSTS:
+        print(f'    "{h}": {{"build_frac": {meas[h]["build_frac"]!r}, "rows": {{')
+        for k in sorted(meas[h]["rows"]): print(f"        ({k[0]!r}, {k[1]}, {k[2]}): {meas[h]['rows'][k]!r},")
+        print("    }},")
+    print("}")
+
+# ---- cost model ------------------------------------------------------------------------------------
+class Host:
+    def __init__(self, name, meas, sigma, sigma_floor=0.0):
+        self.name, self.sigma, self.sigma_floor = name, sigma, sigma_floor
+        self.m = meas["rows"]
+        self.build_frac = meas["build_frac"]
+        warm = {(n, h): self.m[("warm_read_nochange", n, h)] for (p, n, h) in self.m if p == "warm_read_nochange"}
+        cold = {(n, h): self.m[("cold_open", n, h)] for (p, n, h) in self.m if p == "cold_open"}
+        # per-file rates keyed by the biggest directory D (the bic-msi jump follows it or the file count: unresolved, see note)
+        rw, rq = collections.defaultdict(list), collections.defaultdict(list)
+        for (n, h), t in warm.items():
+            rw[dir_of(n, h)].append(t / files_of(n, h))
+            if (n, h) in cold:
+                rq[dir_of(n, h)].append((cold[(n, h)] - t) / files_of(n, h))
+        self.rw = {d: gm(v) for d, v in rw.items()}
+        self.rq = {d: gm(v) for d, v in rq.items()}
+        self.dmeas = set(self.rw)
+        self.owner_point = False
+        if name == "bicmsi":  # OWNER datum: 16k aged warm = 36 s -> per-file rate at D = 160,000
+            d16 = dir_of(16000, 10)
+            self.rw[d16] = OWNER_BICMSI_WARM_16K_AGED_S / files_of(16000, 10)
+            ratio = self.rw[d16] / self.rw[16000]
+            self.rq[d16] = self.rq[16000] * ratio   # the read part follows the stat part (ASSUMED)
+            self.owner_point = True
+        self.dmax_pilot = max(d for d in self.rw if not (self.owner_point and d == dir_of(16000, 10)))
+
+    def _rate(self, tbl, d):
+        sig = self.sigma
+        ds = sorted(tbl)
+        if d <= ds[-1]:
+            return loglog(tbl, d, tail_slope=0.0)
+        a, b = ds[-2], ds[-1]
+        s = min(max(math.log(tbl[b] / tbl[a]) / math.log(b / a), 0.0), sig)
+        s = max(s, self.sigma_floor)
+        return tbl[b] * (d / b) ** s
+
+    def label(self, n, h, path=None):
+        d = dir_of(n, h)
+        if path is not None and (path, n, h) in self.m:
+            return "M"
+        if self.owner_point and d == dir_of(16000, 10) and path in (None, "warm_read_nochange"):
+            return "M"
+        if self.owner_point and d == dir_of(16000, 10):
+            return "E"          # anchored by the one owner datum on the warm read only
+        if d in self.dmeas:
+            return "I"
+        if d > max(self.dmeas | ({dir_of(16000, 10)} if self.owner_point else set())):
+            return "E"
+        return "I"
+
+    def t_warm(self, n, h):
+        if ("warm_read_nochange", n, h) in self.m:
+            return self.m[("warm_read_nochange", n, h)]
+        return files_of(n, h) * self._rate(self.rw, dir_of(n, h))
+
+    def t_cold(self, n, h):
+        if ("cold_open", n, h) in self.m:
+            return self.m[("cold_open", n, h)]
+        return self.t_warm(n, h) + files_of(n, h) * self._rate(self.rq, dir_of(n, h))
+
+    def c_diag(self):  # extra of diagnostics per record (node + amendment), measured at 160 fresh
+        k = ("diagnostics", 160, 1)
+        if k in self.m:
+            return max(self.m[k] - self.m[("warm_read_nochange", 160, 1)], 0) / (160 + 160)
+        return 0.0
+
+    def own_write(self, kind):  # fixed part of a write call beyond revalidation + clone/derive, from the 160-fresh pilot
+        w = self.m[("warm_read_nochange", 160, 1)]
+        base = {}
+        for k, path in (("create", "write_create_process"), ("replace", "write_replace_process"), ("comment", "write_comment_process")):
+            base[k] = max(self.m[(path, 160, 1)] - w - D_CLONE_DERIVE * 160, 0.0)
+        base["move"] = base["replace"]                # ASSUMED: one put + one amendment, as replace
+        base["delete"] = base["replace"] * 1.5        # ASSUMED: 10 removals more
+        base["batch"] = base["replace"] * 1.5         # ASSUMED: 10 puts, one amendment
+        return base[kind]
+
+    def fsync_extra(self, kind):  # sync cost: (comment_fsync - comment_process) at 160, scaled by syncs per call (3 comment, 10 others)
+        d = max(self.m[("write_comment_fsync", 160, 1)] - self.m[("write_comment_process", 160, 1)], 0.0)
+        return d * (1.0 if kind == "comment" else 10 / 3)
+
+def parse_path(path):
+    if path.startswith("write_"):
+        kind = {"create": "create", "replace": "replace", "move": "move", "comment": "comment", "delete": "delete", "batch": "batch"}[path.split("_")[1]]
+        return "write", kind, path.endswith("fsync")
+    return None, None, None
+
+FAMILY = {
+    "cold_open": "cold_open", "warm_read_nochange": "warm_read", "warm_read_after_change": "after_change",
+    "single_node_read": "single_node", "diagnostics": "diagnostics", "tree_rev": "tree_rev",
+    "control_closure": "control", "control_overhead": "control", "control_planted_stat": "control",
+}
+
+def family_of(path):
+    if path in FAMILY: return FAMILY[path]
+    if path.startswith("write_"): return "write"
+    if path.startswith("conc_threads"): return "conc_threads"
+    if path.startswith("conc_procs"): return "conc_procs"
+    if path.startswith("ceiling_"): return "ceiling"
+    raise KeyError(path)
+
+def iteration(host, path, n, h):
+    """(seconds of one timed iteration, seconds of untimed arm per iteration, label)"""
+    f, d = files_of(n, h), dir_of(n, h)
+    tw, tc = host.t_warm(n, h), host.t_cold(n, h)
+    lab = host.label(n, h, path)
+    if path == "cold_open": return tc, 0.0, lab
+    if path in ("warm_read_nochange", "single_node_read", "tree_rev", "control_closure", "control_overhead"):
+        direct = host.m.get((path, n, h))
+        return (direct if direct else tw), 0.0, ("M" if direct else lab + ("/A" if path != "warm_read_nochange" else ""))
+    if path == "control_planted_stat": return tw + 50e-6 * f, 0.0, lab + "/A"
+    if path == "diagnostics": return tw + host.c_diag() * (n + d), 0.0, lab + "/A"
+    if path == "warm_read_after_change": return tw + host.build_frac * tc, 0.0, lab + "/A"
+    fam, kind, fsync = parse_path(path)
+    if fam == "write":
+        t = tw + D_CLONE_DERIVE * n + host.own_write(kind) + (host.fsync_extra(kind) if fsync else 0.0)
+        arm = (tw + D_CLONE_DERIVE * n + host.own_write("replace") * 1.5) if kind == "delete" else 0.0
+        return t, arm, lab + "/A"
+    if path.startswith("ceiling_"):
+        m = host.m
+        s = min(n, 1000) / 160  # the compute ceilings run over a sample of at most 1000 node files; the pilot's 160 nodes were all of them
+        base = {"ceiling_decode_typed": ("ceiling_decode_typed", s), "ceiling_decode_value": ("ceiling_decode_value", s),
+                "ceiling_digest": ("ceiling_digest", s), "ceiling_rev_one_encode": ("ceiling_rev_one_encode", s),
+                "ceiling_rev_two_encodes": ("ceiling_rev_two_encodes", s), "ceiling_read_no_revalidate": ("ceiling_read_no_revalidate", 1.0)}
+        if path in base:
+            k, sc = base[path]
+            return m[(k, 160, 1)] * sc, 0.0, "A"
+        if path == "ceiling_decode_value_mimalloc":   # the same decode under another allocator: priced as its twin (upper bound)
+            return m[("ceiling_decode_value", 160, 1)] * s, 0.0, "A"
+        if path == "ceiling_list_with_meta":          # listing plus the metadata the listing already carries (R02 probe, Windows 1.2 us)
+            return f * (m[("ceiling_list_only", 160, 1)] / 320 + LISTMETA_US[host.name] * 1e-6), 0.0, "A"
+        if path == "ceiling_list_bulk_attr":          # getattrlistbulk: names, size, mtime in one call per buffer
+            return f * (m[("ceiling_list_only", 160, 1)] / 320 + BULK_US * 1e-6), 0.0, "A"
+        if path in ("ceiling_stat_by_name", "ceiling_list_statx_loop", "ceiling_list_statx_uring"):
+            return f * host._rate(host.rw, dir_of(n, h)), 0.0, "A"   # priced as the warm read's stat per file: an upper bound until measured
+        if path == "ceiling_list_only":
+            return m[(path, 160, 1)] / 320 * f, 0.0, "A"
+        if path == "ceiling_list_stat_nodes":  # N stats in a directory of N entries
+            return host._rate(host.rw, n) * n + m[("ceiling_list_only", 160, 1)] / 320 * n, 0.0, "A"
+    raise KeyError(path)
+
+def prepare_cost(host, path, n, h):
+    tw, tc = host.t_warm(n, h), host.t_cold(n, h)
+    if path == "cold_open": return 0.0
+    if path.startswith("ceiling_"): return min(n, 1000) * host._rate(host.rq, dir_of(n, h))  # preload the sample's bytes
+    return tc + 2 * tw   # open, settle_copy's read, settle
+
+def choose_k(t, budget_s, today=False, path="", kmin_small=3, k1_above=10.0):
+    """(warmup, k) from the measured seconds of one iteration.
+
+    New rule: warm-up 2 up to 0.1 s, 1 up to 10 s, 0 above (prepare already made two revalidating reads);
+    k fills a time budget B but is held between a floor and 10: floor 3 up to 10 s (a median of three resists one
+    bad iteration), 1 above (one iteration of over 10 s averages more than 10^5 system calls).
+    """
+    if today:
+        if path == "cold_open": return 0, 1
+        return 2, max(5, min(10, math.ceil(30.0 / t)))
+    if path == "cold_open": return 0, 1     # ruling: cold_open keeps its definition, warmup 0 and k 1
+    w = 2 if t <= 0.1 else (1 if t <= k1_above else 0)
+    kmin = kmin_small if t <= k1_above else 1
+    return w, min(10, max(kmin, int(budget_s // t)))
+
+def conc_run(host, path, n, h, window_s):
+    tw, tc = host.t_warm(n, h), host.t_cold(n, h)
+    base = T_START[host.name] + tc + 3 * tw + window_s + 1.0
+    if path.startswith("conc_procs"):
+        p = int(path.split("_")[2][1:])
+        waves = math.ceil(p / CORES[host.name])
+        base += waves * (tc + tw)
+    return base
+
+GROUP = {  # cells that one session (one fresh process, one open) may run together; the rest run alone
+    "warm_read_nochange": "read", "single_node_read": "read", "tree_rev": "read", "diagnostics": "read",
+    "warm_read_after_change": "read", "control_closure": "read", "control_overhead": "read",
+}
+
+def group_of(path):
+    if path in GROUP: return GROUP[path]
+    if path.startswith("write_"): return "w_fsync" if path.endswith("fsync") else "w_process"
+    if path.startswith("conc_threads"): return "conc_threads"
+    if path.startswith("conc_procs"): return "conc_procs"
+    if path.startswith("ceiling_"): return "ceiling"
+    return None   # cold_open, control_planted_stat
+
+def per_host(name, meas, args, expected_rows, today=False):
+    host = Host(name, meas, args.sigma, args.sigma_floor)
+    sessions = args.sessions and not today
+    cell_rows = []
+    masters = collections.defaultdict(lambda: {"writer_runs": 0, "runs": 0})
+    for e in expected_rows:
+        n, h, path, bp = int(e["nodes"]), int(e["history"]), e["path"], e["build_profile"]
+        fam = family_of(path)
+        fam_w, kind, _ = parse_path(path)
+        writer = (fam_w == "write") or path == "warm_read_after_change" or (fam in ("conc_threads", "conc_procs") and path.endswith("w1"))
+        nruns = int(e.get("runs") or args.runs)
+        masters[(n, h)]["runs"] += nruns
+        if writer: masters[(n, h)]["writer_runs"] += nruns
+        f = files_of(n, h)
+        copy = f * COPY_US_MAC * 1e-6 * FS_FACTOR[name] if today else 0.0
+        restore = (0.05 * FS_FACTOR[name]) if (writer and not today) else 0.0
+        tw, tc = host.t_warm(n, h), host.t_cold(n, h)
+        if fam in ("conc_threads", "conc_procs"):
+            own = (WINDOW_DEFAULT if today else args.window_s) + 1.0 + tw                       # probe read, window, teardown
+            prep = T_START[name] + tc + 2 * tw
+            if fam == "conc_procs" and sessions and args.pool:
+                prep += math.ceil(30 / CORES[name]) * (tc + tw)  # the 30 readers of the pool open once per run index
+            elif fam == "conc_procs":
+                p = int(path.split("_")[2][1:])
+                own += math.ceil(p / CORES[name]) * (tc + tw)    # P readers open and settle in waves on the cores
+            cell = dict(iter=(WINDOW_DEFAULT if today else args.window_s), w=0, k=1, own=own, prep=prep, label=host.label(n, h) + "/A")
+        else:
+            t, arm, lab = iteration(host, path, n, h)
+            w, k = choose_k(t, args.budget_s, today, path, args.kmin, args.k1_above)
+            cell = dict(iter=t, w=w, k=k, own=(w + k) * (t + arm), prep=T_START[name] + prepare_cost(host, path, n, h), label=lab)
+        cell.update(build=bp, fam=fam, path=path, n=n, h=h, runs=nruns, copy=copy, restore=restore, tw=tw,
+                    group=group_of(path) if sessions else None)
+        cell_rows.append(cell)
+    # runs: a session shares its prepare among the cells it runs together
+    gsize = collections.Counter((c["build"], c["n"], c["h"], c["group"]) for c in cell_rows if c["group"])
+    rows = []
+    for c in cell_rows:
+        share = 1.0
+        extra_settle = 0.0
+        if c["group"]:
+            share = 1.0 / gsize[(c["build"], c["n"], c["h"], c["group"])]
+            extra_settle = c["tw"]        # settle again after the previous cell (a write leaves racy files)
+        setup = c["prep"] * share + c["copy"] + c["restore"] + extra_settle * (1 if c["group"] else 0)
+        per_run = setup + c["own"]
+        rows.append(dict(build=c["build"], fam=c["fam"], path=c["path"], n=c["n"], h=c["h"], iter=c["iter"], w=c["w"], k=c["k"], runs=c["runs"],
+                         setup=setup, per_run=per_run, total=c["runs"] * per_run, label=c["label"]))
+    extra = 0.0
+    if not today:
+        for (n, h), v in masters.items():
+            f = files_of(n, h)
+            mat = f * ((CLONE_US_MAC + CHMOD_US_MAC) if name == "mac" else COPY_US_MAC * FS_FACTOR[name]) * 1e-6
+            verifies = math.ceil(v["writer_runs"] / 25) + 1
+            extra += mat + verifies * host.t_warm(n, h)
+    return host, rows, extra
+
+def fixtures(args):
+    """Generation on the Mac, archive, shipping and unpack, in seconds."""
+    def gen_cpu(n, h):
+        tbl = GEN_AGED if h == 10 else GEN_FRESH
+        mono = n <= (500 if h == 10 else 1600)
+        if mono:
+            return loglog(tbl, n, 1.0 if h == 10 else 1.7), 1
+        nn = (n - SPINE) / SHARDS + SPINE
+        return SHARDS * loglog(tbl, nn, 1.0 if h == 10 else 1.7), SHARDS
+    sizes = [160, 500, 1600, 5000, 16000]
+    out = {"masters": []}
+    cpu_total, mono_total = 0.0, 0.0
+    for n in sizes:
+        for h in (1, 10):
+            cpu, shards = gen_cpu(n, h)
+            tbl = GEN_AGED if h == 10 else GEN_FRESH
+            mono = loglog(tbl, n, 1.0 if h == 10 else 1.7) * (1.0)
+            if h == 10 and n in (5000, 16000):
+                mono = GEN_AGED[1600] * (n / 1600) ** 2.23  # quadratic extrapolation, as bench_generator section 4
+            f = files_of(n, h)
+            out["masters"].append(dict(n=n, h=h, files=f, shards=shards, cpu=cpu, mono=mono, gz_mb=f * GZ_BYTES_PER_FILE / 1e6, raw_mb=f * RAW_BYTES_PER_FILE / 1e6))
+            cpu_total += cpu; mono_total += mono
+    all_files = sum(m["files"] for m in out["masters"])
+    big = next(m for m in out["masters"] if m["n"] == 16000 and m["h"] == 10)
+    wall_gen = cpu_total / (GEN_WORKERS * GEN_EFF)
+    wall_gen = max(wall_gen, big["cpu"] / SHARDS / GEN_EFF)   # the biggest master's shards need at least one slot each
+    finish = lambda m: m["files"] * (READONLY_US + HASH_US + UNION_US) * 1e-6 + SETTLE_S
+    pack = lambda m: m["files"] * PACK_US_MAC * 1e-6
+    tail_mac = wall_gen + finish(big) + pack(big)
+    out.update(cpu_total=cpu_total, mono_total=mono_total, wall_gen=wall_gen, all_files=all_files, tail_mac=tail_mac,
+               archive_mb=sum(m["gz_mb"] for m in out["masters"]), big=big)
+    hosts = {}
+    for name in ("dlb2", "bicmsi"):
+        fx = FS_FACTOR[name]
+        un = lambda m: m["files"] * UNPACK_US_MAC * 1e-6 * fx
+        ver = lambda m: m["files"] * HASH_US * 1e-6 * fx
+        cp = lambda m: m["files"] * COPY_US_MAC * 1e-6 * fx
+        work = lambda m: un(m) + ver(m) + cp(m)
+        ship = lambda m: m["gz_mb"] / LINK_MB_S
+        total_work = sum(work(m) for m in out["masters"]) + out["archive_mb"] / LINK_MB_S
+        last = tail_mac + ship(big) + work(big)
+        hosts[name] = dict(ready=max(last, 60.0 + total_work), work_big=work(big), work_all=total_work, ship_big=ship(big),
+                           unpack_all=sum(un(m) for m in out["masters"]))
+    out["hosts"] = hosts
+    out["mac_ready"] = tail_mac + sum(m["files"] for m in out["masters"] if m["n"] == 16000 and m["h"] == 10) * (CLONE_US_MAC + CHMOD_US_MAC) * 1e-6
+    return out
+
+def hms(s):
+    s = int(round(s))
+    return f"{s // 3600}h{(s % 3600) // 60:02d}" if s >= 3600 else (f"{s // 60}m{s % 60:02d}" if s >= 60 else f"{s}s")
+
+BATTERY = ("single_node_read", "warm_read_nochange", "write_replace_process")
+SQ3_CELL = "conc_procs_p30_w0"   # the one SQ3 cell: 30 readers at 16k aged (assumed w0; the brief did not say w0 or w1)
+PROBE_READ = ("cold_open", "warm_read_nochange", "warm_read_after_change", "single_node_read", "diagnostics", "tree_rev")
+SIZES = (160, 500, 1600, 5000, 16000)
+
+def role_grid(host, args):
+    """Cells of the host by role: battery n=10 (profile off); probes n=3 at probe sizes; negative control pairing."""
+    rows = []
+    def add(path, n, h, bp, runs, role):
+        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role))
+    for p in BATTERY:
+        for n in SIZES:
+            for h in (1, 10):
+                add(p, n, h, "off", args.battery_runs, "battery")
+    add(SQ3_CELL, 16000, 10, "off", args.battery_runs if not args.sq3_runs else args.sq3_runs, "battery")
+    psizes = [s for s in (160, 1600, 16000) if s <= args.probe_max.get(host, 16000)]
+    exp = args.paths_by_host[host]   # the host's own cell names: a cell a host cannot run has no row, so no cost
+    for n in psizes:
+        for p in PROBE_READ:
+            add(p, n, 10, "on", args.probe_runs, "P1")
+        for p in sorted(x for x in exp if x.startswith("write_")):
+            add(p, n, 10, "on", args.probe_runs, "P2")
+        if n >= 1600:
+            for p in sorted(x for x in exp if x.startswith("ceiling_")):
+                add(p, n, 10, "on", args.probe_runs, "P3")
+    if args.probe_max.get(host, 16000) >= 16000:
+        for p in sorted(x for x in exp if x.startswith("conc_")):
+            if p != SQ3_CELL:
+                add(p, 16000, 10, "off", args.probe_runs, "P4")
+    add("control_overhead", 1600, 10, "off", args.battery_runs, "control")
+    add("control_overhead", 1600, 10, "on", args.battery_runs, "control")
+    add("control_planted_stat", 1600, 10, "on", args.probe_runs, "control")
+    add("control_closure", 1600, 10, "on", args.probe_runs, "control")
+    return rows
+
+def old_grid(expected, name, args):
+    return [dict(r, runs=args.runs) for r in expected if r["host"] == name]
+
+def read_cells(path):
+    """The rows of a cells_expected.csv and the set of path names each host runs."""
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    by = {h: {r["path"] for r in rows if r["host"] in HOST_ALIASES[h]} for h in HOSTS}
+    return rows, by
+
+def total_of(name, meas, args, rows_exp):
+    _, rows, extra = per_host(name, meas, args, rows_exp)
+    return sum(r["total"] for r in rows) + extra, rows
+
+REC = dict()  # the defaults of the arguments are the recommended design
+LIT = dict(budget_s=10.0, k1_above=10.0, sessions=False, pool=False, window_s=35)
+VARIANTS = [  # label, overrides: the rungs from the brief's literal design to the recommended one
+    ("A  literal: one process per cell run, B=10 s, k floor 3, window 35 s", LIT),
+    ("B  + k from a time budget B=1 s: floor 3 up to 3 s, k = 1 and no warm-up above", {**LIT, "budget_s": 1.0, "k1_above": 3.0}),
+    ("C  + sessions: one open per (master, run index, cell group)", {**LIT, "budget_s": 1.0, "k1_above": 3.0, "sessions": True}),
+    ("D  + reader pool for the P cells", {**LIT, "budget_s": 1.0, "k1_above": 3.0, "sessions": True, "pool": True}),
+    ("E  + window 12 s (the recommended design: the defaults)", REC),
+    ("F  E with window 35 s (the spec's)", dict(window_s=35)),
+    ("G  E with the SQ3 cell at n = 3 (bic-msi 16k aged battery n open)", dict(sq3_runs=3)),
+    ("K  E with the k floor lowered to 1 above 0.5 s (statistically thinner)", dict(k1_above=0.5)),
+    ("H  E, growth of per-file cost beyond the pilot forced to 0.4 per decade (risk)", dict(sigma=0.5, sigma_floor=0.4)),
+    ("I  E without the write and ceiling cells (floor of reads and windows)", None),
+]
+
+def sweep_rows(args):
+    """[(variant label, [projected seconds per host])]: the rungs from the literal design to the recommended one."""
+    base = vars(args).copy()
+    out = []
+    for label, ov in VARIANTS:
+        secs = []
+        for name in HOSTS:
+            rows_exp = role_grid(name, argparse.Namespace(**{**base, **(ov or {})}))
+            if ov is None:
+                rows_exp = [r for r in rows_exp if not (r["path"].startswith("write_") or r["path"].startswith("ceiling_"))]
+                ns = argparse.Namespace(**base)
+            else:
+                ns = argparse.Namespace(**{**base, **ov})
+            tot, _ = total_of(name, args.meas[name], ns, rows_exp)
+            secs.append(tot)
+        out.append((label, secs))
+    return out
+
+def sweep(args):
+    print("| variant | " + " | ".join(HOSTS) + " |")
+    print("|:--|" + "--:|" * len(HOSTS))
+    for label, secs in sweep_rows(args):
+        print(f"| {label} | " + " | ".join(hms(t) for t in secs) + " |")
+
+def shares(args):
+    ns = argparse.Namespace(**vars(args))
+    print("\n| size x history | " + " | ".join(HOSTS) + " |")
+    print("|:--|" + "--:|" * len(HOSTS))
+    per = {}
+    for name in HOSTS:
+        _, rows = total_of(name, args.meas[name], ns, role_grid(name, ns))
+        d = collections.defaultdict(float)
+        for r in rows: d[(r["n"], r["h"])] += r["total"]
+        per[name] = d
+    for key in sorted({k for d in per.values() for k in d}):
+        print(f"| {key[0]} x{key[1]} | " + " | ".join(hms(per[h][key]) for h in HOSTS) + " |")
+
+GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs"]
+TABLE_COLUMNS = ["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"]
+
+def emit_grid(args, fh):
+    """The role-based grid of every host, in a stable order (HOSTS, then the order role_grid builds)."""
+    w = csv.writer(fh, lineterminator="\n")
+    w.writerow(GRID_COLUMNS)
+    for name in HOSTS:
+        for r in role_grid(name, args):
+            w.writerow([r[c] for c in GRID_COLUMNS])
+
+def emit_cost_table(args, result, fh):
+    """One row per host x build x path x size x history of the grid: iteration cost, warm-up, k, setup, per-run, label."""
+    w = csv.writer(fh, lineterminator="\n")
+    w.writerow(TABLE_COLUMNS)
+    for name in HOSTS:
+        for r in result[name]["rows"]:
+            w.writerow([name, r["build"], r["path"], r["n"], r["h"], f"{r['iter']:.6g}", r["w"], r["k"],
+                        f"{r['setup']:.6g}", f"{r['per_run']:.6g}", r["label"]])
+
+def build_parser():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--cells", default=str(STUDY / "cells_expected.csv"), help="cells_expected.csv: the cell names each host runs")
+    ap.add_argument("--runs-dir", action="append", default=[], metavar="HOST=DIR[,DIR...]", help="pilot run directories of a host (runs.csv, the first also stages.csv); with --print-measured")
+    ap.add_argument("--print-measured", action="store_true", help="print the MEASURED table recomputed from --runs-dir and exit")
+    ap.add_argument("--emit-grid", nargs="?", const="-", default=None, metavar="FILE", help="write the role-based grid (stdout if no file) and exit")
+
+    ap.add_argument("--sigma", type=float, default=0.3, help="cap on the per-file-rate growth exponent beyond the last measured size")
+    ap.add_argument("--sigma-floor", type=float, default=0.0, help="risk test: force at least this growth exponent beyond the last measured size")
+    ap.add_argument("--emit", default=None, help="write the per-cell cost table the matrix includes (host,build,path,nodes,history,...)")
+    ap.add_argument("--budget-s", type=float, default=1.0, help="B: seconds of timed iterations a run aims at; sets k")
+    ap.add_argument("--window-s", type=int, default=12, help="seconds of a throughput window (spec: 35)")
+    ap.add_argument("--runs", type=int, default=10, help="runs of every cell of the OLD grid (today's column)")
+    ap.add_argument("--battery-runs", type=int, default=10)
+    ap.add_argument("--probe-runs", type=int, default=3)
+    ap.add_argument("--sq3-runs", type=int, default=0, help="runs of the SQ3 cell; 0 means --battery-runs")
+    ap.add_argument("--bicmsi-probe-max", type=int, default=1600, help="largest probe size on bic-msi")
+    ap.add_argument("--conc-runs", type=int, default=0, help="runs of each concurrency cell; 0 means --runs")
+    ap.add_argument("--sweep", action="store_true", help="print the totals of the named design variants and exit")
+    ap.add_argument("--no-sessions", dest="sessions", action="store_false", help="one process per cell run (the literal brief) instead of one per (master, run index, cell group)")
+    ap.add_argument("--no-pool", dest="pool", action="store_false", help="each P cell spawns and opens its own readers")
+    ap.add_argument("--k1-above", type=float, default=3.0, help="iterations longer than this many seconds get k = 1 (floor), else the k floor applies")
+    ap.add_argument("--kmin", type=int, default=3, help="floor of k for iterations up to 10 s")
+    ap.add_argument("--full", default=None)
+    ap.add_argument("--quiet", action="store_true")
+    return ap
+
+def parse_args(argv=None):
+    """Arguments plus what they name: the measured rows, the cell rows and the host's cell names."""
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    args.probe_max = {"bicmsi": args.bicmsi_probe_max}
+    args.expected, args.paths_by_host = read_cells(args.cells)
+    args.meas = MEASURED
+    return args
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.print_measured:
+        dirs = {}
+        for spec in args.runs_dir:
+            host, _, ds = spec.partition("=")
+            dirs[host] = ds.split(",")
+        print_measured(measure_from(dirs))
+        return
+    if args.emit_grid is not None:
+        if args.emit_grid == "-":
+            emit_grid(args, sys.stdout)
+        else:
+            with open(args.emit_grid, "w", newline="") as fh:
+                emit_grid(args, fh)
+        return
+    if args.sweep:
+        sweep(args)
+        shares(args)
+        return
+    expected = args.expected
+    result = {}
+    full = []
+    for name in HOSTS:
+        rows_exp = role_grid(name, args)
+        host, rows, extra = per_host(name, args.meas[name], args, rows_exp)
+        _, trows0, _ = per_host(name, args.meas[name], args, old_grid(expected, name, args), today=True)
+        # today's column is on the old grid; keyed per family only, so the full table pairs by cell where it can
+        tmap = collections.defaultdict(float)
+        for r in trows0: tmap[(r["build"], r["fam"], r["n"], r["h"])] += r["total"]
+        trows = [dict(r, total=0.0) for r in rows]
+        ttot_old = sum(r["total"] for r in trows0)
+        tot = sum(r["total"] for r in rows) + extra
+        ttot = ttot_old
+        result[name] = dict(total=tot, extra=extra, today=ttot, rows=rows, trows=trows0, host=host)
+        by = collections.defaultdict(lambda: [0.0, 0.0, 0])
+        for r in rows:
+            by[r["fam"]][0] += r["total"]; by[r["fam"]][2] += 1
+        for r in trows0:
+            by[r["fam"]][1] += r["total"]
+        result[name]["by"] = by
+        # full table
+        full.append(f"\n### {name}: per-iteration cost, k, runs, setup, total (battery n = {args.battery_runs}, probes n = {args.probe_runs})\n")
+        full.append("| build | family | cells | size | hist | iter s (mean) | label | warmup+k | runs | setup s/run | per run s | total | today total |")
+        full.append("|:--|:--|--:|--:|--:|--:|:--|:--|--:|--:|--:|--:|--:|")
+        g = collections.OrderedDict()
+        for r, tr in zip(rows, trows):
+            key = (r["build"], r["fam"], r["n"], r["h"])
+            g.setdefault(key, []).append((r, tr))
+        for key in sorted(g, key=lambda k: (k[0], k[1], k[2], k[3])):
+            items = g[key]
+            rs = [a for a, _ in items]
+            lab = "/".join(sorted({x["label"] for x in rs}))
+            kk = f"{rs[0]['w']}+{rs[0]['k']}" if rs[0]["fam"] not in ("conc_threads", "conc_procs") else "window"
+            full.append(f"| {key[0]} | {key[1]} | {len(rs)} | {key[2]} | {key[3]} | {st.mean(x['iter'] for x in rs):.4g} | {lab} | {kk} | {sum(x['runs'] for x in rs)} | "
+                        f"{st.mean(x['setup'] for x in rs):.3g} | {st.mean(x['per_run'] for x in rs):.3g} | {hms(sum(x['total'] for x in rs))} | {hms(tmap.get(key, 0.0))} |")
+    if args.emit:
+        with open(args.emit, "w", newline="") as fh:
+            emit_cost_table(args, result, fh)
+    fx = fixtures(args)
+
+    out = []
+    P = out.append
+    P(f"## Budget run: sigma={args.sigma}, per-run budget B={args.budget_s:g} s, window={args.window_s} s, battery n={args.battery_runs}, probe n={args.probe_runs}\n")
+    P("### Projected matrix wall clock per host (no gate waits, both builds, randomized order, one process per run)\n")
+    P("| host | cells (off+on) | runs | today (excl. gate waits) | new design | of which setup+verify | ratio |")
+    P("|:--|--:|--:|--:|--:|--:|--:|")
+    for name in HOSTS:
+        r = result[name]
+        P(f"| {name} | {len(r['rows'])} | {sum(x['runs'] for x in r['rows'])} | {hms(r['today'])} | **{hms(r['total'])}** | {hms(r['extra'])} | {r['today'] / r['total']:.1f}x |")
+    P("\n### New design: time by family (sum over both builds)\n")
+    P("| family | " + " | ".join(HOSTS) + " |")
+    P("|:--|" + "--:|" * len(HOSTS))
+    fams = ["cold_open", "warm_read", "after_change", "single_node", "diagnostics", "tree_rev", "write", "conc_threads", "conc_procs", "ceiling", "control"]
+    for fam in fams:
+        P(f"| {fam} | " + " | ".join(hms(result[h]['by'][fam][0]) for h in HOSTS) + " |")
+    P("\n### Same, today's harness\n")
+    P("| family | " + " | ".join(HOSTS) + " |")
+    P("|:--|" + "--:|" * len(HOSTS))
+    for fam in fams:
+        P(f"| {fam} | " + " | ".join(hms(result[h]['by'][fam][1]) for h in HOSTS) + " |")
+    P("\n### 16k aged, profile off, one cell per row (per-iteration seconds; run = one process)\n")
+    P("| cell | " + " | ".join(f"{h} iter / k / run" for h in HOSTS) + " |")
+    P("|:--|" + ":--|" * len(HOSTS))
+    sel = [r for r in role_grid("mac", args) if r["nodes"] == "16000" and r["history"] == "10" and r["build_profile"] == "off"]
+    for e in sel:
+        cells = []
+        for h in HOSTS:
+            r = next((x for x in result[h]["rows"] if x["path"] == e["path"] and x["n"] == 16000 and x["h"] == 10 and x["build"] == "off"), None)
+            if r is None:
+                cells.append("not run"); continue
+            cells.append(f"{r['iter']:.3g} s / {'win' if r['fam'].startswith('conc') else r['w'] + r['k']} / {hms(r['per_run'])} {r['label']}")
+        P(f"| {e['path']} | " + " | ".join(cells) + " |")
+    P("\n### Fixtures\n")
+    P("| master | files | MB raw | MB gzip | shards | CPU s (sharded) | monolith s (Mac) |")
+    P("|:--|--:|--:|--:|--:|--:|--:|")
+    for m in fx["masters"]:
+        P(f"| {m['n']} x{m['h']} | {m['files']:,} | {m['raw_mb']:.1f} | {m['gz_mb']:.1f} | {m['shards']} | {m['cpu']:.0f} | {m['mono']:.0f} |")
+    P(f"\nAll ten masters: {fx['all_files']:,} files, {fx['archive_mb']:.0f} MB gzip. Generation CPU {hms(fx['cpu_total'])} sharded against {hms(fx['mono_total'])} monolithic; "
+      f"wall on {GEN_WORKERS} workers at efficiency {GEN_EFF}: {hms(fx['wall_gen'])}.")
+    P(f"Mac fixtures ready (generation, union, read-only, hash, archive of the 16k aged master, working copy by clonefile): {hms(fx['mac_ready'])}.")
+    for name, v in fx["hosts"].items():
+        P(f"{name}: 16k aged archive shipped and unpacked, verified, working copy made {hms(v['work_big'])} after it is packed; all ten masters {hms(v['work_all'])} of work; ready at {hms(v['ready'])}.")
+    text = "\n".join(out)
+    if not args.quiet:
+        print(text)
+    if args.full:
+        Path(args.full).write_text("# Runtime table (generated by budget.py; do not edit)\n\nLabels: M measured, I interpolated, E extrapolated, A assumption factor.\n" + "\n".join(full) + "\n")
+    # model checks printed for the note
+    if not args.quiet:
+        print("\n### Model checks\n")
+        for name in HOSTS:
+            h = result[name]["host"]
+            print(f"{name}: build_frac(cold)={h.build_frac:.3f}  rw us/file by D = " + ", ".join(f"{d}:{v * 1e6:.2f}" for d, v in sorted(h.rw.items())) +
+                  "  rq us/file = " + ", ".join(f"{d}:{v * 1e6:.1f}" for d, v in sorted(h.rq.items())))
+            for (n, hh) in [(500, 10), (5000, 10), (16000, 1), (16000, 10)]:
+                print(f"    warm {n}x{hh}: {h.t_warm(n, hh):.3g} s, cold {h.t_cold(n, hh):.3g} s, label {h.label(n, hh)}")
+    return result, fx
+
+if __name__ == "__main__":
+    main()
