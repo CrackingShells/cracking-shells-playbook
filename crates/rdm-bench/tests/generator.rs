@@ -912,3 +912,273 @@ fn a_master_is_checked_against_its_sidecar_on_reuse() {
     assert_eq!((again, meta_again.master_hash), (master, meta.master_hash));
     assert!(!temp.exists(), "the leftover was removed on the reuse path");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Sharded generation: a master written as 20 shards and merged by rename (`bench_generator_shards`)
+
+/// The spec the shard tests write by hand: aged, large enough for 20 shards of a few nodes.
+const SHARD_SPEC: generator::Spec = generator::Spec {
+    nodes: 500,
+    history: 10,
+    seed: SEED,
+};
+
+/// A master written as shards says so in its op ids (`gen-<kind>-s<k>-<n>`), which no single
+/// campaign has: a generator that quietly writes one campaign fails this.
+fn assert_written_as_shards(master: &Path) {
+    let amendments = record_files(master, "_amendments");
+    let sharded: BTreeSet<usize> = amendments
+        .iter()
+        .filter_map(|path| {
+            let text = fs::read_to_string(path).expect("an amendment");
+            let at = text.find("-s")?;
+            text.get(at + 2..)?
+                .split('-')
+                .next()?
+                .parse::<usize>()
+                .ok()
+                .filter(|_| text.contains("gen-"))
+        })
+        .collect();
+    assert_eq!(
+        sharded,
+        (0..20).collect::<BTreeSet<usize>>(),
+        "every one of the 20 shards left its op ids in the master"
+    );
+}
+
+#[test]
+fn sharded_master_opens_cold_with_no_diagnostics() {
+    opens_cold_with_no_diagnostics(1600, 10);
+    let home = Scratch::new();
+    assert_written_as_shards(&generate(home.path(), 1600, 10).master);
+}
+
+#[test]
+fn sharded_master_matches_brute_force_recount() {
+    recount_matches_the_cell(1600, 10);
+}
+
+/// Writes shards `which` of `SHARD_SPEC` under `root`; returns each one's directory and spine.
+fn write_shards(root: &Path, which: &[usize]) -> Vec<(PathBuf, BTreeSet<String>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = which
+            .iter()
+            .map(|&shard| {
+                let dir = root.join(format!("s{shard:02}"));
+                scope.spawn(move || {
+                    let spine = generator::write_shard(&SHARD_SPEC, shard, &dir)
+                        .expect("a shard is written");
+                    (dir, spine)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("a shard thread"))
+            .collect()
+    })
+}
+
+#[test]
+fn spine_is_byte_identical_in_every_shard() {
+    let root = Scratch::new();
+    let shards = write_shards(root.path(), &[0, 7, 19]);
+    let (first_dir, first_spine) = shards.first().expect("a shard");
+    // The root and its 20 children, each with 10 amendments, 2 comments and its own file.
+    assert_eq!(first_spine.len(), 21 * 13, "the spine of the 500 x 10 cell");
+    for (dir, spine) in &shards {
+        assert_eq!(spine, first_spine, "{} has another spine", dir.display());
+        for name in first_spine {
+            assert_eq!(
+                fs::read(dir.join(name)).expect("a spine file"),
+                fs::read(first_dir.join(name)).expect("the first shard's spine file"),
+                "{name} differs between {} and {}",
+                dir.display(),
+                first_dir.display()
+            );
+        }
+    }
+    // Beyond the spine the shards share no name: they are unions waiting to happen.
+    let mut own: BTreeSet<String> = BTreeSet::new();
+    for (dir, spine) in &shards {
+        let mut names = BTreeSet::new();
+        for record_dir in RECORD_DIRS {
+            for path in record_files(dir, record_dir) {
+                let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+                names.insert(format!("{record_dir}/{name}"));
+            }
+        }
+        for name in names.difference(spine) {
+            assert!(own.insert(name.clone()), "{name} is in two shards");
+        }
+    }
+    assert!(!own.is_empty(), "the shards wrote subtrees of their own");
+}
+
+#[test]
+fn union_refuses_a_differing_collision() {
+    let root = Scratch::new();
+    let shards = write_shards(root.path(), &[0, 1]);
+
+    // A spine file whose bytes differ between shards: refused, naming the file.
+    let spine_file = shards
+        .first()
+        .and_then(|(_, spine)| spine.iter().find(|n| n.starts_with("_amendments/")))
+        .expect("a spine amendment")
+        .clone();
+    let victim = shards.get(1).expect("a second shard").0.join(&spine_file);
+    let mut bytes = fs::read(&victim).expect("a spine file");
+    bytes.push(b' ');
+    fs::write(&victim, bytes).expect("tampered");
+    let dest = root.path().join("union-a");
+    let err = generator::union_shards(&dest, &shards).expect_err("a differing spine file");
+    assert!(
+        err.to_string().contains(&spine_file) && err.to_string().contains("differs"),
+        "the error names the file: {err}"
+    );
+}
+
+#[test]
+fn union_refuses_a_name_that_is_not_a_spine_file_twice() {
+    let root = Scratch::new();
+    let shards = write_shards(root.path(), &[0, 1]);
+    let (first, spine) = shards.first().expect("a shard");
+    let own = record_files(first, "nodes")
+        .into_iter()
+        .find(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).expect("a name");
+            !spine.contains(&format!("nodes/{name}"))
+        })
+        .expect("a node of the shard's own");
+    let name = own.file_name().expect("a name");
+    fs::copy(
+        &own,
+        shards
+            .get(1)
+            .expect("a second shard")
+            .0
+            .join("nodes")
+            .join(name),
+    )
+    .expect("planted");
+    let err = generator::union_shards(&root.path().join("union-b"), &shards)
+        .expect_err("a name in two shards");
+    assert!(
+        err.to_string().contains("not a spine file"),
+        "the error says why: {err}"
+    );
+}
+
+#[test]
+fn union_of_untouched_shards_holds_every_file_once() {
+    let root = Scratch::new();
+    let shards = write_shards(root.path(), &[0, 1, 2]);
+    let dest = root.path().join("union-c");
+    generator::union_shards(&dest, &shards).expect("the union");
+    let mut total = 0;
+    for dir in RECORD_DIRS {
+        total += record_files(&dest, dir).len();
+    }
+    // One spine, and the own files of three shards (24 or 23 nodes of 13 files each).
+    let own: usize = (21 * 13) + [24, 24, 24].iter().sum::<usize>() * 13;
+    assert_eq!(total, own, "the union of three shards");
+}
+
+/// The shape of a campaign as a multiset of `(depth, depth-first position of the parent, number
+/// of children)`, one per node: the ids, names and text do not enter, siblings are in order key
+/// order. Read with `std::fs` and `serde_json` only.
+fn shape(master: &Path) -> Vec<(usize, Option<usize>, usize)> {
+    let mut nodes: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
+    for path in record_files(master, "nodes") {
+        let node = json(&path);
+        nodes.insert(
+            String::from(node["id"].as_str().expect("an id")),
+            (
+                node["parent_id"].as_str().map(String::from),
+                String::from(node["order"].as_str().unwrap_or("")),
+            ),
+        );
+    }
+    let mut children: BTreeMap<Option<String>, Vec<(String, String)>> = BTreeMap::new();
+    for (id, (parent, order)) in &nodes {
+        children
+            .entry(parent.clone())
+            .or_default()
+            .push((order.clone(), id.clone()));
+    }
+    for siblings in children.values_mut() {
+        siblings.sort();
+    }
+    let mut shape = Vec::new();
+    let mut position = 0usize;
+    // (id, depth, parent position), depth-first: a stack of siblings reversed.
+    let mut stack: Vec<(String, usize, Option<usize>)> = children
+        .get(&None)
+        .expect("a root")
+        .iter()
+        .rev()
+        .map(|(_, id)| (id.clone(), 0, None))
+        .collect();
+    while let Some((id, depth, parent)) = stack.pop() {
+        let kids = children.get(&Some(id.clone())).cloned().unwrap_or_default();
+        shape.push((depth, parent, kids.len()));
+        let mine = position;
+        position += 1;
+        for (_, kid) in kids.into_iter().rev() {
+            stack.push((kid, depth + 1, Some(mine)));
+        }
+    }
+    shape.sort();
+    shape
+}
+
+#[test]
+fn topology_is_independent_of_sharding() {
+    let root = Scratch::new();
+    let sharded = root.path().join("sharded");
+    let whole = root.path().join("whole");
+    generator::generate_with(&SHARD_SPEC, &sharded, Some(true)).expect("sharded");
+    generator::generate_with(&SHARD_SPEC, &whole, Some(false)).expect("unsharded");
+    let (a, b) = (shape(&sharded), shape(&whole));
+    assert_eq!(
+        count(a.len()),
+        u64::from(SHARD_SPEC.nodes),
+        "every node is in the shape"
+    );
+    assert_eq!(a, b, "the same shape, sharded and not");
+    // The shape is the balanced fill, not the breadth-first one: the 20 level-1 nodes each carry
+    // a subtree of 23 or 24 nodes below them, where a breadth-first fill gives one of them 80.
+    let widest = a
+        .iter()
+        .filter(|(depth, _, _)| *depth == 1)
+        .map(|(_, _, kids)| *kids)
+        .max();
+    assert_eq!(
+        widest,
+        Some(20),
+        "a level-1 node has a full level of children"
+    );
+}
+
+#[test]
+fn a_cold_open_with_a_diagnostic_is_an_error() {
+    let root = Scratch::new();
+    let dest = root.path().join("c");
+    let spec = generator::Spec {
+        nodes: 5,
+        history: 1,
+        seed: SEED,
+    };
+    generator::generate_with(&spec, &dest, Some(false)).expect("a campaign");
+    generator::open_cold(&dest).expect("a clean campaign opens clean");
+    let amendment = record_files(&dest, "_amendments")
+        .into_iter()
+        .next()
+        .expect("an amendment");
+    fs::write(&amendment, b"{ not json").expect("spoiled");
+    assert!(
+        generator::open_cold(&dest).is_err(),
+        "a record the store cannot read must fail the cold open"
+    );
+}
