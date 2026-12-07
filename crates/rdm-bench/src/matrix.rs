@@ -1007,11 +1007,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_grid_has_178_cells_per_host_and_build() {
+    fn the_grid_has_its_cells_per_host_and_build() {
+        // 178 shared cells, plus the wide P3 ceilings each OS supports (two sizes each) and the
+        // 1.6k aged rows of `ceiling_list_stat_nodes` and `ceiling_decode_value`: Linux has
+        // `statx_loop` and `statx_uring`, macOS `list_bulk_attr`, Windows `stat_by_name`.
+        let expected = |host: &str| match host {
+            "dlb2" | "ubuntu" => 188,
+            _ => 186,
+        };
         let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
         for host in HOSTS {
             let n = rows.iter().filter(|r| r.host == host).count();
-            assert_eq!(n, 178, "{host}");
+            assert_eq!(n, expected(host), "{host}");
         }
     }
 
