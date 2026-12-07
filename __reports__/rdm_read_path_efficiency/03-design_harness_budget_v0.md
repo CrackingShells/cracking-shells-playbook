@@ -555,3 +555,25 @@ Labels: M measured, I interpolated, E extrapolated, A assumption factor.
 | 5000 x10 | 1m28 | 1m07 | 45m24 |
 | 16000 x1 | 58s | 44s | 25m52 |
 | 16000 x10 | 26m40 | 21m53 | 4h59 |
+
+## Appendix D: host rates measured after the note (2026-12-07)
+
+`host_probe.py` (Python, dlb2) and its PowerShell twin (bic-msi has no Python), 10 000 files of 480 bytes over three
+directories, µs per file. These replace the assumed rates of §3 and §4 in `cost_model`.
+
+| Step | dlb2 (ext4) | bic-msi (NTFS, CrowdStrike) |
+|:--|--:|--:|
+| create + set mtime | 25.5 | 4 010 |
+| copy keeping mtimes, one thread (`shutil.copy2`; robocopy `/COPY:DAT /DCOPY:T`) | 43.4 | 5 798 |
+| copy keeping mtimes, robocopy `/MT:8` | — | 386 |
+| unpack, system tar (gzip) | 17.6 | 2 352 |
+| stat walk by path (`os.stat`; .NET `GetLastWriteTimeUtc`) | 4.0 | 175 |
+| read + SHA-256 | 11.5 | 677 |
+| nanosecond mtime kept through tar / robocopy | yes | yes / yes |
+
+- **Unpack with verification and working copy, 16k aged (208 000 files):** dlb2 about 15 s (the note assumed 4 min 9);
+  bic-msi about 12 min with a parallel copy (the note assumed 26 min 26), but about 33 min with a one-thread copy.
+- **On bic-msi a working copy must be made in parallel.** A one-thread copy costs 5.8 ms per file (create, write and
+  close each go through the filter stack); eight threads bring it to 0.39 ms. `bench_sessions` makes its working copy
+  that way.
+- **Creating a file costs 4 ms on bic-msi,** which confirms generating masters once on the Mac and shipping them.
