@@ -156,6 +156,45 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
 }
 
 #[test]
+fn the_journal_holds_every_mutating_call_and_the_harness_s_own_writes() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let root = dir.path();
+    let file = tempfile::tempfile().expect("a temp file");
+    let fs = CountingFs::new();
+    fs.journal_to(file);
+    fs.create_dir_all(&root.join("a")).expect("dirs");
+    fs.write_new(&root.join("a/f1"), b"x").expect("write");
+    fs.hard_link(&root.join("a/f1"), &root.join("a/f2"))
+        .expect("link");
+    fs.rename(&root.join("a/f2"), &root.join("a/f3"))
+        .expect("rename");
+    fs.remove_file(&root.join("a/f3")).expect("remove");
+    // Calls that change nothing are not journaled, and a failed mutating call is: it may have
+    // created what the restore must remove.
+    fs.sync_file(&root.join("a/f1"), Durability::Fsync)
+        .expect("sync");
+    fs.sync_dir(&root.join("a"), Durability::Fsync)
+        .expect("sync");
+    fs.read(&root.join("a/f1")).expect("read");
+    fs.list_dir(&root.join("a")).expect("list");
+    fs.stat(&root.join("a/f1")).expect("stat");
+    assert!(fs.write_new(&root.join("a/f1"), b"y").is_err(), "exists");
+    // The harness's own `std::fs` write registers itself.
+    fs.touch(&root.join("a/own"));
+    // Resetting the counters does not forget what was changed.
+    fs.reset();
+    // In the order of the calls: `hard_link` records its link, `rename` both paths, `remove_file` its
+    // path, the failed `write_new` its path, and the harness's own write what it registered.
+    let want: Vec<PathBuf> = ["a", "a/f1", "a/f2", "a/f2", "a/f3", "a/f3", "a/f1", "a/own"]
+        .iter()
+        .map(|p| root.join(p))
+        .collect();
+    assert_eq!(fs.journal_paths(), want, "a look does not clear it");
+    assert_eq!(fs.take_journal(), want);
+    assert!(fs.take_journal().is_empty(), "taking clears it");
+}
+
+#[test]
 fn planted_stat_delay_equals_stat_calls() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = plain_file(dir.path(), "f", b"x");
@@ -808,6 +847,8 @@ fn matrix(home: &Path, host: &str, grid: &Path, out: &Path, extra: &[&str]) -> O
         "3",
         "--run-id",
         "m",
+        // Other agents build on this machine; the refusal has its own test.
+        "--ignore-builders",
     ];
     args.extend_from_slice(extra);
     bench(home, &args)
@@ -878,7 +919,12 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
                 "{cell}: a kept row held its signature"
             );
             assert_ne!(row["master_hash"], "NA", "{cell}");
-            assert_eq!(row["copy_method"], "set_modified", "{cell}");
+            let method = if cfg!(target_os = "macos") {
+                "clonefile"
+            } else {
+                "copy_set_modified"
+            };
+            assert_eq!(row["copy_method"], method, "{cell}");
             assert_ne!(row["wall_ns"], "NA", "{cell}");
         } else {
             let reason = &row["exclusion_reason"];
@@ -986,50 +1032,1093 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
     assert_eq!(leftovers, 0, "every run copy was removed");
 }
 
+#[cfg(unix)]
 #[test]
-fn a_shut_gate_excludes_each_attempt_and_copies_nothing() {
+fn load_is_recorded_on_every_kept_run() {
     let home = Home::new();
     let out = home.path().join("out");
-    let grid = write_grid(home.path(), "mac", &[("warm_read_nochange", 160, 1)]);
-    let ran = matrix(
+    let grid = write_grid(
         home.path(),
         "mac",
+        &[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)],
+    );
+    let ran = matrix(home.path(), "mac", &grid, &out, &["--runs", "2"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 4, "every run is a row");
+    for row in &runs {
+        assert_eq!(
+            row["excluded"], "0",
+            "no run is excluded for the load, whatever it is: {row:?}"
+        );
+        assert_ne!(row["load_avg_1m"], "NA", "the load is recorded: {row:?}");
+        let load: f64 = row["load_avg_1m"].parse().expect("a load");
+        assert!(load >= 0.0);
+    }
+}
+
+#[test]
+fn session_pos_is_written() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("tree_rev", 160, 1),
+        ("single_node_read", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "2"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 6, "three cells, two run indexes");
+    // Two sessions of three cells each: a position is inside its session, not the row's index.
+    for (index, row) in runs.iter().enumerate() {
+        let pos: usize = row["session_pos"].parse().expect("a position");
+        assert_eq!(pos, index % 3, "row {index}: {row:?}");
+        let session = index / 3;
+        assert_eq!(
+            row["run_id"],
+            format!("m-{session:05}-{pos:02}"),
+            "the session is the prefix of the run_id, the position its end"
+        );
+        assert_eq!(row["order_index"], index.to_string());
+    }
+    let names: BTreeSet<&str> = runs[..3].iter().map(|r| r["path"].as_str()).collect();
+    assert_eq!(names.len(), 3, "each cell once in a session");
+}
+
+#[test]
+fn the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [("control_planted_stat", 160, 1), ("cold_open", 160, 1)];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for row in &runs {
+        assert_eq!(row["excluded"], "0", "a solo cell is measured: {row:?}");
+        assert_eq!(row["session_pos"], "0", "alone in its session: {row:?}");
+    }
+}
+
+#[test]
+fn lab_host_cluster_id_equals_run_id() {
+    let cells = [("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)];
+    let rows_of = |host: &str| {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let grid = write_grid(home.path(), host, &cells);
+        let ran = matrix(home.path(), host, &grid, &out, &["--runs", "2"]);
+        assert!(ran.status.success(), "{ran:?}");
+        read_csv(&out.join("runs.csv"))
+    };
+    for row in rows_of("mac") {
+        assert_eq!(
+            row["cluster_id"], row["run_id"],
+            "a run is a lab host's unit"
+        );
+    }
+    let ci = rows_of("macos");
+    for row in &ci {
+        assert_eq!(row["cluster_id"], "m", "the dispatch is CI's unit");
+        assert!(row["run_id"].starts_with("m-"), "{row:?}");
+    }
+    let ids: BTreeSet<&str> = ci.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), ci.len(), "run ids stay unique");
+}
+
+/// A process planted under the name `rustc`, started by a shell that exits at once so that it is
+/// nobody's descendant: the pid of the plant.
+#[cfg(unix)]
+fn plant_builder(dir: &Path) -> u32 {
+    let planted = dir.join("rustc");
+    std::fs::copy("/bin/sleep", &planted).expect("copies sleep");
+    // macOS kills a copied system binary whose signature no longer fits its path.
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("codesign")
+            .args(["-s", "-", "-f"])
+            .arg(&planted)
+            .output()
+            .expect("codesign runs")
+            .status
+            .success()
+    );
+    let started = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "'{}' 30 >/dev/null 2>&1 & echo $!",
+            planted.display()
+        ))
+        .output()
+        .expect("runs");
+    let pid = String::from_utf8_lossy(&started.stdout)
+        .trim()
+        .parse()
+        .expect("a pid");
+    std::thread::sleep(Duration::from_millis(300));
+    pid
+}
+
+#[cfg(unix)]
+#[test]
+fn matrix_refuses_while_our_builders_run() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let plant = tempfile::tempdir().expect("a temp dir");
+    let pid = plant_builder(plant.path());
+    // Without the flag the matrix looks at the machine, as a real run does.
+    let args = [
+        "matrix",
+        "--host",
+        "macos",
+        "--cells",
+        grid.to_str().expect("UTF-8 path"),
+        "--out",
+        out.to_str().expect("UTF-8 path"),
+        "--runs",
+        "1",
+    ];
+    let refused = bench(home.path(), &args);
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("our own builders run") && said.contains(&pid.to_string()),
+        "the refusal names the plant {pid}: {said}"
+    );
+    assert!(!out.join("runs.csv").exists(), "nothing ran");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions: the working copy, the journal, the restore, the order
+
+/// A plain campaign of 160 nodes written at `dir` by `generate --dest`, aged by the generator.
+fn plain_campaign(home: &Path, dir: &Path) {
+    let made = bench(
+        home,
+        &[
+            "generate",
+            "--nodes",
+            "160",
+            "--history",
+            "1",
+            "--dest",
+            dir.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// The `session` child on `copy`, restoring from `master`, over `cells`.
+fn session(home: &Path, copy: &Path, master: &Path, cells: &str, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "session",
+        "--campaign",
+        copy.to_str().expect("UTF-8 path"),
+        "--master",
+        master.to_str().expect("UTF-8 path"),
+        "--cells",
+        cells,
+        "--k",
+        "3",
+        "--warmup",
+        "1",
+    ];
+    args.extend_from_slice(extra);
+    bench(home, &args)
+}
+
+/// The blocks a session printed, one map of `key=value` for each cell.
+fn blocks(output: &Output) -> Vec<BTreeMap<String, String>> {
+    String::from_utf8_lossy(&output.stdout)
+        .split("\n---\n")
+        .filter(|b| !b.trim().is_empty())
+        .map(|block| {
+            block
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn restore_returns_the_master() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    // Every way a cell changes the copy: the harness's own rewrite of a node (after_change), a
+    // created node and a renamed-over one (create, replace, move), a comment, and a window with a
+    // writer. The matrix ends with a checkpoint of the working copy against the master's manifest,
+    // so a restore that leaves anything behind ends it.
+    let cells = [
+        ("warm_read_after_change", 160, 1),
+        ("write_create_process", 160, 1),
+        ("write_replace_process", 160, 1),
+        ("write_move_process", 160, 1),
+        ("write_comment_fsync", 160, 1),
+        ("write_delete_subtree_10_process", 160, 1),
+        ("conc_threads_t4_w1", 160, 1),
+        ("conc_procs_p1_w1", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(
+        home.path(),
+        "macos",
         &grid,
         &out,
+        &["--runs", "2", "--window-s", "2"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    for row in read_csv(&out.join("runs.csv")) {
+        assert_eq!(row["excluded"], "0", "{row:?}");
+        assert_ne!(row["copy_method"], "NA", "{row:?}");
+    }
+    // A session that ended cleanly leaves no journal behind.
+    let journals: Vec<_> = std::fs::read_dir(home.path().join("scratch"))
+        .map(|d| d.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    assert!(journals.is_empty(), "journals are deleted: {journals:?}");
+    let masters = home.path().join("masters");
+    let master = std::fs::read_dir(&masters)
+        .expect("a masters directory")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| p.is_dir())
+        .expect("a master");
+    let work = std::fs::read_dir(home.path().join("work"))
+        .expect("a work directory")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| p.is_dir())
+        .expect("a working copy");
+    let same = bench(
+        home.path(),
+        &[
+            "verify-copy",
+            "--master",
+            master.to_str().expect("UTF-8"),
+            "--campaign",
+            work.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(same.status.success(), "the copy is the master: {same:?}");
+
+    // The check sees what it is for: one byte of one node, then a stray file.
+    let node = std::fs::read_dir(work.join("nodes"))
+        .expect("nodes")
+        .next()
+        .expect("a node")
+        .expect("an entry")
+        .path();
+    let kept = std::fs::read(&node).expect("a node file");
+    let mtime = std::fs::metadata(&node)
+        .and_then(|m| m.modified())
+        .expect("a mtime");
+    let touch = |bytes: &[u8], at: SystemTime| {
+        std::fs::write(&node, bytes).expect("writes");
+        std::fs::File::options()
+            .write(true)
+            .open(&node)
+            .and_then(|f| f.set_modified(at))
+            .expect("stamps");
+    };
+    let verify = || {
+        bench(
+            home.path(),
+            &[
+                "verify-copy",
+                "--master",
+                master.to_str().expect("UTF-8"),
+                "--campaign",
+                work.to_str().expect("UTF-8"),
+            ],
+        )
+    };
+    let mut bigger = kept.clone();
+    bigger.push(b' ');
+    touch(&bigger, mtime);
+    assert!(!verify().status.success(), "a changed size is seen");
+    touch(&kept, mtime + Duration::from_nanos(1));
+    assert!(
+        !verify().status.success(),
+        "one nanosecond of mtime is seen"
+    );
+    touch(&kept, mtime);
+    assert!(
+        verify().status.success(),
+        "put back, the copy is the master"
+    );
+    std::fs::write(work.join("nodes").join("stray.json"), b"{}").expect("a stray");
+    assert!(
+        !verify().status.success(),
+        "a path the master lacks is seen"
+    );
+}
+
+#[test]
+fn pure_cells_leave_the_copy_alone() {
+    let home = Home::new();
+    let master = home.path().join("master");
+    let copy = home.path().join("copy");
+    plain_campaign(home.path(), &master);
+    plain_campaign(home.path(), &copy);
+    // A fresh campaign is racy for the cache's 2 s window, and a copy that is racy fails the cells.
+    std::thread::sleep(Duration::from_secs(3));
+
+    // The registry's own word about each cell, and the journal's: a cell is registered pure exactly
+    // when its run touched nothing, so no writing cell can pass for a pure one.
+    let listing = bench(home.path(), &["cells"]);
+    let text = String::from_utf8_lossy(&listing.stdout).into_owned();
+    let class: BTreeMap<&str, bool> = text
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            Some((w.next()?, w.nth(1)? == "pure"))
+        })
+        .collect();
+    assert_eq!(class.len(), 51);
+    let audited: Vec<&str> = class
+        .keys()
+        .copied()
+        .filter(|n| {
+            // The latency cells, and the four windows that are one of each kind.
+            !n.starts_with("conc_")
+                || [
+                    "conc_threads_t1_w0",
+                    "conc_threads_t1_w1",
+                    "conc_procs_p1_w0",
+                    "conc_procs_p1_w1",
+                ]
+                .contains(n)
+        })
+        .filter(|n| *n != "control_planted_stat")
+        .collect();
+    let ran = session(
+        home.path(),
+        &copy,
+        &master,
+        &audited.join(","),
+        &["--window-s", "2"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let got = blocks(&ran);
+    assert_eq!(got.len(), audited.len(), "a block for every cell");
+    for (name, block) in audited.iter().zip(&got) {
+        if block.contains_key("unsupported") {
+            continue;
+        }
+        let touched: usize = block["journal"].parse().expect("a count");
+        // A registered pure cell touched nothing. A registered writing cell touched something,
+        // except a window whose writer starved, which is data and not a registration defect.
+        if class[name] {
+            assert_eq!(
+                touched, 0,
+                "{name}: registered pure, but its journal held {touched}"
+            );
+        } else if !name.starts_with("conc_") {
+            assert!(
+                touched > 0,
+                "{name}: registered as writing, its journal is empty"
+            );
+        }
+        assert_eq!(
+            block.contains_key("restored"),
+            !class[name],
+            "{name}: only a writing cell is restored"
+        );
+    }
+    // After all of them, restored, the copy is the master's files again (the mtimes of two
+    // separately generated plain campaigns differ, so compare the name and the bytes of every
+    // record file).
+    for dir in ["nodes", "_comments", "_amendments"] {
+        let files = |root: &Path| -> BTreeMap<String, Vec<u8>> {
+            std::fs::read_dir(root.join(dir))
+                .map(|d| {
+                    d.map(|e| {
+                        let e = e.expect("an entry");
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            std::fs::read(e.path()).expect("a record"),
+                        )
+                    })
+                    .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert!(
+            files(&copy) == files(&master),
+            "{dir}: a record's name or bytes differ from the master's"
+        );
+    }
+    assert!(!copy.join(".rdm").exists(), "the writer's scratch is gone");
+}
+
+#[test]
+fn a_shared_handle_reads_the_master_after_a_restore() {
+    let home = Home::new();
+    let master = home.path().join("master");
+    let copy = home.path().join("copy");
+    plain_campaign(home.path(), &master);
+    plain_campaign(home.path(), &copy);
+    std::thread::sleep(Duration::from_secs(3));
+    // The handle the read cells share is opened before the writers and read again after their
+    // restore: its `tree_rev` and its single-node read make the calls of the first, and of a fresh
+    // open of the master in a process of its own.
+    let ran = session(
+        home.path(),
+        &copy,
+        &master,
+        "tree_rev,single_node_read,write_create_process,write_replace_process,write_move_process,warm_read_after_change,tree_rev,single_node_read",
+        &[],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let got = blocks(&ran);
+    assert_eq!(got.len(), 8, "a block for every cell");
+    let calls = |block: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+        block
+            .iter()
+            .filter(|(k, _)| k.as_str() == "signature_ok" || k.starts_with("syscall="))
+            .map(|(k, v)| {
+                let first = v.split(' ').next().unwrap_or_default().to_owned();
+                (k.clone(), first)
+            })
+            .collect()
+    };
+    let fresh = |cell: &str| {
+        let out = bench(
+            home.path(),
+            &[
+                "cell",
+                "--cell",
+                cell,
+                "--campaign",
+                master.to_str().expect("UTF-8 path"),
+                "--k",
+                "3",
+                "--warmup",
+                "1",
+            ],
+        );
+        assert!(out.status.success(), "{out:?}");
+        blocks(&out).remove(0)
+    };
+    for (before, after, cell) in [(0, 6, "tree_rev"), (1, 7, "single_node_read")] {
+        assert_eq!(got[after]["signature_ok"], "1", "{cell}: {:?}", got[after]);
+        assert_eq!(
+            calls(&got[before]),
+            calls(&got[after]),
+            "{cell}: after a restore the shared handle makes the calls it made before"
+        );
+        assert_eq!(
+            calls(&got[after]),
+            calls(&fresh(cell)),
+            "{cell}: and those of a fresh open of the master"
+        );
+    }
+}
+
+#[test]
+fn a_write_cell_does_not_wait_out_the_racy_window() {
+    let home = Home::new();
+    let master = home.path().join("master");
+    let copy = home.path().join("copy");
+    plain_campaign(home.path(), &master);
+    plain_campaign(home.path(), &copy);
+    std::thread::sleep(Duration::from_secs(3));
+    // The first cell opens the handle the writes share; the write after it prepares on that handle.
+    // Waiting the cache's 2 s window out for the files `prepare` wrote took 2.3 s of a run of about
+    // 0.3 s on this campaign: the prepared files are stamped into the past instead.
+    let ran = session(
+        home.path(),
+        &copy,
+        &master,
+        "tree_rev,write_replace_process",
+        &[],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let got = blocks(&ran);
+    assert_eq!(got[1]["signature_ok"], "1", "{:?}", got[1]);
+    let wall_s = got[1]["cell_wall_ns"].parse::<f64>().expect("a time") / 1e9;
+    assert!(wall_s < 1.8, "the write cell took {wall_s:.2} s");
+}
+
+#[test]
+fn preflight_refuses_a_young_mtime() {
+    let home = Home::new();
+    let dir = home.path().join("master");
+    std::fs::create_dir_all(dir.join("nodes")).expect("a directory");
+    let stamp = |name: &str, age: u64| {
+        let file = dir.join("nodes").join(name);
+        std::fs::write(&file, b"{}").expect("a file");
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(age)))
+            .expect("stamps");
+    };
+    stamp("old.json", 3600);
+    let preflight = || {
+        bench(
+            home.path(),
+            &["preflight", "--master", dir.to_str().expect("UTF-8 path")],
+        )
+    };
+    assert!(preflight().status.success(), "an hour old is fine");
+    stamp("young.json", 10);
+    let refused = preflight();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("young.json"), "it names the file: {said}");
+    assert!(!said.contains("old.json"), "and only that one: {said}");
+    stamp("young.json", 61);
+    assert!(
+        preflight().status.success(),
+        "a minute and a second is old enough"
+    );
+}
+
+#[test]
+fn session_order_is_randomized() {
+    // Five ceilings, four run indexes: four sessions of five cells, none of which needs the
+    // profile or a window.
+    let cells = [
+        ("ceiling_list_only", 160, 1),
+        ("ceiling_list_stat_nodes", 160, 1),
+        ("ceiling_read_no_revalidate", 160, 1),
+        ("ceiling_decode_typed", 160, 1),
+        ("ceiling_decode_value", 160, 1),
+    ];
+    let table: Vec<&str> = cells.iter().map(|c| c.0).collect();
+    let order = |host: &str| -> Vec<Vec<String>> {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let grid = write_grid(home.path(), host, &cells);
+        let ran = matrix(home.path(), host, &grid, &out, &["--runs", "4"]);
+        assert!(ran.status.success(), "{ran:?}");
+        let rows = read_csv(&out.join("runs.csv"));
+        let mut sessions: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+        for row in &rows {
+            let session = row["run_id"]
+                .rsplit_once('-')
+                .expect("a position")
+                .0
+                .to_owned();
+            let pos = row["session_pos"].parse().expect("a position");
+            sessions
+                .entry(session)
+                .or_default()
+                .push((pos, row["path"].clone()));
+        }
+        // The sessions in the host's order (their number is in the run_id), each by position.
+        sessions
+            .into_values()
+            .map(|mut s| {
+                s.sort();
+                s.into_iter().map(|(_, p)| p).collect()
+            })
+            .collect()
+    };
+    let mac = order("macos");
+    assert_eq!(mac.len(), 4);
+    for session in &mac {
+        let mut sorted = session.clone();
+        sorted.sort();
+        let mut want: Vec<String> = table.iter().map(|s| (*s).to_owned()).collect();
+        want.sort();
+        assert_eq!(sorted, want, "each session has each cell once");
+    }
+    let in_table_order = |s: &Vec<String>| s.iter().map(String::as_str).eq(table.iter().copied());
+    assert!(
+        !mac.iter().all(in_table_order),
+        "the cells do not keep the order of the table in every session"
+    );
+    assert!(
+        mac.windows(2).any(|w| w[0] != w[1]),
+        "a session of its own: the inner order is drawn for each"
+    );
+    assert_eq!(order("macos"), mac, "the same seed draws the same order");
+    assert_ne!(order("ubuntu"), mac, "another host has an order of its own");
+}
+
+/// Every file under `dir`, recursively.
+fn all_files(dir: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            all_files(&path, into);
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+/// Make a master as a shipped one is: old, and each file with a nanosecond of its own to lose.
+fn age_master(master: &Path) {
+    make_tree_writable(master);
+    let mut files = Vec::new();
+    all_files(master, &mut files);
+    files.sort();
+    let base = SystemTime::now() - Duration::from_secs(3600);
+    for (i, file) in files.iter().enumerate() {
+        let at = base + Duration::from_nanos(1 + (i as u64 * 7919) % 999_999_937);
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|f| f.set_modified(at))
+            .expect("stamps a file");
+    }
+}
+
+#[test]
+fn pack_unpack_keeps_nanosecond_mtimes() {
+    let a = Home::new();
+    let b = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "160", "--history", "10"]);
+    assert!(made.status.success(), "{made:?}");
+    let master = master_path_of(&made);
+    age_master(&master);
+    let archive = a.path().join("master.tar.gz");
+    let packed = bench(
+        a.path(),
+        &[
+            "pack",
+            "--master",
+            master.to_str().expect("UTF-8"),
+            "--out",
+            archive.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let unpack = |archive: &Path| {
+        bench(
+            b.path(),
+            &[
+                "unpack",
+                "--archive",
+                archive.to_str().expect("UTF-8"),
+                "--into",
+                b.path().to_str().expect("UTF-8"),
+            ],
+        )
+    };
+    let unpacked = unpack(&archive);
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let said = String::from_utf8_lossy(&unpacked.stdout).into_owned();
+    assert!(said.contains("hash_tree_us_per_file="), "{said}");
+
+    let name = master.file_name().expect("a name");
+    let there = b.path().join("masters").join(name);
+    let work = b.path().join("work").join(name);
+    // Path, size and mtime to the nanosecond, in the master, the unpacked master and its working copy.
+    for copy in [&there, &work] {
+        let same = bench(
+            a.path(),
+            &[
+                "verify-copy",
+                "--master",
+                master.to_str().expect("UTF-8"),
+                "--campaign",
+                copy.to_str().expect("UTF-8"),
+            ],
+        );
+        assert!(same.status.success(), "{}: {same:?}", copy.display());
+    }
+
+    // The archive is held to its SHA-256, and the extraction to the file count of its manifest.
+    let c = Home::new();
+    let torn = c.path().join("torn.tar.gz");
+    let mut bytes = std::fs::read(&archive).expect("the archive");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&torn, bytes).expect("a torn archive");
+    std::fs::copy(
+        format!("{}.manifest", archive.display()),
+        format!("{}.manifest", torn.display()),
+    )
+    .expect("its manifest");
+    let refused = bench(
+        c.path(),
+        &[
+            "unpack",
+            "--archive",
+            torn.to_str().expect("UTF-8"),
+            "--into",
+            c.path().to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("SHA-256"),
+        "{refused:?}"
+    );
+    assert!(!c.path().join("masters").exists(), "nothing was extracted");
+}
+
+#[test]
+fn a_master_of_another_generator_is_checked_from_its_own_bytes() {
+    let a = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "160", "--history", "10"]);
+    assert!(made.status.success(), "{made:?}");
+    let local = master_path_of(&made);
+    age_master(&local);
+    // Another host's generator: the name ends in a SHA this binary never makes.
+    let name = local
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    let foreign = name.rsplit_once("-g").expect("a SHA").0.to_owned() + "-gdeadbeefdeadbeef";
+    let masters = local.parent().expect("masters").to_path_buf();
+    std::fs::rename(&local, masters.join(&foreign)).expect("renames the master");
+    std::fs::rename(
+        masters.join(format!("{name}.hash")),
+        masters.join(format!("{foreign}.hash")),
+    )
+    .expect("renames the sidecar");
+    let archive = a.path().join("foreign.tar.gz");
+    let packed = bench(
+        a.path(),
+        &[
+            "pack",
+            "--master",
+            masters.join(&foreign).to_str().expect("UTF-8"),
+            "--out",
+            archive.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    assert!(
+        std::fs::read_dir(&masters).expect("masters").all(|e| e
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .contains("deadbeef")),
+        "pack made no master of its own beside the foreign one"
+    );
+    let unpack = |home: &Path, archive: &Path| {
+        bench(
+            home,
+            &[
+                "unpack",
+                "--archive",
+                archive.to_str().expect("UTF-8"),
+                "--into",
+                home.to_str().expect("UTF-8"),
+            ],
+        )
+    };
+
+    // A file of the archive changed, its SHA-256 and file count made to agree: the extraction is
+    // held to the manifest's master_hash from its own bytes, and a failed unpack leaves nothing.
+    let b = Home::new();
+    let scratch = b.path().join("tamper");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let status = Command::new("tar")
+        .args(["-xzf", archive.to_str().expect("UTF-8"), "-C"])
+        .arg(&scratch)
+        .status()
+        .expect("tar runs");
+    assert!(status.success());
+    let mut files = Vec::new();
+    all_files(&scratch.join(&foreign), &mut files);
+    files.sort();
+    let victim = files.first().expect("a file");
+    let mut bytes = std::fs::read(victim).expect("a record");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(victim, bytes).expect("a corrupted record");
+    let corrupt = b.path().join("corrupt.tar.gz");
+    let status = Command::new("tar")
+        .args([
+            "--format=pax",
+            "-czf",
+            corrupt.to_str().expect("UTF-8"),
+            "-C",
+        ])
+        .arg(&scratch)
+        .args([foreign.as_str(), &format!("{foreign}.hash")])
+        .status()
+        .expect("tar runs");
+    assert!(status.success());
+    let sum = Command::new("shasum")
+        .args(["-a", "256", corrupt.to_str().expect("UTF-8")])
+        .output()
+        .expect("shasum runs");
+    let sum = String::from_utf8_lossy(&sum.stdout)
+        .split_whitespace()
+        .next()
+        .expect("a digest")
+        .to_owned();
+    let manifest =
+        std::fs::read_to_string(format!("{}.manifest", archive.display())).expect("the manifest");
+    let manifest: String = manifest
+        .lines()
+        .map(|l| {
+            if l.starts_with("archive_sha256=") {
+                format!("archive_sha256={sum}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    std::fs::write(format!("{}.manifest", corrupt.display()), manifest).expect("a manifest");
+    let refused = unpack(b.path(), &corrupt);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("hashes to"),
+        "{refused:?}"
+    );
+    let left: Vec<String> = std::fs::read_dir(b.path().join("masters"))
+        .map(|d| {
+            d.map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(left.is_empty(), "a failed unpack leaves nothing: {left:?}");
+
+    // The good archive then unpacks in the same home, under its own name, and is read-only.
+    let unpacked = unpack(b.path(), &archive);
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let mut names: Vec<String> = std::fs::read_dir(b.path().join("masters"))
+        .expect("masters")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            foreign.clone(),
+            format!("{foreign}.hash"),
+            format!("{foreign}.shipped")
+        ],
+        "the master keeps the foreign name and none was generated"
+    );
+    let record = b.path().join("masters").join(&foreign).join("nodes");
+    let first = std::fs::read_dir(&record)
+        .expect("nodes")
+        .next()
+        .expect("a node")
+        .expect("entry");
+    assert!(
+        std::fs::metadata(first.path())
+            .expect("meta")
+            .permissions()
+            .readonly(),
+        "an unpacked master is read-only"
+    );
+    // The matrix then uses that master, and does not generate one of its own.
+    let out = b.path().join("out");
+    let grid = write_grid(b.path(), "macos", &[("warm_read_nochange", 160, 10)]);
+    let ran = matrix(b.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let made_here = std::fs::read_dir(b.path().join("masters"))
+        .expect("masters")
+        .any(|e| {
+            let n = e.expect("entry").file_name().to_string_lossy().into_owned();
+            n.starts_with("n160-") && !n.contains("deadbeef")
+        });
+    assert!(!made_here, "the matrix generated no master of its own");
+}
+
+#[test]
+fn a_young_shipped_master_is_refused_and_leaves_nothing() {
+    let a = Home::new();
+    let b = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "3", "--history", "1"]);
+    assert!(made.status.success(), "{made:?}");
+    let master = master_path_of(&made);
+    let archive = a.path().join("young.tar.gz");
+    let packed = bench(
+        a.path(),
+        &[
+            "pack",
+            "--master",
+            master.to_str().expect("UTF-8"),
+            "--out",
+            archive.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let args = [
+        "unpack",
+        "--archive",
+        archive.to_str().expect("UTF-8"),
+        "--into",
+        b.path().to_str().expect("UTF-8"),
+    ];
+    for _ in 0..2 {
+        // Twice: the second is not "already there", for the first left nothing behind.
+        let refused = bench(b.path(), &args);
+        assert!(!refused.status.success(), "{refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(said.contains("younger") || said.contains("clock"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(b.path().join("masters"))
+            .expect("masters")
+            .collect();
+        assert!(left.is_empty(), "nothing is left: {left:?}");
+    }
+}
+
+#[test]
+fn a_real_run_cannot_ignore_the_builders() {
+    let home = Home::new();
+    let grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let out = home.path().join("out");
+    // `matrix()` passes --ignore-builders itself: a real origin beside it is refused at the start.
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--origin", "real"]);
+    assert!(!ran.status.success(), "{ran:?}");
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert!(said.contains("--ignore-builders is for tests"), "{said}");
+    assert!(!out.join("runs.csv").exists(), "nothing ran");
+}
+
+#[test]
+fn projection_above_budget_is_refused() {
+    let home = Home::new();
+    let build = if cfg!(feature = "profile") {
+        "on"
+    } else {
+        "off"
+    };
+    // One cell the table prices at an hour a run, asked for twice: two hours against a budget of one.
+    let table = home.path().join("cost_table.csv");
+    std::fs::write(
+        &table,
+        format!(
+            "host,build_profile,path,nodes,history,iter_s,warmup,k,setup_s,per_run_s,label\n\
+             mac,{build},warm_read_nochange,160,1,0.001,2,10,0.1,3600,M\n"
+        ),
+    )
+    .expect("a table");
+    let grid = write_grid(home.path(), "mac", &[("warm_read_nochange", 160, 1)]);
+    let out = home.path().join("out");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--runs",
+            "2",
+            "--cost-table",
+            table.to_str().expect("UTF-8"),
+        ];
+        args.extend_from_slice(extra);
+        matrix(home.path(), "mac", &grid, &out, &args)
+    };
+    let refused = run(&["--max-hours", "1"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        said.contains("2h00") && said.contains("--accept-projection"),
+        "it names what it projects and the flag: {said}"
+    );
+    assert!(!out.join("runs.csv").exists(), "nothing ran");
+    let printed = String::from_utf8_lossy(&refused.stdout).into_owned();
+    assert!(
+        printed.starts_with("projected 2h00 (1 cells, 2 runs;"),
+        "{printed}"
+    );
+
+    let accepted = run(&["--max-hours", "1", "--accept-projection"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert_eq!(read_csv(&out.join("runs.csv")).len(), 2);
+    let done = String::from_utf8_lossy(&accepted.stdout).into_owned();
+    assert!(
+        done.contains("against actual"),
+        "projected against actual at the end: {done}"
+    );
+
+    // A host the table has no rows for is not guessed at, and is never refused.
+    let ci_out = home.path().join("ci");
+    let ci_grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let ci = matrix(
+        home.path(),
+        "macos",
+        &ci_grid,
+        &ci_out,
         &[
             "--runs",
             "1",
-            "--gate-limit",
-            "0",
-            "--gate-attempts",
-            "3",
-            "--gate-wait-s",
+            "--cost-table",
+            table.to_str().expect("UTF-8"),
+            "--max-hours",
             "0",
         ],
     );
-    assert!(ran.status.success(), "{ran:?}");
-    let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(
-        runs.len(),
-        3,
-        "an excluded row for each attempt, new run_id each"
+    assert!(ci.status.success(), "{ci:?}");
+    assert!(
+        String::from_utf8_lossy(&ci.stdout).contains("no model"),
+        "{ci:?}"
     );
-    let ids: BTreeSet<&str> = runs.iter().map(|r| r["run_id"].as_str()).collect();
-    assert_eq!(ids.len(), 3);
-    for row in &runs {
+}
+
+#[test]
+fn the_k_rule_decides_after_the_first_iteration() {
+    let home = Home::new();
+    // 160 nodes: an iteration is far under 0.1 s, so two warm-up iterations and the cap of ten.
+    let warm = small_cell(home.path(), "warm_read_nochange", "160", "1", &[]);
+    assert!(warm.status.success(), "{warm:?}");
+    let said = key_values(&warm);
+    assert_eq!(
+        (said["warmup"].as_str(), said["k"].as_str()),
+        ("2", "10"),
+        "{said:?}"
+    );
+    // `cold_open` keeps its definition, and a tuned count keeps what it was given.
+    let cold = key_values(&small_cell(home.path(), "cold_open", "160", "1", &[]));
+    assert_eq!((cold["warmup"].as_str(), cold["k"].as_str()), ("0", "1"));
+    let tuned = key_values(&small_cell(
+        home.path(),
+        "warm_read_nochange",
+        "160",
+        "1",
+        &["--warmup", "1", "--k", "4"],
+    ));
+    assert_eq!((tuned["warmup"].as_str(), tuned["k"].as_str()), ("1", "4"));
+}
+
+#[test]
+fn bin_mimalloc_routes_the_allocator_cell_to_its_binary() {
+    let home = Home::new();
+    let grid = write_grid(
+        home.path(),
+        "macos",
+        &[("ceiling_decode_value_mimalloc", 160, 10)],
+    );
+    let out = home.path().join("plain");
+    let plain = matrix(home.path(), "macos", &grid, &out, &["--runs", "2"]);
+    assert!(plain.status.success(), "{plain:?}");
+    for row in read_csv(&out.join("runs.csv")) {
         assert_eq!(row["excluded"], "1");
-        assert_eq!(row["exclusion_reason"], "load_gate");
-        assert_eq!(row["master_hash"], "NA", "the run never started");
-        assert_eq!(row["copy_method"], "NA");
-        assert_eq!(row["order_index"], "0");
-        if cfg!(unix) {
-            assert_ne!(
-                row["load_avg_1m"], "NA",
-                "the load that shut the gate is recorded"
+        assert_eq!(
+            row["exclusion_reason"], "allocator",
+            "no binary, no cell: {row:?}"
+        );
+    }
+    // Given a binary, the cell runs there: this very binary has no mimalloc, so it answers for
+    // itself (`Unsupported`), which is not the matrix's `allocator`.
+    let out = home.path().join("routed");
+    let exe = env!("CARGO_BIN_EXE_rdm-bench");
+    let routed = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &["--runs", "2", "--bin-mimalloc", exe],
+    );
+    assert!(routed.status.success(), "{routed:?}");
+    for row in read_csv(&out.join("runs.csv")) {
+        if cfg!(feature = "mimalloc") {
+            assert_eq!(row["excluded"], "0", "{row:?}");
+        } else {
+            assert!(
+                row["exclusion_reason"].starts_with("unsupported: "),
+                "the binary itself said so: {row:?}"
             );
         }
     }
-    assert!(!home.path().join("runs").exists(), "nothing was copied");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1243,11 +2332,8 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
         ("ceiling_digest", 160, 1),
         ("ceiling_list_only", 160, 1),
     ];
-    // The rows are fixtures of the check, made by a host whose gate does not depend on the machine
-    // under the test: `macos` has none. The gate of `mac` reads the load average, which Windows has
-    // not, and a gate that cannot read its load stays shut whatever its limit, so a matrix run as
-    // `mac` there excludes every row for `load_gate`. The rows are given to `mac` below, with a load
-    // set by the test, as they are given to `bicmsi` at the end.
+    // The rows are fixtures of the check, made by a host that runs anywhere (`macos`), then given to
+    // `mac` below with a load set by the test, as they are given to `bicmsi` at the end.
     let grid = write_grid(home.path(), "macos", &cells);
     let ran = matrix(
         home.path(),
@@ -1271,11 +2357,11 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
         rows,
     };
     let path_is = |name: &'static str| move |r: &[String]| r.get(11).is_some_and(|p| p == name);
-    let kept = |r: &[String]| r.get(27).is_some_and(|e| e == "0");
+    let kept = |r: &[String]| r.get(28).is_some_and(|e| e == "0");
     // The columns the closures above read are the contract's: `path` and `excluded`.
     assert_eq!(data.column("path"), 11);
-    assert_eq!(data.column("excluded"), 27);
-    // The rows are the Mac's, with a load under its gate on every kept row.
+    assert_eq!(data.column("excluded"), 28);
+    // The rows are the Mac's, with a load on every kept row.
     data.set("host", "mac", |_| true);
     let grid = write_grid(home.path(), "mac", &cells);
     data.set("load_avg_1m", "0.5", kept);
@@ -1308,25 +2394,21 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
     );
     data.rows = all.clone();
 
-    // A load at the gate, and the same row just under it.
-    data.set("load_avg_1m", "1.49", path_is("tree_rev"));
+    // A load is a covariate: a high one is no fault, a missing one on a host that reads it is.
+    data.set("load_avg_1m", "10.0", path_is("tree_rev"));
     assert!(
         data.check("mac", &grid).status.success(),
-        "1.49 is under the gate of the Mac"
+        "a load of 10 is not a fault: {}",
+        problems(&data.check("mac", &grid))
     );
-    data.set("load_avg_1m", "1.5", path_is("tree_rev"));
-    let loaded = data.check("mac", &grid);
-    assert!(!loaded.status.success());
-    assert!(
-        problems(&loaded).contains("at or above the gate"),
-        "{}",
-        problems(&loaded)
-    );
-    data.rows = all.clone();
-
-    // A load that was not read on a gated host.
     data.set("load_avg_1m", "NA", path_is("tree_rev"));
-    assert!(!data.check("mac", &grid).status.success());
+    let unread = data.check("mac", &grid);
+    assert!(!unread.status.success());
+    assert!(
+        problems(&unread).contains("no load_avg_1m"),
+        "{}",
+        problems(&unread)
+    );
     data.rows = all.clone();
 
     // A kept row that did not hold its signature.
@@ -1340,17 +2422,17 @@ fn check_coverage_fails_on_each_thing_it_is_for() {
     );
     data.rows = all;
 
-    // bic-msi is gated on the CPU share, not on the load.
+    // bic-msi records the CPU share, not the load average.
     data.set("host", "bicmsi", |_| true);
     let bic_grid = write_grid(home.path(), "bicmsi", &cells);
-    data.set("cpu_busy_pct", "9.9", kept);
+    data.set("cpu_busy_pct", "99.0", kept);
     data.set("load_avg_1m", "NA", |_| true);
     assert!(
         data.check("bicmsi", &bic_grid).status.success(),
         "{}",
         problems(&data.check("bicmsi", &bic_grid))
     );
-    data.set("cpu_busy_pct", "10.0", path_is("tree_rev"));
+    data.set("cpu_busy_pct", "NA", path_is("tree_rev"));
     assert!(!data.check("bicmsi", &bic_grid).status.success());
 }
 
@@ -1383,6 +2465,8 @@ fn a_windows_host_needs_both_of_its_passes() {
     };
     rows.extend(workspace_rows);
     data.rows = rows;
+    // Windows records the CPU share, which this Unix machine cannot read: a fixture value.
+    data.set("cpu_busy_pct", "5.0", |_| true);
     let ok = data.check("windows", &grid);
     assert!(ok.status.success(), "two passes hold: {ok:?}");
 
@@ -1695,7 +2779,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
         .position(|r| r[path] == "tree_rev")
         .expect("a row");
     data.rows[first][excluded] = "1".to_owned();
-    data.set("exclusion_reason", "load_gate", |r| {
+    data.set("exclusion_reason", "copy_dirty", |r| {
         r[excluded] == "1" && r[path] == "tree_rev"
     });
     let lost = check(
@@ -1710,9 +2794,9 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     );
     data.rows = original.clone();
 
-    // Every run of a cell shut out by the gate: never measured, whatever the reason said.
+    // Every run of a cell excluded as a fault: never measured, whatever the reason said.
     data.set("excluded", "1", |r| r[path] == "tree_rev");
-    data.set("exclusion_reason", "load_gate", |r| r[path] == "tree_rev");
+    data.set("exclusion_reason", "copy_dirty", |r| r[path] == "tree_rev");
     data.set("signature_ok", "NA", |r| r[path] == "tree_rev");
     let gated = check(&data, &UNSUPPORTED_OK);
     assert!(!gated.status.success());
@@ -1721,7 +2805,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
         "{}",
         problems(&gated)
     );
-    for fault in ["signature_mismatch", "child_failed: it broke"] {
+    for fault in ["signature_mismatch", "copy_dirty", "child_failed: it broke"] {
         data.set("exclusion_reason", fault, |r| r[path] == "tree_rev");
         assert!(!check(&data, &UNSUPPORTED_OK).status.success(), "{fault}");
     }
@@ -1831,7 +2915,7 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
             .args([
                 "matrix", "--host", "macos", "--runs", "1", "--origin", origin,
             ])
-            .args(["--k", "5", "--warmup", "1", "--out"])
+            .args(["--k", "5", "--warmup", "1", "--ignore-builders", "--out"])
             .arg(&out)
             .arg("--cells")
             .arg(&grid)
@@ -1850,8 +2934,11 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
         "{refused:?}"
     );
     assert!(!out.exists(), "nothing was written before the refusal");
-    // The same call with the sha given, and as a pilot without it, runs.
-    assert!(run(Some("abc123"), "real", &[]).status.success());
+    // The sha given does not make a real run of one that ignores the builders; as a pilot it runs.
+    let ignoring = run(Some("abc123"), "real", &[]);
+    assert!(!ignoring.status.success(), "{ignoring:?}");
+    assert!(!out.exists(), "nothing was written");
+    assert!(run(Some("abc123"), "pilot", &[]).status.success());
     let runs = read_csv(&out.join("runs.csv"));
     assert_eq!(runs[0]["harness_sha"], "abc123");
     let pilot = run(None, "pilot", &[]);
@@ -1870,76 +2957,38 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
 }
 
 #[test]
-fn a_busy_job_is_followed_by_a_wait_for_its_own_load_and_a_quiet_one_is_not() {
-    let polls = |cells: &[(&str, u32, u32)]| -> u32 {
-        let home = Home::new();
-        let out = home.path().join("out");
-        let grid = write_grid(home.path(), "macos", cells);
-        let ran = matrix(
-            home.path(),
-            "macos",
-            &grid,
-            &out,
-            &[
-                "--runs",
-                "2",
-                "--gate-limit",
-                "1000",
-                "--own-load-wait-s",
-                "1",
-            ],
-        );
-        assert!(ran.status.success(), "{ran:?}");
-        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
-        said.split_whitespace()
-            .find_map(|t| t.strip_prefix("own_load_polls="))
-            .expect("the summary says how often the own load was read")
-            .parse()
-            .expect("a number")
-    };
-    assert_eq!(
-        polls(&[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)]),
-        0,
-        "a quiet job leaves nothing to wait for"
-    );
-    // Four jobs in a seeded order, two of them windows of 4 threads: each that is not the last job
-    // is followed by one reading of the load, which finds it under the (lifted) gate at once.
-    let busy = polls(&[("conc_threads_t4_w0", 160, 1), ("tree_rev", 160, 1)]);
-    assert!(
-        (1..=2).contains(&busy),
-        "{busy} readings after 2 busy jobs of 4"
-    );
-}
-
-#[test]
-fn a_stale_run_copy_is_a_row_that_names_it_and_is_left_alone() {
+fn a_working_copy_that_is_not_the_master_is_made_again() {
     let home = Home::new();
     let out = home.path().join("out");
-    let stale = home.path().join("runs").join("m-00000-0");
-    std::fs::create_dir_all(&stale).expect("a stale copy");
-    std::fs::write(stale.join("marker"), b"not made by this run").expect("a marker");
     let grid = write_grid(
         home.path(),
         "macos",
         &[("warm_read_nochange", 160, 1), ("tree_rev", 160, 1)],
     );
-    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    let first = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(first.status.success(), "{first:?}");
+    let work = std::fs::read_dir(home.path().join("work"))
+        .expect("a work directory")
+        .map(|e| e.expect("an entry").path())
+        .find(|p| p.is_dir())
+        .expect("a working copy");
+    // A killed matrix left the copy dirty: a node is gone and a stray file is there.
+    let node = std::fs::read_dir(work.join("nodes"))
+        .expect("nodes")
+        .next()
+        .expect("a node")
+        .expect("an entry")
+        .path();
+    std::fs::remove_file(&node).expect("removes a node");
+    std::fs::write(work.join("stray"), b"x").expect("a stray");
+    let again = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
     assert!(
-        !ran.status.success(),
-        "a stale copy is a defect the matrix ends on: {ran:?}"
+        again.status.success(),
+        "it is made again, not run on: {again:?}"
     );
-
-    let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(runs.len(), 2, "the matrix went on to the next job");
-    let (excluded, kept): (Vec<_>, Vec<_>) = runs.iter().partition(|r| r["excluded"] == "1");
-    assert_eq!((excluded.len(), kept.len()), (1, 1));
-    let reason = &excluded[0]["exclusion_reason"];
-    assert!(
-        reason.starts_with("child_failed: stale run copy ") && reason.contains("m-00000-0"),
-        "{reason}"
-    );
-    assert!(
-        stale.join("marker").is_file(),
-        "what the run did not make is not deleted"
-    );
+    assert!(node.is_file(), "the node is back");
+    assert!(!work.join("stray").exists(), "the stray is gone");
+    for row in read_csv(&out.join("runs.csv")) {
+        assert_eq!(row["excluded"], "0", "{row:?}");
+    }
 }

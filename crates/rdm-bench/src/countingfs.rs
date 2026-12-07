@@ -7,9 +7,18 @@
 //! +50 µs times the files in the stat stage).
 //!
 //! The writer lock bypasses `Fs` (`lock.rs` calls `std::fs` directly), so its calls are not counted.
+//!
+//! It also keeps the **journal** of the run: the path of every call that can change the file system
+//! under the campaign (`create_dir_all`, `write_new`, `rename`, `hard_link`, `remove_file`), recorded
+//! before the call so that a call that fails after creating something is covered, and the paths the
+//! harness changes through `std::fs` itself, which register with [`CountingFs::touch`]. The restore of
+//! a working copy (`matrix.rs`) is driven by it. `reset` clears the counters and not the journal: the
+//! journal spans a cell's `prepare` as well as its iterations.
 
-use std::io;
-use std::path::Path;
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -121,11 +130,39 @@ struct Counters {
     stat: Counter,
 }
 
+/// The paths a run changed, in the order it changed them, and optionally the file they are also
+/// appended to (one `write` per path, not synced), so that a process that dies leaves its journal
+/// for the parent to restore from.
+#[derive(Debug, Default)]
+pub struct Journal {
+    paths: Mutex<Vec<PathBuf>>,
+    sink: Mutex<Option<File>>,
+}
+
+impl Journal {
+    fn record(&self, path: &Path) {
+        self.paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(path.to_path_buf());
+        let mut sink = self
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(file) = sink.as_mut() {
+            // A journal that cannot be written is not allowed to stop a run: the checkpoint is the
+            // proof, and it does not trust the journal.
+            let _ = writeln!(file, "{}", path.display());
+        }
+    }
+}
+
 /// Counts and times every call to `inner`.
 #[derive(Debug, Default)]
 pub struct CountingFs<F: Fs = RealFs> {
     inner: F,
     counters: Counters,
+    journal: Journal,
     /// Planted on every `stat`, inside its timed section. Zero outside the positive control.
     stat_delay: Duration,
 }
@@ -145,8 +182,43 @@ impl<F: Fs> CountingFs<F> {
         Self {
             inner,
             counters: Counters::default(),
+            journal: Journal::default(),
             stat_delay: Duration::ZERO,
         }
+    }
+
+    /// Register a path the harness is about to change through `std::fs` itself.
+    pub fn touch(&self, path: &Path) {
+        self.journal.record(path);
+    }
+
+    /// The paths changed since the last [`CountingFs::take_journal`], in order, and clear them.
+    pub fn take_journal(&self) -> Vec<PathBuf> {
+        std::mem::take(
+            &mut *self
+                .journal
+                .paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// The paths changed since the last [`CountingFs::take_journal`], without clearing them.
+    pub fn journal_paths(&self) -> Vec<PathBuf> {
+        self.journal
+            .paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Also append every path to `file` as it is recorded.
+    pub fn journal_to(&self, file: File) {
+        *self
+            .journal
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
     }
 
     /// Plant `delay` on every `stat`: the call waits that long before it reaches `inner`, and the
@@ -200,12 +272,14 @@ fn len_u64(len: usize) -> u64 {
 
 impl<F: Fs> Fs for CountingFs<F> {
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.journal.record(path);
         self.counters
             .create_dir_all
             .time(|| self.inner.create_dir_all(path), |()| 0)
     }
 
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.journal.record(path);
         self.counters.write_new.time(
             || self.inner.write_new(path, bytes),
             |()| len_u64(bytes.len()),
@@ -225,18 +299,22 @@ impl<F: Fs> Fs for CountingFs<F> {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.journal.record(from);
+        self.journal.record(to);
         self.counters
             .rename
             .time(|| self.inner.rename(from, to), |()| 0)
     }
 
     fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
+        self.journal.record(link);
         self.counters
             .hard_link
             .time(|| self.inner.hard_link(original, link), |()| 0)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.journal.record(path);
         self.counters
             .remove_file
             .time(|| self.inner.remove_file(path), |()| 0)

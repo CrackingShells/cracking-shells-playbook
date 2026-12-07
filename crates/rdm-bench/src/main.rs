@@ -5,11 +5,19 @@
 //! rdm-bench cells
 //! rdm-bench cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
 //!                    [--warmup W] [--k K] [--window-s S] [--run-id ID]
-//! rdm-bench reader   --campaign DIR --window-s S
+//! rdm-bench session  --campaign DIR --master DIR --cells A,B,C [--journal FILE]
+//!                    [--warmup W] [--k K] [--window-s S]
+//! rdm-bench version
+//! rdm-bench preflight   --master DIR
+//! rdm-bench verify-copy --master DIR --campaign DIR
+//! rdm-bench pack     --master DIR --out FILE
+//! rdm-bench unpack   --archive FILE --into DIR
+//! rdm-bench reader   --campaign DIR
 //! rdm-bench matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R] [--run-id ID]
 //!                    [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
 //!                    [--run-location L] [--filesystem FS] [--av-state S]
-//!                    [--gate-limit X] [--gate-attempts N] [--gate-wait-s S] [--own-load-wait-s S]
+//!                    [--bin-mimalloc PATH] [--max-hours H] [--accept-projection]
+//!                    [--cost-table CSV] [--ignore-builders]
 //!                    [--warmup W] [--k K] [--window-s S]
 //! ```
 //!
@@ -17,7 +25,7 @@
 //! that run copy (what the matrix does, one child process per run); with `--nodes` and `--history`
 //! it generates or finds the master, makes its own run copy, runs on it and removes it, unless
 //! `--keep`. `generate --dest` writes a plain campaign of one's own where `generate` alone makes the
-//! master. `reader` is the child of a window cell with processes. `matrix` is the load-gated
+//! master. `reader` is the child of a window cell with processes. `matrix` is the
 //! randomized run of the host's grid of `cells_expected.csv`, `--runs` times (10), one child process
 //! of `cell` per run, writing `runs.csv`, `stages.csv` and `throughput.csv` to `--out`; `--nodes`
 //! and `--history` narrow it (as `--cells`, a grid of one's own), `--skip` writes the rows of a cell it
@@ -43,16 +51,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cells::{Measured, PathDef, Tuning, measure, reader_main, registry};
+use cells::{Measured, PathDef, Tuning, is_pure, measure, reader_main, registry};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
 use matrix::{
-    GATE_ATTEMPTS, GATE_WAIT_S, MatrixArgs, OWN_LOAD_WAIT_S, SEED, copy_preserving_mtimes, host,
-    run_matrix,
+    MatrixArgs, SEED, copy_preserving_mtimes, host, manifest, manifest_diff, pack,
+    preflight_mtimes, read_load, restore, run_matrix, unpack,
 };
-
-/// Runs of every cell of the grid: R01's 10.
-const DEFAULT_RUNS: u32 = 10;
 
 /// What `--help` prints: the subcommands, and the environment the bench reads.
 const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags]
@@ -61,11 +66,19 @@ const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags
   cells
   cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
            [--warmup W] [--k K] [--window-s S] [--run-id ID]
-  reader   --campaign DIR --window-s S
+  session  --campaign DIR --master DIR --cells A,B,C [--journal FILE]
+           [--warmup W] [--k K] [--window-s S]
+  version
+  preflight   --master DIR
+  verify-copy --master DIR --campaign DIR
+  pack     --master DIR --out FILE
+  unpack   --archive FILE --into DIR
+  reader   --campaign DIR
   matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
            [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
            [--run-location L] [--filesystem FS] [--av-state S]
-           [--gate-limit X] [--gate-attempts N] [--gate-wait-s S] [--own-load-wait-s S]
+           [--bin-mimalloc PATH] [--max-hours H] [--accept-projection]
+           [--cost-table CSV] [--ignore-builders]
            [--warmup W] [--k K] [--window-s S]
 
 environment:
@@ -85,6 +98,16 @@ struct Args {
     run_id: String,
     out: PathBuf,
     campaign: Option<PathBuf>,
+    master: Option<PathBuf>,
+    out_file: Option<PathBuf>,
+    archive: Option<PathBuf>,
+    into: Option<PathBuf>,
+    max_hours: Option<f64>,
+    accept_projection: bool,
+    cost_table: Option<PathBuf>,
+    journal: Option<PathBuf>,
+    cells_list: Option<String>,
+    bin_mimalloc: Option<PathBuf>,
     grid: Option<PathBuf>,
     dest: Option<PathBuf>,
     keep: bool,
@@ -100,13 +123,10 @@ struct Args {
     filesystem: Option<String>,
     av_state: Option<String>,
     origin: Option<String>,
-    gate_limit: Option<f64>,
-    gate_attempts: Option<u32>,
-    gate_wait_s: Option<u64>,
-    own_load_wait_s: Option<u64>,
+    ignore_builders: bool,
 }
 
-fn parse(flags: &[String]) -> Result<Args, String> {
+fn parse(subcommand: &str, flags: &[String]) -> Result<Args, String> {
     let mut args = Args {
         run_id: "run".to_owned(),
         out: PathBuf::from("."),
@@ -119,14 +139,33 @@ fn parse(flags: &[String]) -> Result<Args, String> {
             args.keep = true;
             continue;
         }
+        if flag == "--accept-projection" {
+            args.accept_projection = true;
+            continue;
+        }
+        if flag == "--ignore-builders" {
+            args.ignore_builders = true;
+            continue;
+        }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
         let number = |e: std::num::ParseIntError| format!("{flag}: {e}");
         match flag.as_str() {
             "--cell" => args.cell = Some(value.clone()),
             "--host" => args.host.clone_from(value),
             "--run-id" => args.run_id.clone_from(value),
+            "--out" if subcommand == "pack" => args.out_file = Some(PathBuf::from(value)),
             "--out" => args.out = PathBuf::from(value),
             "--campaign" => args.campaign = Some(PathBuf::from(value)),
+            "--max-hours" => {
+                args.max_hours = Some(value.parse().map_err(|e| format!("{flag}: {e}"))?)
+            }
+            "--cost-table" => args.cost_table = Some(PathBuf::from(value)),
+            "--archive" => args.archive = Some(PathBuf::from(value)),
+            "--into" => args.into = Some(PathBuf::from(value)),
+            "--master" => args.master = Some(PathBuf::from(value)),
+            "--journal" => args.journal = Some(PathBuf::from(value)),
+            "--bin-mimalloc" => args.bin_mimalloc = Some(PathBuf::from(value)),
+            "--cells" if subcommand == "session" => args.cells_list = Some(value.clone()),
             "--cells" => args.grid = Some(PathBuf::from(value)),
             "--dest" => args.dest = Some(PathBuf::from(value)),
             "--nodes" => args.nodes = value.parse().map_err(number)?,
@@ -148,12 +187,6 @@ fn parse(flags: &[String]) -> Result<Args, String> {
             "--filesystem" => args.filesystem = Some(value.clone()),
             "--av-state" => args.av_state = Some(value.clone()),
             "--origin" => args.origin = Some(value.clone()),
-            "--gate-limit" => {
-                args.gate_limit = Some(value.parse().map_err(|e| format!("{flag}: {e}"))?);
-            }
-            "--gate-attempts" => args.gate_attempts = Some(value.parse().map_err(number)?),
-            "--gate-wait-s" => args.gate_wait_s = Some(value.parse().map_err(number)?),
-            "--own-load-wait-s" => args.own_load_wait_s = Some(value.parse().map_err(number)?),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -279,6 +312,115 @@ fn run_cell(args: &Args) -> io::Result<()> {
     Ok(())
 }
 
+/// The `session` child: run the cells of one session, in the order given, on the working copy of a
+/// master, printing one block of `key=value` lines for each, then `---`. A cell that changes the copy
+/// is followed by its restore, driven by the journal of the run; a pure cell is not. The handles a
+/// cell opens go back to the session for the next, and the reader pool lives as long as the session.
+fn run_session(args: &Args) -> io::Result<()> {
+    let need = |what: &str, v: &Option<PathBuf>| {
+        v.clone()
+            .ok_or_else(|| io::Error::other(format!("session needs {what}")))
+    };
+    let copy = need("--campaign", &args.campaign)?;
+    let master = need("--master", &args.master)?;
+    let names = args
+        .cells_list
+        .clone()
+        .ok_or_else(|| io::Error::other("session needs --cells"))?;
+    let fs = Arc::new(CountingFs::new());
+    if let Some(journal) = &args.journal {
+        fs.journal_to(std::fs::File::create(journal)?);
+    }
+    let tuning = Tuning {
+        warmup: args.warmup,
+        k: args.k,
+        window_s: args.window_s,
+    };
+    cells::begin_session();
+    let alone = names.split(',').filter(|n| !n.is_empty()).count() == 1;
+    for name in names.split(',').filter(|n| !n.is_empty()) {
+        let mut cell = registry()
+            .into_iter()
+            .find(|c| c.name() == name)
+            .ok_or_else(|| io::Error::other(format!("no cell is named {name}")))?;
+        let def = cell.def();
+        if def.stat_delay_us > 0 && !alone {
+            return Err(io::Error::other(format!(
+                "{name} plants a delay on every stat: it runs alone, not in a session"
+            )));
+        }
+        fs.reset();
+        // Read just before the cell, never waited for: a covariate of the run.
+        let load = read_load();
+        let started = std::time::Instant::now();
+        let result = measure(&mut *cell, &fs, &copy, &tuning);
+        println!("cell={name}");
+        if let Some(v) = load.avg_1m {
+            println!("load_avg_1m={v}");
+        }
+        if let Some(v) = load.cpu_busy_pct {
+            println!("cpu_busy_pct={v}");
+        }
+        match result {
+            Ok(measured) => {
+                cell.release();
+                drop(cell);
+                report(def, &measured, None);
+            }
+            Err(e) => {
+                // What the cell held may be half done: nothing of it is kept for the next one.
+                drop(cell);
+                cells::end_session();
+                cells::begin_session();
+                println!("error={e}");
+            }
+        }
+        let touched = fs.take_journal();
+        println!("journal={}", touched.len());
+        if !is_pure(def) {
+            let restored = restore(&master, &copy, &touched)?;
+            println!("restored={restored}");
+        }
+        // The cell's own cost to the matrix: its open, its measurement and its restore.
+        println!("cell_wall_ns={}", started.elapsed().as_nanos());
+        println!("---");
+    }
+    cells::end_session();
+    Ok(())
+}
+
+/// `preflight`: the clock-skew check of a shipped master, by itself.
+fn run_preflight(args: &Args) -> io::Result<()> {
+    let master = args
+        .master
+        .as_deref()
+        .ok_or_else(|| io::Error::other("preflight needs --master"))?;
+    let walked = manifest(master)?;
+    preflight_mtimes(&walked, std::time::SystemTime::now(), matrix::MIN_AGE_S)
+        .map_err(io::Error::other)?;
+    println!("files={}", walked.values().filter(|e| !e.dir).count());
+    Ok(())
+}
+
+/// `verify-copy`: whether a working copy is its master, by path, size and mtime to the nanosecond.
+fn run_verify_copy(args: &Args) -> io::Result<()> {
+    let (Some(master), Some(copy)) = (args.master.as_deref(), args.campaign.as_deref()) else {
+        return Err(io::Error::other(
+            "verify-copy needs --master and --campaign",
+        ));
+    };
+    let diffs = manifest_diff(&manifest(master)?, &manifest(copy)?, 10);
+    if diffs.is_empty() {
+        println!("copy=equal");
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "copy differs: {}",
+            diffs.join("; ")
+        )))
+    }
+}
+
 /// A campaign of one's own is never written where masters live: they are read-only, keyed and
 /// shared by every run, and a plain campaign among them would be taken for one.
 fn refuse_masters(dest: &std::path::Path) -> io::Result<()> {
@@ -317,17 +459,49 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
         }
         "cells" => {
             for cell in registry() {
-                println!("{} {:?}", cell.name(), cell.def().family);
+                let class = if is_pure(cell.def()) {
+                    "pure"
+                } else {
+                    "writes"
+                };
+                println!("{} {:?} {class}", cell.name(), cell.def().family);
             }
             Ok(())
         }
         "cell" => run_cell(args),
+        "session" => run_session(args),
+        "preflight" => run_preflight(args),
+        "version" => {
+            // The commit the build step baked into this binary, which no environment at run time can say.
+            println!(
+                "harness_sha={}",
+                option_env!("RDM_BENCH_SHA").unwrap_or("unknown")
+            );
+            Ok(())
+        }
+        "pack" => {
+            let (Some(master), Some(out)) = (args.master.as_deref(), args.out_file.as_deref())
+            else {
+                return Err(io::Error::other("pack needs --master and --out"));
+            };
+            println!("{}", pack(master, out)?);
+            Ok(())
+        }
+        "unpack" => {
+            let (Some(archive), Some(into)) = (args.archive.as_deref(), args.into.as_deref())
+            else {
+                return Err(io::Error::other("unpack needs --archive and --into"));
+            };
+            println!("{}", unpack(archive, into)?);
+            Ok(())
+        }
+        "verify-copy" => run_verify_copy(args),
         "reader" => {
             let dir = args
                 .campaign
                 .as_deref()
                 .ok_or_else(|| io::Error::other("reader needs --campaign"))?;
-            reader_main(dir, args.window_s.unwrap_or(0))
+            reader_main(dir)
         }
         "matrix" if args.seed != SEED => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -339,7 +513,7 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
             grid: args.grid.clone(),
             nodes: args.nodes,
             history: args.history,
-            runs: args.runs.unwrap_or(DEFAULT_RUNS),
+            runs: args.runs.unwrap_or(0),
             run_id: args.run_id.clone(),
             out: args.out.clone(),
             skips: args.skips.clone(),
@@ -353,10 +527,11 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
                 .unwrap_or_else(|| "unknown".to_owned()),
             av_state: args.av_state.clone().unwrap_or_else(|| "na".to_owned()),
             origin: args.origin.clone().unwrap_or_else(|| "pilot".to_owned()),
-            gate_limit: args.gate_limit,
-            gate_attempts: args.gate_attempts.unwrap_or(GATE_ATTEMPTS),
-            gate_wait_s: args.gate_wait_s.unwrap_or(GATE_WAIT_S),
-            own_load_wait_s: args.own_load_wait_s.unwrap_or(OWN_LOAD_WAIT_S),
+            ignore_builders: args.ignore_builders,
+            max_hours: args.max_hours,
+            accept_projection: args.accept_projection,
+            cost_table: args.cost_table.clone(),
+            bin_mimalloc: args.bin_mimalloc.clone(),
             warmup: args.warmup,
             k: args.k,
             window_s: args.window_s,
@@ -377,7 +552,7 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let args = match parse(flags) {
+    let args = match parse(subcommand, flags) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("rdm-bench: {message}");

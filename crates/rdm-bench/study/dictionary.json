@@ -289,7 +289,7 @@
       "name": "copy_method",
       "type": "string",
       "role": "covariate",
-      "description": "How the run copy kept the master's mtimes; NA when the run did not start.",
+      "description": "How the host's one working copy of the master was made and kept the master's mtimes: clonefile (the Mac) or copy_set_modified; NA when the run did not start.",
       "missing_codes": [
         "NA"
       ]
@@ -314,6 +314,20 @@
       "range": [
         0,
         10000000.0
+      ]
+    },
+    {
+      "name": "session_pos",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Position of the run's cell inside its session (one process per master, run index and cell group), 0-based; the session is the prefix of run_id. NA in data taken before sessions.",
+      "units": "position",
+      "range": [
+        0,
+        100.0
+      ],
+      "missing_codes": [
+        "NA"
       ]
     },
     {

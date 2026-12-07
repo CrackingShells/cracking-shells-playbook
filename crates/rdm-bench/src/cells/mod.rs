@@ -14,17 +14,90 @@ mod controls;
 mod read;
 mod write;
 
+use std::cell::RefCell;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
 use rdm_schema::error::StoreError;
 
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
 
-pub use concurrency::reader_main;
+pub use concurrency::{end_reader_pool, reader_main};
+
+// ---------------------------------------------------------------------------------------------
+// The session's shared handles
+
+/// What a session keeps between its cells: the handles that a cell gave back, by campaign and
+/// tier. Outside a session (`rdm-bench cell`) nothing is kept: every cell opens its own.
+#[derive(Default)]
+struct Shared {
+    on: bool,
+    handles: Vec<(PathBuf, bool, CachedCampaign)>,
+}
+
+thread_local! {
+    static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
+}
+
+/// Start sharing handles between the cells that follow, on this thread: a session's.
+pub fn begin_session() {
+    SHARED.with(|s| s.borrow_mut().on = true);
+}
+
+/// Stop sharing and drop what was kept, and the reader pool with it.
+pub fn end_session() {
+    SHARED.with(|s| *s.borrow_mut() = Shared::default());
+    end_reader_pool();
+}
+
+/// Whether cells share handles now: a session is running on this thread.
+pub(crate) fn in_session() -> bool {
+    SHARED.with(|s| s.borrow().on)
+}
+
+/// The handle a previous cell of the session gave back for `dir` at `tier`, if there is one.
+pub(crate) fn take_shared(dir: &Path, tier: Durability) -> Option<CachedCampaign> {
+    let fsync = tier != Durability::Process;
+    SHARED.with(|s| {
+        let mut shared = s.borrow_mut();
+        let at = shared
+            .handles
+            .iter()
+            .position(|(d, f, _)| d == dir && *f == fsync)?;
+        Some(shared.handles.swap_remove(at).2)
+    })
+}
+
+/// Give a handle back to the session when a cell is done with it; outside a session it is dropped.
+pub(crate) fn give_shared(dir: &Path, tier: Durability, handle: CachedCampaign) {
+    let fsync = tier != Durability::Process;
+    SHARED.with(|s| {
+        let mut shared = s.borrow_mut();
+        if shared.on {
+            shared.handles.push((dir.to_path_buf(), fsync, handle));
+        }
+    });
+}
+
+/// Whether a cell can leave the working copy as it found it, without a restore: its signature
+/// makes no `write_new`, `rename`, `hard_link` or `remove_file`, it has no concurrent writer, and
+/// it is not the one cell that rewrites a file through `std::fs` itself. Registration only: the
+/// restore itself is driven by the journal, and the checkpoint is what proves the registration.
+#[must_use]
+pub fn is_pure(def: &PathDef) -> bool {
+    let calls = (def.calls)(&Shape {
+        nodes: 1,
+        comments: 0,
+        amendments: 0,
+    });
+    calls.write_new + calls.rename + calls.hard_link + calls.remove_file == 0
+        && !def.writer
+        && def.name != "warm_read_after_change"
+}
 
 /// The family of a path: the module that holds its functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,6 +684,21 @@ pub trait Cell {
     /// Set how many iterations the run will make, warm-up included, before `prepare`: a cell that
     /// uses one thing up in each iteration (a delete) makes that many.
     fn set_iterations(&mut self, iterations: u32);
+
+    /// The cell is done: give the handle it opened back to the session, which the next cell of its
+    /// group takes instead of opening one. Nothing outside a session.
+    fn release(&mut self);
+
+    /// The run now knows it makes `total` iterations, warm-up included: a cell that uses one thing up
+    /// in each iteration (a delete) makes what the first iteration did not leave. Untimed, and
+    /// before the counts of the timed iterations start. Nothing for the other cells.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    fn extend(&mut self, _total: u32) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The time of one iteration of a cell that loops inside it (see [`Cell::reported`]).
@@ -707,6 +795,19 @@ impl Cell for Row {
 
     fn set_iterations(&mut self, iterations: u32) {
         self.iterations = iterations;
+    }
+
+    fn extend(&mut self, total: u32) -> io::Result<()> {
+        write::extend(&mut self.state, total)
+    }
+
+    fn release(&mut self) {
+        match std::mem::replace(&mut self.state, State::Nothing) {
+            State::Warm(warm) => read::give_back(*warm),
+            State::Write(write) => write::give_back(self.def, *write),
+            State::Window(window) => concurrency::give_back(*window),
+            _ => {}
+        }
     }
 }
 
@@ -852,6 +953,32 @@ fn settle_error(e: io::Error, mut measured: Measured) -> io::Result<Measured> {
     }
 }
 
+/// The slowest iteration that still gets two warm-up iterations, in seconds.
+const WARMUP_2_MAX_S: f64 = 0.1;
+/// The slowest iteration that is repeated at all, in seconds: above it one iteration is a pass over
+/// more than 10^5 files and is the measurement.
+const REPEAT_MAX_S: f64 = 3.0;
+/// The time a run may spend on timed iterations, in seconds (R03 §5).
+const BUDGET_S: f64 = 1.0;
+/// The most iterations the rule can ask for, warm-up included: 2 and 10.
+pub const MAX_ITERATIONS: u32 = 12;
+
+/// The warm-up and the `k` of a latency cell, decided from the time `t` of its first iteration (R03 §5):
+/// up to 0.1 s two warm-up iterations, up to 3 s one, and `k = min(10, max(3, floor(1 s / t)))` for
+/// both; above 3 s no warm-up and `k = 1`, `prepare` having made an open and two revalidating reads.
+/// `k` is at least 3 wherever `t` is at most 3 s, so there is always a median of three.
+#[must_use]
+pub fn budget_k(t: Duration) -> (u32, u32) {
+    let s = t.as_secs_f64();
+    if s > REPEAT_MAX_S {
+        return (0, 1);
+    }
+    let warmup = if s <= WARMUP_2_MAX_S { 2 } else { 1 };
+    // CAST: f64 -> u32; the quotient is not negative and the cast saturates, the cap below is 10.
+    let fits = (BUDGET_S / s).floor() as u32;
+    (warmup, fits.clamp(3, 10))
+}
+
 /// Run one cell on the run copy `campaign`: prepare it, hold its first iteration to the signature,
 /// discard the warm-up and time the rest.
 ///
@@ -875,9 +1002,18 @@ pub fn measure(
     if let Some(seconds) = tuning.window_s {
         cell.set_window_s(seconds);
     }
-    let warmup = tuning.warmup.unwrap_or(def.warmup);
-    let k = tuning.k.unwrap_or(def.k);
-    cell.set_iterations(warmup + k);
+    // The rule decides after the first iteration; a tuned count, a window and `cold_open` (warm-up 0,
+    // `k` 1 by its definition) keep what they were given.
+    let adaptive = tuning.warmup.is_none()
+        && tuning.k.is_none()
+        && def.window_s == 0
+        && def.name != "cold_open";
+    let (mut warmup, mut k) = (
+        tuning.warmup.unwrap_or(def.warmup),
+        tuning.k.unwrap_or(def.k),
+    );
+    // An adaptive run knows its count after the first iteration, which `extend` then supplies.
+    cell.set_iterations(if adaptive { 1 } else { warmup + k });
     if let Err(e) = cell.prepare(campaign, Arc::clone(fs)) {
         return settle_error(e, measured);
     }
@@ -891,7 +1027,8 @@ pub fn measure(
     let budget = Duration::from_secs(u64::from(def.budget_s));
     let mut spent = Duration::ZERO;
     measured.warmup = warmup;
-    for i in 0..warmup + k {
+    let mut i = 0;
+    while i < warmup + k {
         if let Err(e) = cell.arm() {
             return settle_error(e, measured);
         }
@@ -905,6 +1042,13 @@ pub fn measure(
             hold_to_signature(cell, fs, &mut measured);
             if !measured.signature_ok {
                 return Ok(measured);
+            }
+            if adaptive {
+                (warmup, k) = budget_k(elapsed);
+                measured.warmup = warmup;
+                if let Err(e) = cell.extend((warmup + k).min(MAX_ITERATIONS)) {
+                    return settle_error(e, measured);
+                }
             }
         }
         if i + 1 == warmup {
@@ -921,7 +1065,10 @@ pub fn measure(
             ));
             measured.k += reported.map_or(1, |r| r.lookups);
             spent += elapsed;
-            if u32::try_from(measured.ns.len()).is_ok_and(|n| n >= MIN_K) && spent >= budget {
+            if !adaptive
+                && u32::try_from(measured.ns.len()).is_ok_and(|n| n >= MIN_K)
+                && spent >= budget
+            {
                 break;
             }
             // A cell that counts lookups must not report more of them than a row may hold.
@@ -929,6 +1076,7 @@ pub fn measure(
                 break;
             }
         }
+        i += 1;
     }
     measured.counts = fs.snapshot();
     hold_to_all_iterations(cell, &mut measured);
@@ -980,4 +1128,52 @@ fn measure_window(
         }
     }
     Ok(measured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(s: f64) -> Duration {
+        Duration::from_secs_f64(s)
+    }
+
+    #[test]
+    fn k_follows_the_time_budget() {
+        // Up to 0.1 s: two warm-up iterations and k from a budget of 1 s, held between 3 and 10.
+        assert_eq!(
+            budget_k(secs(0.0)),
+            (2, 10),
+            "an instant iteration: the cap"
+        );
+        assert_eq!(budget_k(secs(0.0005)), (2, 10));
+        assert_eq!(
+            budget_k(secs(0.1)),
+            (2, 10),
+            "0.1 s is in the first row, and fits 10"
+        );
+        assert_eq!(budget_k(secs(0.0999)), (2, 10));
+        // Up to 3 s: one warm-up iteration, the same k.
+        assert_eq!(
+            budget_k(secs(0.1001)),
+            (1, 9),
+            "just above 0.1 s: 1 s / t = 9"
+        );
+        assert_eq!(budget_k(secs(0.25)), (1, 4));
+        assert_eq!(budget_k(secs(0.34)), (1, 3));
+        assert_eq!(budget_k(secs(1.0)), (1, 3), "the floor of three");
+        assert_eq!(budget_k(secs(3.0)), (1, 3), "3 s is in the second row");
+        // Above 3 s: the iteration is the measurement.
+        assert_eq!(budget_k(secs(3.0001)), (0, 1));
+        assert_eq!(budget_k(secs(160.0)), (0, 1));
+    }
+
+    #[test]
+    fn a_registered_cell_is_pure_unless_it_changes_the_copy() {
+        for def in &PATHS {
+            let writes =
+                def.family == Family::Write || def.writer || def.name == "warm_read_after_change";
+            assert_eq!(is_pure(def), !writes, "{}", def.name);
+        }
+    }
 }
