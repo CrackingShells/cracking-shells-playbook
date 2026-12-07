@@ -479,7 +479,7 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
     # what each path is: durability tier, readers, ceiling
     durability = np.select([np.char.startswith(path, "write_") & np.char.endswith(path, "_process"),
                             np.char.startswith(path, "write_") & np.char.endswith(path, "_fsync")], ["process", "fsync"], "na")
-    token = np.char.rpartition(np.char.rpartition(path[conc], "_")[:, 0], "_")[:, 2]  # t30 or p4
+    token = np.char.rpartition(np.char.rpartition(path[conc], "_")[:, 0], "_")[:, 2] if conc.any() else path[:0]  # t30 or p4
     degree = np.ones(n, dtype=np.int64)
     degree[conc] = _lookup(token, {t: int(t[1:]) for t in np.unique(token)}, np.int64, "readers")
     threads = np.where(np.char.startswith(path, "conc_threads_"), degree, 1)

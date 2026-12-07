@@ -507,3 +507,11 @@ def test_session_pos_is_written_only_when_the_dictionary_declares_it(tmp_path, p
     assert set(read_csv(tmp_path / "runs.csv")["session_pos"]) == {"NA"}
     simulate.write_dataset(without, {name: tmp_path / f"w_{name}.csv" for name in without})
     assert "session_pos" not in (tmp_path / "w_runs.csv").read_text().splitlines()[0]
+
+
+def test_cells_without_concurrency_simulate(planted):
+    """A cell list with no `conc_` path has no throughput rows and is not an error."""
+    cells = [{"host": "mac", "nodes": "160", "history": "1", "path": "cold_open", "build_profile": "off"}]
+    tables = simulate.simulate_dataset(planted["scenarios"]["sim_null"], None, 1, cells=cells, runs_per_cell=3)
+    assert len(tables["runs"]["run_id"]) >= 3 and len(tables["throughput"]["run_id"]) == 0
+    assert (tables["runs"]["threads"] == 1).all() and (tables["runs"]["processes"] == 1).all()
