@@ -147,3 +147,11 @@ def test_every_row_carries_a_label():
     table = list(csv.DictReader(io.StringIO(_table(pinned_args()))))
     assert len(table) == 319
     assert all(r["label"] and set(r["label"]) <= set("MIEA/") for r in table)
+
+
+def test_emit_grid_reproduces_cells_expected():
+    """Regenerating the grid gives cells_expected.csv byte for byte: the three machines' role rows and the CI runners' rows."""
+    out = io.StringIO()
+    budget.emit_grid(budget.parse_args([]), out)
+    with open(STUDY / "cells_expected.csv", newline="") as fh:
+        assert out.getvalue() == fh.read()

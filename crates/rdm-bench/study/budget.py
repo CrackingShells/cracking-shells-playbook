@@ -18,6 +18,8 @@ from pathlib import Path
 
 STUDY = Path(__file__).resolve().parent
 HOSTS = ["mac", "dlb2", "bicmsi"]
+# The CI runners: they run cells for the grid but have no cost rows ("no model"), so they never join HOSTS.
+CI_HOSTS = ["ubuntu", "macos", "windows"]
 # cells_expected.csv names a machine by its hostname or by its CI runner label; both mean the same model host.
 HOST_ALIASES = {"mac": {"mac", "macos"}, "dlb2": {"dlb2", "ubuntu"}, "bicmsi": {"bicmsi", "windows"}}
 
@@ -549,6 +551,58 @@ def read_cells(path):
     by = {h: {r["path"] for r in rows if r["host"] in HOST_ALIASES[h]} for h in HOSTS}
     return rows, by
 
+def ci_cells(rows):
+    """The cell names each CI runner runs, as its rows of the cells file name them."""
+    return {h: {r["path"] for r in rows if r["host"] == h} for h in CI_HOSTS}
+
+# What a CI runner's cells are: the grid as it was before the roles, one shape per family of cell.
+CI_WRITES = tuple(f"write_{k}_{m}" for k in ("create", "replace", "move", "comment", "delete_subtree_10", "batch_10") for m in ("process", "fsync"))
+CI_CONC = tuple(f"conc_{k}_{p}{n}_w{w}" for k, p in (("threads", "t"), ("procs", "p")) for n in (1, 4, 16, 30) for w in (0, 1))
+CI_CEILINGS = ("ceiling_list_only", "ceiling_list_stat_nodes", "ceiling_read_no_revalidate", "ceiling_decode_typed",
+               "ceiling_decode_value", "ceiling_rev_one_encode", "ceiling_rev_two_encodes", "ceiling_digest")
+CI_WIDE = ("ceiling_list_with_meta", "ceiling_stat_by_name", "ceiling_list_bulk_attr", "ceiling_list_statx_loop",
+           "ceiling_list_statx_uring", "ceiling_decode_value_mimalloc")
+CI_CONTROLS = ("control_planted_stat", "control_closure", "control_overhead")
+
+def ci_grid(host, names, runs):
+    """Rows of a CI runner, role ci: one row per cell name it runs and per size, history and build the cell has.
+
+    A name of `names` that no family above places is an error, so a new cell is never dropped silently."""
+    rows, placed = [], set()
+    def add(path, n, h, bp):
+        if path in names:
+            placed.add(path)
+            rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role="ci"))
+    def sizes_off(path):
+        for n in SIZES:
+            for h in (1, 10):
+                add(path, n, h, "off")
+    def sizes_on(path, ns=(1600, 16000)):
+        for n in ns:
+            for h in (1, 10):
+                add(path, n, h, "on")
+    for p in PROBE_READ:
+        sizes_off(p)
+        sizes_on(p)
+    sizes_off(BATTERY[2])
+    for p in CI_WRITES:
+        sizes_on(p)
+    for p in CI_CONC:
+        add(p, 16000, 10, "off")
+    for p in CI_CEILINGS:
+        sizes_on(p, (16000,))
+    for p in (CI_WIDE[0], "ceiling_list_stat_nodes", "ceiling_decode_value", *CI_WIDE[1:]):
+        add(p, 1600, 10, "on")
+    for p in CI_WIDE:
+        add(p, 16000, 10, "on")
+    add("control_planted_stat", 1600, 10, "on")
+    add("control_closure", 1600, 10, "on")
+    add("control_overhead", 1600, 10, "on")
+    add("control_overhead", 1600, 10, "off")
+    if names - placed:
+        raise ValueError(f"{host}: cells no CI family places: {sorted(names - placed)}")
+    return rows
+
 def total_of(name, meas, args, rows_exp):
     _, rows, extra = per_host(name, meas, args, rows_exp)
     return sum(r["total"] for r in rows) + extra, rows
@@ -609,11 +663,15 @@ GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "ru
 TABLE_COLUMNS = ["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"]
 
 def emit_grid(args, fh):
-    """The role-based grid of every host, in a stable order (HOSTS, then the order role_grid builds)."""
+    """The role-based grid of every host, in a stable order (HOSTS, then the order role_grid builds, then CI_HOSTS)."""
     w = csv.writer(fh, lineterminator="\n")
     w.writerow(GRID_COLUMNS)
     for name in HOSTS:
         for r in role_grid(name, args):
+            w.writerow([r[c] for c in GRID_COLUMNS])
+    ci = ci_cells(args.expected)
+    for name in CI_HOSTS:
+        for r in ci_grid(name, ci[name], args.ci_runs):
             w.writerow([r[c] for c in GRID_COLUMNS])
 
 def emit_cost_table(args, result, fh):
@@ -642,6 +700,7 @@ def build_parser():
     ap.add_argument("--probe-runs", type=int, default=3)
     ap.add_argument("--sq3-runs", type=int, default=0, help="runs of the SQ3 cell; 0 means --battery-runs")
     ap.add_argument("--bicmsi-probe-max", type=int, default=1600, help="largest probe size on bic-msi")
+    ap.add_argument("--ci-runs", type=int, default=10, help="runs of every cell of a CI runner (role ci), until run_ci decides its n")
     ap.add_argument("--conc-runs", type=int, default=0, help="runs of each concurrency cell; 0 means --runs")
     ap.add_argument("--sweep", action="store_true", help="print the totals of the named design variants and exit")
     ap.add_argument("--no-sessions", dest="sessions", action="store_false", help="one process per cell run (the literal brief) instead of one per (master, run index, cell group)")
