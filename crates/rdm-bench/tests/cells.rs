@@ -424,15 +424,71 @@ fn registry_names_equal_cells_expected() {
         "a name is in the registry twice"
     );
     assert_eq!(distinct, expected_paths());
-    assert_eq!(distinct.len(), 45);
+    assert_eq!(distinct.len(), 51);
 }
 
-/// The cells that cannot be measured in this build, and what the reason each gives must name. The
-/// digest ceiling needs the engine's profile feature, so only a profile-off build has one.
-#[cfg(feature = "profile")]
-const UNSUPPORTED: [(&str, &str); 0] = [];
-#[cfg(not(feature = "profile"))]
-const UNSUPPORTED: [(&str, &str); 1] = [("ceiling_digest", "profile")];
+/// The cells that cannot be measured in this build, and what the reason each gives must name: the
+/// digest ceiling needs the engine's profile feature; each wide ceiling exists on one OS (or needs a
+/// feature: `uring`, `mimalloc`), and answers `Unsupported` elsewhere with the reason it names.
+fn unsupported_here() -> Vec<(&'static str, &'static str)> {
+    [
+        ("ceiling_digest", "profile", !cfg!(feature = "profile")),
+        ("ceiling_stat_by_name", "Windows only", !cfg!(windows)),
+        (
+            "ceiling_list_bulk_attr",
+            "macOS only",
+            !cfg!(target_os = "macos"),
+        ),
+        (
+            "ceiling_list_statx_loop",
+            "Linux only",
+            !cfg!(target_os = "linux"),
+        ),
+        (
+            "ceiling_list_statx_uring",
+            "io_uring",
+            !cfg!(all(target_os = "linux", feature = "uring")),
+        ),
+        (
+            "ceiling_decode_value_mimalloc",
+            "mimalloc",
+            !cfg!(feature = "mimalloc"),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(cell, needle, absent)| absent.then_some((cell, needle)))
+    .collect()
+}
+
+/// The dictionary names every path of the grid and every ceiling's mode: a row of a new cell must
+/// not be refused for want of a value.
+#[test]
+fn the_dictionary_enumerates_every_path_and_ceiling_mode() {
+    let text =
+        std::fs::read_to_string(study_dir().join("dictionary.json")).expect("the dictionary");
+    let dictionary: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let allowed = |name: &str| -> BTreeSet<String> {
+        dictionary["variables"]
+            .as_array()
+            .expect("variables")
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap_or_else(|| panic!("no variable {name}"))["allowed_values"]
+            .as_array()
+            .expect("allowed values")
+            .iter()
+            .map(|v| v.as_str().expect("a string").to_owned())
+            .collect()
+    };
+    let paths = expected_paths();
+    assert_eq!(allowed("path"), paths);
+    let mut modes: BTreeSet<String> = paths
+        .iter()
+        .filter_map(|p| p.strip_prefix("ceiling_").map(str::to_owned))
+        .collect();
+    modes.insert("none".to_owned());
+    assert_eq!(allowed("ceiling_mode"), modes);
+}
 
 #[test]
 fn signature_of_every_cell_holds_on_a_small_campaign() {
@@ -457,6 +513,7 @@ fn signature_of_every_cell_holds_on_a_small_campaign() {
     dirs.sort();
     assert_eq!(dirs, ["_amendments", "_comments", "nodes"]);
 
+    let unsupported = unsupported_here();
     let mut failures = Vec::new();
     for name in expected_paths() {
         let run = bench(
@@ -481,7 +538,7 @@ fn signature_of_every_cell_holds_on_a_small_campaign() {
                 "{name}: failed: {}",
                 String::from_utf8_lossy(&run.stderr)
             ));
-        } else if let Some((_, needle)) = UNSUPPORTED.iter().find(|(n, _)| *n == name) {
+        } else if let Some((_, needle)) = unsupported.iter().find(|(n, _)| *n == name) {
             let reason = said.get("unsupported").cloned().unwrap_or_default();
             if !reason.contains(needle) {
                 failures.push(format!("{name}: unsupported with {reason:?}"));

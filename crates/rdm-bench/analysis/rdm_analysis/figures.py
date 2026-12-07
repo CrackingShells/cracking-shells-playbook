@@ -49,6 +49,14 @@ TODAY = {
     "ceiling_decode_typed": "cold_open",
     "ceiling_decode_value": "cold_open",
     "ceiling_digest": "cold_open",
+    # The wide ceilings (cells_ceilings_wide): metadata beside the warm read it would revalidate for,
+    # the allocator beside the Value decode it changes.
+    "ceiling_list_with_meta": "warm_read_nochange",
+    "ceiling_stat_by_name": "warm_read_nochange",
+    "ceiling_list_bulk_attr": "warm_read_nochange",
+    "ceiling_list_statx_loop": "warm_read_nochange",
+    "ceiling_list_statx_uring": "warm_read_nochange",
+    "ceiling_decode_value_mimalloc": "ceiling_decode_value",
     "ceiling_rev_one_encode": "tree_rev",
     "ceiling_rev_two_encodes": "tree_rev",
 }
@@ -375,12 +383,14 @@ def plot_option_ceilings(ds, result, *, expected=None, label="") -> Figure:
     cells = [c for c in _expected(expected) if c[1].startswith("ceiling_")]
     hosts = _Hosts(ds, _expected(expected))
     modes = list(dict.fromkeys(c[1] for c in cells))
-    histories = sorted({c[3] for c in cells}, key=int)
+    # One panel per size and history: the wide ceilings are also measured at 1.6k, and a panel titled
+    # "16k nodes" must not hold a 1.6k dot.
+    sizes = sorted({(c[2], c[3]) for c in cells}, key=lambda s: (int(s[0]), int(s[1])))
     with mpl.rc_context(RC):
-        fig = Figure(figsize=(13, 0.62 * len(modes) + 2.6), layout="constrained")
-        axes = fig.subplots(1, len(histories), squeeze=False, sharey=True)
-        for ax, history in zip(axes[0], histories):
-            _ceiling_panel(ax, history, modes, [c for c in cells if c[3] == history], hosts, ds, result)
+        fig = Figure(figsize=(6.5 * len(sizes), 0.62 * len(modes) + 2.6), layout="constrained")
+        axes = fig.subplots(1, len(sizes), squeeze=False, sharey=True)
+        for ax, (nodes, history) in zip(axes[0], sizes):
+            _ceiling_panel(ax, nodes, history, modes, [c for c in cells if (c[2], c[3]) == (nodes, history)], hosts, ds, result)
         fig.get_layout_engine().set(rect=(0, 0.02, 1, 0.9))
         _frame(fig, "Option ceilings (P3) beside today's cost",
                "filled: the ceiling of each option; open: today's path it targets; an option is worth its cost "
@@ -389,11 +399,11 @@ def plot_option_ceilings(ds, result, *, expected=None, label="") -> Figure:
     return fig
 
 
-def _ceiling_panel(ax, history, modes, cells, hosts, ds, result):
+def _ceiling_panel(ax, nodes_label, history, modes, cells, hosts, ds, result):
     index = ds.cells()
     offsets = np.linspace(-0.3, 0.3, len(hosts.order))
     ax.set_xscale("log")
-    ax.set_title(f"{history}x history, 16k nodes", loc="left")
+    ax.set_title(f"{history}x history, {int(nodes_label) / 1000:g}k nodes", loc="left")
     for row, mode in enumerate(modes):
         for host in hosts.order:
             y = row + offsets[hosts.order.index(host)]

@@ -48,6 +48,12 @@ pub enum Ceiling {
     RevOneEncode,
     RevTwoEncodes,
     Digest,
+    ListWithMeta,
+    StatByName,
+    ListBulkAttr,
+    ListStatxLoop,
+    ListStatxUring,
+    DecodeValueMimalloc,
 }
 
 impl Ceiling {
@@ -64,6 +70,12 @@ impl Ceiling {
             Self::RevOneEncode => "rev_one_encode",
             Self::RevTwoEncodes => "rev_two_encodes",
             Self::Digest => "digest",
+            Self::ListWithMeta => "list_with_meta",
+            Self::StatByName => "stat_by_name",
+            Self::ListBulkAttr => "list_bulk_attr",
+            Self::ListStatxLoop => "list_statx_loop",
+            Self::ListStatxUring => "list_statx_uring",
+            Self::DecodeValueMimalloc => "decode_value_mimalloc",
         }
     }
 }
@@ -345,7 +357,7 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
 }
 
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
-pub static PATHS: [PathDef; 45] = [
+pub static PATHS: [PathDef; 51] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
@@ -498,6 +510,42 @@ pub static PATHS: [PathDef; 45] = [
         "ceiling_digest",
         Ceiling::Digest,
         ceilings::DIGEST,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_list_with_meta",
+        Ceiling::ListWithMeta,
+        ceilings::LIST_WITH_META,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_stat_by_name",
+        Ceiling::StatByName,
+        ceilings::STAT_BY_NAME,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_list_bulk_attr",
+        Ceiling::ListBulkAttr,
+        ceilings::LIST_BULK_ATTR,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_list_statx_loop",
+        Ceiling::ListStatxLoop,
+        ceilings::LIST_STATX_LOOP,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_list_statx_uring",
+        Ceiling::ListStatxUring,
+        ceilings::LIST_STATX_URING,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_decode_value_mimalloc",
+        Ceiling::DecodeValueMimalloc,
+        ceilings::DECODE_VALUE_MIMALLOC,
         ceilings::no_calls,
     ),
     // Controls: the warm read, with a planted delay, for closure, and on both builds.
