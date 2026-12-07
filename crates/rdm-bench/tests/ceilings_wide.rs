@@ -132,28 +132,33 @@ fn one_cell_runs(home: &Path, cell: &str) -> Vec<BTreeMap<String, String>> {
         format!("host,nodes,history,path,build_profile\nmacos,160,10,{cell},{build}\n"),
     )
     .expect("a grid is written");
-    let ran = bench(
-        home,
-        &[
-            "matrix",
-            "--host",
-            "macos",
-            "--cells",
-            grid.to_str().expect("UTF-8 path"),
-            "--out",
-            out.to_str().expect("UTF-8 path"),
-            "--k",
-            "5",
-            "--warmup",
-            "1",
-            "--window-s",
-            "3",
-            "--run-id",
-            "m",
-            "--runs",
-            "2",
-        ],
-    );
+    // The test cannot know what else the machine builds, so it starts the matrix regardless. The
+    // allocator cell runs on a second binary: a test binary built with the feature is that binary.
+    let exe = env!("CARGO_BIN_EXE_rdm-bench");
+    let mut args = vec![
+        "matrix",
+        "--host",
+        "macos",
+        "--cells",
+        grid.to_str().expect("UTF-8 path"),
+        "--out",
+        out.to_str().expect("UTF-8 path"),
+        "--k",
+        "5",
+        "--warmup",
+        "1",
+        "--window-s",
+        "3",
+        "--run-id",
+        "m",
+        "--runs",
+        "2",
+        "--ignore-builders",
+    ];
+    if cfg!(feature = "mimalloc") {
+        args.extend(["--bin-mimalloc", exe]);
+    }
+    let ran = bench(home, &args);
     assert!(ran.status.success(), "{cell}: {ran:?}");
     read_csv(&out.join("runs.csv"))
 }
@@ -218,12 +223,18 @@ fn each_wide_ceiling_runs_and_checks_its_output() {
                     .get("unsupported")
                     .unwrap_or_else(|| panic!("{cell} must be unsupported here: {said:?}"));
                 assert!(reason.contains(why), "{cell}: {reason}");
+                // The matrix never runs the allocator cell without its second binary: its rows
+                // carry the declared skip `allocator`, not the cell's own `Unsupported`.
                 for row in &rows {
                     assert_eq!(row["excluded"], "1", "{cell}: {row:?}");
-                    assert!(
-                        row["exclusion_reason"].starts_with("unsupported: "),
-                        "{cell}: {row:?}"
-                    );
+                    if cell == "ceiling_decode_value_mimalloc" {
+                        assert_eq!(row["exclusion_reason"], "allocator", "{cell}: {row:?}");
+                    } else {
+                        assert!(
+                            row["exclusion_reason"].starts_with("unsupported: "),
+                            "{cell}: {row:?}"
+                        );
+                    }
                 }
             }
             None => {
