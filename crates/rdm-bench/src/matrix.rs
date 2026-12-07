@@ -206,15 +206,22 @@ pub fn order_seed(host: &str) -> u64 {
     SEED ^ hash.finish()
 }
 
-/// Shuffle `items` in place, Fisher-Yates over SplitMix64 seeded with `seed`. The modulo bias of
-/// one draw is below 2^-50 for any list the matrix has.
-fn shuffle<T>(items: &mut [T], seed: u64) {
-    let mut rng = SplitMix64(seed);
-    for i in (1..items.len()).rev() {
-        let draw = rng.next() % (i as u64 + 1);
-        // CAST: u64 -> usize; the draw is at most `i`, which is a usize.
-        items.swap(i, draw as usize);
-    }
+/// The draw of one item: SplitMix64 seeded with the study's `seed` mixed with a hash of the item's own
+/// `key`. It depends on that item and on the seed, and on nothing else in the list.
+fn draw(seed: u64, key: &str) -> u64 {
+    let mut hash = Fnv1a::new();
+    hash.write(key.as_bytes());
+    SplitMix64(seed ^ hash.finish()).next()
+}
+
+/// Order `items` by their draws (the key breaks a tie). Because each position comes from the item's own
+/// draw, a list with some items filtered out keeps the relative order of the rest, which a shuffle of
+/// a shorter list does not.
+fn order_by_draw<T>(items: &mut [T], seed: u64, key: impl Fn(&T) -> String) {
+    items.sort_by_cached_key(|item| {
+        let key = key(item);
+        (draw(seed, &key), key)
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -556,11 +563,24 @@ pub fn restore(master: &Path, copy: &Path, touched: &[PathBuf]) -> io::Result<us
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(with_path(e, &copy.join(".rdm"))),
     }
-    let mut rels: Vec<&Path> = touched
-        .iter()
-        .filter_map(|p| p.strip_prefix(copy).ok())
-        .filter(|rel| !rel.starts_with(".rdm"))
-        .collect();
+    let mut rels: Vec<&Path> = Vec::new();
+    for path in touched {
+        // A journaled path outside the copy is a defect of the journal, and restoring around it would
+        // leave the run's change in place unseen.
+        let rel = path.strip_prefix(copy).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the journal holds {}, which is outside the working copy {}",
+                    path.display(),
+                    copy.display()
+                ),
+            )
+        })?;
+        if !rel.starts_with(".rdm") {
+            rels.push(rel);
+        }
+    }
     rels.sort_unstable();
     rels.dedup();
     for rel in &rels {
@@ -1627,7 +1647,8 @@ fn inner_seed(host: &str, master: (u32, u32), run: u32, group: Group) -> u64 {
 }
 
 /// Build the sessions of a host's grid and draw both orders from the study's seed: the sessions
-/// are shuffled by the host's seed, the cells of each by its own.
+/// are ordered by the host's seed, the cells of each by its own, each by a draw of its own (so a
+/// filtered rerun keeps the relative order of what it keeps).
 ///
 /// A cell asked for `n` runs is in the sessions of run indexes `0..n`, so a probe of 3 runs and a
 /// battery cell of 10 on one master share the first three of their sessions.
@@ -1652,10 +1673,12 @@ pub fn session_plan(rows: &[Expected], over: u32, host: &str) -> Vec<Session> {
             cells,
         })
         .collect();
-    shuffle(&mut sessions, order_seed(host));
+    order_by_draw(&mut sessions, order_seed(host), |s| {
+        format!("{},{},{},{}", s.master.0, s.master.1, s.run, s.group.name())
+    });
     for session in &mut sessions {
         let seed = inner_seed(host, session.master, session.run, session.group);
-        shuffle(&mut session.cells, seed);
+        order_by_draw(&mut session.cells, seed, |c| c.path.clone());
     }
     sessions
 }
@@ -2033,6 +2056,9 @@ impl Matrix<'_> {
                 restore(master, &copy.work, &read_journal(&journal)?)?;
             }
         }
+        // The session ended and the copy is the master's again: its journal has done its work. One
+        // that a failed restore left stays, for whoever looks.
+        let _ = std::fs::remove_file(self.journal_path(number));
         if self
             .copies
             .get(&key)
@@ -2551,6 +2577,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_journaled_path_outside_the_copy_is_an_error() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let (master, copy) = (root.path().join("m"), root.path().join("c"));
+        std::fs::create_dir_all(&master).expect("a master");
+        std::fs::create_dir_all(&copy).expect("a copy");
+        let outside = root.path().join("elsewhere").join("node.json");
+        let said = restore(&master, &copy, &[outside]).expect_err("refused");
+        assert_eq!(said.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            said.to_string().contains("outside the working copy"),
+            "{said}"
+        );
+        assert!(restore(&master, &copy, &[copy.join("nodes").join("a.json")]).is_ok());
+    }
+
+    #[test]
     fn the_hash_of_a_directory_is_the_generators_own() {
         let home = tempfile::tempdir().expect("a scratch directory");
         for history in [1, 10] {
@@ -2582,7 +2624,12 @@ mod tests {
         let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
         for host in HOSTS {
             let n = rows.iter().filter(|r| r.host == host).count();
-            assert_eq!(n, expected(host), "{host}");
+            assert_eq!(
+                n,
+                expected(host),
+                "{host}: `budget.py --emit-grid` writes the three lab hosts only, so a grid regenerated \
+                 from it loses the CI runners' rows: keep them (role ci, runs 10) by hand until budget.py writes them"
+            );
         }
         for row in &rows {
             assert!(row.runs > 0 && !row.role.is_empty(), "{row:?}");
@@ -2879,18 +2926,76 @@ mod tests {
     }
 
     #[test]
-    fn a_shuffle_is_a_permutation_that_repeats_for_a_seed_and_differs_by_host() {
+    fn an_order_repeats_for_a_seed_differs_by_host_and_survives_a_filter() {
         let ordered: Vec<u32> = (0..200).collect();
-        let (mut a, mut b, mut c) = (ordered.clone(), ordered.clone(), ordered.clone());
-        shuffle(&mut a, order_seed("mac"));
-        shuffle(&mut b, order_seed("mac"));
-        shuffle(&mut c, order_seed("dlb2"));
+        let by = |seed: u64, mut items: Vec<u32>| {
+            order_by_draw(&mut items, seed, |n| n.to_string());
+            items
+        };
+        let (a, b, c) = (
+            by(order_seed("mac"), ordered.clone()),
+            by(order_seed("mac"), ordered.clone()),
+            by(order_seed("dlb2"), ordered.clone()),
+        );
         assert_eq!(a, b, "the same seed gives the same order");
         assert_ne!(a, c, "another host has an order of its own");
-        assert_ne!(a, ordered, "the order is shuffled");
-        let mut sorted = a;
+        assert_ne!(a, ordered, "the order is not the list's");
+        let mut sorted = a.clone();
         sorted.sort_unstable();
-        assert_eq!(sorted, ordered, "a shuffle keeps every element once");
+        assert_eq!(sorted, ordered, "an order keeps every element once");
+        // Without the multiples of three, the rest are in the order they had.
+        let kept: Vec<u32> = ordered.iter().copied().filter(|n| n % 3 != 0).collect();
+        let filtered = by(order_seed("mac"), kept);
+        let want: Vec<u32> = a.into_iter().filter(|n| n % 3 != 0).collect();
+        assert_eq!(filtered, want, "a filter keeps the relative order");
+    }
+
+    #[test]
+    fn a_filtered_grid_keeps_the_relative_order_of_its_cells_and_sessions() {
+        let row = |path: &str| Expected {
+            host: "mac".into(),
+            nodes: 160,
+            history: 1,
+            path: path.into(),
+            build_profile: "off".into(),
+            role: "battery".into(),
+            runs: 3,
+        };
+        let all: Vec<Expected> = [
+            "warm_read_nochange",
+            "single_node_read",
+            "tree_rev",
+            "diagnostics",
+            "warm_read_after_change",
+            "write_create_process",
+            "write_replace_process",
+            "write_move_process",
+            "write_comment_process",
+        ]
+        .iter()
+        .map(|p| row(p))
+        .collect();
+        let kept: Vec<Expected> = all
+            .iter()
+            .filter(|r| !r.path.starts_with("diagnostics") && !r.path.starts_with("write_move"))
+            .cloned()
+            .collect();
+        let flat = |rows: &[Expected]| -> Vec<(u32, String)> {
+            session_plan(rows, 0, "mac")
+                .iter()
+                .flat_map(|s| {
+                    s.cells
+                        .iter()
+                        .map(|c| (s.run, c.path.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let want: Vec<(u32, String)> = flat(&all)
+            .into_iter()
+            .filter(|(_, p)| kept.iter().any(|r| &r.path == p))
+            .collect();
+        assert_eq!(flat(&kept), want);
     }
 
     #[test]

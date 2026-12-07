@@ -765,6 +765,7 @@ fn a_journal_is_not_a_system_call() {
     let counts = fs.snapshot();
     assert_eq!(counts.write_new.calls, 1, "the call is counted once");
     assert_eq!(counts.stat.calls, 0, "the journal made no call of its own");
+    assert_eq!(fs.journal_paths().len(), 2, "a look does not clear it");
     assert_eq!(
         fs.take_journal().len(),
         2,

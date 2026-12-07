@@ -189,6 +189,7 @@ fn the_journal_holds_every_mutating_call_and_the_harness_s_own_writes() {
         .iter()
         .map(|p| root.join(p))
         .collect();
+    assert_eq!(fs.journal_paths(), want, "a look does not clear it");
     assert_eq!(fs.take_journal(), want);
     assert!(fs.take_journal().is_empty(), "taking clears it");
 }
@@ -1277,6 +1278,11 @@ fn restore_returns_the_master() {
         assert_eq!(row["excluded"], "0", "{row:?}");
         assert_ne!(row["copy_method"], "NA", "{row:?}");
     }
+    // A session that ended cleanly leaves no journal behind.
+    let journals: Vec<_> = std::fs::read_dir(home.path().join("scratch"))
+        .map(|d| d.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    assert!(journals.is_empty(), "journals are deleted: {journals:?}");
     let masters = home.path().join("masters");
     let master = std::fs::read_dir(&masters)
         .expect("a masters directory")
