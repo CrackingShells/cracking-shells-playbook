@@ -199,6 +199,7 @@ level = 3
 globs = [
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/study/host_probe.py",
+    "crates/rdm-bench/study/host_probe.ps1",
     "crates/rdm-bench/study/test_budget.py",
     "crates/rdm-bench/study/cost_table.csv",
     "__reports__/rdm_read_path_efficiency/leaves/cost_model/**",

@@ -18,7 +18,7 @@ The generator, the cost model, the gate-free seams and analysis, and the wide P3
 ## Success Gates
 - ⬜ `uv run crates/rdm-bench/study/hygiene.py <leaf>` passes for each of the five leaves, rerun by the coordinator at each merge, and `hygiene.py --check-ownership` passes with the new entries
 - ⬜ `cargo test --workspace --locked` and `cargo test -p rdm-engine --features profile --locked` pass on the merged level
-- ⬜ `python3 -I crates/rdm-bench/study/budget.py` prints Mac 32m28, dlb2 28m00 and bic-msi 7h16 (the design's totals) from the merged tree
+- ⬜ `uv run --with pytest pytest crates/rdm-bench/study/test_budget.py` passes on the merged tree: it pins the design's totals (Mac 32m28, dlb2 28m00, bic-msi 7h16) on the 45 cell names of the design, and prices every `ceiling_` row of the live `cells_expected.csv`. With the six wide ceilings on every host the projection becomes Mac 33m27, dlb2 28m51, bic-msi 7h18 (cost_model report, finding 3; coordinator, 2026-12-07)
 - ⬜ The leaf reports under `__reports__/rdm_read_path_efficiency/leaves/` hold the mutant tables of G5 (merged master), the wide ceilings and the load sensitivity
 
 ## Gotchas
@@ -33,11 +33,11 @@ The generator, the cost model, the gate-free seams and analysis, and the wide P3
 ```mermaid
 graph TD
     joined[Joined harness]:::amendment
-    bench_generator_shards[Bench generator: sharded generation]:::amendment
-    cells_ceilings_wide[Cells: the wide P3 ceilings]:::amendment
-    analysis_load_sensitivity[Analysis: load as a covariate]:::amendment
-    seams_gate_free[Seams: no load gate]:::amendment
-    cost_model[Cost model: the per-cell cost table]:::amendment
+    bench_generator_shards[Bench generator: sharded generation]:::inprogress
+    cells_ceilings_wide[Cells: the wide P3 ceilings]:::inprogress
+    analysis_load_sensitivity[Analysis: load as a covariate]:::inprogress
+    seams_gate_free[Seams: no load gate]:::inprogress
+    cost_model[Cost model: the per-cell cost table]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -49,11 +49,11 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `joined/` | 📁 Directory | 🔵 Amendment |
-| `bench_generator_shards.md` | 📄 Leaf Task | 🔵 Amendment |
-| `cells_ceilings_wide.md` | 📄 Leaf Task | 🔵 Amendment |
-| `analysis_load_sensitivity.md` | 📄 Leaf Task | 🔵 Amendment |
-| `seams_gate_free.md` | 📄 Leaf Task | 🔵 Amendment |
-| `cost_model.md` | 📄 Leaf Task | 🔵 Amendment |
+| `bench_generator_shards.md` | 📄 Leaf Task | 🔄 In Progress |
+| `cells_ceilings_wide.md` | 📄 Leaf Task | 🔄 In Progress |
+| `analysis_load_sensitivity.md` | 📄 Leaf Task | 🔄 In Progress |
+| `seams_gate_free.md` | 📄 Leaf Task | 🔄 In Progress |
+| `cost_model.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
