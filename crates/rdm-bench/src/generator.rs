@@ -1,5 +1,6 @@
 //! Campaign generation: a campaign written through the store's own create, replace and comment
-//! calls, so that its files have the shape a real producer's have. Owner: `bench_generator`.
+//! calls, so that its files have the shape a real producer's have. Owner: `bench_generator`, and
+//! for the sharded masters `bench_generator_shards`.
 //!
 //! One call writes one record, on one long-lived handle at `Durability::Process`, and the campaign
 //! is written node by node: a `create` (which writes the node's first amendment), then, for an aged
@@ -7,6 +8,12 @@
 //! previous call returned) and two `comment` calls. The names, ids and text come from a seeded
 //! generator and the store's clock is a counter, so the same spec gives the same bytes on every
 //! host and the master's hash can be compared across hosts.
+//!
+//! A master of 1 600 aged or 5 000 fresh nodes or more is written as 20 shards, one per level-1
+//! subtree, by a pool of workers, and merged by renames (`write_shard`, `union_shards`): each
+//! shard is its own store on its own directory and replays the same spine, and the tree, the
+//! counts and every record's bytes are those the store writes for that topology, whatever the
+//! number of workers.
 //!
 //! Every call costs a revalidation of all the files and a re-derivation of all the nodes, so the
 //! whole pass is quadratic in the size of the campaign. `GenFs` answers the store's `list_dir` and
@@ -29,7 +36,7 @@ use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
 use rdm_engine::ids::{IdRng, mint_id};
 use rdm_engine::store::Options;
 use rdm_schema::error::StoreError;
-use rdm_schema::ids::{CriterionId, Name, NodeId, OpId, OrderKey, Rev, StepId};
+use rdm_schema::ids::{CriterionId, Name, NodeId, OpId, OrderKey, Rev, StepId, ULID_ALPHABET};
 use rdm_schema::ops::{CommentOp, CreateOp, EditNote, Header, ReplaceOp, Request};
 use rdm_schema::stored::{
     Actor, ActorKind, Check, Commit, Criterion, Directory, DirectoryKind, Expected, Extra, Leaf,
@@ -937,15 +944,23 @@ fn sharded(spec: &Spec, force: Option<bool>) -> bool {
     )
 }
 
-/// How many shards are written at once: `RDM_BENCH_JOBS` when set, else the lesser of 6 and half
-/// the cores, and never more than the shards there are.
-fn workers(shards: usize) -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    std::env::var("RDM_BENCH_JOBS")
-        .ok()
-        .and_then(|jobs| jobs.trim().parse::<usize>().ok())
+/// How many shards are written at once, a pure function of what the caller read from the
+/// environment: `jobs` (the value of `RDM_BENCH_JOBS`, when set) if it parses as a number, else
+/// the lesser of 6 and half the `cores`; never fewer than 1 and never more than the `shards`.
+fn workers(shards: usize, cores: usize, jobs: Option<&str>) -> usize {
+    jobs.and_then(|jobs| jobs.trim().parse::<usize>().ok())
         .unwrap_or_else(|| (cores / 2).min(6))
         .clamp(1, shards.max(1))
+}
+
+/// The worker count of this host: [`workers`] on its cores and its `RDM_BENCH_JOBS`.
+fn host_workers(shards: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    workers(
+        shards,
+        cores,
+        std::env::var("RDM_BENCH_JOBS").ok().as_deref(),
+    )
 }
 
 /// The names (`dir/file`) of the record files of `dir`.
@@ -1008,11 +1023,10 @@ pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<B
 
 /// The time in ms of a record named by a ULID (`<ULID>.json`), when it is one.
 fn ulid_ms(name: &str) -> Option<u64> {
-    const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     let stem = name.rsplit('/').next()?.strip_suffix(".json")?;
     let mut ms = 0u64;
     for c in stem.chars().take(10) {
-        ms = (ms << 5) | u64::try_from(ALPHABET.find(c)?).ok()?;
+        ms = (ms << 5) | u64::try_from(ULID_ALPHABET.find(c)?).ok()?;
     }
     Some(ms)
 }
@@ -1085,9 +1099,9 @@ pub(crate) fn union_shards(dest: &Path, shards: &[(PathBuf, BTreeSet<String>)]) 
     Ok(())
 }
 
-/// Writes the campaign of `spec` as shards, a pool of [`workers`] at a time, and merges them into
+/// Writes the campaign of `spec` as shards, a pool of `jobs` at a time, and merges them into
 /// `dest`. The shard directories are `<dest>.shards`, a sibling, and are gone when this returns.
-fn write_sharded(spec: &Spec, dest: &Path) -> io::Result<()> {
+fn write_sharded(spec: &Spec, dest: &Path, jobs: usize) -> io::Result<()> {
     if spec.nodes <= u32::try_from(FANOUT).unwrap_or(u32::MAX) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1097,20 +1111,24 @@ fn write_sharded(spec: &Spec, dest: &Path) -> io::Result<()> {
     let mut root = dest.as_os_str().to_os_string();
     root.push(".shards");
     let root = PathBuf::from(root);
-    let built = write_pool(spec, &root).and_then(|shards| union_shards(dest, &shards));
+    let built = write_pool(spec, &root, jobs).and_then(|shards| union_shards(dest, &shards));
     let removed = std::fs::remove_dir_all(&root);
     built?;
     removed
 }
 
 /// Writes every shard under `root`, and returns each shard's directory and spine names.
-fn write_pool(spec: &Spec, root: &Path) -> io::Result<Vec<(PathBuf, BTreeSet<String>)>> {
+fn write_pool(
+    spec: &Spec,
+    root: &Path,
+    jobs: usize,
+) -> io::Result<Vec<(PathBuf, BTreeSet<String>)>> {
     prepare(root)?;
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let results: Mutex<Vec<(usize, io::Result<BTreeSet<String>>)>> = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..workers(SHARDS) {
+        for _ in 0..jobs {
             scope.spawn(|| {
                 while !failed.load(Ordering::Relaxed) {
                     let shard = next.fetch_add(1, Ordering::Relaxed);
@@ -1147,12 +1165,13 @@ fn generate_on(
     dest: &Path,
     fs: Arc<dyn Fs + Send + Sync>,
     force: Option<bool>,
+    jobs: Option<usize>,
 ) -> io::Result<(Meta, Instant)> {
     check_spec(spec)?;
     prepare(dest)?;
     let started = Instant::now();
     if sharded(spec, force) {
-        write_sharded(spec, dest)?;
+        write_sharded(spec, dest, jobs.unwrap_or_else(|| host_workers(SHARDS)))?;
     } else {
         write_campaign(spec, dest, fs)?;
     }
@@ -1197,8 +1216,10 @@ fn meta_of(spec: &Spec, tree: Tree, started: Instant) -> Meta {
 
 /// Write the campaign `spec` describes into `dest`, through the store only.
 ///
-/// `dest` must be absent or an empty directory. The store is driven one call per record on one
-/// handle, at `Durability::Process`; the campaign is recounted from the files, hashed, and opened
+/// `dest` must be absent or an empty directory. The store is driven one call per record, at
+/// `Durability::Process`, on one handle for a campaign below the sharding threshold, and on a pair
+/// of handles per shard for a larger one (20 shards written by a pool of workers, then merged into
+/// `dest` by renames); the campaign is recounted from the files, hashed, and opened
 /// cold on the plain file system, and the writer's `.rdm/` scratch is removed.
 ///
 /// # Errors
@@ -1213,19 +1234,19 @@ pub fn generate(spec: &Spec, dest: &Path) -> io::Result<Meta> {
 /// `generate` through `GenFs`, and the instant the last record was written.
 fn generate_through_mirror(spec: &Spec, dest: &Path) -> io::Result<(Meta, Instant)> {
     // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
-    generate_on(spec, dest, Arc::new(GenFs::new(dest)), None)
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)), None, None)
 }
 
 /// `generate` on the plain file system, for the test that holds `GenFs` to the same bytes.
 #[cfg(test)]
 pub(crate) fn generate_plain(spec: &Spec, dest: &Path) -> io::Result<Meta> {
-    generate_on(spec, dest, Arc::new(RealFs), Some(false)).map(|(meta, _)| meta)
+    generate_on(spec, dest, Arc::new(RealFs), Some(false), None).map(|(meta, _)| meta)
 }
 
 /// `generate` with `force` choosing whether to write shards, for the tests that hold the two to the same shape.
 #[cfg(test)]
 pub(crate) fn generate_with(spec: &Spec, dest: &Path, force: Option<bool>) -> io::Result<Meta> {
-    generate_on(spec, dest, Arc::new(GenFs::new(dest)), force).map(|(meta, _)| meta)
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)), force, None).map(|(meta, _)| meta)
 }
 
 /// The directory holding masters, run copies and scratch: `RDM_BENCH_HOME`, else `.rdm-bench` in the
