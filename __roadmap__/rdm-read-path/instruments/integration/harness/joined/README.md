@@ -26,7 +26,7 @@ The sessions matrix exists, passes its rehearsal on the Mac, and the pilot can f
 graph TD
     pilot[Pilot]:::planned
     bench_sessions[Bench sessions: gate-free sessions matrix]:::done
-    grid_ci_rows[Grid CI rows]:::amendment
+    grid_ci_rows[Grid CI rows]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -39,7 +39,7 @@ graph TD
 |:-----|:-----|:-------|
 | `pilot/` | 📁 Directory | ⬜ Planned |
 | `bench_sessions.md` | 📄 Leaf Task | ✅ Done |
-| `grid_ci_rows.md` | 📄 Leaf Task | 🔵 Amendment |
+| `grid_ci_rows.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
