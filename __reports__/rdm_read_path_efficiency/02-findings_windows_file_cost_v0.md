@@ -87,3 +87,5 @@ decode 63 µs per call).
 |:--|:--|:--|
 | 2026-12-07 | Eliott | On Windows the store takes size and times from the directory listing, not from a stat by path. It lands with the redesign leaves; the baseline runs keep today's path, so the gain is measured |
 | 2026-12-07 | Eliott | No gain is dismissed as small: mimalloc for decode, and bulk listing metadata on macOS (`getattrlistbulk`) and Linux (batched `statx`), are measured as P3 ceilings like the large ones |
+| 2026-12-07 | Eliott | Option C (fewer, larger history files) stays dropped: git merges and append-only integrity get worse, and cheap stats through the other lanes should be enough |
+| 2026-12-07 | Eliott | Measure `GetFileInformationByName` (by-name stat without an open; bic-msi runs 26H2, build 26300) beside the listing. Rust std 1.99 does not use it: `metadata()` opens a handle with no access rights, then queries it |
