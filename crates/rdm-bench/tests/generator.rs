@@ -1172,18 +1172,22 @@ fn a_cold_open_with_a_diagnostic_is_an_error() {
     let dest = root.path().join("c");
     let spec = generator::Spec {
         nodes: 5,
-        history: 1,
+        history: 10,
         seed: SEED,
     };
     generator::generate_with(&spec, &dest, Some(false)).expect("a campaign");
     generator::open_cold(&dest).expect("a clean campaign opens clean");
-    let amendment = record_files(&dest, "_amendments")
+    // A node whose parent the campaign does not have: the store opens it and says so.
+    let leaf = record_files(&dest, "nodes")
         .into_iter()
-        .next()
-        .expect("an amendment");
-    fs::write(&amendment, b"{ not json").expect("spoiled");
+        .find(|path| json(path).get("parent_id").is_some_and(|p| !p.is_null()))
+        .expect("a node with a parent");
+    let mut orphan = json(&leaf);
+    orphan["parent_id"] = Value::from("n_zzzzzzzz");
+    fs::write(&leaf, serde_json::to_vec(&orphan).expect("encoded")).expect("spoiled");
+    let err = generator::open_cold(&dest).expect_err("a diagnostic must fail the cold open");
     assert!(
-        generator::open_cold(&dest).is_err(),
-        "a record the store cannot read must fail the cold open"
+        err.to_string().contains("diagnostics"),
+        "the failure is the diagnostics, not an unreadable file: {err}"
     );
 }
