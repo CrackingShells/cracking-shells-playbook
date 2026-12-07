@@ -515,3 +515,16 @@ def test_cells_without_concurrency_simulate(planted):
     tables = simulate.simulate_dataset(planted["scenarios"]["sim_null"], None, 1, cells=cells, runs_per_cell=3)
     assert len(tables["runs"]["run_id"]) >= 3 and len(tables["throughput"]["run_id"]) == 0
     assert (tables["runs"]["threads"] == 1).all() and (tables["runs"]["processes"] == 1).all()
+
+
+def test_every_path_of_the_grid_has_a_planted_entry(planted):
+    """A path added to `cells_expected.csv` must be planted (base, slope and stage shares, or a rate for a
+    concurrency cell) in every scenario, or the simulator cannot build the grid."""
+    with open(STUDY / "cells_expected.csv", newline="") as handle:
+        grid = {r["path"] for r in csv.DictReader(handle)}
+    for scenario, spec in planted["scenarios"].items():
+        latency = {p for p in grid if not p.startswith("conc_")}
+        assert latency <= set(spec["base_ns"]), (scenario, sorted(latency - set(spec["base_ns"])))
+        assert latency <= set(spec["slope"]["by_path"]), (scenario, sorted(latency - set(spec["slope"]["by_path"])))
+        assert latency <= set(spec["stage_shares"]), (scenario, sorted(latency - set(spec["stage_shares"])))
+        assert {p for p in grid if p.startswith("conc_")} <= set(spec["reads_per_s"]), scenario
