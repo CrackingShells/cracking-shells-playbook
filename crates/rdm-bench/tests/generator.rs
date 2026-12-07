@@ -814,10 +814,23 @@ fn a_read_only_leftover_is_removed_before_a_master_is_built() {
     generator::generate(&spec, &temp).expect("a campaign");
     generator::make_read_only(&temp).expect("read-only");
     fs::write(&temp_sidecar, "half").expect("a sidecar temporary");
+    // The leftover is read-only, every file and directory of it. What read-only does to a deletion
+    // depends on the system: on Unix a tree without write bits cannot be deleted, which is the
+    // failure `make_writable` is for; on Windows the standard library's `remove_dir_all` clears the
+    // read-only attribute by itself, so it would delete the leftover here, and the generator below
+    // would have nothing to remove.
+    let mut tree = Vec::new();
+    walk(&temp, &mut tree);
+    assert!(
+        tree.len() > 1 && tree.iter().all(|(_, m)| m.permissions().readonly()),
+        "the leftover is read-only throughout"
+    );
+    #[cfg(unix)]
     assert!(
         fs::remove_dir_all(&temp).is_err(),
         "a read-only tree cannot be deleted"
     );
+    assert!(temp.is_dir(), "the leftover is still there");
 
     // The temporary of another key is not this key's to remove.
     let other = masters.join(format!(
