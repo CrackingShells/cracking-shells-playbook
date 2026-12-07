@@ -20,6 +20,17 @@ Each is a temporary patch of `crates/rdm-bench/src/generator.rs`, run with `carg
 | (extra) the shards' op ids carry no shard infix | `3498a38` | `sharded_master_opens_cold_with_no_diagnostics` (it asserts the 20 shards left their op ids) |
 | (coordinator) the unsharded path keeps the breadth-first fill | `3498a38` | `topology_is_independent_of_sharding` |
 | (found by a test, no patch needed) the shard streams were shifted copies of one sequence | `aae7323` | `generator::tests::a_fresh_campaign_written_as_shards_has_the_cell_counts` failed on a node id minted by two shards; fixed in `9ca88ba` with `SplitMix::apart` |
+| (verifier gap) the shards' bytes depend on the worker count (the shard spec's seed is xored with `jobs - 1`) | `6b2b603` | `the_master_hash_is_the_same_for_every_worker_count` |
+| (verifier gap) the worker rule: `min(6)` becomes `min(7)` | `6b2b603` | `the_worker_count_is_the_rule_of_the_cores_and_the_environment` |
+| (verifier gap) `RDM_BENCH_JOBS` is parsed without `trim` | `6b2b603` | `the_worker_count_is_the_rule_of_the_cores_and_the_environment` |
+| (verifier gap) `FRESH_SHARDED_FROM` is 5 001 | `6b2b603` | `the_sharding_threshold_is_1600_aged_and_5000_fresh` |
+| (verifier gap) the comparison `>=` against the threshold becomes `>` | `6b2b603` | `the_sharding_threshold_is_1600_aged_and_5000_fresh` |
+| (verifier gap) a failing shard's error is dropped (`built?` becomes `let _ = built`) | `6b2b603` | `a_failing_shard_fails_the_generation_and_removes_its_shard_directory` |
+| (verifier gap) the `.shards` sibling is left behind on failure (`built?` before the removal) | `6b2b603` | `a_failing_shard_fails_the_generation_and_removes_its_shard_directory` |
+| (verifier gap) `leftovers` skips a `.tmp-<name>-<pid>.shards` sibling | `6b2b603` | `a_killed_sharded_run_leaves_a_sibling_that_the_next_generation_removes` |
+| (verifier gap) the layout gives the extra nodes to the last subtrees instead of the first | `6b2b603` | `the_layout_of_500_and_of_a_few_nodes`, `the_layout_of_16k_nodes_is_the_balanced_fill_to_depth_4` |
+| (verifier gap) the layout's level-4 parent is off by one | `6b2b603` | `the_layout_of_16k_nodes_is_the_balanced_fill_to_depth_4` only: the 500-node case (depth 3) stays green, which is why the 16k case was added |
+| (verifier gap) the layout is a breadth-first-like fill (one more node per subtree, no remainder) | `6b2b603` | both layout tests |
 
 The two gaps were closed by new tests (`every_record_...`, a corrected `a_cold_open_...`) and the mutants then seen red. `topology_is_independent_of_sharding`
 replaces `unsharded_master_hash_is_unchanged` by the coordinator's ruling.
