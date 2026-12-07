@@ -880,7 +880,7 @@ pub struct Projection {
     pub checkpoint_s: f64,
     pub cells: usize,
     pub runs: u32,
-    /// Share of the cells priced by an extrapolation of `E` or `A`, in percent.
+    /// Share of the projected seconds priced by an extrapolation of `E` or `A`, in percent.
     pub e_percent: f64,
     pub a_percent: f64,
     /// The costliest cells: name, nodes, history, runs and seconds.
@@ -938,7 +938,7 @@ pub fn project(table: &[CostRow], ask: &Ask, rates: &Rates) -> Option<Projection
     }
     let mut p = Projection::default();
     let mut restores: BTreeMap<(u32, u32), u64> = BTreeMap::new();
-    let (mut e, mut a) = (0usize, 0usize);
+    let (mut e_s, mut a_s) = (0f64, 0f64);
     let mut priced: Vec<(String, u32, u32, u32, f64)> = Vec::new();
     for row in rows {
         let runs = runs_of(row, over);
@@ -956,8 +956,12 @@ pub fn project(table: &[CostRow], ask: &Ask, rates: &Rates) -> Option<Projection
         p.table_s += seconds;
         *p.by_family.entry(family_name(&row.path)).or_default() += seconds;
         priced.push((row.path.clone(), row.nodes, row.history, runs, seconds));
-        e += usize::from(hit.label.contains('E'));
-        a += usize::from(hit.label.contains('A'));
+        if hit.label.contains('E') {
+            e_s += seconds;
+        }
+        if hit.label.contains('A') {
+            a_s += seconds;
+        }
         let writes = registry()
             .iter()
             .map(|c| c.def())
@@ -976,10 +980,16 @@ pub fn project(table: &[CostRow], ask: &Ask, rates: &Rates) -> Option<Projection
         }
     }
     p.total_s = p.table_s + p.copy_s + p.checkpoint_s;
-    // CAST: usize -> f64; a cell count is tiny.
-    let share = |n: usize| 100.0 * n as f64 / p.cells.max(1) as f64;
-    p.e_percent = share(e);
-    p.a_percent = share(a);
+    // Shares of the seconds the table prices, not of the cells: an unpriced cell has no seconds.
+    let share = |part: f64| {
+        if p.table_s > 0.0 {
+            100.0 * part / p.table_s
+        } else {
+            0.0
+        }
+    };
+    p.e_percent = share(e_s);
+    p.a_percent = share(a_s);
     priced.sort_by(|x, y| y.4.total_cmp(&x.4));
     priced.truncate(5);
     p.costliest = priced;
@@ -1008,12 +1018,13 @@ pub fn fmt_duration(seconds: f64) -> String {
 #[must_use]
 pub fn projection_text(p: &Projection, rates: &Rates) -> String {
     let mut text = format!(
-        "projected {} ({} cells, {} runs; {:.0}% E rows, {:.0}% A rows; {MODEL_NOTE})\n",
+        "projected {} ({} cells, {} runs; {:.0}% of the seconds from E rows, {:.0}% from A rows; {} cells with no price; {MODEL_NOTE})\n",
         fmt_duration(p.total_s),
         p.cells,
         p.runs,
         p.e_percent,
-        p.a_percent
+        p.a_percent,
+        p.unpriced.len()
     );
     text.push_str(&format!(
         "  of which working copies {} and checkpoints {} (this host: walk {:.1} us a file, copy {:.1} us a file)\n",
@@ -1047,19 +1058,45 @@ pub fn default_max_hours(host: &str) -> Option<f64> {
     }
 }
 
-/// Refuse a projection above the budget unless it was accepted.
+/// The share of a grid's cells the table may leave unpriced before a real run is refused, in percent.
+pub const UNPRICED_MAX_PERCENT: f64 = 20.0;
+
+/// Refuse a projection above the budget unless it was accepted. A real run (`real`) is also refused
+/// when more than [`UNPRICED_MAX_PERCENT`] of its cells have no price: such a figure is small because
+/// the table does not know the cells, and says nothing about the budget.
 ///
 /// # Errors
 ///
 /// The refusal, naming both and the flag that accepts it.
-pub fn refuse_above(p: &Projection, max_hours: Option<f64>, accept: bool) -> Result<(), String> {
-    match max_hours {
-        Some(hours) if p.total_s > hours * 3600.0 && !accept => Err(format!(
+pub fn refuse_above(
+    p: &Projection,
+    max_hours: Option<f64>,
+    accept: bool,
+    real: bool,
+) -> Result<(), String> {
+    if accept {
+        return Ok(());
+    }
+    let Some(hours) = max_hours else {
+        return Ok(());
+    };
+    if p.total_s > hours * 3600.0 {
+        return Err(format!(
             "projected {} is above the budget of {hours} h: pass --max-hours to change the budget or --accept-projection to run anyway",
             fmt_duration(p.total_s)
-        )),
-        _ => Ok(()),
+        ));
     }
+    // CAST: usize -> f64; a cell count is tiny.
+    let unpriced = 100.0 * p.unpriced.len() as f64 / p.cells.max(1) as f64;
+    if real && unpriced > UNPRICED_MAX_PERCENT {
+        return Err(format!(
+            "{} of {} cells ({unpriced:.0}%) have no price in the cost table, above {UNPRICED_MAX_PERCENT:.0}%: the projected {} does not bound the run; pass --accept-projection to run anyway",
+            p.unpriced.len(),
+            p.cells,
+            fmt_duration(p.total_s)
+        ));
+    }
+    Ok(())
 }
 
 /// The projection beside what happened, by family.
@@ -2217,6 +2254,12 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
 /// child that failed, or whose signature did not hold, is a row and then an error at the end: the
 /// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
+    if args.ignore_builders && args.origin == "real" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--ignore-builders is for tests: a real run keeps our builders off the host",
+        ));
+    }
     let rows = selected(args)?;
     let facts = Facts::probe(&args.host);
     if args.origin == "real" {
@@ -2490,6 +2533,7 @@ fn prepare_copies(
                 p,
                 args.max_hours.or_else(|| default_max_hours(&args.host)),
                 args.accept_projection,
+                args.origin == "real",
             )
             .map_err(io::Error::other)?;
         }
@@ -2682,19 +2726,101 @@ mod tests {
     }
 
     #[test]
+    fn a_real_run_of_a_mostly_unpriced_grid_is_refused_unless_accepted() {
+        // Three cells in four have no price: the figure is about nothing, and under any budget.
+        let p = Projection {
+            total_s: 5.0,
+            table_s: 5.0,
+            cells: 4,
+            unpriced: vec!["a".into(), "b".into(), "c".into()],
+            ..Projection::default()
+        };
+        let said = refuse_above(&p, Some(1.0), false, true).expect_err("refused");
+        assert!(
+            said.contains("3 of 4 cells") && said.contains("--accept-projection"),
+            "{said}"
+        );
+        assert!(refuse_above(&p, Some(1.0), true, true).is_ok(), "accepted");
+        assert!(
+            refuse_above(&p, Some(1.0), false, false).is_ok(),
+            "only a real run is held to it"
+        );
+        let few = Projection {
+            cells: 10,
+            unpriced: vec!["a".into(), "b".into()],
+            ..p
+        };
+        assert!(
+            refuse_above(&few, Some(1.0), false, true).is_ok(),
+            "20% is allowed"
+        );
+    }
+
+    #[test]
+    fn the_shares_are_of_the_seconds_not_of_the_cells() {
+        let row = |path: &str, label: &str, per_run_s: f64| CostRow {
+            host: "mac".into(),
+            build: "off".into(),
+            path: path.into(),
+            nodes: 160,
+            history: 1,
+            per_run_s,
+            label: label.into(),
+        };
+        let table = vec![
+            row("warm_read_nochange", "E", 1.0),
+            row("tree_rev", "M", 9.0),
+        ];
+        let rows: Vec<Expected> = ["warm_read_nochange", "tree_rev"]
+            .iter()
+            .map(|p| Expected {
+                host: "mac".into(),
+                nodes: 160,
+                history: 1,
+                path: (*p).to_owned(),
+                build_profile: "off".into(),
+                role: "battery".into(),
+                runs: 1,
+            })
+            .collect();
+        let none = BTreeMap::new();
+        let ask = Ask {
+            rows: &rows,
+            over: 0,
+            host: "mac",
+            build: "off",
+            files: &none,
+            to_copy: &[],
+        };
+        let rates = Rates {
+            walk_s_per_file: 0.0,
+            copy_s_per_file: 0.0,
+        };
+        let p = project(&table, &ask, &rates).expect("a model");
+        assert!(
+            (p.e_percent - 10.0).abs() < 1e-9,
+            "1 s of 10 s, not 1 cell of 2: {}",
+            p.e_percent
+        );
+    }
+
+    #[test]
     fn a_projection_over_budget_is_refused_unless_accepted() {
         let p = Projection {
             total_s: 7200.0,
             ..Projection::default()
         };
         assert!(
-            refuse_above(&p, Some(1.0), false).is_err(),
+            refuse_above(&p, Some(1.0), false, false).is_err(),
             "2 h against 1 h"
         );
-        assert!(refuse_above(&p, Some(1.0), true).is_ok(), "accepted");
-        assert!(refuse_above(&p, Some(2.0), false).is_ok(), "at the budget");
+        assert!(refuse_above(&p, Some(1.0), true, false).is_ok(), "accepted");
         assert!(
-            refuse_above(&p, None, false).is_ok(),
+            refuse_above(&p, Some(2.0), false, false).is_ok(),
+            "at the budget"
+        );
+        assert!(
+            refuse_above(&p, None, false, false).is_ok(),
             "a host with no budget"
         );
         assert_eq!(default_max_hours("mac"), Some(1.0));

@@ -1959,6 +1959,19 @@ fn a_young_shipped_master_is_refused_and_leaves_nothing() {
 }
 
 #[test]
+fn a_real_run_cannot_ignore_the_builders() {
+    let home = Home::new();
+    let grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let out = home.path().join("out");
+    // `matrix()` passes --ignore-builders itself: a real origin beside it is refused at the start.
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--origin", "real"]);
+    assert!(!ran.status.success(), "{ran:?}");
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert!(said.contains("--ignore-builders is for tests"), "{said}");
+    assert!(!out.join("runs.csv").exists(), "nothing ran");
+}
+
+#[test]
 fn projection_above_budget_is_refused() {
     let home = Home::new();
     let build = if cfg!(feature = "profile") {
