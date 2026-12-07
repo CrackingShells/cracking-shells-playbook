@@ -123,3 +123,34 @@ directories kept by a test hook (`write_shard` is a function, the union takes di
 Comment batching B = 20 (budget §2, "not counted"); a copy-the-spine shortcut (the spine is replayed through the store, to keep every record
 store-written); any `main.rs` flag (the environment variable carries the worker count); a two-level spine or P > 20; parallel union (3 s
 single-threaded); per-host regeneration.
+
+## Addendum: finer shards (2026-12-08, after the verifier's finding)
+
+**Why.** The cost of a store call grows with the size of the campaign it runs in (per shard about n^1.8 on the Mac: 100 nodes 1.9 s, 400 nodes 16.5 s, 800 nodes 58 s,
+unsharded aged, user + sys), so 20 shards of 820 nodes cost more than 40 of about 420. The first note priced 400 shards (one per level-2 subtree) at 7.1 times the cost
+because each would replay a spine of 421 nodes with their history; a shard needs far less of its ancestors than that, as follows.
+
+**The plan (a function of N, through `layout(N)`).** Each level-1 subtree is cut in two **parts** at a level-2 boundary: the level-2 nodes (local nodes 1 to 20) are taken in order
+and part 0 gets the first `k` of them with all their descendants, part 1 the rest, `k` being the cut that makes the two parts closest in size (`|2 * size(part 0) - L|`
+least, the first on a tie, `k = 0` when the subtree is empty). A level-2 subtree is never split, so a node and its descendants are always written by one shard. Shard
+`2 s + p` writes part `p` of level-1 subtree `s`: 40 shards, same thresholds (aged N >= 1.6k, fresh N >= 5k). At 16k the fanout fill puts every level-4 node below level-2
+node 1 (local nodes 21 to 39 are its children), so a level-1 subtree is one level-2 subtree of 400 nodes (1 + 20 + 379) and 19 of 21 (1 + 20): the cut is `k = 1` and the
+two parts are 400 and 399 nodes (399 and 399 in the last subtree). At 1.6k and 5k the parts are unequal (21 and 58; 21 and 228) and the shards are no larger than before.
+
+**What the spine holds.** Every shard replays, as before, the root and the 20 level-1 nodes with their full history (21 nodes, 252 calls, same streams: byte-identical in every
+shard, checked by the union). Part 1 additionally needs the order keys of the level-2 nodes it does not own: `create` places a node after the last sibling the store holds
+(`write.rs::place`, `between(last key, none)`), so the keys of level-2 nodes `k + 1 .. 20` depend on the `k` before them. Part 1 therefore writes those `k` nodes as
+**placeholders**: one `create` each (a node and its first amendment, no history, no comment), after the spine and before its own nodes, and **deletes their files at the end of
+the shard**, before the union. The placeholders are written through the store like every other record, never reach the master, and are never counted (the recount is the cell's).
+At 16k `k` is 1: one extra call. In general `k <= 20`.
+
+**Why the history shape every cell measures is unchanged.** Each node of the master is written by exactly one shard through the same `create`, nine `replace` and two `comment`
+calls, in its creation order; the tree, the counts (10 amendments and 2 comments per node) and the order keys are those of one store campaign for the same layout (a test compares
+the order keys of a sharded and an unsharded master). The spine is unchanged. Only the ids, the amendment ULIDs and the op ids of the own records differ, as they did with 20 shards.
+The amendment order in the union stays monotone: shard `j` takes the clock span `j + 1`, now 40 spans of 2^17 s (60 days, far inside 48 bits of ms).
+
+**Predicted cost at 16k aged.** Per shard n = 21 + 1 + 400 = 422 nodes: 16.5 s x (422 / 400)^1.81 = 18.2 s by the unsharded model, against 58 s for the 820 of today. The measured
+16k CPU on this tip was 1 716 s (load about 5), 1.48 times the model's 20 x 58 = 1 160 s (contention of six workers, and the system time). With the same factor: 40 x 18.2 x 1.48
+= **about 1 080 s CPU (0.63 of today's), wall about 240 s**. If the spine and placeholders were free, the saving is 1 - 18.2 x 40 / 1 160 = 37%.
+
+**Spec text.** The spec says 20 shards: it becomes 40 (the "one shard per level-1 subtree" clause becomes "two per level-1 subtree, split at a level-2 boundary"); the coordinator updates it.
