@@ -124,6 +124,110 @@ fn quiet() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The start-up check (Eliott, 2026-12-07: load is a covariate, not a gate).
+
+/// One process of the machine, as the start-up check sees it.
+#[derive(Clone, Debug)]
+struct Proc {
+    pid: u32,
+    ppid: u32,
+    /// The command's basename.
+    name: String,
+    /// The arguments, read only for `rdm-bench`.
+    args: String,
+}
+
+/// What `refuse_if_builders` lets through: the load to record.
+#[derive(Debug, PartialEq)]
+struct StartUp {
+    load_avg_1m: Option<f64>,
+}
+
+/// The processes of the machine. STUB of the red step: sees nothing.
+fn scan() -> Vec<Proc> {
+    Vec::new()
+}
+
+/// The pids of our own builders in `procs`. STUB of the red step: sees nothing.
+fn builders_among(_procs: &[Proc], _me: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Refuses, naming the pids, when our own builders run; records the load otherwise. STUB of the red
+/// step: never refuses.
+fn refuse_if_builders(
+    _procs: &[Proc],
+    _me: u32,
+    load_avg_1m: Option<f64>,
+) -> Result<StartUp, String> {
+    Ok(StartUp { load_avg_1m })
+}
+
+fn proc(pid: u32, ppid: u32, name: &str, args: &str) -> Proc {
+    Proc {
+        pid,
+        ppid,
+        name: name.to_owned(),
+        args: args.to_owned(),
+    }
+}
+
+#[test]
+fn own_builders_block_the_run() {
+    let procs = [
+        proc(1, 0, "launchd", ""),
+        proc(50, 1, "cargo", ""),        // runs this test: an ancestor
+        proc(100, 50, "seams-test", ""), // this process
+        proc(101, 100, "rdm-bench", "generate --nodes 160"), // our own child
+        proc(7001, 1, "cargo", ""),
+        proc(7002, 7001, "rustc", ""),
+        proc(7003, 1, "rdm-bench", "generate --nodes 16000"),
+        proc(7004, 1, "rdm-bench", "cell --cell cold_open"), // a measurement, not a builder
+        proc(7005, 1, "cargo-watch", ""),                    // not an exact name
+    ];
+    let err = refuse_if_builders(&procs, 100, Some(0.1)).expect_err("a second builder refuses");
+    for pid in [7001, 7002, 7003] {
+        assert!(err.contains(&pid.to_string()), "{pid} missing from: {err}");
+    }
+    for pid in [50, 101, 7004, 7005] {
+        assert!(
+            !err.split(|c: char| !c.is_ascii_digit())
+                .any(|w| w == pid.to_string()),
+            "{pid} must not be named: {err}"
+        );
+    }
+}
+
+#[test]
+fn load_alone_does_not_block_the_run() {
+    let procs = [proc(1, 0, "launchd", ""), proc(100, 1, "seams-test", "")];
+    let started = refuse_if_builders(&procs, 100, Some(10.0)).expect("load 10 and no builder runs");
+    assert_eq!(started.load_avg_1m, Some(10.0), "the load is recorded");
+}
+
+/// The real scan: a process planted under the name `rustc` is found, and this test's own
+/// ancestors are not.
+#[cfg(unix)]
+#[test]
+fn a_planted_process_named_rustc_is_seen() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let planted = dir.path().join("rustc");
+    std::fs::copy("/bin/sleep", &planted).expect("copies sleep");
+    let mut child = Command::new(&planted).arg("30").spawn().expect("runs");
+    std::thread::sleep(Duration::from_millis(300));
+    let found = builders_among(&scan(), std::process::id());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        found.contains(&child.id()),
+        "{} not in {found:?}",
+        child.id()
+    );
+    let me = std::process::id();
+    assert!(!found.contains(&me));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Campaigns and the bench binary.
 
 /// A plain campaign written by `rdm-bench generate --dest`, aged past the cache's racy window.
