@@ -39,7 +39,7 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
 ## Status
 ```mermaid
 graph TD
-    pilot[Pilot (P7)]:::planned
+    pilot[Pilot (P7)]:::inprogress
     runs[Runs]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -51,7 +51,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `pilot.md` | 📄 Leaf Task | ⬜ Planned |
+| `pilot.md` | 📄 Leaf Task | 🔄 In Progress |
 | `runs/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
