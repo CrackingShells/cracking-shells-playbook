@@ -71,6 +71,7 @@ graph TD
 |:---|:-----|:-------|:------------|:----------|
 | A1 | 2026-12-04 | `rdm-bench` hand-off, findings 1 and 5 (C2) | `cells_ceilings.md` | The two D ceilings were `Unsupported` inside the frozen files; the coordinator moved `serde_json` to a normal dependency and exposed the cache digest in profile builds, and this leaf builds the cells. The racy warm-read cell is ruled out instead (manifest evolution log) |
 | A2 | 2026-12-07 | `__reports__/rdm_read_path_efficiency/03-design_harness_budget_v0.md`; Eliott's rulings of 2026-12-07 (no idle gate, wall-clock budget, no small gains, option C stays dropped) | `harness/`, `harness/joined/`, `bench_generator_shards.md`, `cells_ceilings_wide.md`, `analysis_load_sensitivity.md`, `seams_gate_free.md`, `cost_model.md`, `bench_sessions.md` | The harness is rebuilt to a wall-clock budget per host (Mac 32m28, dlb2 28m00, bic-msi 7h16); the pilot and everything below it move under `harness/joined/`, unchanged in name and status |
+| A3 | 2026-12-08 | `__reports__/rdm_read_path_efficiency/04-gap_cost_table_grid_v0.md`; Eliott's ruling of 2026-12-08 ("Yes, both") | `harness/joined/grid_ci_rows.md`; `harness/joined/pilot/pilot.md` Step 2b | The cost table lacks a fixed cost per write run and a cold open per session group, and `--emit-grid` drops the 560 CI rows; both files are built into the binary, so the grid is fixed and the table re-fitted from the pilot's rows before the tag, and the tag's binaries are rebuilt from it |
 
 ## Progress
 | Node | Branch | Commits | Notes |

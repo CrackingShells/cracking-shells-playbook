@@ -245,6 +245,19 @@ globs = [
     "crates/rdm-bench/study/data/pilot/**",
     "crates/rdm-bench/study/manifest.json",
     "__reports__/rdm_read_path_efficiency/leaves/pilot/**",
+    # Amendment A3 (Eliott, 2026-12-08): Step 2b re-fits the cost model before the tag.
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/cost_table.csv",
+]
+
+[owner.grid_ci_rows]
+kind = "leaf"
+level = 4
+globs = [
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "__reports__/rdm_read_path_efficiency/leaves/grid_ci_rows/**",
 ]
 
 [owner.run_mac]
