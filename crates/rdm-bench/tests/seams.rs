@@ -86,15 +86,84 @@ struct StartUp {
     load_avg_1m: Option<f64>,
 }
 
-/// The processes of the machine: `pid`, `ppid` and the command's basename from one `ps`, and the
-/// arguments of the `rdm-bench` processes from one more each. Empty where there is no `ps`.
-fn scan() -> Vec<Proc> {
-    let Ok(out) = Command::new("ps")
+/// A process name as compared: lower case, without `.exe`, so the Windows and Unix listings agree.
+fn normal(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+}
+
+fn is_bench(name: &str) -> bool {
+    name == "rdm-bench"
+}
+
+/// The processes of the machine, by the platform's own listing. A listing that fails is an error,
+/// never an empty list: the check refuses rather than pass blind.
+fn scan() -> Result<Vec<Proc>, String> {
+    #[cfg(windows)]
+    {
+        scan_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        scan_ps()
+    }
+}
+
+/// Windows: one PowerShell listing of `ProcessId,ParentProcessId,Name,CommandLine`.
+#[cfg(windows)]
+fn scan_windows() -> Result<Vec<Proc>, String> {
+    let script = "Get-CimInstance Win32_Process | ForEach-Object { \
+                  '{0},{1},{2},{3}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,$_.CommandLine }";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|e| format!("the process listing (powershell) did not start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the process listing (powershell) failed: {:?}",
+            out.status
+        ));
+    }
+    let procs = parse_windows(&String::from_utf8_lossy(&out.stdout));
+    if procs.is_empty() {
+        return Err("the process listing (powershell) was empty".to_owned());
+    }
+    Ok(procs)
+}
+
+/// Parses `pid,ppid,name,commandline` lines (the command line may hold commas).
+fn parse_windows(listing: &str) -> Vec<Proc> {
+    let mut procs = Vec::new();
+    for line in listing.lines() {
+        let mut fields = line.trim().splitn(4, ',');
+        let (Some(pid), Some(ppid), Some(name)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(pid), Ok(ppid)) = (pid.trim().parse::<u32>(), ppid.trim().parse::<u32>()) else {
+            continue;
+        };
+        procs.push(Proc {
+            pid,
+            ppid,
+            name: normal(name),
+            args: fields.next().unwrap_or_default().to_owned(),
+        });
+    }
+    procs
+}
+
+/// Unix: `pid`, `ppid` and the command's basename from one `ps`, and the arguments of the
+/// `rdm-bench` processes from one more each.
+#[cfg_attr(windows, allow(dead_code))]
+fn scan_ps() -> Result<Vec<Proc>, String> {
+    let out = Command::new("ps")
         .args(["-axo", "pid=,ppid=,comm="])
         .output()
-    else {
-        return Vec::new();
-    };
+        .map_err(|e| format!("the process listing (ps) did not start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("the process listing (ps) failed: {:?}", out.status));
+    }
     let mut procs = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut words = line.split_whitespace();
@@ -105,11 +174,7 @@ fn scan() -> Vec<Proc> {
             continue;
         };
         let command = words.collect::<Vec<_>>().join(" ");
-        let name = command
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let name = normal(command.rsplit(['/', '\\']).next().unwrap_or_default());
         let args = if is_bench(&name) {
             Command::new("ps")
                 .args(["-o", "args=", "-p", &pid.to_string()])
@@ -126,11 +191,10 @@ fn scan() -> Vec<Proc> {
             args,
         });
     }
-    procs
-}
-
-fn is_bench(name: &str) -> bool {
-    matches!(name, "rdm-bench" | "rdm-bench.exe")
+    if procs.is_empty() {
+        return Err("the process listing (ps) was empty".to_owned());
+    }
+    Ok(procs)
 }
 
 /// The pids of our own builders in `procs`: `cargo`, `rustc`, and `rdm-bench` run with the argument
@@ -162,10 +226,8 @@ fn builders_among(procs: &[Proc], me: u32) -> Vec<u32> {
     let mut named: Vec<u32> = procs
         .iter()
         .filter(|p| {
-            matches!(
-                p.name.as_str(),
-                "cargo" | "rustc" | "cargo.exe" | "rustc.exe"
-            ) || (is_bench(&p.name) && p.args.split_whitespace().any(|a| a == "generate"))
+            matches!(p.name.as_str(), "cargo" | "rustc")
+                || (is_bench(&p.name) && p.args.split_whitespace().any(|a| a == "generate"))
         })
         .map(|p| p.pid)
         .filter(|pid| !mine.contains(pid) && !descends(*pid))
@@ -195,7 +257,8 @@ fn refuse_if_builders(
 /// The start-up check of every timed test: refuse while our own builders run, record `load_avg_1m`.
 /// No wait: a busy machine widens the intervals, it does not delay the run.
 fn start_up() {
-    match refuse_if_builders(&scan(), std::process::id(), load_1m()) {
+    let procs = scan().unwrap_or_else(|why| panic!("{why}"));
+    match refuse_if_builders(&procs, std::process::id(), load_1m()) {
         Ok(started) => println!("load_avg_1m={:?}", started.load_avg_1m),
         Err(why) => panic!("{why}"),
     }
@@ -243,6 +306,26 @@ fn load_alone_does_not_block_the_run() {
     assert_eq!(started.load_avg_1m, Some(10.0), "the load is recorded");
 }
 
+/// A canned Windows listing (what `scan_windows` asks PowerShell for): names with `.exe` and any
+/// case, a command line with commas, a null command line.
+#[test]
+fn a_windows_listing_names_our_builders() {
+    let listing = "4,0,System,\n\
+        900,4,Cargo.EXE,cargo test -p rdm-bench\n\
+        901,900,seams-abc.exe,C:\\t\\seams-abc.exe\n\
+        902,901,rdm-bench.exe,rdm-bench.exe generate --nodes 160\n\
+        7001,4,CARGO.exe,cargo build\n\
+        7002,7001,rustc.exe,rustc --crate-name a,b\n\
+        7003,4,rdm-bench.exe,\"C:\\b\\rdm-bench.exe\" generate --nodes 16000\n\
+        7004,4,rdm-bench.exe,rdm-bench.exe cell --cell cold_open\n\
+        7005,4,cargo-watch.exe,\n\
+        garbage line\n";
+    let procs = parse_windows(listing);
+    assert_eq!(procs.len(), 9, "the garbage line is skipped");
+    assert_eq!(builders_among(&procs, 901), vec![7001, 7002, 7003]);
+    assert!(refuse_if_builders(&procs, 901, Some(10.0)).is_err());
+}
+
 /// The real scan: a process planted under the name `rustc` is found, and this test's own
 /// ancestors are not.
 #[cfg(unix)]
@@ -277,7 +360,7 @@ fn a_planted_process_named_rustc_is_seen() {
         .parse()
         .expect("a pid");
     std::thread::sleep(Duration::from_millis(300));
-    let found = builders_among(&scan(), std::process::id());
+    let found = builders_among(&scan().expect("a listing"), std::process::id());
     let _ = Command::new("kill").arg(planted_pid.to_string()).status();
     assert!(
         found.contains(&planted_pid),
