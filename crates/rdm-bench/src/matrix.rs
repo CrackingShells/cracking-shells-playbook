@@ -22,7 +22,7 @@ use crate::csv::{
     write_runs, write_stages, write_throughput,
 };
 use crate::generator::{
-    Fnv1a, Meta, Spec, bench_home, generate_master, generate_master_in, make_writable, master_path,
+    Fnv1a, Meta, Spec, bench_home, generate_master, make_writable, master_path,
 };
 
 /// The seed of every master the study generates.
@@ -276,25 +276,12 @@ pub fn copy_preserving_mtimes(from: &Path, to: &Path) -> io::Result<&'static str
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    copy_tree(from, to)?;
-    Ok(COPY_METHOD)
-}
-
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir(to).map_err(|e| with_path(e, to))?;
-    for entry in std::fs::read_dir(from).map_err(|e| with_path(e, from))? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            let bytes = std::fs::read(entry.path())?;
-            let mut file = File::create(&target)?;
-            file.write_all(&bytes)?;
-            file.set_modified(entry.metadata()?.modified()?)?;
-        }
+    let mut files = Vec::new();
+    plan_copy(from, to, &mut files)?;
+    for (src, dst) in &files {
+        copy_file(src, dst).map_err(|e| with_path(e, src))?;
     }
-    Ok(())
+    Ok(COPY_METHOD)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1158,6 +1145,67 @@ fn spec_of_name(name: &str) -> io::Result<Spec> {
     })
 }
 
+/// The master of `spec` that `unpack` put under `home` when it is not the one this generator would
+/// make: the name's generator SHA is another host's. It is used as it is, with its own name, once its
+/// files hash to the sidecar's `master_hash`; the generator never builds a second one beside it. `None`
+/// when the master of this generator exists (it is verified by the generator) or none was shipped.
+///
+/// # Errors
+///
+/// A shipped master whose files do not hash to its sidecar.
+pub fn shipped_master(home: &Path, spec: &Spec) -> io::Result<Option<(PathBuf, Meta)>> {
+    if master_path_here(home, spec).is_dir() {
+        return Ok(None);
+    }
+    let prefix = format!("n{}-h{}-s{}-g", spec.nodes, spec.history, spec.seed);
+    let Ok(listing) = std::fs::read_dir(home.join("masters")) else {
+        return Ok(None);
+    };
+    let mut found: Vec<PathBuf> = listing
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+                && shipped_marker(p).exists()
+        })
+        .collect();
+    found.sort();
+    let Some(master) = found.pop() else {
+        return Ok(None);
+    };
+    let started = std::time::Instant::now();
+    let (hash, counts) = hash_directory(&master)?;
+    if sidecar_hash(&master).is_some_and(|promised| promised != hash) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} no longer hashes to its sidecar", master.display()),
+        ));
+    }
+    let name = master
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let meta = Meta {
+        spec: *spec,
+        nodes: counts[2],
+        amendments: counts[0],
+        comments: counts[1],
+        files: counts.iter().sum(),
+        master_hash: hash,
+        generator_sha: name.rsplit("-g").next().unwrap_or_default().to_owned(),
+        slug: String::from(crate::generator::SLUG),
+        elapsed_ns: u64::try_from(started.elapsed().as_nanos()).map_err(io::Error::other)?,
+    };
+    Ok(Some((master, meta)))
+}
+
+/// Where the master of this generator is under `home`.
+fn master_path_here(home: &Path, spec: &Spec) -> PathBuf {
+    crate::generator::master_path_in(home, spec)
+}
+
 /// What `pack` records beside its archive and `unpack` holds the extraction to.
 #[derive(Debug, PartialEq, Eq)]
 struct PackManifest {
@@ -1196,6 +1244,69 @@ fn manifest_file(archive: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The record directories of a campaign, in the order the generator hashes them.
+const RECORD_DIRS: [&str; 3] = ["_amendments", "_comments", "nodes"];
+
+/// The `master_hash` of the campaign at `root` from its own bytes: the algorithm of the generator's
+/// `hash_tree` (FNV-1a over each record file's relative path, a zero, its length and its bytes, the
+/// three record directories in order, the names sorted), so the hash of a master that another
+/// generator made is checked without generating anything. Returns the hash and the counts of
+/// each record directory (amendments, comments, nodes).
+///
+/// # Errors
+///
+/// A record directory that cannot be listed, a name that is not UTF-8, or an entry that is not a file.
+pub fn hash_directory(root: &Path) -> io::Result<(String, [u64; 3])> {
+    let mut hash = Fnv1a::new();
+    let mut counts = [0u64; 3];
+    for (dir, count) in RECORD_DIRS.into_iter().zip(counts.iter_mut()) {
+        let mut names = Vec::new();
+        // A directory that does not exist holds nothing: a fresh campaign has no comments.
+        let listing = match std::fs::read_dir(root.join(dir)) {
+            Ok(listing) => listing,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(with_path(e, &root.join(dir))),
+        };
+        for entry in listing {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} is not a file", entry.path().display()),
+                ));
+            }
+            names.push(entry.file_name().into_string().map_err(|n| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("{n:?} is not UTF-8"))
+            })?);
+        }
+        names.sort();
+        for name in names {
+            let bytes = std::fs::read(root.join(dir).join(&name))?;
+            // BORROW: explicit .as_bytes() to hash the relative path
+            hash.write(format!("{dir}/{name}").as_bytes());
+            hash.write(&[0]);
+            hash.write(
+                &u64::try_from(bytes.len())
+                    .map_err(io::Error::other)?
+                    .to_le_bytes(),
+            );
+            hash.write(&bytes);
+            *count += 1;
+        }
+    }
+    Ok((hash.hex(), counts))
+}
+
+/// The `master_hash` a master's sidecar `<name>.hash` promises, when it has one.
+fn sidecar_hash(master: &Path) -> Option<String> {
+    let mut text = master.as_os_str().to_owned();
+    text.push(".hash");
+    std::fs::read_to_string(PathBuf::from(text))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("master_hash=").map(str::to_owned))
+}
+
 /// The number of files in a tree.
 fn count_files(root: &Path) -> io::Result<u64> {
     let walked = manifest(root)?;
@@ -1219,10 +1330,19 @@ pub fn pack(master: &Path, out: &Path) -> io::Result<String> {
     let masters = master
         .parent()
         .ok_or_else(|| io::Error::other("--master has no parent"))?;
-    let home = masters
-        .parent()
-        .ok_or_else(|| io::Error::other("--master is not under a masters directory"))?;
-    let (_, meta) = generate_master_in(home, &spec_of_name(&name)?)?;
+    let (hash, _) = hash_directory(master)?;
+    match sidecar_hash(master) {
+        Some(promised) if promised != hash => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} hashes to {hash}, its sidecar says {promised}",
+                    master.display()
+                ),
+            ));
+        }
+        _ => {}
+    }
     let sidecar = format!("{name}.hash");
     tar(&[
         "--format=pax".as_ref(),
@@ -1237,7 +1357,7 @@ pub fn pack(master: &Path, out: &Path) -> io::Result<String> {
         name,
         sha256: sha256_file(out)?,
         files: count_files(master)?,
-        master_hash: meta.master_hash,
+        master_hash: hash,
     };
     std::fs::write(manifest_file(out), recorded.text())?;
     Ok(format!(
@@ -1269,6 +1389,7 @@ pub fn unpack(archive: &Path, home: &Path) -> io::Result<String> {
             manifest_file(archive).display()
         ))
     })?;
+    spec_of_name(&recorded.name)?;
     let sha = sha256_file(archive)?;
     if sha != recorded.sha256 {
         return Err(bad(format!(
@@ -1285,14 +1406,66 @@ pub fn unpack(archive: &Path, home: &Path) -> io::Result<String> {
             format!("{} is already there", master.display()),
         ));
     }
+    // Extracted and verified under a temporary name, renamed into place last: a failed or killed
+    // unpack leaves nothing that looks shipped, and can be run again.
+    let stage = masters.join(format!(".unpack-{}-{}", recorded.name, std::process::id()));
     std::fs::create_dir_all(&masters)?;
+    remove_unpack_leftovers(&masters, &recorded.name)?;
+    std::fs::create_dir_all(&stage)?;
+    let done = unpack_into(archive, &stage, &recorded, &master).and_then(|(took, files)| {
+        std::fs::rename(stage.join(&recorded.name), &master)?;
+        // Read-only only once in place: moving a directory to another parent writes to it.
+        crate::generator::make_read_only(&master)?;
+        let sidecar = format!("{}.hash", recorded.name);
+        if stage.join(&sidecar).exists() {
+            std::fs::rename(stage.join(&sidecar), masters.join(&sidecar))?;
+        }
+        std::fs::write(shipped_marker(&master), "shipped\n")?;
+        Ok((took, files))
+    });
+    let _ = make_writable(&stage).and_then(|()| std::fs::remove_dir_all(&stage));
+    let (hash_ns, files) = done?;
+    let (want, _) = walk_master(&master)?;
+    let (_, took) = build_copy(&master, want)?;
+    Ok(format!(
+        "master={} files={files} hash_tree_ns={hash_ns} hash_tree_us_per_file={:.2} working_copy_s={took:.2}",
+        master.display(),
+        // CAST: u64 -> f64; a time in ns and a file count are far below 2^53.
+        hash_ns as f64 / 1e3 / files.max(1) as f64
+    ))
+}
+
+/// Remove what a killed `unpack` of `name` left under `masters`.
+fn remove_unpack_leftovers(masters: &Path, name: &str) -> io::Result<()> {
+    let prefix = format!(".unpack-{name}-");
+    for entry in std::fs::read_dir(masters)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            make_writable(&entry.path())?;
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Extract `archive` into `stage` and hold the extraction to the manifest from its own bytes: the
+/// file count, the hash of the files (never of a master generated here), the sidecar it carries, and
+/// the clock-skew preflight. Returns the hash time in ns and the file count.
+fn unpack_into(
+    archive: &Path,
+    stage: &Path,
+    recorded: &PackManifest,
+    master: &Path,
+) -> io::Result<(u64, u64)> {
+    let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
     tar(&[
         "-xzf".as_ref(),
         archive.as_os_str(),
         "-C".as_ref(),
-        masters.as_os_str(),
+        stage.as_os_str(),
     ])?;
-    let files = count_files(&master)?;
+    let extracted = stage.join(&recorded.name);
+    let files = count_files(&extracted)?;
     if files != recorded.files {
         return Err(bad(format!(
             "{} holds {files} files, its manifest says {}",
@@ -1300,25 +1473,31 @@ pub fn unpack(archive: &Path, home: &Path) -> io::Result<String> {
             recorded.files
         )));
     }
-    let (_, meta) = generate_master_in(home, &spec_of_name(&recorded.name)?)?;
-    if meta.master_hash != recorded.master_hash {
+    let started = std::time::Instant::now();
+    let (hash, _) = hash_directory(&extracted)?;
+    let took = u64::try_from(started.elapsed().as_nanos()).map_err(io::Error::other)?;
+    if hash != recorded.master_hash {
         return Err(bad(format!(
-            "{} hashes to {}, its manifest says {}",
+            "{} hashes to {hash}, its manifest says {}",
             master.display(),
-            meta.master_hash,
             recorded.master_hash
         )));
     }
-    std::fs::write(shipped_marker(&master), "shipped\n")?;
-    let (want, _) = walk_master(&master)?;
-    let (_, took) = build_copy(&master, want)?;
-    Ok(format!(
-        "master={} files={files} hash_tree_ns={} hash_tree_us_per_file={:.2} working_copy_s={took:.2}",
-        master.display(),
-        meta.elapsed_ns,
-        // CAST: u64 -> f64; a time in ns and a file count are far below 2^53.
-        meta.elapsed_ns as f64 / 1e3 / files.max(1) as f64
-    ))
+    if let Some(promised) = sidecar_hash(&extracted)
+        && promised != hash
+    {
+        return Err(bad(format!(
+            "{} hashes to {hash}, its sidecar says {promised}",
+            master.display()
+        )));
+    }
+    preflight_mtimes(
+        &manifest(&extracted)?,
+        std::time::SystemTime::now(),
+        MIN_AGE_S,
+    )
+    .map_err(|why| bad(format!("{}: {why}", master.display())))?;
+    Ok((took, files))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2095,15 +2274,21 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
             "rdm-bench: master of {} nodes, history {}",
             spec.nodes, spec.history
         );
-        let (path, meta) = generate_master(&spec)?;
-        // The master is where the key says it is, or the generator's two answers have drifted.
-        if path != master_path(&spec) {
-            return Err(io::Error::other(format!(
-                "the master of {key:?} is at {}, not at {}",
-                path.display(),
-                master_path(&spec).display()
-            )));
-        }
+        let (path, meta) = match shipped_master(&bench_home(), &spec)? {
+            Some(found) => found,
+            None => {
+                let made = generate_master(&spec)?;
+                // The master is where the key says it is, or the generator's two answers have drifted.
+                if made.0 != master_path(&spec) {
+                    return Err(io::Error::other(format!(
+                        "the master of {key:?} is at {}, not at {}",
+                        made.0.display(),
+                        master_path(&spec).display()
+                    )));
+                }
+                made
+            }
+        };
         masters.insert(key, (path, meta));
     }
 
@@ -2320,6 +2505,24 @@ fn prepare_copies(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hash_of_a_directory_is_the_generators_own() {
+        let home = tempfile::tempdir().expect("a scratch directory");
+        for history in [1, 10] {
+            let spec = Spec {
+                nodes: 3,
+                history,
+                seed: 7,
+            };
+            let (master, meta) =
+                crate::generator::generate_master_in(home.path(), &spec).expect("a master");
+            let (hash, counts) = hash_directory(&master).expect("a hash");
+            assert_eq!(hash, meta.master_hash, "history {history}");
+            assert_eq!(counts, [meta.amendments, meta.comments, meta.nodes]);
+        }
+        make_writable(home.path()).expect("writable");
+    }
 
     #[test]
     fn the_grid_has_its_cells_per_host_and_build() {

@@ -1555,18 +1555,11 @@ fn all_files(dir: &Path, into: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn pack_unpack_keeps_nanosecond_mtimes() {
-    let a = Home::new();
-    let b = Home::new();
-    let made = bench(a.path(), &["generate", "--nodes", "160", "--history", "10"]);
-    assert!(made.status.success(), "{made:?}");
-    let master = master_path_of(&made);
-    // A shipped master is old, and each file has a nanosecond of its own to lose: stamp the files
-    // with an hour-old time and a distinct nanosecond part.
-    make_tree_writable(&master);
+/// Make a master as a shipped one is: old, and each file with a nanosecond of its own to lose.
+fn age_master(master: &Path) {
+    make_tree_writable(master);
     let mut files = Vec::new();
-    all_files(&master, &mut files);
+    all_files(master, &mut files);
     files.sort();
     let base = SystemTime::now() - Duration::from_secs(3600);
     for (i, file) in files.iter().enumerate() {
@@ -1577,6 +1570,16 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
             .and_then(|f| f.set_modified(at))
             .expect("stamps a file");
     }
+}
+
+#[test]
+fn pack_unpack_keeps_nanosecond_mtimes() {
+    let a = Home::new();
+    let b = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "160", "--history", "10"]);
+    assert!(made.status.success(), "{made:?}");
+    let master = master_path_of(&made);
+    age_master(&master);
     let archive = a.path().join("master.tar.gz");
     let packed = bench(
         a.path(),
@@ -1652,6 +1655,213 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
         "{refused:?}"
     );
     assert!(!c.path().join("masters").exists(), "nothing was extracted");
+}
+
+#[test]
+fn a_master_of_another_generator_is_checked_from_its_own_bytes() {
+    let a = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "160", "--history", "10"]);
+    assert!(made.status.success(), "{made:?}");
+    let local = master_path_of(&made);
+    age_master(&local);
+    // Another host's generator: the name ends in a SHA this binary never makes.
+    let name = local
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    let foreign = name.rsplit_once("-g").expect("a SHA").0.to_owned() + "-gdeadbeefdeadbeef";
+    let masters = local.parent().expect("masters").to_path_buf();
+    std::fs::rename(&local, masters.join(&foreign)).expect("renames the master");
+    std::fs::rename(
+        masters.join(format!("{name}.hash")),
+        masters.join(format!("{foreign}.hash")),
+    )
+    .expect("renames the sidecar");
+    let archive = a.path().join("foreign.tar.gz");
+    let packed = bench(
+        a.path(),
+        &[
+            "pack",
+            "--master",
+            masters.join(&foreign).to_str().expect("UTF-8"),
+            "--out",
+            archive.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    assert!(
+        std::fs::read_dir(&masters).expect("masters").all(|e| e
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .contains("deadbeef")),
+        "pack made no master of its own beside the foreign one"
+    );
+    let unpack = |home: &Path, archive: &Path| {
+        bench(
+            home,
+            &[
+                "unpack",
+                "--archive",
+                archive.to_str().expect("UTF-8"),
+                "--into",
+                home.to_str().expect("UTF-8"),
+            ],
+        )
+    };
+
+    // A file of the archive changed, its SHA-256 and file count made to agree: the extraction is
+    // held to the manifest's master_hash from its own bytes, and a failed unpack leaves nothing.
+    let b = Home::new();
+    let scratch = b.path().join("tamper");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let status = Command::new("tar")
+        .args(["-xzf", archive.to_str().expect("UTF-8"), "-C"])
+        .arg(&scratch)
+        .status()
+        .expect("tar runs");
+    assert!(status.success());
+    let mut files = Vec::new();
+    all_files(&scratch.join(&foreign), &mut files);
+    files.sort();
+    let victim = files.first().expect("a file");
+    let mut bytes = std::fs::read(victim).expect("a record");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(victim, bytes).expect("a corrupted record");
+    let corrupt = b.path().join("corrupt.tar.gz");
+    let status = Command::new("tar")
+        .args([
+            "--format=pax",
+            "-czf",
+            corrupt.to_str().expect("UTF-8"),
+            "-C",
+        ])
+        .arg(&scratch)
+        .args([foreign.as_str(), &format!("{foreign}.hash")])
+        .status()
+        .expect("tar runs");
+    assert!(status.success());
+    let sum = Command::new("shasum")
+        .args(["-a", "256", corrupt.to_str().expect("UTF-8")])
+        .output()
+        .expect("shasum runs");
+    let sum = String::from_utf8_lossy(&sum.stdout)
+        .split_whitespace()
+        .next()
+        .expect("a digest")
+        .to_owned();
+    let manifest =
+        std::fs::read_to_string(format!("{}.manifest", archive.display())).expect("the manifest");
+    let manifest: String = manifest
+        .lines()
+        .map(|l| {
+            if l.starts_with("archive_sha256=") {
+                format!("archive_sha256={sum}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    std::fs::write(format!("{}.manifest", corrupt.display()), manifest).expect("a manifest");
+    let refused = unpack(b.path(), &corrupt);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("hashes to"),
+        "{refused:?}"
+    );
+    let left: Vec<String> = std::fs::read_dir(b.path().join("masters"))
+        .map(|d| {
+            d.map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(left.is_empty(), "a failed unpack leaves nothing: {left:?}");
+
+    // The good archive then unpacks in the same home, under its own name, and is read-only.
+    let unpacked = unpack(b.path(), &archive);
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let mut names: Vec<String> = std::fs::read_dir(b.path().join("masters"))
+        .expect("masters")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            foreign.clone(),
+            format!("{foreign}.hash"),
+            format!("{foreign}.shipped")
+        ],
+        "the master keeps the foreign name and none was generated"
+    );
+    let record = b.path().join("masters").join(&foreign).join("nodes");
+    let first = std::fs::read_dir(&record)
+        .expect("nodes")
+        .next()
+        .expect("a node")
+        .expect("entry");
+    assert!(
+        std::fs::metadata(first.path())
+            .expect("meta")
+            .permissions()
+            .readonly(),
+        "an unpacked master is read-only"
+    );
+    // The matrix then uses that master, and does not generate one of its own.
+    let out = b.path().join("out");
+    let grid = write_grid(b.path(), "macos", &[("warm_read_nochange", 160, 10)]);
+    let ran = matrix(b.path(), "macos", &grid, &out, &["--runs", "1"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let made_here = std::fs::read_dir(b.path().join("masters"))
+        .expect("masters")
+        .any(|e| {
+            let n = e.expect("entry").file_name().to_string_lossy().into_owned();
+            n.starts_with("n160-") && !n.contains("deadbeef")
+        });
+    assert!(!made_here, "the matrix generated no master of its own");
+}
+
+#[test]
+fn a_young_shipped_master_is_refused_and_leaves_nothing() {
+    let a = Home::new();
+    let b = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "3", "--history", "1"]);
+    assert!(made.status.success(), "{made:?}");
+    let master = master_path_of(&made);
+    let archive = a.path().join("young.tar.gz");
+    let packed = bench(
+        a.path(),
+        &[
+            "pack",
+            "--master",
+            master.to_str().expect("UTF-8"),
+            "--out",
+            archive.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let args = [
+        "unpack",
+        "--archive",
+        archive.to_str().expect("UTF-8"),
+        "--into",
+        b.path().to_str().expect("UTF-8"),
+    ];
+    for _ in 0..2 {
+        // Twice: the second is not "already there", for the first left nothing behind.
+        let refused = bench(b.path(), &args);
+        assert!(!refused.status.success(), "{refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(said.contains("younger") || said.contains("clock"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(b.path().join("masters"))
+            .expect("masters")
+            .collect();
+        assert!(left.is_empty(), "nothing is left: {left:?}");
+    }
 }
 
 #[test]
