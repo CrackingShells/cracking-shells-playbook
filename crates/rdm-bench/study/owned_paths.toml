@@ -167,6 +167,12 @@ globs = [
     "crates/rdm-bench/study/cells_expected.csv",
     "crates/rdm-bench/analysis/rdm_analysis/figures.py",
     "crates/rdm-bench/analysis/tests/test_figures.py",
+    # Coordinator, 2026-12-07: the registry's count literal, its UNSUPPORTED table and the
+    # dictionary's `path` and `ceiling_mode` enumerations must take the six new cells for the
+    # leaf's own gate and the level's `cargo test --workspace` to pass (cells_ceilings_wide
+    # report, findings 1 and 3). bench_sessions (level 4) starts from them.
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/dictionary*.json",
     "__reports__/rdm_read_path_efficiency/leaves/cells_ceilings_wide/**",
 ]
 
