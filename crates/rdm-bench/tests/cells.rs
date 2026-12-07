@@ -2869,12 +2869,9 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     );
     assert!(!few.status.success());
     // A Windows host counts the runs of each of its two passes, and names the pass.
-    let short = if cfg!(windows) {
-        "2 kept rows of 3 at runner_temp: warm_read_nochange"
-    } else {
-        "2 kept rows of 3: warm_read_nochange"
-    };
-    assert!(problems(&few).contains(short), "{}", problems(&few));
+    let pass = if cfg!(windows) { " at runner_temp" } else { "" };
+    let short = format!("2 kept rows of 3{pass}: warm_read_nochange");
+    assert!(problems(&few).contains(&short), "{}", problems(&few));
 
     // One kept row of two: a cell that lost a run.
     let first = data
@@ -2892,7 +2889,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     );
     assert!(!lost.status.success());
     assert!(
-        problems(&lost).contains("1 kept rows of 2: tree_rev"),
+        problems(&lost).contains(&format!("1 kept rows of 2{pass}: tree_rev")),
         "{}",
         problems(&lost)
     );
