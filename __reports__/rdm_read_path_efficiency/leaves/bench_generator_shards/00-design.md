@@ -34,6 +34,17 @@ same per-directory fan-out; the topology differs from the monolithic master by t
 `(nodes, history, seed, generator SHA)`; the generator SHA changes with the source, so no existing master is re-keyed. Below the thresholds
 `write_campaign` is untouched, hence `unsharded_master_hash_is_unchanged`.
 
+## Topology is a function of N (coordinator ruling, 2026-12-07)
+
+The balanced fill above is not a property of sharding: `write_campaign` (one store campaign) uses it for every N too, through the same `layout(N)`
+(level-1 nodes 1..20, each level-1 subtree owning its share of the other nodes, numbered locally by the fanout-20 rule; below 21 nodes only the root and
+part of level 1 exist). So the shape of a master depends on its node count only, never on whether it was written as shards: the 1.6k aged (sharded)
+and 1.6k fresh (one campaign) masters have the same tree, and the shape does not change at the sharding threshold inside SQ1's five sizes, which would
+have confounded the history comparison and the slope. The gate `unsharded_master_hash_is_unchanged` is replaced by `topology_is_independent_of_sharding`
+(500 aged, one campaign against 20 forced shards, shapes compared as the multiset of (depth, depth-first position of the parent, child count)). Every
+master's hash changes with this leaf (the generator SHA is in the key, so no old master is reused; pilot masters stay pilot data), and every master is
+regenerated after it.
+
 ## Shard plan
 
 | | rule |

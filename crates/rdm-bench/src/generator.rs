@@ -15,11 +15,11 @@
 //! never writes anything itself; the test `a_mirrored_and_a_plain_campaign_are_the_same_bytes`
 //! (`tests/generator.rs`) holds it to that.
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -458,12 +458,16 @@ const WORDS: [&str; 16] = [
     "node", "order", "probe", "queue", "route", "stage",
 ];
 
-/// The store's clock: a counter that starts at 2026-12-04 and moves one second a reading.
+/// The store's clock: a counter that starts `offset_secs` after 2026-12-04 and moves one second a
+/// reading.
 // TRAIT_OBJECT: Options.clock is a boxed closure, the store's seam for the wall clock
-fn counter_clock() -> Box<dyn Fn() -> SystemTime + Send + Sync> {
+fn counter_clock(offset_secs: u64) -> Box<dyn Fn() -> SystemTime + Send + Sync> {
     let ticks = AtomicU64::new(0);
     Box::new(move || {
-        UNIX_EPOCH + Duration::from_secs(CLOCK_START_SECS + ticks.fetch_add(1, Ordering::Relaxed))
+        UNIX_EPOCH
+            + Duration::from_secs(
+                CLOCK_START_SECS + offset_secs + ticks.fetch_add(1, Ordering::Relaxed),
+            )
     })
 }
 
@@ -683,83 +687,205 @@ fn prepare(dest: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes the records of `spec` into `dest` through the store, node by node.
-fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io::Result<()> {
+/// The tree of a campaign: a function of the number of nodes alone, never of how the campaign is
+/// written (coordinator ruling 2026-12-07, `bench_generator_shards/00-design.md`).
+///
+/// Node 0 is the root and nodes 1 to 20 are the level-1 nodes, the **spine**. Each level-1 node
+/// then owns a subtree: the remaining nodes are shared among the 20 of them (the first
+/// `(nodes - 21) % 20` subtrees one more), numbered locally by the fanout rule (local node `m`
+/// has the parent `(m - 1) / 20`, local 0 being the level-1 node). Nodes are listed in creation
+/// order, the spine first, then subtree after subtree, so a parent always precedes its children.
+/// Below 21 nodes only the root and part of level 1 exist.
+struct Layout {
+    /// The parent of each node, by position in creation order.
+    parents: Vec<Option<usize>>,
+    /// Whether each node has children: a directory if so, a leaf if not (the root is always a
+    /// directory).
+    has_children: Vec<bool>,
+    /// The nodes of the spine: positions `0..spine`.
+    spine: usize,
+    /// The positions of the nodes each level-1 subtree owns, apart from its level-1 node.
+    own: Vec<Range<usize>>,
+}
+
+fn layout(nodes: usize) -> Layout {
+    let spine = nodes.min(FANOUT + 1);
+    let mut parents: Vec<Option<usize>> = Vec::with_capacity(nodes);
+    parents.push(None);
+    parents.extend((1..spine).map(|_| Some(0)));
+    let rest = nodes - spine;
+    let (share, extra) = (rest / FANOUT, rest % FANOUT);
+    let mut own = Vec::with_capacity(FANOUT);
+    let mut base = spine;
+    for subtree in 0..FANOUT {
+        let len = share + usize::from(subtree < extra);
+        for m in 1..=len {
+            let local = (m - 1) / FANOUT;
+            parents.push(Some(if local == 0 {
+                subtree + 1
+            } else {
+                base + local - 1
+            }));
+        }
+        own.push(base..base + len);
+        base += len;
+    }
+    let mut has_children = vec![false; nodes];
+    for parent in parents.iter().flatten() {
+        if let Some(flag) = has_children.get_mut(*parent) {
+            *flag = true;
+        }
+    }
+    Layout {
+        parents,
+        has_children,
+        spine,
+        own,
+    }
+}
+
+/// The store on `dest`, at `Durability::Process`, with the ULIDs drawn from the stream `stream` of
+/// the seed and a clock that starts `clock_offset` seconds after [`CLOCK_START_SECS`].
+fn open_store(
+    spec: &Spec,
+    dest: &Path,
+    fs: Arc<dyn Fs + Send + Sync>,
+    stream: u64,
+    clock_offset: u64,
+) -> io::Result<CachedCampaign> {
     let options = Options {
         durability: Durability::Process,
         fs,
         // TRAIT_OBJECT: Options.rng is a boxed IdRng, the store's seam for the ULIDs it mints
-        rng: Box::new(SplitMix::new(spec.seed, 1)),
-        clock: counter_clock(),
+        rng: Box::new(SplitMix::new(spec.seed, stream)),
+        clock: counter_clock(clock_offset),
         ..Options::default()
     };
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
-    let mut store = CachedCampaign::open(dest, &slug, options).map_err(store_error)?;
+    CachedCampaign::open(dest, &slug, options).map_err(store_error)
+}
 
-    let mut rng = SplitMix::new(spec.seed, 2);
-    let mut ids: Vec<NodeId> = Vec::new();
-    let mut taken: BTreeSet<NodeId> = BTreeSet::new();
-    let mut calls = 0u64;
-    let mut op_id = |kind: &str| {
-        calls += 1;
-        format!("gen-{kind}-{calls}")
-    };
-    let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
-    for i in 0..nodes {
+/// One writer of nodes: what it remembers between nodes (the ids minted so far, the number of
+/// calls that makes the op ids) and the stream of the ids, names and text it draws.
+struct Pass<'a> {
+    spec: &'a Spec,
+    layout: &'a Layout,
+    dest: &'a Path,
+    rng: SplitMix,
+    ids: BTreeMap<usize, NodeId>,
+    taken: BTreeSet<NodeId>,
+    calls: u64,
+    /// Makes this writer's op ids distinct from another shard's.
+    infix: String,
+}
+
+impl<'a> Pass<'a> {
+    fn new(spec: &'a Spec, layout: &'a Layout, dest: &'a Path, rng: SplitMix) -> Self {
+        Self {
+            spec,
+            layout,
+            dest,
+            rng,
+            ids: BTreeMap::new(),
+            taken: BTreeSet::new(),
+            calls: 0,
+            infix: String::new(),
+        }
+    }
+
+    /// Writes the nodes at the positions `range` of the layout through `store`, one by one.
+    fn write(&mut self, store: &mut CachedCampaign, range: Range<usize>) -> io::Result<()> {
+        for i in range {
+            self.write_one(store, i)?;
+        }
+        Ok(())
+    }
+
+    fn write_one(&mut self, store: &mut CachedCampaign, i: usize) -> io::Result<()> {
+        let taken = &self.taken;
         let id: NodeId =
-            mint_id(&mut rng, |c: &NodeId| taken.contains(c)).map_err(io::Error::other)?;
-        taken.insert(id.clone());
-        let name = format!("{}-{i}", rng.pick(&WORDS));
-        let node = match ids.get(i.saturating_sub(1) / FANOUT) {
+            mint_id(&mut self.rng, |c: &NodeId| taken.contains(c)).map_err(io::Error::other)?;
+        self.taken.insert(id.clone());
+        let name = format!("{}-{i}", self.rng.pick(&WORDS));
+        let parent = match self.layout.parents.get(i).copied().flatten() {
+            None => None,
+            Some(p) => Some(self.ids.get(&p).ok_or_else(|| {
+                io::Error::other(format!("node {i} was listed before its parent {p}"))
+            })?),
+        };
+        let node = match parent {
             None => dir_node(id.clone(), SLUG, None),
-            Some(parent) if i * FANOUT + 1 < nodes => dir_node(id.clone(), &name, Some(parent)),
+            Some(parent) if self.layout.has_children.get(i).copied().unwrap_or(false) => {
+                dir_node(id.clone(), &name, Some(parent))
+            }
             Some(parent) => leaf_node(id.clone(), &name, parent),
         };
+        let header = producer_header(&self.op_id("create"), Some("create"));
         let created = store
             .create(Request {
-                header: producer_header(&op_id("create"), Some("create")),
+                header,
                 op: CreateOp {
                     node,
                     position: None,
                 },
             })
             .map_err(store_error)?;
-        ids.push(id.clone());
-        if spec.history == 1 {
-            continue;
+        self.ids.insert(i, id.clone());
+        if self.spec.history == 1 {
+            return Ok(());
         }
-        let mut node = stored_node(dest, &id)?;
+        let mut node = stored_node(self.dest, &id)?;
         let mut rev: Rev = created.result.rev;
-        for round in 1..spec.history {
-            amend(&mut node, round, &mut rng)?;
-            let written = store
+        for round in 1..self.spec.history {
+            amend(&mut node, round, &mut self.rng)?;
+            let header = producer_header(&self.op_id("amend"), Some("amend"));
+            let done = store
                 .replace(Request {
-                    header: producer_header(&op_id("amend"), Some("amend")),
+                    header,
                     op: ReplaceOp {
                         expected_rev: Some(rev),
                         node: node.clone(),
                     },
                 })
                 .map_err(store_error)?;
-            rev = written.result.rev;
+            rev = done.result.rev;
             if COMMENT_ROUNDS.contains(&round) {
+                let text = vec![format!(
+                    "{} {} noted",
+                    self.rng.pick(&WORDS),
+                    self.rng.pick(&WORDS)
+                )];
+                let header = producer_header(&self.op_id("comment"), None);
                 store
                     .comment(Request {
-                        header: producer_header(&op_id("comment"), None),
+                        header,
                         op: CommentOp {
                             node_id: id.clone(),
-                            text: vec![format!("{} {} noted", rng.pick(&WORDS), rng.pick(&WORDS))],
+                            text,
                         },
                     })
                     .map_err(store_error)?;
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    fn op_id(&mut self, kind: &str) -> String {
+        self.calls += 1;
+        format!("gen-{kind}-{}{}", self.infix, self.calls)
+    }
+}
+
+/// Writes the records of `spec` into `dest` through the store, node by node, on one handle.
+fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io::Result<()> {
+    let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
+    let layout = layout(nodes);
+    let mut store = open_store(spec, dest, fs, 1, 0)?;
+    Pass::new(spec, &layout, dest, SplitMix::new(spec.seed, 2)).write(&mut store, 0..nodes)
 }
 
 /// A cold open of the campaign at `dest` on the plain file system must show no diagnostics.
-fn open_cold(dest: &Path) -> io::Result<()> {
+pub(crate) fn open_cold(dest: &Path) -> io::Result<()> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
     let mut campaign =
         CachedCampaign::open(dest, &slug, Options::default()).map_err(store_error)?;
@@ -774,16 +900,251 @@ fn open_cold(dest: &Path) -> io::Result<()> {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Shards, and their union
+
+/// Level-1 subtrees, hence shards.
+const SHARDS: usize = FANOUT;
+
+/// The seconds of the store's clock one shard may use: the spine takes the first span, shard `s`
+/// the span `s + 1`. A call reads the clock a handful of times and a shard makes about 10 000
+/// calls, so a span of 2^17 seconds is far more than a shard needs; the union asserts it.
+const SPAN_SECS: u64 = 1 << 17;
+
+/// Aged masters of this many nodes or more are written as shards.
+const AGED_SHARDED_FROM: u32 = 1_600;
+
+/// Fresh masters of this many nodes or more are written as shards.
+const FRESH_SHARDED_FROM: u32 = 5_000;
+
+/// Whether the campaign is written as shards: `force` says so when the caller decides (the
+/// tests do), else the thresholds of the study.
+fn sharded(spec: &Spec, force: Option<bool>) -> bool {
+    force.unwrap_or(
+        spec.nodes
+            >= if spec.history > 1 {
+                AGED_SHARDED_FROM
+            } else {
+                FRESH_SHARDED_FROM
+            },
+    )
+}
+
+/// How many shards are written at once: `RDM_BENCH_JOBS` when set, else the lesser of 6 and half
+/// the cores, and never more than the shards there are.
+fn workers(shards: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    std::env::var("RDM_BENCH_JOBS")
+        .ok()
+        .and_then(|jobs| jobs.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| (cores / 2).min(6))
+        .clamp(1, shards.max(1))
+}
+
+/// The names (`dir/file`) of the record files of `dir`.
+fn listed(dir: &Path) -> io::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for record_dir in RECORD_DIRS {
+        for name in record_names(&dir.join(record_dir))? {
+            names.insert(format!("{record_dir}/{name}"));
+        }
+    }
+    Ok(names)
+}
+
+/// Writes shard `shard` of the campaign of `spec` into `dir` (absent or empty) and returns the
+/// names of its spine files. Every record goes through the store.
+///
+/// The shard replays the spine with the streams and the clock of an unsharded campaign, so every
+/// shard's spine is the same files, byte for byte. It then opens the store again, with a stream of
+/// its own for the ULIDs, the node ids and the text, and a clock that starts after the spine and
+/// after the shards before it, and writes its own subtree: its names are its own, and its ULIDs
+/// sort after the spine and the shards before it.
+pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<BTreeSet<String>> {
+    prepare(dir)?;
+    let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
+    let layout = layout(nodes);
+    let own = layout
+        .own
+        .get(shard)
+        .cloned()
+        .ok_or_else(|| io::Error::other(format!("no shard {shard}")))?;
+    let stream = u64::try_from(shard).map_err(io::Error::other)?;
+    let mut pass = Pass::new(spec, &layout, dir, SplitMix::new(spec.seed, 2));
+    let mut store = open_store(spec, dir, Arc::new(GenFs::new(dir)), 1, 0)?;
+    pass.write(&mut store, 0..layout.spine)?;
+    drop(store);
+    let spine = listed(dir)?;
+    let mut store = open_store(
+        spec,
+        dir,
+        Arc::new(GenFs::new(dir)),
+        1_000 + stream,
+        (stream + 1) * SPAN_SECS,
+    )?;
+    pass.rng = SplitMix::new(spec.seed, 2_000 + stream);
+    pass.infix = format!("s{shard}-");
+    pass.write(&mut store, own)?;
+    drop(store);
+    // The writer's scratch is not part of a campaign: no lock, no holder, no tmp, no intent.
+    match std::fs::remove_dir_all(dir.join(".rdm")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(spine)
+}
+
+/// The time in ms of a record named by a ULID (`<ULID>.json`), when it is one.
+fn ulid_ms(name: &str) -> Option<u64> {
+    const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let stem = name.rsplit('/').next()?.strip_suffix(".json")?;
+    let mut ms = 0u64;
+    for c in stem.chars().take(10) {
+        ms = (ms << 5) | u64::try_from(ALPHABET.find(c)?).ok()?;
+    }
+    Some(ms)
+}
+
+/// Whether a record of `record_dir/name` is a ULID inside the clock span that starts `span`
+/// spans after the clock's start.
+fn in_span(name: &str, span: u64) -> bool {
+    let from = (CLOCK_START_SECS + span * SPAN_SECS) * 1000;
+    ulid_ms(name).is_some_and(|ms| (from..from + SPAN_SECS * 1000).contains(&ms))
+}
+
+/// Merges the shards, each given as its directory and the names of its spine files, into `dest`
+/// by renaming every file.
+///
+/// A file of the spine is in every shard and must be the same bytes: the first copy is kept, the
+/// others are compared with it, and a difference fails with the path. Any other name must be new.
+/// This is checked before the rename, which would replace a file without a word. The ULIDs of the
+/// own records of shard `s` must lie in its clock span, after the spine's and the earlier shards',
+/// so that the amendments of the union are in the order they would have had in one campaign.
+pub(crate) fn union_shards(dest: &Path, shards: &[(PathBuf, BTreeSet<String>)]) -> io::Result<()> {
+    let mut placed: HashSet<String> = HashSet::new();
+    let first = shards.first().map(|(_, spine)| spine);
+    for (s, (dir, spine)) in shards.iter().enumerate() {
+        if Some(spine) != first {
+            return Err(invalid_data(format!(
+                "the spine of {} is not the spine of the first shard",
+                dir.display()
+            )));
+        }
+        let own_span = u64::try_from(s).map_err(io::Error::other)? + 1;
+        for record_dir in RECORD_DIRS {
+            std::fs::create_dir_all(dest.join(record_dir))?;
+            for name in record_names(&dir.join(record_dir))? {
+                let key = format!("{record_dir}/{name}");
+                let from = dir.join(&key);
+                let to = dest.join(&key);
+                let of_the_spine = spine.contains(&key);
+                if record_dir != "nodes" && !in_span(&name, if of_the_spine { 0 } else { own_span })
+                {
+                    return Err(invalid_data(format!(
+                        "{} is not in the clock span of {}",
+                        from.display(),
+                        if of_the_spine {
+                            "the spine"
+                        } else {
+                            "its shard"
+                        }
+                    )));
+                }
+                if !placed.insert(key) {
+                    if !of_the_spine {
+                        return Err(invalid_data(format!(
+                            "{} is already in the union and is not a spine file",
+                            from.display()
+                        )));
+                    }
+                    if std::fs::read(&from)? != std::fs::read(&to)? {
+                        return Err(invalid_data(format!(
+                            "{} differs from the spine file already in the union",
+                            from.display()
+                        )));
+                    }
+                    std::fs::remove_file(&from)?;
+                    continue;
+                }
+                std::fs::rename(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes the campaign of `spec` as shards, a pool of [`workers`] at a time, and merges them into
+/// `dest`. The shard directories are `<dest>.shards`, a sibling, and are gone when this returns.
+fn write_sharded(spec: &Spec, dest: &Path) -> io::Result<()> {
+    if spec.nodes <= u32::try_from(FANOUT).unwrap_or(u32::MAX) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} nodes are too few for {SHARDS} shards", spec.nodes),
+        ));
+    }
+    let mut root = dest.as_os_str().to_os_string();
+    root.push(".shards");
+    let root = PathBuf::from(root);
+    let built = write_pool(spec, &root).and_then(|shards| union_shards(dest, &shards));
+    let removed = std::fs::remove_dir_all(&root);
+    built?;
+    removed
+}
+
+/// Writes every shard under `root`, and returns each shard's directory and spine names.
+fn write_pool(spec: &Spec, root: &Path) -> io::Result<Vec<(PathBuf, BTreeSet<String>)>> {
+    prepare(root)?;
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let results: Mutex<Vec<(usize, io::Result<BTreeSet<String>>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers(SHARDS) {
+            scope.spawn(|| {
+                while !failed.load(Ordering::Relaxed) {
+                    let shard = next.fetch_add(1, Ordering::Relaxed);
+                    if shard >= SHARDS {
+                        break;
+                    }
+                    let spine = write_shard(spec, shard, &root.join(format!("s{shard:02}")));
+                    if spine.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                    results
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((shard, spine));
+                }
+            });
+        }
+    });
+    let mut done = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(shard, _)| *shard);
+    let mut shards = Vec::with_capacity(SHARDS);
+    for (shard, spine) in done {
+        shards.push((root.join(format!("s{shard:02}")), spine?));
+    }
+    if shards.len() != SHARDS {
+        return Err(io::Error::other("a shard was not written"));
+    }
+    Ok(shards)
+}
+
 /// `generate` on the file system `fs`; also returns the instant the last record was written.
 fn generate_on(
     spec: &Spec,
     dest: &Path,
     fs: Arc<dyn Fs + Send + Sync>,
+    force: Option<bool>,
 ) -> io::Result<(Meta, Instant)> {
     check_spec(spec)?;
     prepare(dest)?;
     let started = Instant::now();
-    write_campaign(spec, dest, fs)?;
+    if sharded(spec, force) {
+        write_sharded(spec, dest)?;
+    } else {
+        write_campaign(spec, dest, fs)?;
+    }
     let written = Instant::now();
     // The writer's scratch is not part of a campaign: no lock, no holder, no tmp, no intent.
     match std::fs::remove_dir_all(dest.join(".rdm")) {
@@ -841,13 +1202,19 @@ pub fn generate(spec: &Spec, dest: &Path) -> io::Result<Meta> {
 /// `generate` through `GenFs`, and the instant the last record was written.
 fn generate_through_mirror(spec: &Spec, dest: &Path) -> io::Result<(Meta, Instant)> {
     // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
-    generate_on(spec, dest, Arc::new(GenFs::new(dest)))
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)), None)
 }
 
 /// `generate` on the plain file system, for the test that holds `GenFs` to the same bytes.
 #[cfg(test)]
 pub(crate) fn generate_plain(spec: &Spec, dest: &Path) -> io::Result<Meta> {
-    generate_on(spec, dest, Arc::new(RealFs)).map(|(meta, _)| meta)
+    generate_on(spec, dest, Arc::new(RealFs), Some(false)).map(|(meta, _)| meta)
+}
+
+/// `generate` with `force` choosing whether to write shards, for the tests that hold the two to the same shape.
+#[cfg(test)]
+pub(crate) fn generate_with(spec: &Spec, dest: &Path, force: Option<bool>) -> io::Result<Meta> {
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)), force).map(|(meta, _)| meta)
 }
 
 /// The directory holding masters, run copies and scratch: `RDM_BENCH_HOME`, else `.rdm-bench` in the
@@ -1290,6 +1657,22 @@ mod tests {
         assert_eq!(
             (mirrored.nodes, mirrored.amendments, mirrored.comments),
             (3, 30, 6)
+        );
+    }
+
+    #[test]
+    fn a_fresh_campaign_written_as_shards_has_the_cell_counts() {
+        let spec = Spec {
+            nodes: 45,
+            history: 1,
+            seed: 5,
+        };
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let meta = generate_with(&spec, &root.path().join("c"), Some(true)).expect("shards");
+        assert_eq!((meta.nodes, meta.amendments, meta.comments), (45, 45, 0));
+        assert!(
+            !root.path().join("c.shards").exists(),
+            "the shard directories are gone"
         );
     }
 
