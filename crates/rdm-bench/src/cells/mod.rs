@@ -938,6 +938,32 @@ fn settle_error(e: io::Error, mut measured: Measured) -> io::Result<Measured> {
     }
 }
 
+/// The slowest iteration that still gets two warm-up iterations, in seconds.
+const WARMUP_2_MAX_S: f64 = 0.1;
+/// The slowest iteration that is repeated at all, in seconds: above it one iteration is a pass over
+/// more than 10^5 files and is the measurement.
+const REPEAT_MAX_S: f64 = 3.0;
+/// The time a run may spend on timed iterations, in seconds (R03 §5).
+const BUDGET_S: f64 = 1.0;
+/// The most iterations the rule can ask for, warm-up included: 2 and 10.
+pub const MAX_ITERATIONS: u32 = 12;
+
+/// The warm-up and the `k` of a latency cell, decided from the time `t` of its first iteration (R03 §5):
+/// up to 0.1 s two warm-up iterations, up to 3 s one, and `k = min(10, max(3, floor(1 s / t)))` for
+/// both; above 3 s no warm-up and `k = 1`, `prepare` having made an open and two revalidating reads.
+/// `k` is at least 3 wherever `t` is at most 3 s, so there is always a median of three.
+#[must_use]
+pub fn budget_k(t: Duration) -> (u32, u32) {
+    let s = t.as_secs_f64();
+    if s > REPEAT_MAX_S {
+        return (0, 1);
+    }
+    let warmup = if s <= WARMUP_2_MAX_S { 2 } else { 1 };
+    // CAST: f64 -> u32; the quotient is not negative and the cast saturates, the cap below is 10.
+    let fits = (BUDGET_S / s).floor() as u32;
+    (warmup, fits.clamp(3, 10))
+}
+
 /// Run one cell on the run copy `campaign`: prepare it, hold its first iteration to the signature,
 /// discard the warm-up and time the rest.
 ///
@@ -961,9 +987,17 @@ pub fn measure(
     if let Some(seconds) = tuning.window_s {
         cell.set_window_s(seconds);
     }
-    let warmup = tuning.warmup.unwrap_or(def.warmup);
-    let k = tuning.k.unwrap_or(def.k);
-    cell.set_iterations(warmup + k);
+    // The rule decides after the first iteration; a tuned count, a window and `cold_open` (warm-up 0,
+    // `k` 1 by its definition) keep what they were given.
+    let adaptive = tuning.warmup.is_none()
+        && tuning.k.is_none()
+        && def.window_s == 0
+        && def.name != "cold_open";
+    let (mut warmup, mut k) = (
+        tuning.warmup.unwrap_or(def.warmup),
+        tuning.k.unwrap_or(def.k),
+    );
+    cell.set_iterations(if adaptive { MAX_ITERATIONS } else { warmup + k });
     if let Err(e) = cell.prepare(campaign, Arc::clone(fs)) {
         return settle_error(e, measured);
     }
@@ -977,7 +1011,8 @@ pub fn measure(
     let budget = Duration::from_secs(u64::from(def.budget_s));
     let mut spent = Duration::ZERO;
     measured.warmup = warmup;
-    for i in 0..warmup + k {
+    let mut i = 0;
+    while i < warmup + k {
         if let Err(e) = cell.arm() {
             return settle_error(e, measured);
         }
@@ -991,6 +1026,10 @@ pub fn measure(
             hold_to_signature(cell, fs, &mut measured);
             if !measured.signature_ok {
                 return Ok(measured);
+            }
+            if adaptive {
+                (warmup, k) = budget_k(elapsed);
+                measured.warmup = warmup;
             }
         }
         if i + 1 == warmup {
@@ -1007,7 +1046,10 @@ pub fn measure(
             ));
             measured.k += reported.map_or(1, |r| r.lookups);
             spent += elapsed;
-            if u32::try_from(measured.ns.len()).is_ok_and(|n| n >= MIN_K) && spent >= budget {
+            if !adaptive
+                && u32::try_from(measured.ns.len()).is_ok_and(|n| n >= MIN_K)
+                && spent >= budget
+            {
                 break;
             }
             // A cell that counts lookups must not report more of them than a row may hold.
@@ -1015,6 +1057,7 @@ pub fn measure(
                 break;
             }
         }
+        i += 1;
     }
     measured.counts = fs.snapshot();
     hold_to_all_iterations(cell, &mut measured);
@@ -1066,4 +1109,52 @@ fn measure_window(
         }
     }
     Ok(measured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(s: f64) -> Duration {
+        Duration::from_secs_f64(s)
+    }
+
+    #[test]
+    fn k_follows_the_time_budget() {
+        // Up to 0.1 s: two warm-up iterations and k from a budget of 1 s, held between 3 and 10.
+        assert_eq!(
+            budget_k(secs(0.0)),
+            (2, 10),
+            "an instant iteration: the cap"
+        );
+        assert_eq!(budget_k(secs(0.0005)), (2, 10));
+        assert_eq!(
+            budget_k(secs(0.1)),
+            (2, 10),
+            "0.1 s is in the first row, and fits 10"
+        );
+        assert_eq!(budget_k(secs(0.0999)), (2, 10));
+        // Up to 3 s: one warm-up iteration, the same k.
+        assert_eq!(
+            budget_k(secs(0.1001)),
+            (1, 9),
+            "just above 0.1 s: 1 s / t = 9"
+        );
+        assert_eq!(budget_k(secs(0.25)), (1, 4));
+        assert_eq!(budget_k(secs(0.34)), (1, 3));
+        assert_eq!(budget_k(secs(1.0)), (1, 3), "the floor of three");
+        assert_eq!(budget_k(secs(3.0)), (1, 3), "3 s is in the second row");
+        // Above 3 s: the iteration is the measurement.
+        assert_eq!(budget_k(secs(3.0001)), (0, 1));
+        assert_eq!(budget_k(secs(160.0)), (0, 1));
+    }
+
+    #[test]
+    fn a_registered_cell_is_pure_unless_it_changes_the_copy() {
+        for def in &PATHS {
+            let writes =
+                def.family == Family::Write || def.writer || def.name == "warm_read_after_change";
+            assert_eq!(is_pure(def), !writes, "{}", def.name);
+        }
+    }
 }

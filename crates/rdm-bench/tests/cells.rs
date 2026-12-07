@@ -1527,6 +1527,261 @@ fn session_order_is_randomized() {
     assert_ne!(order("ubuntu"), mac, "another host has an order of its own");
 }
 
+/// Every file under `dir`, recursively.
+fn all_files(dir: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            all_files(&path, into);
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+#[test]
+fn pack_unpack_keeps_nanosecond_mtimes() {
+    let a = Home::new();
+    let b = Home::new();
+    let made = bench(a.path(), &["generate", "--nodes", "160", "--history", "10"]);
+    assert!(made.status.success(), "{made:?}");
+    let master = master_path_of(&made);
+    // A shipped master is old, and each file has a nanosecond of its own to lose: stamp the files
+    // with an hour-old time and a distinct nanosecond part.
+    make_tree_writable(&master);
+    let mut files = Vec::new();
+    all_files(&master, &mut files);
+    files.sort();
+    let base = SystemTime::now() - Duration::from_secs(3600);
+    for (i, file) in files.iter().enumerate() {
+        let at = base + Duration::from_nanos(1 + (i as u64 * 7919) % 999_999_937);
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|f| f.set_modified(at))
+            .expect("stamps a file");
+    }
+    let archive = a.path().join("master.tar.gz");
+    let packed = bench(
+        a.path(),
+        &[
+            "pack",
+            "--master",
+            master.to_str().expect("UTF-8"),
+            "--out",
+            archive.to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let unpack = |archive: &Path| {
+        bench(
+            b.path(),
+            &[
+                "unpack",
+                "--archive",
+                archive.to_str().expect("UTF-8"),
+                "--into",
+                b.path().to_str().expect("UTF-8"),
+            ],
+        )
+    };
+    let unpacked = unpack(&archive);
+    assert!(unpacked.status.success(), "{unpacked:?}");
+    let said = String::from_utf8_lossy(&unpacked.stdout).into_owned();
+    assert!(said.contains("hash_tree_us_per_file="), "{said}");
+
+    let name = master.file_name().expect("a name");
+    let there = b.path().join("masters").join(name);
+    let work = b.path().join("work").join(name);
+    // Path, size and mtime to the nanosecond, in the master, the unpacked master and its working copy.
+    for copy in [&there, &work] {
+        let same = bench(
+            a.path(),
+            &[
+                "verify-copy",
+                "--master",
+                master.to_str().expect("UTF-8"),
+                "--campaign",
+                copy.to_str().expect("UTF-8"),
+            ],
+        );
+        assert!(same.status.success(), "{}: {same:?}", copy.display());
+    }
+
+    // The archive is held to its SHA-256, and the extraction to the file count of its manifest.
+    let c = Home::new();
+    let torn = c.path().join("torn.tar.gz");
+    let mut bytes = std::fs::read(&archive).expect("the archive");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&torn, bytes).expect("a torn archive");
+    std::fs::copy(
+        format!("{}.manifest", archive.display()),
+        format!("{}.manifest", torn.display()),
+    )
+    .expect("its manifest");
+    let refused = bench(
+        c.path(),
+        &[
+            "unpack",
+            "--archive",
+            torn.to_str().expect("UTF-8"),
+            "--into",
+            c.path().to_str().expect("UTF-8"),
+        ],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("SHA-256"),
+        "{refused:?}"
+    );
+    assert!(!c.path().join("masters").exists(), "nothing was extracted");
+}
+
+#[test]
+fn projection_above_budget_is_refused() {
+    let home = Home::new();
+    let build = if cfg!(feature = "profile") {
+        "on"
+    } else {
+        "off"
+    };
+    // One cell the table prices at an hour a run, asked for twice: two hours against a budget of one.
+    let table = home.path().join("cost_table.csv");
+    std::fs::write(
+        &table,
+        format!(
+            "host,build_profile,path,nodes,history,iter_s,warmup,k,setup_s,per_run_s,label\n\
+             mac,{build},warm_read_nochange,160,1,0.001,2,10,0.1,3600,M\n"
+        ),
+    )
+    .expect("a table");
+    let grid = write_grid(home.path(), "mac", &[("warm_read_nochange", 160, 1)]);
+    let out = home.path().join("out");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--runs",
+            "2",
+            "--cost-table",
+            table.to_str().expect("UTF-8"),
+        ];
+        args.extend_from_slice(extra);
+        matrix(home.path(), "mac", &grid, &out, &args)
+    };
+    let refused = run(&["--max-hours", "1"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        said.contains("2h00") && said.contains("--accept-projection"),
+        "it names what it projects and the flag: {said}"
+    );
+    assert!(!out.join("runs.csv").exists(), "nothing ran");
+    let printed = String::from_utf8_lossy(&refused.stdout).into_owned();
+    assert!(
+        printed.starts_with("projected 2h00 (1 cells, 2 runs;"),
+        "{printed}"
+    );
+
+    let accepted = run(&["--max-hours", "1", "--accept-projection"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert_eq!(read_csv(&out.join("runs.csv")).len(), 2);
+    let done = String::from_utf8_lossy(&accepted.stdout).into_owned();
+    assert!(
+        done.contains("against actual"),
+        "projected against actual at the end: {done}"
+    );
+
+    // A host the table has no rows for is not guessed at, and is never refused.
+    let ci_out = home.path().join("ci");
+    let ci_grid = write_grid(home.path(), "macos", &[("warm_read_nochange", 160, 1)]);
+    let ci = matrix(
+        home.path(),
+        "macos",
+        &ci_grid,
+        &ci_out,
+        &[
+            "--runs",
+            "1",
+            "--cost-table",
+            table.to_str().expect("UTF-8"),
+            "--max-hours",
+            "0",
+        ],
+    );
+    assert!(ci.status.success(), "{ci:?}");
+    assert!(
+        String::from_utf8_lossy(&ci.stdout).contains("no model"),
+        "{ci:?}"
+    );
+}
+
+#[test]
+fn the_k_rule_decides_after_the_first_iteration() {
+    let home = Home::new();
+    // 160 nodes: an iteration is far under 0.1 s, so two warm-up iterations and the cap of ten.
+    let warm = small_cell(home.path(), "warm_read_nochange", "160", "1", &[]);
+    assert!(warm.status.success(), "{warm:?}");
+    let said = key_values(&warm);
+    assert_eq!(
+        (said["warmup"].as_str(), said["k"].as_str()),
+        ("2", "10"),
+        "{said:?}"
+    );
+    // `cold_open` keeps its definition, and a tuned count keeps what it was given.
+    let cold = key_values(&small_cell(home.path(), "cold_open", "160", "1", &[]));
+    assert_eq!((cold["warmup"].as_str(), cold["k"].as_str()), ("0", "1"));
+    let tuned = key_values(&small_cell(
+        home.path(),
+        "warm_read_nochange",
+        "160",
+        "1",
+        &["--warmup", "1", "--k", "4"],
+    ));
+    assert_eq!((tuned["warmup"].as_str(), tuned["k"].as_str()), ("1", "4"));
+}
+
+#[test]
+fn bin_mimalloc_routes_the_allocator_cell_to_its_binary() {
+    let home = Home::new();
+    let grid = write_grid(
+        home.path(),
+        "macos",
+        &[("ceiling_decode_value_mimalloc", 160, 10)],
+    );
+    let out = home.path().join("plain");
+    let plain = matrix(home.path(), "macos", &grid, &out, &["--runs", "2"]);
+    assert!(plain.status.success(), "{plain:?}");
+    for row in read_csv(&out.join("runs.csv")) {
+        assert_eq!(row["excluded"], "1");
+        assert_eq!(
+            row["exclusion_reason"], "allocator",
+            "no binary, no cell: {row:?}"
+        );
+    }
+    // Given a binary, the cell runs there: this very binary has no mimalloc, so it answers for
+    // itself (`Unsupported`), which is not the matrix's `allocator`.
+    let out = home.path().join("routed");
+    let exe = env!("CARGO_BIN_EXE_rdm-bench");
+    let routed = matrix(
+        home.path(),
+        "macos",
+        &grid,
+        &out,
+        &["--runs", "2", "--bin-mimalloc", exe],
+    );
+    assert!(routed.status.success(), "{routed:?}");
+    for row in read_csv(&out.join("runs.csv")) {
+        if cfg!(feature = "mimalloc") {
+            assert_eq!(row["excluded"], "0", "{row:?}");
+        } else {
+            assert!(
+                row["exclusion_reason"].starts_with("unsupported: "),
+                "the binary itself said so: {row:?}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // G6: the datasets conform to the contract, every expected cell is there, and the checks are shown
 // to see what they are for.

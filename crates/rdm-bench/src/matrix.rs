@@ -22,7 +22,7 @@ use crate::csv::{
     write_runs, write_stages, write_throughput,
 };
 use crate::generator::{
-    Fnv1a, Meta, Spec, bench_home, generate_master, make_writable, master_path,
+    Fnv1a, Meta, Spec, bench_home, generate_master, generate_master_in, make_writable, master_path,
 };
 
 /// The seed of every master the study generates.
@@ -72,6 +72,12 @@ pub struct MatrixArgs {
     /// The binary built with `--features mimalloc` that runs `ceiling_decode_value_mimalloc`; without
     /// it that cell is an excluded row with the reason `allocator`.
     pub bin_mimalloc: Option<PathBuf>,
+    /// The budget of the projection, in hours; the host's own when `None`.
+    pub max_hours: Option<f64>,
+    /// Run although the projection is above the budget.
+    pub accept_projection: bool,
+    /// A `cost_table.csv` of one's own, in place of the embedded one: the tests of the refusal.
+    pub cost_table: Option<PathBuf>,
     /// Start although another `cargo`, `rustc` or `rdm-bench generate` runs: for the tests of the matrix
     /// itself, which cannot know what else the machine builds. A real run never sets it.
     pub ignore_builders: bool,
@@ -507,8 +513,11 @@ pub fn shipped_marker(master: &Path) -> PathBuf {
 /// Where the working copy of the master at `master` lives: beside the masters, under `work/`.
 #[must_use]
 pub fn work_path(master: &Path) -> PathBuf {
-    bench_home()
-        .join("work")
+    let home = master
+        .parent()
+        .and_then(Path::parent)
+        .map_or_else(bench_home, Path::to_path_buf);
+    home.join("work")
         .join(master.file_name().unwrap_or_default())
 }
 
@@ -788,6 +797,531 @@ pub mod host {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The projection: what the matrix will cost, printed before the first run and held to a budget
+
+/// The per-run cost of every cell of the three machines, from the pilot (`budget.py --emit`): data, not
+/// a model in Rust. The CI runners have no rows.
+const COST_TABLE: &str = include_str!("../study/cost_table.csv");
+
+/// What the table is called in the projection line.
+const MODEL_NOTE: &str = "model of 2026-12-07 pilot";
+
+/// One row of `cost_table.csv`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CostRow {
+    pub host: String,
+    pub build: String,
+    pub path: String,
+    pub nodes: u32,
+    pub history: u32,
+    /// Seconds of one run of the cell, setup included.
+    pub per_run_s: f64,
+    /// How the row was priced: `M` measured, `I` interpolated, `A` and `E` extrapolated.
+    pub label: String,
+}
+
+/// Parse the text of `cost_table.csv`.
+///
+/// # Errors
+///
+/// `InvalidData` for a missing column or a number that is not one.
+pub fn parse_cost_table(text: &str) -> io::Result<Vec<CostRow>> {
+    let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().unwrap_or("").split(',').collect();
+    let column = |name: &str| {
+        header
+            .iter()
+            .position(|c| *c == name)
+            .ok_or_else(|| bad(format!("cost_table.csv has no {name} column")))
+    };
+    let (host, build, path, nodes, history, per_run, label) = (
+        column("host")?,
+        column("build_profile")?,
+        column("path")?,
+        column("nodes")?,
+        column("history")?,
+        column("per_run_s")?,
+        column("label")?,
+    );
+    let mut rows = Vec::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        let cells: Vec<&str> = line.split(',').collect();
+        let at = |i: usize| {
+            cells
+                .get(i)
+                .copied()
+                .ok_or_else(|| bad(format!("short row {line:?}")))
+        };
+        rows.push(CostRow {
+            host: at(host)?.to_owned(),
+            build: at(build)?.to_owned(),
+            path: at(path)?.to_owned(),
+            nodes: at(nodes)?
+                .parse()
+                .map_err(|e| bad(format!("{line:?}: {e}")))?,
+            history: at(history)?
+                .parse()
+                .map_err(|e| bad(format!("{line:?}: {e}")))?,
+            per_run_s: at(per_run)?
+                .parse()
+                .map_err(|e| bad(format!("{line:?}: {e}")))?,
+            label: at(label)?.to_owned(),
+        });
+    }
+    Ok(rows)
+}
+
+/// What this host measured of itself before the first run: seconds a file costs to walk (the
+/// preflight of every master) and to copy (the first working copy made).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rates {
+    pub walk_s_per_file: f64,
+    pub copy_s_per_file: f64,
+}
+
+/// The projected cost of a matrix.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Projection {
+    /// Everything, in seconds.
+    pub total_s: f64,
+    /// The cells' runs, from the table.
+    pub table_s: f64,
+    /// The working copies still to make.
+    pub copy_s: f64,
+    /// The checkpoints: every 25 restores of a master's copy, and one at the end.
+    pub checkpoint_s: f64,
+    pub cells: usize,
+    pub runs: u32,
+    /// Share of the cells priced by an extrapolation of `E` or `A`, in percent.
+    pub e_percent: f64,
+    pub a_percent: f64,
+    /// The costliest cells: name, nodes, history, runs and seconds.
+    pub costliest: Vec<(String, u32, u32, u32, f64)>,
+    /// Seconds by family of cell.
+    pub by_family: BTreeMap<String, f64>,
+    /// Cells of the grid that the table has no row for.
+    pub unpriced: Vec<String>,
+}
+
+/// The family of a cell by name, as it is named in the report.
+fn family_name(path: &str) -> String {
+    registry()
+        .iter()
+        .map(|c| c.def())
+        .find(|d| d.name == path)
+        .map_or_else(
+            || "unknown".to_owned(),
+            |d| format!("{:?}", d.family).to_lowercase(),
+        )
+}
+
+/// What is projected: the grid's rows of one host and build, `--runs`, the file count of each master and
+/// the masters whose working copy is still to make.
+#[derive(Clone, Copy, Debug)]
+pub struct Ask<'a> {
+    pub rows: &'a [Expected],
+    pub over: u32,
+    pub host: &'a str,
+    pub build: &'a str,
+    pub files: &'a BTreeMap<(u32, u32), u64>,
+    pub to_copy: &'a [(u32, u32)],
+}
+
+/// Project the matrix of `rows` on `host` and `build`: the sum of `runs x per_run_s` over the table,
+/// plus the working copies still to make (`to_copy`, at the measured copy rate) and the checkpoints of
+/// every master (`ceil(restores / 25) + 1` walks at the measured walk rate). `None` for a host the table
+/// has no row for: no model, and no guess.
+#[must_use]
+pub fn project(table: &[CostRow], ask: &Ask, rates: &Rates) -> Option<Projection> {
+    let Ask {
+        rows,
+        over,
+        host,
+        build,
+        files,
+        to_copy,
+    } = *ask;
+    let mine: Vec<&CostRow> = table
+        .iter()
+        .filter(|r| r.host == host && r.build == build)
+        .collect();
+    if table.iter().all(|r| r.host != host) {
+        return None;
+    }
+    let mut p = Projection::default();
+    let mut restores: BTreeMap<(u32, u32), u64> = BTreeMap::new();
+    let (mut e, mut a) = (0usize, 0usize);
+    let mut priced: Vec<(String, u32, u32, u32, f64)> = Vec::new();
+    for row in rows {
+        let runs = runs_of(row, over);
+        let hit = mine
+            .iter()
+            .find(|r| r.path == row.path && r.nodes == row.nodes && r.history == row.history);
+        p.cells += 1;
+        p.runs += runs;
+        let Some(hit) = hit else {
+            p.unpriced
+                .push(format!("{} {}x{}", row.path, row.nodes, row.history));
+            continue;
+        };
+        let seconds = f64::from(runs) * hit.per_run_s;
+        p.table_s += seconds;
+        *p.by_family.entry(family_name(&row.path)).or_default() += seconds;
+        priced.push((row.path.clone(), row.nodes, row.history, runs, seconds));
+        e += usize::from(hit.label.contains('E'));
+        a += usize::from(hit.label.contains('A'));
+        let writes = registry()
+            .iter()
+            .map(|c| c.def())
+            .find(|d| d.name == row.path)
+            .is_some_and(|d| !crate::cells::is_pure(d));
+        if writes {
+            *restores.entry((row.nodes, row.history)).or_default() += u64::from(runs);
+        }
+    }
+    for (key, n) in files {
+        let walks = n_walks(restores.get(key).copied().unwrap_or(0));
+        // CAST: u64 -> f64; a file count is far below 2^53.
+        p.checkpoint_s += walks * rates.walk_s_per_file * (*n as f64);
+        if to_copy.contains(key) {
+            p.copy_s += rates.copy_s_per_file * (*n as f64);
+        }
+    }
+    p.total_s = p.table_s + p.copy_s + p.checkpoint_s;
+    // CAST: usize -> f64; a cell count is tiny.
+    let share = |n: usize| 100.0 * n as f64 / p.cells.max(1) as f64;
+    p.e_percent = share(e);
+    p.a_percent = share(a);
+    priced.sort_by(|x, y| y.4.total_cmp(&x.4));
+    priced.truncate(5);
+    p.costliest = priced;
+    Some(p)
+}
+
+/// Walks of one master's working copy: every [`CHECKPOINT_EVERY`] restores and one at the end.
+fn n_walks(restores: u64) -> f64 {
+    // CAST: u64 -> f64; a restore count is tiny.
+    (restores.div_ceil(u64::from(CHECKPOINT_EVERY)) + 1) as f64
+}
+
+/// `32m`, `1h05`, `7h16`, `45s`: a duration the way the projection line prints it.
+#[must_use]
+pub fn fmt_duration(seconds: f64) -> String {
+    // CAST: f64 -> u64; a non-negative number of seconds, rounded.
+    let s = seconds.max(0.0).round() as u64;
+    match (s / 3600, (s % 3600) / 60) {
+        (0, 0) => format!("{s}s"),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h{m:02}"),
+    }
+}
+
+/// The text printed before the first run.
+#[must_use]
+pub fn projection_text(p: &Projection, rates: &Rates) -> String {
+    let mut text = format!(
+        "projected {} ({} cells, {} runs; {:.0}% E rows, {:.0}% A rows; {MODEL_NOTE})\n",
+        fmt_duration(p.total_s),
+        p.cells,
+        p.runs,
+        p.e_percent,
+        p.a_percent
+    );
+    text.push_str(&format!(
+        "  of which working copies {} and checkpoints {} (this host: walk {:.1} us a file, copy {:.1} us a file)\n",
+        fmt_duration(p.copy_s),
+        fmt_duration(p.checkpoint_s),
+        rates.walk_s_per_file * 1e6,
+        rates.copy_s_per_file * 1e6
+    ));
+    for (path, nodes, history, runs, seconds) in &p.costliest {
+        text.push_str(&format!(
+            "  {path} {nodes}x{history}: {runs} runs, {}\n",
+            fmt_duration(*seconds)
+        ));
+    }
+    if !p.unpriced.is_empty() {
+        text.push_str(&format!(
+            "  {} cells have no row in the table and are not in the figure\n",
+            p.unpriced.len()
+        ));
+    }
+    text
+}
+
+/// The budget of a host, in hours: 1 on the Mac and dlb2, 7.5 on bic-msi; none on a CI runner.
+#[must_use]
+pub fn default_max_hours(host: &str) -> Option<f64> {
+    match host {
+        "mac" | "dlb2" => Some(1.0),
+        "bicmsi" => Some(7.5),
+        _ => None,
+    }
+}
+
+/// Refuse a projection above the budget unless it was accepted.
+///
+/// # Errors
+///
+/// The refusal, naming both and the flag that accepts it.
+pub fn refuse_above(p: &Projection, max_hours: Option<f64>, accept: bool) -> Result<(), String> {
+    match max_hours {
+        Some(hours) if p.total_s > hours * 3600.0 && !accept => Err(format!(
+            "projected {} is above the budget of {hours} h: pass --max-hours to change the budget or --accept-projection to run anyway",
+            fmt_duration(p.total_s)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The projection beside what happened, by family.
+#[must_use]
+pub fn projected_vs_actual(p: &Projection, actual: &BTreeMap<String, f64>, wall_s: f64) -> String {
+    let mut text = format!(
+        "projected {} against actual {} (wall clock, ratio {:.2})\n",
+        fmt_duration(p.total_s),
+        fmt_duration(wall_s),
+        wall_s / p.total_s.max(f64::MIN_POSITIVE)
+    );
+    for (family, projected) in &p.by_family {
+        let got = actual.get(family).copied().unwrap_or(0.0);
+        text.push_str(&format!(
+            "  {family}: projected {:.1} s, actual {got:.1} s\n",
+            projected
+        ));
+    }
+    text
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shipping a master: pack and unpack
+
+/// The SHA-256 of a file, as lower-case hex, read in blocks.
+///
+/// # Errors
+///
+/// The error of reading the file.
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = File::open(path).map_err(|e| with_path(e, path))?;
+    let mut hash = Sha256::new();
+    let mut block = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        // INDEX: `n` is at most the block's length, which `read` returned for it.
+        hash.update(&block[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Run the system `tar` and hand back its failure as text.
+fn tar(args: &[&std::ffi::OsStr]) -> io::Result<()> {
+    let done = Command::new("tar").args(args).output().map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("the system tar did not start ({e}): pack and unpack need one"),
+        )
+    })?;
+    if done.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "tar failed: {}",
+            String::from_utf8_lossy(&done.stderr).trim()
+        )))
+    }
+}
+
+/// The master `Spec` a master directory is named for: `n<nodes>-h<history>-s<seed>-g<sha>`.
+fn spec_of_name(name: &str) -> io::Result<Spec> {
+    let bad = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{name} is not a master's name"),
+        )
+    };
+    let mut parts = name.split('-');
+    let field =
+        |part: Option<&str>, tag: char| -> Option<u64> { part?.strip_prefix(tag)?.parse().ok() };
+    let nodes = field(parts.next(), 'n').ok_or_else(bad)?;
+    let history = field(parts.next(), 'h').ok_or_else(bad)?;
+    let seed = field(parts.next(), 's').ok_or_else(bad)?;
+    Ok(Spec {
+        nodes: u32::try_from(nodes).map_err(|_| bad())?,
+        history: u32::try_from(history).map_err(|_| bad())?,
+        seed,
+    })
+}
+
+/// What `pack` records beside its archive and `unpack` holds the extraction to.
+#[derive(Debug, PartialEq, Eq)]
+struct PackManifest {
+    name: String,
+    sha256: String,
+    files: u64,
+    master_hash: String,
+}
+
+impl PackManifest {
+    fn text(&self) -> String {
+        format!(
+            "name={}\narchive_sha256={}\nfiles={}\nmaster_hash={}\n",
+            self.name, self.sha256, self.files, self.master_hash
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let get = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .map(str::to_owned)
+        };
+        Some(Self {
+            name: get("name")?,
+            sha256: get("archive_sha256")?,
+            files: get("files")?.parse().ok()?,
+            master_hash: get("master_hash")?,
+        })
+    }
+}
+
+fn manifest_file(archive: &Path) -> PathBuf {
+    let mut name = archive.as_os_str().to_owned();
+    name.push(".manifest");
+    PathBuf::from(name)
+}
+
+/// The number of files in a tree.
+fn count_files(root: &Path) -> io::Result<u64> {
+    let walked = manifest(root)?;
+    u64::try_from(walked.values().filter(|e| !e.dir).count()).map_err(io::Error::other)
+}
+
+/// Pack the master at `master` (a directory of `<home>/masters`) into `out`: the system `tar` in the
+/// pax format, which carries mtimes to the nanosecond, and gzip, with the master's sidecar; and
+/// `<out>.manifest` with the archive's SHA-256, the file count and the master's `master_hash`, which
+/// is recomputed from the files first (G5).
+///
+/// # Errors
+///
+/// A master that does not match its sidecar, the system `tar` failing, or an error of reading.
+pub fn pack(master: &Path, out: &Path) -> io::Result<String> {
+    let name = master
+        .file_name()
+        .ok_or_else(|| io::Error::other("--master has no name"))?
+        .to_string_lossy()
+        .into_owned();
+    let masters = master
+        .parent()
+        .ok_or_else(|| io::Error::other("--master has no parent"))?;
+    let home = masters
+        .parent()
+        .ok_or_else(|| io::Error::other("--master is not under a masters directory"))?;
+    let (_, meta) = generate_master_in(home, &spec_of_name(&name)?)?;
+    let sidecar = format!("{name}.hash");
+    tar(&[
+        "--format=pax".as_ref(),
+        "-czf".as_ref(),
+        out.as_os_str(),
+        "-C".as_ref(),
+        masters.as_os_str(),
+        name.as_ref(),
+        sidecar.as_ref(),
+    ])?;
+    let recorded = PackManifest {
+        name,
+        sha256: sha256_file(out)?,
+        files: count_files(master)?,
+        master_hash: meta.master_hash,
+    };
+    std::fs::write(manifest_file(out), recorded.text())?;
+    Ok(format!(
+        "archive={} sha256={} files={} master_hash={}",
+        out.display(),
+        recorded.sha256,
+        recorded.files,
+        recorded.master_hash
+    ))
+}
+
+/// Unpack `archive` into `home`: verify its SHA-256 against its manifest, extract it under
+/// `<home>/masters`, hold the extraction to the recorded file count and the recorded `master_hash`
+/// (`hash_tree`, through the generator's own check of a master against its sidecar), mark the master
+/// as shipped, run the clock-skew preflight, and make its working copy. Returns what it measured:
+/// the `hash_tree` seconds and files, which is the host's rate for the check, and the copy method.
+///
+/// # Errors
+///
+/// A hash, a count or a master that differs, a master that is already there, a master with a file
+/// younger than a minute, or the error of the system `tar`.
+pub fn unpack(archive: &Path, home: &Path) -> io::Result<String> {
+    let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+    let text = std::fs::read_to_string(manifest_file(archive))
+        .map_err(|e| with_path(e, &manifest_file(archive)))?;
+    let recorded = PackManifest::parse(&text).ok_or_else(|| {
+        bad(format!(
+            "{} is not a pack manifest",
+            manifest_file(archive).display()
+        ))
+    })?;
+    let sha = sha256_file(archive)?;
+    if sha != recorded.sha256 {
+        return Err(bad(format!(
+            "{} has SHA-256 {sha}, its manifest says {}",
+            archive.display(),
+            recorded.sha256
+        )));
+    }
+    let masters = home.join("masters");
+    let master = masters.join(&recorded.name);
+    if master.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} is already there", master.display()),
+        ));
+    }
+    std::fs::create_dir_all(&masters)?;
+    tar(&[
+        "-xzf".as_ref(),
+        archive.as_os_str(),
+        "-C".as_ref(),
+        masters.as_os_str(),
+    ])?;
+    let files = count_files(&master)?;
+    if files != recorded.files {
+        return Err(bad(format!(
+            "{} holds {files} files, its manifest says {}",
+            master.display(),
+            recorded.files
+        )));
+    }
+    let (_, meta) = generate_master_in(home, &spec_of_name(&recorded.name)?)?;
+    if meta.master_hash != recorded.master_hash {
+        return Err(bad(format!(
+            "{} hashes to {}, its manifest says {}",
+            master.display(),
+            meta.master_hash,
+            recorded.master_hash
+        )));
+    }
+    std::fs::write(shipped_marker(&master), "shipped\n")?;
+    let (want, _) = walk_master(&master)?;
+    let (_, took) = build_copy(&master, want)?;
+    Ok(format!(
+        "master={} files={files} hash_tree_ns={} hash_tree_us_per_file={:.2} working_copy_s={took:.2}",
+        master.display(),
+        meta.elapsed_ns,
+        // CAST: u64 -> f64; a time in ns and a file count are far below 2^53.
+        meta.elapsed_ns as f64 / 1e3 / files.max(1) as f64
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
 // The sessions
 
 /// The cells that share one process and one open of a working copy (R03 §4).
@@ -970,6 +1504,17 @@ impl Facts {
     }
 }
 
+/// The `harness_sha` a binary was built with (`rdm-bench version`), `None` when it says `unknown`.
+fn binary_sha(exe: &Path) -> io::Result<Option<String>> {
+    let out = Command::new(exe).arg("version").output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(text
+        .lines()
+        .find_map(|l| l.strip_prefix("harness_sha="))
+        .filter(|v| *v != "unknown")
+        .map(str::to_owned))
+}
+
 /// One run to make: a row of the grid, and which of its repeats.
 struct Job {
     row: Expected,
@@ -1103,6 +1648,9 @@ struct Copy {
     since: Vec<String>,
 }
 
+/// The working copies of a matrix, by master.
+type Copies = HashMap<(u32, u32), Copy>;
+
 /// Restores between two checkpoints of a copy (R03 §4).
 pub const CHECKPOINT_EVERY: u32 = 25;
 
@@ -1119,6 +1667,11 @@ struct Matrix<'a> {
     failures: u32,
     /// Checkpoints made, and seconds they took.
     checkpoints: (u32, f64),
+    /// What was printed before the first run, and the seconds each family took (the cells' own).
+    projection: Option<Projection>,
+    actual: BTreeMap<String, f64>,
+    /// The commit baked into the allocator binary, when it says one.
+    alloc_sha: Option<String>,
 }
 
 /// The reason a row carries for a cell that said `Unsupported`: `memory` keeps its own word.
@@ -1223,6 +1776,9 @@ impl Matrix<'_> {
             let block = blocks.next();
             let load = block.as_deref().map_or_else(Load::default, load_of);
             let mut row = self.base_row(job, *order, &run_id, &load);
+            if let (Group::Alloc, Some(sha)) = (session.group, &self.alloc_sha) {
+                row.harness_sha.clone_from(sha);
+            }
             if let Some(copy) = self.copies.get_mut(&key) {
                 row.master_hash = self.masters.get(&key).map(|(_, m)| m.master_hash.clone());
                 row.copy_method = Some(copy.method.to_owned());
@@ -1230,6 +1786,13 @@ impl Matrix<'_> {
                 if block.as_deref().is_some_and(|b| b.contains("restored=")) {
                     copy.restores += 1;
                 }
+            }
+            if let Some(ns) = block
+                .as_deref()
+                .and_then(|b| b.lines().find_map(|l| l.strip_prefix("cell_wall_ns=")))
+                .and_then(|v| v.parse::<f64>().ok())
+            {
+                *self.actual.entry(family_name(&job.row.path)).or_default() += ns / 1e9;
             }
             let outcome = match block {
                 Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
@@ -1491,6 +2054,24 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         refuse_if_builders()?;
     }
     let sessions = session_plan(&rows, args.runs, &args.host);
+    // The allocator cell runs on another binary, and its rows carry that binary's own commit. Built from
+    // another commit than the matrix's, it would put rows of two harnesses in one run.
+    let alloc_sha = match &args.bin_mimalloc {
+        Some(exe) => binary_sha(exe)?,
+        None => None,
+    };
+    if let Some(sha) = &alloc_sha
+        && args.origin == "real"
+        && *sha != facts.harness_sha
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "--bin-mimalloc was built from {sha}, the matrix is {}: one run has one harness",
+                facts.harness_sha
+            ),
+        ));
+    }
 
     let mut masters = Masters::new();
     for session in &sessions {
@@ -1523,10 +2104,8 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         masters.insert(key, (path, meta));
     }
 
-    let mut copies = HashMap::new();
-    for (key, (master, _)) in &masters {
-        copies.insert(*key, prepare_copy(master)?);
-    }
+    let started = std::time::Instant::now();
+    let (copies, projection) = prepare_copies(args, &rows, &masters)?;
     let mut matrix = Matrix {
         args,
         facts,
@@ -1536,6 +2115,9 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         refused: BTreeMap::new(),
         failures: 0,
         checkpoints: (0, 0.0),
+        projection,
+        actual: BTreeMap::new(),
+        alloc_sha,
     };
     let mut order = 0u32;
     let mut runs = 0usize;
@@ -1558,6 +2140,12 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
         matrix.checkpoints.0,
         matrix.checkpoints.1
     );
+    if let Some(p) = &matrix.projection {
+        print!(
+            "{}",
+            projected_vs_actual(p, &matrix.actual, started.elapsed().as_secs_f64())
+        );
+    }
     if matrix.failures > 0 {
         return Err(io::Error::other(format!(
             "{} runs failed or broke their signature: see the excluded rows",
@@ -1567,13 +2155,13 @@ pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
     Ok(())
 }
 
-/// The working copy of a master, ready: the one a previous matrix (or `unpack`) left if it still
-/// equals the master, else made now. The master's manifest is walked first, which is also the
-/// clock-skew preflight: no file of a shipped master may be younger than a minute.
-fn prepare_copy(master: &Path) -> io::Result<Copy> {
+/// The walk of a master: its manifest, and the seconds it took. A master `unpack` put here is also
+/// held to the clock-skew preflight: it was stamped by another host's clock, and must be old enough
+/// that the two cannot make a file racy. One the generator made here was stamped by this clock.
+fn walk_master(master: &Path) -> io::Result<(Manifest, f64)> {
+    let started = std::time::Instant::now();
     let want = manifest(master)?;
-    // A master the generator made here was stamped by this clock; one `unpack` put here was stamped
-    // by another host's, and must be old enough that the two clocks cannot make a file racy.
+    let took = started.elapsed().as_secs_f64();
     if shipped_marker(master).exists() {
         preflight_mtimes(&want, std::time::SystemTime::now(), MIN_AGE_S).map_err(|why| {
             io::Error::new(
@@ -1582,48 +2170,148 @@ fn prepare_copy(master: &Path) -> io::Result<Copy> {
             )
         })?;
     }
+    Ok((want, took))
+}
+
+/// The working copy a previous matrix (or `unpack`) left, if it still equals the master.
+fn adopt_copy(master: &Path, want: &Manifest) -> io::Result<Option<Copy>> {
     let work = work_path(master);
-    let method_file = work.with_file_name(format!(
+    if !work.exists() {
+        return Ok(None);
+    }
+    let method_file = method_path(&work);
+    if let (true, Ok(method)) = (
+        manifest_diff(want, &manifest(&work)?, 1).is_empty(),
+        std::fs::read_to_string(&method_file),
+    ) {
+        let method = if method.trim() == COPY_CLONEFILE {
+            COPY_CLONEFILE
+        } else {
+            COPY_THREADED
+        };
+        return Ok(Some(Copy {
+            work,
+            method,
+            manifest: want.clone(),
+            restores: 0,
+            since: Vec::new(),
+        }));
+    }
+    // A working copy that is not the master (a killed matrix left it dirty) is made again.
+    make_writable(&work)?;
+    std::fs::remove_dir_all(&work)?;
+    Ok(None)
+}
+
+fn method_path(work: &Path) -> PathBuf {
+    work.with_file_name(format!(
         "{}.method",
         work.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    if work.exists() {
-        if let (true, Ok(method)) = (
-            manifest_diff(&want, &manifest(&work)?, 1).is_empty(),
-            std::fs::read_to_string(&method_file),
-        ) {
-            let method = if method.trim() == COPY_CLONEFILE {
-                COPY_CLONEFILE
-            } else {
-                COPY_THREADED
-            };
-            return Ok(Copy {
-                work,
-                method,
-                manifest: want,
-                restores: 0,
-                since: Vec::new(),
-            });
-        }
-        // A working copy that is not the master (a killed matrix left it dirty) is made again.
-        make_writable(&work)?;
-        std::fs::remove_dir_all(&work)?;
-    }
+    ))
+}
+
+/// Make the working copy of a master, and the seconds it took.
+fn build_copy(master: &Path, want: Manifest) -> io::Result<(Copy, f64)> {
+    let work = work_path(master);
     let started = std::time::Instant::now();
     let method = make_working_copy(master, &work, &want)?;
+    let took = started.elapsed().as_secs_f64();
     eprintln!(
-        "rdm-bench: working copy {} by {method} in {:.1} s",
-        work.display(),
-        started.elapsed().as_secs_f64()
+        "rdm-bench: working copy {} by {method} in {took:.1} s",
+        work.display()
     );
-    std::fs::write(&method_file, method)?;
-    Ok(Copy {
-        work,
-        method,
-        manifest: want,
-        restores: 0,
-        since: Vec::new(),
-    })
+    std::fs::write(method_path(&work), method)?;
+    Ok((
+        Copy {
+            work,
+            method,
+            manifest: want,
+            restores: 0,
+            since: Vec::new(),
+        },
+        took,
+    ))
+}
+
+/// Everything before the first run that touches the masters: walk each (the preflight, and the walk
+/// rate of this host), adopt the working copies that are still the master, make the smallest of the
+/// others (the copy rate), print the projection and refuse above the budget, then make the rest.
+fn prepare_copies(
+    args: &MatrixArgs,
+    rows: &[Expected],
+    masters: &Masters,
+) -> io::Result<(Copies, Option<Projection>)> {
+    let mut walked: Vec<((u32, u32), Manifest)> = Vec::new();
+    let (mut walk_s, mut walk_files) = (0.0, 0u64);
+    let mut files: BTreeMap<(u32, u32), u64> = BTreeMap::new();
+    for (key, (master, _)) in masters {
+        let (want, took) = walk_master(master)?;
+        let n =
+            u64::try_from(want.values().filter(|e| !e.dir).count()).map_err(io::Error::other)?;
+        walk_s += took;
+        walk_files += n;
+        files.insert(*key, n);
+        walked.push((*key, want));
+    }
+    walked.sort_by_key(|(key, want)| (want.len(), *key));
+    let mut rates = Rates {
+        // CAST: u64 -> f64; a file count is far below 2^53.
+        walk_s_per_file: walk_s / (walk_files.max(1) as f64),
+        copy_s_per_file: 0.0,
+    };
+    let mut copies = HashMap::new();
+    let mut missing: Vec<((u32, u32), Manifest)> = Vec::new();
+    for (key, want) in walked {
+        let master = &masters[&key].0;
+        match adopt_copy(master, &want)? {
+            Some(copy) => {
+                copies.insert(key, copy);
+            }
+            None => missing.push((key, want)),
+        }
+    }
+    let mut missing = missing.into_iter();
+    if let Some((key, want)) = missing.next() {
+        // The smallest first: its copy gives the host's copy rate for the others.
+        let (copy, took) = build_copy(&masters[&key].0, want)?;
+        // CAST: u64 -> f64; a file count is far below 2^53.
+        rates.copy_s_per_file = took / (files[&key].max(1) as f64);
+        copies.insert(key, copy);
+    }
+    let table_text = match &args.cost_table {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => COST_TABLE.to_owned(),
+    };
+    let remaining: Vec<(u32, u32)> = missing.clone().map(|(key, _)| key).collect();
+    let projection = project(
+        &parse_cost_table(&table_text)?,
+        &Ask {
+            rows,
+            over: args.runs,
+            host: &args.host,
+            build: build_profile(),
+            files: &files,
+            to_copy: &remaining,
+        },
+        &rates,
+    );
+    match &projection {
+        Some(p) => {
+            print!("{}", projection_text(p, &rates));
+            refuse_above(
+                p,
+                args.max_hours.or_else(|| default_max_hours(&args.host)),
+                args.accept_projection,
+            )
+            .map_err(io::Error::other)?;
+        }
+        None => println!("no model: the cost table has no row for {}", args.host),
+    }
+    for (key, want) in missing {
+        let (copy, _) = build_copy(&masters[&key].0, want)?;
+        copies.insert(key, copy);
+    }
+    Ok((copies, projection))
 }
 
 #[cfg(test)]
@@ -1705,6 +2393,150 @@ mod tests {
         let started =
             builders::refuse_if_builders(quiet, 901, Some(10.0)).expect("load 10 is fine");
         assert_eq!(started.load_avg_1m, Some(10.0), "the load is recorded");
+    }
+
+    #[test]
+    fn projection_adds_copy_and_checkpoint_time() {
+        let row = |runs| Expected {
+            host: "mac".to_owned(),
+            nodes: 160,
+            history: 1,
+            path: "write_replace_process".to_owned(),
+            build_profile: "off".to_owned(),
+            role: "battery".to_owned(),
+            runs,
+        };
+        let table = parse_cost_table(
+            "host,build_profile,path,nodes,history,iter_s,warmup,k,setup_s,per_run_s,label\n\
+             mac,off,write_replace_process,160,1,0.1,2,10,0,2,M\n",
+        )
+        .expect("a table");
+        let rates = Rates {
+            walk_s_per_file: 0.001,
+            copy_s_per_file: 0.01,
+        };
+        let project_with = |files: u64, copy: bool| {
+            let sizes = BTreeMap::from([((160, 1), files)]);
+            let to_copy = if copy { vec![(160, 1)] } else { Vec::new() };
+            let rows = [row(10)];
+            let ask = Ask {
+                rows: &rows,
+                over: 0,
+                host: "mac",
+                build: "off",
+                files: &sizes,
+                to_copy: &to_copy,
+            };
+            project(&table, &ask, &rates).expect("a model")
+        };
+        let small = project_with(1_000, true);
+        assert!((small.table_s - 20.0).abs() < 1e-9, "10 runs x 2 s");
+        assert!((small.copy_s - 10.0).abs() < 1e-9, "1 000 files x 10 ms");
+        // 10 restores: one checkpoint for them and one at the end, each a walk of 1 000 files.
+        assert!(
+            (small.checkpoint_s - 2.0).abs() < 1e-9,
+            "{}",
+            small.checkpoint_s
+        );
+        assert!((small.total_s - 32.0).abs() < 1e-9);
+        let big = project_with(100_000, true);
+        assert!(
+            (big.copy_s - 1000.0).abs() < 1e-6,
+            "the copy moves with the files"
+        );
+        assert!(
+            (big.checkpoint_s - 200.0).abs() < 1e-6,
+            "and so do the checkpoints"
+        );
+        assert!(
+            project_with(1_000, false).copy_s.abs() < 1e-12,
+            "a copy that exists costs nothing"
+        );
+        // A host with no rows is not guessed at; a cell with none is said, not priced.
+        let none = BTreeMap::new();
+        let ask = |rows: &'static [Expected], host: &'static str| Ask {
+            rows,
+            over: 0,
+            host,
+            build: "off",
+            files: &none,
+            to_copy: &[],
+        };
+        let rows: &'static [Expected] = Box::leak(vec![row(10)].into_boxed_slice());
+        assert!(project(&table, &ask(rows, "ubuntu"), &rates).is_none());
+        let elsewhere: &'static [Expected] = Box::leak(
+            vec![Expected {
+                nodes: 500,
+                ..row(10)
+            }]
+            .into_boxed_slice(),
+        );
+        let unpriced = project(&table, &ask(elsewhere, "mac"), &rates).expect("a model");
+        assert_eq!(unpriced.unpriced.len(), 1);
+    }
+
+    #[test]
+    fn a_projection_over_budget_is_refused_unless_accepted() {
+        let p = Projection {
+            total_s: 7200.0,
+            ..Projection::default()
+        };
+        assert!(
+            refuse_above(&p, Some(1.0), false).is_err(),
+            "2 h against 1 h"
+        );
+        assert!(refuse_above(&p, Some(1.0), true).is_ok(), "accepted");
+        assert!(refuse_above(&p, Some(2.0), false).is_ok(), "at the budget");
+        assert!(
+            refuse_above(&p, None, false).is_ok(),
+            "a host with no budget"
+        );
+        assert_eq!(default_max_hours("mac"), Some(1.0));
+        assert_eq!(default_max_hours("dlb2"), Some(1.0));
+        assert_eq!(default_max_hours("bicmsi"), Some(7.5));
+        assert_eq!(default_max_hours("windows"), None);
+        assert_eq!(fmt_duration(32.0 * 60.0 + 28.0), "32m");
+        assert_eq!(fmt_duration(7.0 * 3600.0 + 16.0 * 60.0), "7h16");
+    }
+
+    #[test]
+    fn a_dirty_checkpoint_rewrites_its_runs_as_copy_dirty() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mut out = Outputs::create(dir.path()).expect("outputs");
+        let run = |id: &str| RunRow {
+            run_id: id.to_owned(),
+            path: "tree_rev".to_owned(),
+            signature_ok: Some(1),
+            median_ns: Some(5.0),
+            wall_ns: Some(9.0),
+            ..RunRow::default()
+        };
+        let stage = |id: &str| StageRow {
+            run_id: id.to_owned(),
+            ..StageRow::default()
+        };
+        for id in ["good", "dirty"] {
+            out.append(&run(id), &[stage(id)], &[]).expect("appends");
+        }
+        out.mark_dirty(&["dirty".to_owned()]).expect("rewrites");
+        let text = std::fs::read_to_string(dir.path().join("runs.csv")).expect("runs");
+        let rows: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(rows.len(), 2, "no row is lost");
+        assert!(
+            rows[0].starts_with("good,") && !rows[0].contains("copy_dirty"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].starts_with("dirty,") && rows[1].contains(",1,copy_dirty,"),
+            "{}",
+            rows[1]
+        );
+        let stages = std::fs::read_to_string(dir.path().join("stages.csv")).expect("stages");
+        assert!(
+            stages.contains("good,") && !stages.contains("dirty,"),
+            "a dirty run keeps no stage rows"
+        );
     }
 
     #[test]

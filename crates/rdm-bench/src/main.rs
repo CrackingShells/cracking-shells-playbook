@@ -7,13 +7,17 @@
 //!                    [--warmup W] [--k K] [--window-s S] [--run-id ID]
 //! rdm-bench session  --campaign DIR --master DIR --cells A,B,C [--journal FILE]
 //!                    [--warmup W] [--k K] [--window-s S]
+//! rdm-bench version
 //! rdm-bench preflight   --master DIR
 //! rdm-bench verify-copy --master DIR --campaign DIR
+//! rdm-bench pack     --master DIR --out FILE
+//! rdm-bench unpack   --archive FILE --into DIR
 //! rdm-bench reader   --campaign DIR
 //! rdm-bench matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R] [--run-id ID]
 //!                    [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
 //!                    [--run-location L] [--filesystem FS] [--av-state S]
-//!                    [--bin-mimalloc PATH] [--ignore-builders]
+//!                    [--bin-mimalloc PATH] [--max-hours H] [--accept-projection]
+//!                    [--cost-table CSV] [--ignore-builders]
 //!                    [--warmup W] [--k K] [--window-s S]
 //! ```
 //!
@@ -51,8 +55,8 @@ use cells::{Measured, PathDef, Tuning, is_pure, measure, reader_main, registry};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
 use matrix::{
-    MatrixArgs, SEED, copy_preserving_mtimes, host, manifest, manifest_diff, preflight_mtimes,
-    read_load, restore, run_matrix,
+    MatrixArgs, SEED, copy_preserving_mtimes, host, manifest, manifest_diff, pack,
+    preflight_mtimes, read_load, restore, run_matrix, unpack,
 };
 
 /// What `--help` prints: the subcommands, and the environment the bench reads.
@@ -64,13 +68,17 @@ const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags
            [--warmup W] [--k K] [--window-s S] [--run-id ID]
   session  --campaign DIR --master DIR --cells A,B,C [--journal FILE]
            [--warmup W] [--k K] [--window-s S]
+  version
   preflight   --master DIR
   verify-copy --master DIR --campaign DIR
+  pack     --master DIR --out FILE
+  unpack   --archive FILE --into DIR
   reader   --campaign DIR
   matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
            [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
            [--run-location L] [--filesystem FS] [--av-state S]
-           [--bin-mimalloc PATH] [--ignore-builders]
+           [--bin-mimalloc PATH] [--max-hours H] [--accept-projection]
+           [--cost-table CSV] [--ignore-builders]
            [--warmup W] [--k K] [--window-s S]
 
 environment:
@@ -91,6 +99,12 @@ struct Args {
     out: PathBuf,
     campaign: Option<PathBuf>,
     master: Option<PathBuf>,
+    out_file: Option<PathBuf>,
+    archive: Option<PathBuf>,
+    into: Option<PathBuf>,
+    max_hours: Option<f64>,
+    accept_projection: bool,
+    cost_table: Option<PathBuf>,
     journal: Option<PathBuf>,
     cells_list: Option<String>,
     bin_mimalloc: Option<PathBuf>,
@@ -125,6 +139,10 @@ fn parse(subcommand: &str, flags: &[String]) -> Result<Args, String> {
             args.keep = true;
             continue;
         }
+        if flag == "--accept-projection" {
+            args.accept_projection = true;
+            continue;
+        }
         if flag == "--ignore-builders" {
             args.ignore_builders = true;
             continue;
@@ -135,8 +153,15 @@ fn parse(subcommand: &str, flags: &[String]) -> Result<Args, String> {
             "--cell" => args.cell = Some(value.clone()),
             "--host" => args.host.clone_from(value),
             "--run-id" => args.run_id.clone_from(value),
+            "--out" if subcommand == "pack" => args.out_file = Some(PathBuf::from(value)),
             "--out" => args.out = PathBuf::from(value),
             "--campaign" => args.campaign = Some(PathBuf::from(value)),
+            "--max-hours" => {
+                args.max_hours = Some(value.parse().map_err(|e| format!("{flag}: {e}"))?)
+            }
+            "--cost-table" => args.cost_table = Some(PathBuf::from(value)),
+            "--archive" => args.archive = Some(PathBuf::from(value)),
+            "--into" => args.into = Some(PathBuf::from(value)),
             "--master" => args.master = Some(PathBuf::from(value)),
             "--journal" => args.journal = Some(PathBuf::from(value)),
             "--bin-mimalloc" => args.bin_mimalloc = Some(PathBuf::from(value)),
@@ -326,6 +351,7 @@ fn run_session(args: &Args) -> io::Result<()> {
         fs.reset();
         // Read just before the cell, never waited for: a covariate of the run.
         let load = read_load();
+        let started = std::time::Instant::now();
         let result = measure(&mut *cell, &fs, &copy, &tuning);
         println!("cell={name}");
         if let Some(v) = load.avg_1m {
@@ -354,6 +380,8 @@ fn run_session(args: &Args) -> io::Result<()> {
             let restored = restore(&master, &copy, &touched)?;
             println!("restored={restored}");
         }
+        // The cell's own cost to the matrix: its open, its measurement and its restore.
+        println!("cell_wall_ns={}", started.elapsed().as_nanos());
         println!("---");
     }
     cells::end_session();
@@ -442,6 +470,30 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
         "cell" => run_cell(args),
         "session" => run_session(args),
         "preflight" => run_preflight(args),
+        "version" => {
+            // The commit the build step baked into this binary, which no environment at run time can say.
+            println!(
+                "harness_sha={}",
+                option_env!("RDM_BENCH_SHA").unwrap_or("unknown")
+            );
+            Ok(())
+        }
+        "pack" => {
+            let (Some(master), Some(out)) = (args.master.as_deref(), args.out_file.as_deref())
+            else {
+                return Err(io::Error::other("pack needs --master and --out"));
+            };
+            println!("{}", pack(master, out)?);
+            Ok(())
+        }
+        "unpack" => {
+            let (Some(archive), Some(into)) = (args.archive.as_deref(), args.into.as_deref())
+            else {
+                return Err(io::Error::other("unpack needs --archive and --into"));
+            };
+            println!("{}", unpack(archive, into)?);
+            Ok(())
+        }
         "verify-copy" => run_verify_copy(args),
         "reader" => {
             let dir = args
@@ -475,6 +527,9 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
             av_state: args.av_state.clone().unwrap_or_else(|| "na".to_owned()),
             origin: args.origin.clone().unwrap_or_else(|| "pilot".to_owned()),
             ignore_builders: args.ignore_builders,
+            max_hours: args.max_hours,
+            accept_projection: args.accept_projection,
+            cost_table: args.cost_table.clone(),
             bin_mimalloc: args.bin_mimalloc.clone(),
             warmup: args.warmup,
             k: args.k,
