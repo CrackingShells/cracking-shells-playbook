@@ -1470,12 +1470,12 @@ pub fn unpack(archive: &Path, home: &Path) -> io::Result<String> {
     remove_unpack_leftovers(&masters, &recorded.name)?;
     std::fs::create_dir_all(&stage)?;
     let done = unpack_into(archive, &stage, &recorded, &master).and_then(|(took, files)| {
-        std::fs::rename(stage.join(&recorded.name), &master)?;
+        rename_retrying(&stage.join(&recorded.name), &master)?;
         // Read-only only once in place: moving a directory to another parent writes to it.
         crate::generator::make_read_only(&master)?;
         let sidecar = format!("{}.hash", recorded.name);
         if stage.join(&sidecar).exists() {
-            std::fs::rename(stage.join(&sidecar), masters.join(&sidecar))?;
+            rename_retrying(&stage.join(&sidecar), &masters.join(&sidecar))?;
         }
         std::fs::write(shipped_marker(&master), "shipped\n")?;
         Ok((took, files))
@@ -1491,6 +1491,30 @@ pub fn unpack(archive: &Path, home: &Path) -> io::Result<String> {
         hash_ns as f64 / 1e3 / files.max(1) as f64
     ))
 }
+
+/// Rename `from` to `to`, trying again for a few seconds when the system says "access denied": on
+/// Windows a directory that was just extracted cannot be renamed while the virus scanner (or the
+/// indexer) still holds one of its files open, and it lets go a moment later.
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && tries < RENAME_TRIES =>
+            {
+                tries += 1;
+                std::thread::sleep(RENAME_WAIT);
+            }
+            done => return done.map_err(|e| with_path(e, from)),
+        }
+    }
+}
+
+/// How often and how long [`rename_retrying`] waits: 40 times 250 ms, ten seconds in all.
+const RENAME_TRIES: u32 = 40;
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Remove what a killed `unpack` of `name` left under `masters`.
 fn remove_unpack_leftovers(masters: &Path, name: &str) -> io::Result<()> {
