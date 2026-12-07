@@ -25,7 +25,7 @@ The sessions matrix exists, passes its rehearsal on the Mac, and the pilot can f
 ```mermaid
 graph TD
     pilot[Pilot]:::planned
-    bench_sessions[Bench sessions: gate-free sessions matrix]:::inprogress
+    bench_sessions[Bench sessions: gate-free sessions matrix]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -37,7 +37,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `pilot/` | 📁 Directory | ⬜ Planned |
-| `bench_sessions.md` | 📄 Leaf Task | 🔄 In Progress |
+| `bench_sessions.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
