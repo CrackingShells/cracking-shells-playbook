@@ -203,3 +203,38 @@ write keeps its mtime; with the mark taken as 0 it fails.
 - Gates after the fixes: `cargo test -p rdm-bench --locked` with and without `--features profile`, clippy
   both ways, `hygiene.py bench_sessions`, `test_budget.py`, engine and workspace tests, `check_default_build.py`
   pass, except `tests/ceilings_wide.rs:223` (finding 1 above; not touched).
+
+## CI on Linux and Windows
+
+CI run 47891356862, after the merge: four defects, none of them in what the matrix measures. The Mac passed
+everything. Fixed on `task/rdm-read-path-bench_sessions-ci` (49e0f17c, 1b717baa).
+
+| # | Failure | Cause | Fix | Checked |
+|:--|:--|:--|:--|:--|
+| 1 | Linux, `matrix_refuses_while_our_builders_run`: the matrix exits 0 | Not the scan. The runner image is `ubuntu-26.04`, whose `sleep` is the uutils multicall binary. The test plants a builder by copying `/bin/sleep` to `rustc`, and a multicall binary run as `rustc` exits at once: no plant, nothing for the scan to see. dlb2 (Ubuntu 24.04, GNU coreutils) passed 4 times in 4, also pinned to 4 CPUs | the plant runs as `bash -c 'exec -a sleep <copy>'`: argv[0] is `sleep`, the process keeps the file's name `rustc`, which is what `ps comm` shows. The test now asserts the plant is alive (`kill -0`) before it starts the matrix. `builders.rs` is unchanged | dlb2: a fake multicall binary dies under the old plant and lives under the new one, and the test passes. Mac: with the plant made to exit, the new assertion is red. The real uutils case is not reproduced here: it needs the CI image |
+| 2 | Windows, `a_master_of_another_generator...` and `pack_unpack_keeps_nanosecond_mtimes`: "stamps a file: Access is denied" | the test's `make_writable` was a no-op on Windows ("`remove_dir_all` removes read-only files"), so a read-only master could not be opened for writing to stamp it | it clears the read-only attribute. `a_master_of_another...` also called `shasum`, which Windows lacks: it tries `shasum`, `sha256sum`, then `certutil` | bic-msi: both tests pass |
+| 3 | Windows, `restore_returns_the_master`: "one nanosecond of mtime is seen" | NTFS keeps 100 ns ticks: a 1 ns change is not stored | the test plants the smallest step the platform stores (`SMALLEST_MTIME_STEP`: 100 ns on Windows, 1 ns elsewhere), with the reason in a comment. The restore compares `mtime_ns` for equality on whatever the file system returns, so a 100 ns change is seen | bic-msi: passes |
+| 4 | Windows, three tests: "a kept row with no load_avg_1m, the load of macos" | the tests passed `--host macos` on Windows, where the matrix records the CPU share. `check_coverage.py` is right: the load column is a property of the host. The tests were wrong | the tests that hold a matrix to the study's rules (`small_matrix_is_complete_and_conforms`, the `baseline` helper behind the two coverage tests) name the host they run on (`this_host`: macos, ubuntu or windows), and on Windows run the two passes, `runner_temp` and `workspace`, and merge them (`matrix_here`) | bic-msi: a real two-pass matrix of `windows` (4 jobs a pass, 0 failures) copied to the Mac passes `check_coverage.py --host windows --runs 2`, 0 problems. The tests themselves could not run on bic-msi: it has neither uv nor Python |
+
+The other tests that name `macos` do so as a grid label and check no host rule (not the load, not the passes);
+they were left as they are.
+
+### Production paths on Windows (defect 2)
+
+Nothing in the production paths sets times on, or opens for writing, a file that carries the read-only
+attribute: the working copy and everything the harness stamps (`copy_file`, `arm_change`, the backdating) are
+new files with default permissions; a master is only read. One real risk was found and covered: `unpack`
+renames the extracted directory into place, and on Windows that rename is refused while the virus scanner or
+the indexer holds one of the new files. `unpack` now retries a refused rename for ten seconds (Windows only).
+Run on bic-msi (debug build), a 1.6k master unpacked without a refusal (pack 5.4 s, unpack 140.7 s with its
+hash and its 13.9 s working copy); that run never met the case, so the retry itself is untested.
+
+### Where it ran
+
+| Host | What |
+|:--|:--|
+| Mac | `cargo test -p rdm-bench --locked` with and without `--features profile`, clippy `-D warnings` both ways, `hygiene.py bench_sessions`: all pass |
+| dlb2 (Linux, ssh) | `matrix_refuses_while_our_builders_run` before and after, the whole `tests/cells.rs` 3 times pinned to 4 CPUs. `a_real_run_cannot_ignore_the_builders` fails there only because the copy of the tree has no git history, so no harness sha |
+| bic-msi (Windows, ssh) | `a_master_of_another_generator...`, `pack_unpack_keeps_nanosecond_mtimes`, `restore_returns_the_master`, `a_young_shipped_master...`; a 1.6k pack and unpack; a two-pass `windows` matrix |
+
+Not in my globs and not touched: `tests/ceilings_wide.rs`, `budget.py`.
