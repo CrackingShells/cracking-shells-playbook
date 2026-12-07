@@ -1783,6 +1783,40 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
     assert!(!c.path().join("masters").exists(), "nothing was extracted");
 }
 
+/// The SHA-256 of a file in hex, by the tool the platform has: `shasum`, `sha256sum` or, on Windows,
+/// `certutil`.
+fn sha256_of(file: &Path) -> String {
+    let path = file.to_str().expect("UTF-8");
+    for tool in ["shasum", "sha256sum", "certutil"] {
+        let mut command = Command::new(tool);
+        match tool {
+            "shasum" => command.args(["-a", "256", path]),
+            "certutil" => command.args(["-hashfile", path, "SHA256"]),
+            _ => command.arg(path),
+        };
+        let Ok(out) = command.output() else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // `certutil` prints the digest alone on its second line, in groups of two digits on some systems.
+        let digest = if tool == "certutil" {
+            text.lines().nth(1).unwrap_or_default().replace(' ', "")
+        } else {
+            text.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        if digest.len() == 64 {
+            return digest.to_lowercase();
+        }
+    }
+    panic!("no tool for a SHA-256 (shasum, sha256sum, certutil)");
+}
+
 #[test]
 fn a_master_of_another_generator_is_checked_from_its_own_bytes() {
     let a = Home::new();
@@ -1869,15 +1903,7 @@ fn a_master_of_another_generator_is_checked_from_its_own_bytes() {
         .status()
         .expect("tar runs");
     assert!(status.success());
-    let sum = Command::new("shasum")
-        .args(["-a", "256", corrupt.to_str().expect("UTF-8")])
-        .output()
-        .expect("shasum runs");
-    let sum = String::from_utf8_lossy(&sum.stdout)
-        .split_whitespace()
-        .next()
-        .expect("a digest")
-        .to_owned();
+    let sum = sha256_of(&corrupt);
     let manifest =
         std::fs::read_to_string(format!("{}.manifest", archive.display())).expect("the manifest");
     let manifest: String = manifest
