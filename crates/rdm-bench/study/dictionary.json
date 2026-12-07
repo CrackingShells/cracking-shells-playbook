@@ -148,6 +148,12 @@
         "ceiling_rev_one_encode",
         "ceiling_rev_two_encodes",
         "ceiling_digest",
+        "ceiling_list_with_meta",
+        "ceiling_stat_by_name",
+        "ceiling_list_bulk_attr",
+        "ceiling_list_statx_loop",
+        "ceiling_list_statx_uring",
+        "ceiling_decode_value_mimalloc",
         "control_planted_stat",
         "control_closure",
         "control_overhead"
@@ -261,7 +267,13 @@
         "decode_value",
         "rev_one_encode",
         "rev_two_encodes",
-        "digest"
+        "digest",
+        "list_with_meta",
+        "stat_by_name",
+        "list_bulk_attr",
+        "list_statx_loop",
+        "list_statx_uring",
+        "decode_value_mimalloc"
       ]
     },
     {

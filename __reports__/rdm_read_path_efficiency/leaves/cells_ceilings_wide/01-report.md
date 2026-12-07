@@ -40,6 +40,21 @@ Each mutant is a temporary patch of `ceilings.rs` on top of the committed cells 
 
 Not run: the by-name constant on the real `ceiling_stat_by_name`, and every Windows and Linux cell. They exist here only as code that compiles for their targets (below). The constant mutant above has the same fault in a cell that runs on this host. The pilot should run `listing_metadata_agrees_with_fs_stat` and `stat_by_name_agrees_with_fs_stat` on bic-msi and on dlb2 and mutate `walk_stat_by_name` to a constant once.
 
+### Mutants of the registry, table and dictionary guards (coordinator's follow-up)
+
+Applied as temporary patches on top of the follow-up commit's tree, then reverted. Tests are in `tests/cells.rs`; `the_dictionary_enumerates_every_path_and_ceiling_mode` is new.
+
+| mutant | failing test |
+|:--|:--|
+| dictionary without any of the six new `path` values (the tree as it stood, before the edit) | `the_dictionary_enumerates_every_path_and_ceiling_mode` |
+| dictionary `path` without `ceiling_stat_by_name` | same |
+| dictionary `ceiling_mode` without `decode_value_mimalloc` | same |
+| count literal left at 45 | `registry_names_equal_cells_expected` (left 51, right 45) |
+| `UNSUPPORTED` table without `ceiling_stat_by_name` | `signature_of_every_cell_holds_on_a_small_campaign` (`ceiling_stat_by_name: signature differs`) |
+
+The table is now `unsupported_here()`, built from `cfg!` (OS and the `profile`, `uring`, `mimalloc` features); each needle is what the cell's `Unsupported` reason says (`Windows only`, `macOS only`, `Linux only`, `io_uring`, `mimalloc`, `profile`). On a Linux host with `uring` whose kernel refuses io_uring the cell is `Unsupported` but not in the table, and the test would flag it; that is a real fault for the signature test, since `check_coverage.py` also counts it as one.
+`study_contract.py check crates/rdm-bench/study/manifest.json` prints `RESULT=OK`. The manifest's evolution log (`manifest.json`) has no entry for the dictionary edit; that file is not in this leaf's globs.
+
 ## First numbers (Mac)
 
 Host: this Mac (Apple Silicon, macOS 26.x, APFS), release build with `--features profile` (and `profile,mimalloc` for the allocator binary), campaign 1.6k aged (1 600 nodes, 3 200 comments, 16 000 amendments: 20 800 files, `generate --nodes 1600 --history 10`), `cell --campaign` on the master, k = 10, warm-up 2, n = 3 per cell, run order shuffled. **Load average (1 min) was 9.7 to 10.6 during these runs**: other sessions were building and generating on the host (the ruling: load is a covariate, not a gate). The first value of each row is the median of three medians.
@@ -75,9 +90,9 @@ Hot loop at 16k x 10x (208 000 files): linear in files. From the Mac numbers: `l
 
 ## Findings
 
-1. **`tests/cells.rs` breaks on the new rows (not my file).** `registry_names_equal_cells_expected` fails only at its hard-coded `assert_eq!(distinct.len(), 45)` (line 427; the set equality of names holds; the count is now 51). `signature_of_every_cell_holds_on_a_small_campaign` fails for `ceiling_stat_by_name`, `ceiling_list_statx_loop`, `ceiling_list_statx_uring` and `ceiling_decode_value_mimalloc`: its `UNSUPPORTED` table knows only `ceiling_digest`, and these cells are `Unsupported` on this host by design. `bench_sessions` (which owns `cells.rs`) should change the 45 to 51 and make the table platform- and feature-aware. The leaf's gate `registry_names_equal_cells_expected` cannot pass until then.
+1. **(Fixed in the follow-up, see Mutants.) `tests/cells.rs` broke on the new rows.** `registry_names_equal_cells_expected` fails only at its hard-coded `assert_eq!(distinct.len(), 45)` (line 427; the set equality of names holds; the count is now 51). `signature_of_every_cell_holds_on_a_small_campaign` fails for `ceiling_stat_by_name`, `ceiling_list_statx_loop`, `ceiling_list_statx_uring` and `ceiling_decode_value_mimalloc`: its `UNSUPPORTED` table knows only `ceiling_digest`, and these cells are `Unsupported` on this host by design. `bench_sessions` (which owns `cells.rs`) should change the 45 to 51 and make the table platform- and feature-aware. The leaf's gate `registry_names_equal_cells_expected` cannot pass until then.
 2. **The planted values lack the new paths (not my files).** `simulate.py` raises `KeyError: planted values have no slope for ['ceiling_decode_value_mimalloc', ...]` for every dataset built from `cells_expected.csv`; `planted.json` and `_CEILINGS` in `simulate.py` (`analysis_load_sensitivity`) need the six paths (and `test_simulate.py`, `test_battery.py` fail at collection until then: 48 passed, 1 error in the analysis suite). `test_figures.py` builds its simulated dataset from the grid without the six wide paths, so the figures mark them `no data`; that is its truthful state until the simulator plants them.
-3. **`dictionary.json` has no value for the new rows (not my file).** `path` and `ceiling_mode` are enumerated; the six paths and modes (`list_with_meta`, `stat_by_name`, `list_bulk_attr`, `list_statx_loop`, `list_statx_uring`, `decode_value_mimalloc`) must be added by whoever owns `dictionary*.json` (`bench_sessions`) before a dataset with these rows is validated.
+3. **(Fixed in the follow-up.) `dictionary.json` had no value for the new rows.** `path` and `ceiling_mode` are enumerated; the six paths and modes (`list_with_meta`, `stat_by_name`, `list_bulk_attr`, `list_statx_loop`, `list_statx_uring`, `decode_value_mimalloc`) must be added by whoever owns `dictionary*.json` (`bench_sessions`) before a dataset with these rows is validated.
 4. **Grid.** The rows I added are at 1.6k and 16k aged (history 10) for each host, plus `ceiling_list_stat_nodes` and `ceiling_decode_value` at 1.6k aged for every host so the wide cells have a baseline at the size where bic-msi stops. `check_coverage.py` counts an `Unsupported` row as a fault: `dlb2` and `ubuntu` need a binary with `--features uring` for `ceiling_list_statx_uring`, and every host needs the mimalloc binary for `ceiling_decode_value_mimalloc`; a kernel that refuses io_uring makes the cell fail the coverage check unless `--allow-unsupported` names it.
 5. **Figures.** `plot_option_ceilings` titled every panel "16k nodes" and drew one panel per history; with 1.6k rows it would have mixed sizes in one panel. It now draws one panel per (size, history) (`test_ceiling_panels_hold_one_size_each`).
 6. `ceiling_stat_by_name` lists names with `read_dir` inside the iteration (as `ceiling_list_stat_nodes` does) and stats three directories, not the nodes alone; compare per file, not per iteration.
