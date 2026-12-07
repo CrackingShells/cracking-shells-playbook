@@ -87,6 +87,18 @@ the table prices a write at its own time at this size, and a write cell waits ou
 before it is measured. A fixed cost per write run is missing from the table, which matters most at the
 small sizes. For `cost_model`.
 
+After the verifier's fixes (below), the same runs: the write cell no longer waits out the racy window, and
+the projection lies within 2x everywhere.
+
+| Matrix | Projected | Actual wall | Ratio |
+|:--|--:|--:|--:|
+| 1.6k, profile-on, 1600x10, 64 jobs (first rehearsal again) | 54 s | 78 s (matrix) / 82 s (process) | 1.45 |
+| profile-on, 160x10, 38 jobs | 5 s | 6 s | 1.21 |
+| profile-off, 160 and 1600, 14 jobs | 8 s | 15 s | 1.85 |
+
+Writes at 1600x10: 27.0 s projected, 116.3 s before and 45.3 s after. `seams.py --data` passes again on the
+rows of the second rehearsal (10 of 10).
+
 ## Reuse
 
 - The process scan of `seams_gate_free` moved to `src/builders.rs` (`scan`, `parse_windows`,
@@ -120,3 +132,57 @@ small sizes. For `cost_model`.
 
 Extrapolations to 16k x 10 (208 000 files), none measured there: `pack` about 140 s, `unpack` about 127 s,
 `clonefile` working copy about 13 s, one checkpoint walk about 0.6 s.
+
+## Verifier findings
+
+The verifier's PASS WITH FINDINGS against b7632f15. Mutants were applied as uncommitted edits on af9ee70b
+(the row-order guard on 5d76a580) and reverted; every guard was seen red. Commits are on the branch.
+
+| # | Finding | Fix commit | Guard seen red (mutant) |
+|:--|:--|:--|:--|
+| 1 | `unpack` and `pack` verified a master generated here, not the extracted directory | 9340ade7 | `a_master_of_another_generator_is_checked_from_its_own_bytes`: a foreign `-g<sha>` archive with one corrupted file is refused with "hashes to"; the good one unpacks under its own name, no master generated, the matrix uses it (N1 hash comparisons off; N2 shipped master ignored). `the_hash_of_a_directory_is_the_generators_own` ties `hash_directory` to the generator's hash (N17 separator dropped) |
+| 2 | no equivalence test of the shared handle after a restore; the pure-cells test compared names | 77cf0fbf | `a_shared_handle_reads_the_master_after_a_restore`: the calls of `tree_rev` and `single_node_read` after four writers equal those before and those of a fresh open (N3 restore leaves what the run created); `pure_cells_leave_the_copy_alone` compares record bytes |
+| 3a | a write cell's prepare slept 2 s | 77cf0fbf | `a_write_cell_does_not_wait_out_the_racy_window` (N4 no backdating) |
+| 3b | prepare made 12 delete batches up front | 77cf0fbf | `a_delete_cell_makes_the_subtrees_the_run_needs_and_no_more` (N5 extend makes nothing) |
+| 4 | `--ignore-builders` allowed with `--origin real` | 95a412bf | `a_real_run_cannot_ignore_the_builders` (N6) |
+| 5 | E/A shares by cells; a mostly unpriced grid never refused | 95a412bf | `the_shares_are_of_the_seconds_not_of_the_cells` (N7); `a_real_run_of_a_mostly_unpriced_grid_is_refused_unless_accepted` (N8) |
+| 6 | a filtered rerun drew another inner order | af9ee70b | `a_filtered_grid_keeps_the_relative_order_of_its_cells_and_sessions` (N9 draw depends on the list length); `session_order_is_randomized` (N16) |
+| 7 | a kill or a failed preflight left a master that looks shipped; not read-only | 9340ade7 | `a_young_shipped_master_is_refused_and_leaves_nothing`, run twice (N11 preflight off); the staging directory is removed (N10); read-only (N12) |
+| 8 | `budget.py --emit-grid` drops the CI rows | af9ee70b | `the_grid_has_its_cells_per_host_and_build` now names the hazard (N13 ubuntu rows removed) |
+| n1 | restore dropped a journaled path outside the copy | af9ee70b | `a_journaled_path_outside_the_copy_is_an_error` (N14) |
+| n2 | journal files never deleted | af9ee70b | `restore_returns_the_master` asserts none is left (N15) |
+| n3 | two copy walks | 9340ade7 | one: `copy_preserving_mtimes` uses `plan_copy` and `copy_file`; `copy_tree` is gone |
+| n4 (found by 6) | a skipped or refused cell's row was written before the rows of the cells that ran, out of `order_index` | 5d76a580 | `every_run_is_a_row_and_every_kept_row_held_its_signature`, which failed on the new order; red again with the early write put back |
+
+### Write-cell cost (3), on the 1.6k master
+
+One session of the 12 write cells (6 kinds, two tiers) on a clonefile copy of the 1600x10 master, release build,
+no profile, same host, the machine busy:
+
+| | Before | After |
+|:--|--:|--:|
+| 12 write runs | 56.8 s | 21.5 s |
+| one write run | 4.73 s | 1.79 s |
+| saving | | 2.94 s a write run |
+
+The medians of the iterations are unchanged (create 79.9 and 75.5 ms, replace 76.0 and 73.5, batch 106.4 and
+104.6) and `signature_ok` is 1 on all 12. (a) Backdating the files prepare wrote (journaled, 10 s into the
+past) then settling without waiting: the cache re-reads each file once for its new mtime and none after. If a
+file still reads again the window is waited out as before. It accounts for the whole saving: with (a) alone,
+and the 12 batches still up front, the 12 runs took 21.4 s. (b) saves nothing on this master: k is 10 and
+the delete cells need 12 subtrees either way; it saves where k is smaller (the 16k x 10 cells, whose first
+iteration is over 0.1 s). Observed difference, not explained: the two delete cells make 185 `read` calls
+(839 KB) in the timed iterations with (b) and 195 (972 KB) without, one fewer a timed iteration; the
+signature holds in both.
+
+### Notes
+
+- Wiring of finding 5: `refuse_above` takes `real` and is tested directly; the matrix passes
+  `origin == "real"` to it, which no integration test can reach, because a real run cannot ignore the builders
+  and the test helper always does.
+- `budget.py --emit-grid` writes the three lab hosts only. Regenerating `cells_expected.csv` from it drops the
+  ubuntu, macos and windows rows (role `ci`, runs 10). For `cost_model`: write them, or the guard above is
+  the only thing that says so.
+- Gates after the fixes: `cargo test -p rdm-bench --locked` with and without `--features profile`, clippy
+  both ways, `hygiene.py bench_sessions`, `test_budget.py`, engine and workspace tests, `check_default_build.py`
+  pass, except `tests/ceilings_wide.rs:223` (finding 1 above; not touched).
