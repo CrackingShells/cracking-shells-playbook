@@ -26,6 +26,8 @@ stichotrope-rs = { path = "../stichotrope-rs", optional = true }
 # The typed-decode ceiling (P3, option D) decodes records straight into rdm-schema's types.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 mimalloc = { version = "0.1.52", optional = true }
+# The archive digest of `pack` / `unpack` (already the engine's, so no new package in the lock).
+sha2 = "0.11.1"
 
 # Per-run page faults (`getrusage`) and the load gate (`getloadavg`).
 [target.'cfg(unix)'.dependencies]

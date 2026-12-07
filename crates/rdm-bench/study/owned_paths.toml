@@ -230,6 +230,11 @@ globs = [
     "crates/rdm-bench/study/dictionary*.json",
     "crates/rdm-bench/study/data/sample/**",
     "crates/rdm-bench/study/data/simulated/**",
+    # Coordinator, 2026-12-08 (design note D1): one copy of the process scan, shared by the matrix
+    # and the seams test through `#[path]`; the interim builders filter of seams.py goes with GATES.
+    "crates/rdm-bench/src/builders.rs",
+    "crates/rdm-bench/tests/seams.rs",
+    "crates/rdm-bench/study/seams.py",
     "__reports__/rdm_read_path_efficiency/leaves/bench_sessions/**",
 ]
 

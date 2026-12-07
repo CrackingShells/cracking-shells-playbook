@@ -321,6 +321,7 @@ dependencies = [
  "rdm-engine",
  "rdm-schema",
  "serde_json",
+ "sha2",
  "stichotrope-rs",
  "tempfile",
  "windows-sys",
