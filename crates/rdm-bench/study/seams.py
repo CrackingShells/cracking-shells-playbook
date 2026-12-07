@@ -56,7 +56,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 STUDY = Path(__file__).resolve().parent
 sys.path.insert(0, str(STUDY))
@@ -148,7 +148,7 @@ def check_names(stage_rows, sites=None, tracks=None):
             continue
         if row["track"] != NA and int(row["track"]) != entry[1]:
             problems.append(f"{row['stage']}: the data says track {row['track']}, the list says {entry[1]}")
-        if row["file"] != NA and Path(row["file"]).name != entry[0]:
+        if row["file"] != NA and PureWindowsPath(row["file"]).name != entry[0]:
             problems.append(f"{row['stage']}: the data says file {row['file']}, the list says {entry[0]}")
     return sorted(set(problems))
 

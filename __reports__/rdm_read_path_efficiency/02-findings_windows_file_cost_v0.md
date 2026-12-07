@@ -63,7 +63,9 @@ decode 63 µs per call).
    three hosts (bic-msi 1 219 against 764 µs): close is only 11% of a read on bic-msi, and a second
    thread doing closes slows the opens.
 5. **The allocator halves decode on Windows.** mimalloc takes decode from 40.7 to 22.0 µs on bic-msi
-   (1.8×), against 1.5× on the Mac and 1.3× on dlb2. It is a real but small lever: decode is 5% of a read.
+   (1.8×), against 1.5× on the Mac and 1.3× on dlb2. Decode is only 3–5% of a read, but it runs on every
+   cold open and every changed file of every agent: it is a gain to take, not to weigh away (Eliott,
+   2026-12-07: "there are no small gains at scale").
 
 ## Consequences for the campaign
 
@@ -78,3 +80,10 @@ decode 63 µs per call).
   CrowdStrike Falcon active (evolution-log correction, pending).
 - **bic-msi's matrix time is inherent to what is measured.** Its per-stat cost is the defect under
   study, so its wall-clock budget cannot be cut by the harness without changing the cells.
+
+## Decisions
+
+| Date | Who | Decision |
+|:--|:--|:--|
+| 2026-12-07 | Eliott | On Windows the store takes size and times from the directory listing, not from a stat by path. It lands with the redesign leaves; the baseline runs keep today's path, so the gain is measured |
+| 2026-12-07 | Eliott | No gain is dismissed as small: mimalloc for decode, and bulk listing metadata on macOS (`getattrlistbulk`) and Linux (batched `statx`), are measured as P3 ceilings like the large ones |
