@@ -155,7 +155,7 @@ fn parse_windows(listing: &str) -> Vec<Proc> {
 
 /// Unix: `pid`, `ppid` and the command's basename from one `ps`, and the arguments of the
 /// `rdm-bench` processes from one more each.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(not(windows))]
 fn scan_ps() -> Result<Vec<Proc>, String> {
     let out = Command::new("ps")
         .args(["-axo", "pid=,ppid=,comm="])
