@@ -338,6 +338,11 @@ fn recount_matches_the_cell(nodes: u32, history: u32) {
             Some(&(want_nodes + want_amendments + want_comments).to_string()),
             "the files the generator reports"
         );
+        assert_eq!(
+            generated.summary.get("master_hash"),
+            Some(&recomputed_hash(master).0),
+            "{nodes} x {history}: the master_hash the generator reports, against the files"
+        );
     }
 }
 
