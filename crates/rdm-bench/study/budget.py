@@ -1,29 +1,25 @@
 #!/usr/bin/env python3
-"""Runtime budget of the rdm read-path benchmark: regenerates every number of 00-design.md.
+"""Runtime budget of the rdm read-path benchmark: the per-cell cost table and the role-based grid.
 
-    python3 -I budget.py [--sigma 0.3] [--budget-s 10] [--window-s 35] [--runs 10] [--full runtime_table.md]
+    python3 -I budget.py [--full runtime_table.md] [--sweep] [--emit cost_table.csv] [--emit-grid [grid.csv]]
 
-Inputs (read only): the pilot CSVs of the three hosts, `cells_expected.csv` of the worktree, and the
-constants below, each tagged MEASURED (with its source), OWNER (the brief) or ASSUMED (to be replaced
-by a probe on the host; the table says which rows depend on it).
+Everything the model needs is in this file or named by an argument: the measured pilot rows are the
+`MEASURED` table below (regenerate it with `--print-measured` from the pilot's run directories given
+by `--runs-dir`), the cell names come from `--cells` (default: `cells_expected.csv` beside this script).
+Constants are tagged MEASURED (with source), OWNER (the brief) or ASSUMED (to be replaced by a probe,
+`host_probe.py`, on the host; the table says which rows depend on it).
 
 Provenance letters in the tables: M measured at that very cell, I interpolated between measured sizes,
 E extrapolated beyond the measured sizes, A resting on an assumption (no pilot data for that path).
+The model lives here only; the Rust harness embeds `cost_table.csv` and holds no model of its own.
 """
 import argparse, csv, collections, math, statistics as st, sys
 from pathlib import Path
 
-WT = Path("/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook")
-PILOT = WT / "rdm-pilot/crates/rdm-bench/study/data/pilot"
-MAC = Path("/private/tmp/claude-501/s/360458750224/scratchpad/pilot/out-mac")
-EXPECTED = WT / "feat-rdm-read-path/crates/rdm-bench/study/cells_expected.csv"
-RUN_FILES = {
-    "mac": [MAC / "matrix_on/runs.csv", MAC / "matrix_off/runs.csv", MAC / "spread_1600/runs.csv"],
-    "dlb2": [PILOT / "dlb2/runs.csv"],
-    "bicmsi": [PILOT / "bicmsi/runs.csv"],
-}
-STAGE_FILES = {"mac": MAC / "matrix_on", "dlb2": PILOT / "dlb2", "bicmsi": PILOT / "bicmsi"}
+STUDY = Path(__file__).resolve().parent
 HOSTS = ["mac", "dlb2", "bicmsi"]
+# cells_expected.csv names a machine by its hostname or by its CI runner label; both mean the same model host.
+HOST_ALIASES = {"mac": {"mac", "macos"}, "dlb2": {"dlb2", "ubuntu"}, "bicmsi": {"bicmsi", "windows"}}
 
 # ---- constants --------------------------------------------------------------------------------------
 # Cores that a parallel phase may use (the owner keeps the rest). OWNER/ASSUMED.
@@ -51,8 +47,103 @@ SHARDS, SPINE = 20, 21                    # level-1 subtrees of the fanout-20 tr
 GEN_WORKERS, GEN_EFF = 6, 0.8             # ASSUMED parallel efficiency of generation workers
 READONLY_US, HASH_US, UNION_US = 42.0, 33.0, 20.0   # MEASURED (readonly, hash) / ASSUMED (union by rename) per file
 SETTLE_S = 3.0
+# Wide ceilings (cells_ceilings_wide), us per file, ASSUMED until the pilot runs them: R02 probe 1.2 us for the
+# listing's metadata on bic-msi, about 1 us each way on the Mac and dlb2.
+LISTMETA_US = {"mac": 1.0, "dlb2": 1.0, "bicmsi": 1.2}
+BULK_US = 1.0
 # Today's harness (cells/mod.rs): warmup 2, k 10, budget 30 s, MIN_K 5; cold_open warmup 0, k 1.
 # ------------------------------------------------------------------------------------------------------
+
+# ---- measured pilot rows ----------------------------------------------------------------------------
+# {host: {build_frac, rows}}: rows are the median over kept runs of the per-run median, seconds, build off
+# preferred; build_frac is the share of a cold open spent in `entries.build.*` (profile-on, 1.6k aged).
+# Source: the pilot's runs.csv and stages.csv of the Mac, dlb2 and bic-msi (recompute: --print-measured).
+MEASURED = {
+    "mac": {"build_frac": 0.1089770710988946, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.000391,
+        ('ceiling_decode_value', 160, 1): 0.001887583,
+        ('ceiling_digest', 160, 1): 3.83335e-05,
+        ('ceiling_list_only', 160, 1): 0.000143188,
+        ('ceiling_list_stat_nodes', 160, 1): 0.000233646,
+        ('ceiling_read_no_revalidate', 160, 1): 1.0050415e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.0007653545,
+        ('ceiling_rev_two_encodes', 160, 1): 0.0009365205,
+        ('cold_open', 160, 1): 0.0101088955,
+        ('cold_open', 160, 10): 0.059400375,
+        ('cold_open', 1600, 1): 0.114920188,
+        ('cold_open', 1600, 10): 0.652155854,
+        ('control_closure', 1600, 10): 0.055962396,
+        ('control_overhead', 1600, 10): 0.0541577915,
+        ('control_planted_stat', 1600, 10): 1.110272375,
+        ('diagnostics', 160, 1): 0.0011740625,
+        ('single_node_read', 160, 1): 0.0005925835,
+        ('tree_rev', 160, 1): 0.000585896,
+        ('warm_read_nochange', 160, 1): 0.000509375,
+        ('warm_read_nochange', 160, 10): 0.003875771,
+        ('warm_read_nochange', 1600, 1): 0.005565354,
+        ('warm_read_nochange', 1600, 10): 0.054052521,
+        ('write_comment_fsync', 160, 1): 0.0021237495,
+        ('write_comment_process', 160, 1): 0.0024317915,
+        ('write_create_process', 160, 1): 0.0034010205,
+        ('write_replace_process', 160, 1): 0.0031027915,
+    }},
+    "dlb2": {"build_frac": 0.27822483569438844, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.0010494785,
+        ('ceiling_decode_value', 160, 1): 0.0028150765,
+        ('ceiling_digest', 160, 1): 0.0001109825,
+        ('ceiling_list_only', 160, 1): 0.0003716065,
+        ('ceiling_list_stat_nodes', 160, 1): 0.00028348,
+        ('ceiling_read_no_revalidate', 160, 1): 1.0972435e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.0019119635,
+        ('ceiling_rev_two_encodes', 160, 1): 0.0026009275,
+        ('cold_open', 160, 1): 0.008613288,
+        ('cold_open', 160, 10): 0.0324752095,
+        ('cold_open', 1600, 1): 0.089701232,
+        ('cold_open', 1600, 10): 0.354430548,
+        ('control_closure', 1600, 10): 0.044620305,
+        ('control_overhead', 1600, 10): 0.042541593,
+        ('control_planted_stat', 1600, 10): 1.0896532355,
+        ('diagnostics', 160, 1): 0.001291379,
+        ('single_node_read', 160, 1): 0.000640774,
+        ('tree_rev', 160, 1): 0.000600138,
+        ('warm_read_nochange', 160, 1): 0.0006175805,
+        ('warm_read_nochange', 160, 10): 0.0033354235,
+        ('warm_read_nochange', 1600, 1): 0.0047497915,
+        ('warm_read_nochange', 1600, 10): 0.0425266815,
+        ('write_comment_fsync', 160, 1): 0.003407039,
+        ('write_comment_process', 160, 1): 0.0020927585,
+        ('write_create_process', 160, 1): 0.002682007,
+        ('write_replace_process', 160, 1): 0.0027272085,
+    }},
+    "bicmsi": {"build_frac": 0.02703909670593038, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.0008302,
+        ('ceiling_decode_value', 160, 1): 0.0026077,
+        ('ceiling_digest', 160, 1): 2.68e-05,
+        ('ceiling_list_only', 160, 1): 0.0002287,
+        ('ceiling_list_stat_nodes', 160, 1): 0.00326805,
+        ('ceiling_read_no_revalidate', 160, 1): 1.0227499999999998e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.00098875,
+        ('ceiling_rev_two_encodes', 160, 1): 0.00119165,
+        ('cold_open', 160, 1): 0.04653965,
+        ('cold_open', 160, 10): 0.2744713,
+        ('cold_open', 1600, 1): 3.2947687,
+        ('cold_open', 1600, 10): 26.0866475,
+        ('control_closure', 1600, 10): 3.8996518,
+        ('control_overhead', 1600, 10): 4.958632,
+        ('control_planted_stat', 1600, 10): 5.07693565,
+        ('diagnostics', 160, 1): 0.00760365,
+        ('single_node_read', 160, 1): 0.00686595,
+        ('tree_rev', 160, 1): 0.00690965,
+        ('warm_read_nochange', 160, 1): 0.00718585,
+        ('warm_read_nochange', 160, 10): 0.0504484,
+        ('warm_read_nochange', 1600, 1): 0.07605575,
+        ('warm_read_nochange', 1600, 10): 4.8047878,
+        ('write_comment_fsync', 160, 1): 0.0162722,
+        ('write_comment_process', 160, 1): 0.0119852,
+        ('write_create_process', 160, 1): 0.01597205,
+        ('write_replace_process', 160, 1): 0.0144838,
+    }},
+}
 
 def files_of(n, h):  # record files of a master: 2N fresh, 13N aged
     return 2 * n if h == 1 else 13 * n
@@ -78,15 +169,17 @@ def loglog(points, x, tail_slope=1.0):
     s = math.log(points[b] / points[a]) / math.log(b / a)
     return points[b] * (x / b) ** s
 
-# ---- pilot data -------------------------------------------------------------------------------------
-def load_runs():
+# ---- pilot data (only to regenerate MEASURED) -------------------------------------------------------
+def load_runs(dirs_by_host):
+    """{host: {(path, nodes, history, build): [run rows]}} from the runs.csv of each directory of the host."""
     out = {}
-    for host, files in RUN_FILES.items():
+    for host, dirs in dirs_by_host.items():
         groups = collections.defaultdict(list)
-        for f in files:
-            for r in csv.DictReader(open(f)):
-                if r["excluded"] == "0" and r["median_ns"] not in ("NA", ""):
-                    groups[(r["path"], int(r["nodes"]), int(r["history"]), r["build_profile"])].append(r)
+        for d in dirs:
+            with open(Path(d) / "runs.csv", newline="") as fh:
+                for r in csv.DictReader(fh):
+                    if r["excluded"] == "0" and r["median_ns"] not in ("NA", ""):
+                        groups[(r["path"], int(r["nodes"]), int(r["history"]), r["build_profile"])].append(r)
         out[host] = groups
     return out
 
@@ -98,21 +191,36 @@ def measured_table(groups):
             t[(p, n, h)] = st.median(float(r["median_ns"]) for r in rs) / 1e9
     return t
 
-def build_fraction(host):
+def build_fraction_from(d):
     """Share of a cold open that is `entries.build.*` (inclusive), from the profile-on stages of cold_open at 1.6k aged."""
-    d = STAGE_FILES[host]
-    runs = {r["run_id"]: r for r in csv.DictReader(open(d / "runs.csv")) if r["excluded"] == "0"}
+    d = Path(d)
+    with open(d / "runs.csv", newline="") as fh:
+        runs = {r["run_id"]: r for r in csv.DictReader(fh) if r["excluded"] == "0"}
     wall = {k: float(r["wall_ns"]) for k, r in runs.items() if r["path"] == "cold_open" and r["nodes"] == "1600" and r["history"] == "10" and r["build_profile"] == "on"}
-    inc = sum(float(s["inclusive_ns"]) for s in csv.DictReader(open(d / "stages.csv"))
-              if s["run_id"] in wall and s["kind"] == "span" and s["stage"].startswith("entries.build.") and s["inclusive_ns"] != "NA")
+    with open(d / "stages.csv", newline="") as fh:
+        inc = sum(float(s["inclusive_ns"]) for s in csv.DictReader(fh)
+                  if s["run_id"] in wall and s["kind"] == "span" and s["stage"].startswith("entries.build.") and s["inclusive_ns"] != "NA")
     return inc / sum(wall.values())
+
+def measure_from(dirs_by_host):
+    """The MEASURED structure from run directories; the first directory of a host holds its stages.csv."""
+    runs = load_runs(dirs_by_host)
+    return {h: {"build_frac": build_fraction_from(dirs_by_host[h][0]), "rows": measured_table(runs[h])} for h in dirs_by_host}
+
+def print_measured(meas):
+    print("MEASURED = {")
+    for h in HOSTS:
+        print(f'    "{h}": {{"build_frac": {meas[h]["build_frac"]!r}, "rows": {{')
+        for k in sorted(meas[h]["rows"]): print(f"        ({k[0]!r}, {k[1]}, {k[2]}): {meas[h]['rows'][k]!r},")
+        print("    }},")
+    print("}")
 
 # ---- cost model ------------------------------------------------------------------------------------
 class Host:
-    def __init__(self, name, groups, sigma, sigma_floor=0.0):
+    def __init__(self, name, meas, sigma, sigma_floor=0.0):
         self.name, self.sigma, self.sigma_floor = name, sigma, sigma_floor
-        self.m = measured_table(groups)
-        self.build_frac = build_fraction(name)
+        self.m = meas["rows"]
+        self.build_frac = meas["build_frac"]
         warm = {(n, h): self.m[("warm_read_nochange", n, h)] for (p, n, h) in self.m if p == "warm_read_nochange"}
         cold = {(n, h): self.m[("cold_open", n, h)] for (p, n, h) in self.m if p == "cold_open"}
         # per-file rates keyed by the biggest directory D (the bic-msi jump follows it or the file count: unresolved, see note)
@@ -234,6 +342,14 @@ def iteration(host, path, n, h):
         if path in base:
             k, sc = base[path]
             return m[(k, 160, 1)] * sc, 0.0, "A"
+        if path == "ceiling_decode_value_mimalloc":   # the same decode under another allocator: priced as its twin (upper bound)
+            return m[("ceiling_decode_value", 160, 1)] * s, 0.0, "A"
+        if path == "ceiling_list_with_meta":          # listing plus the metadata the listing already carries (R02 probe, Windows 1.2 us)
+            return f * (m[("ceiling_list_only", 160, 1)] / 320 + LISTMETA_US[host.name] * 1e-6), 0.0, "A"
+        if path == "ceiling_list_bulk_attr":          # getattrlistbulk: names, size, mtime in one call per buffer
+            return f * (m[("ceiling_list_only", 160, 1)] / 320 + BULK_US * 1e-6), 0.0, "A"
+        if path in ("ceiling_stat_by_name", "ceiling_list_statx_loop", "ceiling_list_statx_uring"):
+            return f * host._rate(host.rw, dir_of(n, h)), 0.0, "A"   # priced as the warm read's stat per file: an upper bound until measured
         if path == "ceiling_list_only":
             return m[(path, 160, 1)] / 320 * f, 0.0, "A"
         if path == "ceiling_list_stat_nodes":  # N stats in a directory of N entries
@@ -283,8 +399,8 @@ def group_of(path):
     if path.startswith("ceiling_"): return "ceiling"
     return None   # cold_open, control_planted_stat
 
-def per_host(name, groups, args, expected_rows, today=False):
-    host = Host(name, groups, args.sigma, args.sigma_floor)
+def per_host(name, meas, args, expected_rows, today=False):
+    host = Host(name, meas, args.sigma, args.sigma_floor)
     sessions = args.sessions and not today
     cell_rows = []
     masters = collections.defaultdict(lambda: {"writer_runs": 0, "runs": 0})
@@ -406,7 +522,7 @@ def role_grid(host, args):
                 add(p, n, h, "off", args.battery_runs, "battery")
     add(SQ3_CELL, 16000, 10, "off", args.battery_runs if not args.sq3_runs else args.sq3_runs, "battery")
     psizes = [s for s in (160, 1600, 16000) if s <= args.probe_max.get(host, 16000)]
-    exp = {(r["path"]) for r in csv.DictReader(open(EXPECTED)) if r["host"] == "mac"}
+    exp = args.paths_by_host[host]   # the host's own cell names: a cell a host cannot run has no row, so no cost
     for n in psizes:
         for p in PROBE_READ:
             add(p, n, 10, "on", args.probe_runs, "P1")
@@ -428,8 +544,15 @@ def role_grid(host, args):
 def old_grid(expected, name, args):
     return [dict(r, runs=args.runs) for r in expected if r["host"] == name]
 
-def total_of(name, groups, args, rows_exp):
-    _, rows, extra = per_host(name, groups, args, rows_exp)
+def read_cells(path):
+    """The rows of a cells_expected.csv and the set of path names each host runs."""
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    by = {h: {r["path"] for r in rows if r["host"] in HOST_ALIASES[h]} for h in HOSTS}
+    return rows, by
+
+def total_of(name, meas, args, rows_exp):
+    _, rows, extra = per_host(name, meas, args, rows_exp)
     return sum(r["total"] for r in rows) + extra, rows
 
 REC = dict()  # the defaults of the arguments are the recommended design
@@ -447,12 +570,12 @@ VARIANTS = [  # label, overrides: the rungs from the brief's literal design to t
     ("I  E without the write and ceiling cells (floor of reads and windows)", None),
 ]
 
-def sweep(args, runs, expected):
+def sweep_rows(args):
+    """[(variant label, [projected seconds per host])]: the rungs from the literal design to the recommended one."""
     base = vars(args).copy()
-    print("| variant | " + " | ".join(HOSTS) + " |")
-    print("|:--|" + "--:|" * len(HOSTS))
+    out = []
     for label, ov in VARIANTS:
-        cells = []
+        secs = []
         for name in HOSTS:
             rows_exp = role_grid(name, argparse.Namespace(**{**base, **(ov or {})}))
             if ov is None:
@@ -460,25 +583,57 @@ def sweep(args, runs, expected):
                 ns = argparse.Namespace(**base)
             else:
                 ns = argparse.Namespace(**{**base, **ov})
-            tot, _ = total_of(name, runs[name], ns, rows_exp)
-            cells.append(hms(tot))
-        print(f"| {label} | " + " | ".join(cells) + " |")
+            tot, _ = total_of(name, args.meas[name], ns, rows_exp)
+            secs.append(tot)
+        out.append((label, secs))
+    return out
 
-def shares(args, runs, expected):
+def sweep(args):
+    print("| variant | " + " | ".join(HOSTS) + " |")
+    print("|:--|" + "--:|" * len(HOSTS))
+    for label, secs in sweep_rows(args):
+        print(f"| {label} | " + " | ".join(hms(t) for t in secs) + " |")
+
+def shares(args):
     ns = argparse.Namespace(**vars(args))
     print("\n| size x history | " + " | ".join(HOSTS) + " |")
     print("|:--|" + "--:|" * len(HOSTS))
     per = {}
     for name in HOSTS:
-        _, rows = total_of(name, runs[name], ns, role_grid(name, ns))
+        _, rows = total_of(name, args.meas[name], ns, role_grid(name, ns))
         d = collections.defaultdict(float)
         for r in rows: d[(r["n"], r["h"])] += r["total"]
         per[name] = d
     for key in sorted({k for d in per.values() for k in d}):
         print(f"| {key[0]} x{key[1]} | " + " | ".join(hms(per[h][key]) for h in HOSTS) + " |")
 
-def main():
-    ap = argparse.ArgumentParser()
+GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs"]
+TABLE_COLUMNS = ["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"]
+
+def emit_grid(args, fh):
+    """The role-based grid of every host, in a stable order (HOSTS, then the order role_grid builds)."""
+    w = csv.writer(fh, lineterminator="\n")
+    w.writerow(GRID_COLUMNS)
+    for name in HOSTS:
+        for r in role_grid(name, args):
+            w.writerow([r[c] for c in GRID_COLUMNS])
+
+def emit_cost_table(args, result, fh):
+    """One row per host x build x path x size x history of the grid: iteration cost, warm-up, k, setup, per-run, label."""
+    w = csv.writer(fh, lineterminator="\n")
+    w.writerow(TABLE_COLUMNS)
+    for name in HOSTS:
+        for r in result[name]["rows"]:
+            w.writerow([name, r["build"], r["path"], r["n"], r["h"], f"{r['iter']:.6g}", r["w"], r["k"],
+                        f"{r['setup']:.6g}", f"{r['per_run']:.6g}", r["label"]])
+
+def build_parser():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--cells", default=str(STUDY / "cells_expected.csv"), help="cells_expected.csv: the cell names each host runs")
+    ap.add_argument("--runs-dir", action="append", default=[], metavar="HOST=DIR[,DIR...]", help="pilot run directories of a host (runs.csv, the first also stages.csv); with --print-measured")
+    ap.add_argument("--print-measured", action="store_true", help="print the MEASURED table recomputed from --runs-dir and exit")
+    ap.add_argument("--emit-grid", nargs="?", const="-", default=None, metavar="FILE", help="write the role-based grid (stdout if no file) and exit")
+
     ap.add_argument("--sigma", type=float, default=0.3, help="cap on the per-file-rate growth exponent beyond the last measured size")
     ap.add_argument("--sigma-floor", type=float, default=0.0, help="risk test: force at least this growth exponent beyond the last measured size")
     ap.add_argument("--emit", default=None, help="write the per-cell cost table the matrix includes (host,build,path,nodes,history,...)")
@@ -497,20 +652,44 @@ def main():
     ap.add_argument("--kmin", type=int, default=3, help="floor of k for iterations up to 10 s")
     ap.add_argument("--full", default=None)
     ap.add_argument("--quiet", action="store_true")
-    args = ap.parse_args()
+    return ap
+
+def parse_args(argv=None):
+    """Arguments plus what they name: the measured rows, the cell rows and the host's cell names."""
+    ap = build_parser()
+    args = ap.parse_args(argv)
     args.probe_max = {"bicmsi": args.bicmsi_probe_max}
-    runs = load_runs()
-    expected = list(csv.DictReader(open(EXPECTED)))
-    if args.sweep:
-        sweep(args, runs, expected)
-        shares(args, runs, expected)
+    args.expected, args.paths_by_host = read_cells(args.cells)
+    args.meas = MEASURED
+    return args
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.print_measured:
+        dirs = {}
+        for spec in args.runs_dir:
+            host, _, ds = spec.partition("=")
+            dirs[host] = ds.split(",")
+        print_measured(measure_from(dirs))
         return
+    if args.emit_grid is not None:
+        if args.emit_grid == "-":
+            emit_grid(args, sys.stdout)
+        else:
+            with open(args.emit_grid, "w", newline="") as fh:
+                emit_grid(args, fh)
+        return
+    if args.sweep:
+        sweep(args)
+        shares(args)
+        return
+    expected = args.expected
     result = {}
     full = []
     for name in HOSTS:
         rows_exp = role_grid(name, args)
-        host, rows, extra = per_host(name, runs[name], args, rows_exp)
-        _, trows0, _ = per_host(name, runs[name], args, old_grid(expected, name, args), today=True)
+        host, rows, extra = per_host(name, args.meas[name], args, rows_exp)
+        _, trows0, _ = per_host(name, args.meas[name], args, old_grid(expected, name, args), today=True)
         # today's column is on the old grid; keyed per family only, so the full table pairs by cell where it can
         tmap = collections.defaultdict(float)
         for r in trows0: tmap[(r["build"], r["fam"], r["n"], r["h"])] += r["total"]
@@ -543,11 +722,7 @@ def main():
                         f"{st.mean(x['setup'] for x in rs):.3g} | {st.mean(x['per_run'] for x in rs):.3g} | {hms(sum(x['total'] for x in rs))} | {hms(tmap.get(key, 0.0))} |")
     if args.emit:
         with open(args.emit, "w", newline="") as fh:
-            w = csv.writer(fh)
-            w.writerow(["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"])
-            for name in HOSTS:
-                for r in result[name]["rows"]:
-                    w.writerow([name, r["build"], r["path"], r["n"], r["h"], f"{r['iter']:.6g}", r["w"], r["k"], f"{r['setup']:.6g}", f"{r['per_run']:.6g}", r["label"]])
+            emit_cost_table(args, result, fh)
     fx = fixtures(args)
 
     out = []
