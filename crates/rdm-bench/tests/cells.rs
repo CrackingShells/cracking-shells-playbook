@@ -2934,8 +2934,11 @@ fn a_real_matrix_refuses_a_harness_that_cannot_say_what_it_is_and_a_seed_it_igno
         "{refused:?}"
     );
     assert!(!out.exists(), "nothing was written before the refusal");
-    // The same call with the sha given, and as a pilot without it, runs.
-    assert!(run(Some("abc123"), "real", &[]).status.success());
+    // The sha given does not make a real run of one that ignores the builders; as a pilot it runs.
+    let ignoring = run(Some("abc123"), "real", &[]);
+    assert!(!ignoring.status.success(), "{ignoring:?}");
+    assert!(!out.exists(), "nothing was written");
+    assert!(run(Some("abc123"), "pilot", &[]).status.success());
     let runs = read_csv(&out.join("runs.csv"));
     assert_eq!(runs[0]["harness_sha"], "abc123");
     let pilot = run(None, "pilot", &[]);
