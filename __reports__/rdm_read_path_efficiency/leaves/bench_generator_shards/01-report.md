@@ -58,4 +58,4 @@ unchanged. New: `layout`, `Pass`, `open_store`, `write_shard`, `union_shards`, `
 3. Peak RSS 1.49 GB (above); the note's estimate was wrong.
 4. `SplitMix::new(seed, stream)` streams are shifted copies of each other; any other code drawing neighbouring streams of one seed would collide (the seams and cells were not checked).
 5. `--dest` writes shards to the sibling `<dest>.shards` and removes it; a killed run leaves it, and `generate --dest` then refuses a non-empty `.shards` (the masters path cleans it with the other `.tmp-` leftovers).
-6. The test binary takes about 3 min in a debug build (two 1.6k aged generations and the topology test dominate); `cargo test --release` takes about 1.5 min on this host.
+6. The test binary takes 2.8 to 6.5 min in a debug build on this loaded host (29 tests pass; the 1.6k aged generations and the topology test dominate); `cargo test --release` takes about 1.5 min.
