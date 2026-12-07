@@ -377,9 +377,17 @@ fn make_writable(path: &Path) {
     }
 }
 
-/// `remove_dir_all` of the standard library removes read-only files on Windows by itself.
+/// Windows has the read-only attribute and nothing else: a master is made read-only with it, and a
+/// file that has it cannot be opened for writing, which stamping a time needs.
 #[cfg(windows)]
-fn make_writable(_: &Path) {}
+fn make_writable(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut permissions = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+}
 
 fn make_tree_writable(dir: &Path) {
     make_writable(dir);
@@ -1146,19 +1154,32 @@ fn plant_builder(dir: &Path) -> u32 {
             .status
             .success()
     );
+    // Where the coreutils are one multicall binary (Ubuntu 26.04 ships uutils), the copy picks its tool
+    // by the name it is run as, and one run as `rustc` exits at once, with no plant to see: run it
+    // under the name `sleep`. The process keeps the file's name, `rustc`, which is what the scan reads.
+    let run = if cfg!(target_os = "linux") {
+        format!("bash -c \"exec -a sleep '{}' 30\"", planted.display())
+    } else {
+        format!("'{}' 30", planted.display())
+    };
     let started = Command::new("sh")
         .arg("-c")
-        .arg(format!(
-            "'{}' 30 >/dev/null 2>&1 & echo $!",
-            planted.display()
-        ))
+        .arg(format!("{run} >/dev/null 2>&1 & echo $!"))
         .output()
         .expect("runs");
-    let pid = String::from_utf8_lossy(&started.stdout)
+    let pid: u32 = String::from_utf8_lossy(&started.stdout)
         .trim()
         .parse()
         .expect("a pid");
     std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .expect("kill runs")
+            .success(),
+        "the planted builder {pid} is not running: the test has nothing for the scan to see"
+    );
     pid
 }
 
@@ -1246,6 +1267,11 @@ fn blocks(output: &Output) -> Vec<BTreeMap<String, String>> {
         })
         .collect()
 }
+
+/// The smallest change of a modification time the platform can store: NTFS keeps 100 ns ticks, so a
+/// change of 1 ns on Windows is no change at all; the other file systems of the study keep the
+/// nanosecond.
+const SMALLEST_MTIME_STEP: Duration = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
 
 #[test]
 fn restore_returns_the_master() {
@@ -1341,10 +1367,10 @@ fn restore_returns_the_master() {
     bigger.push(b' ');
     touch(&bigger, mtime);
     assert!(!verify().status.success(), "a changed size is seen");
-    touch(&kept, mtime + Duration::from_nanos(1));
+    touch(&kept, mtime + SMALLEST_MTIME_STEP);
     assert!(
         !verify().status.success(),
-        "one nanosecond of mtime is seen"
+        "the smallest mtime step the file system stores ({SMALLEST_MTIME_STEP:?}) is seen"
     );
     touch(&kept, mtime);
     assert!(
@@ -1757,6 +1783,40 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
     assert!(!c.path().join("masters").exists(), "nothing was extracted");
 }
 
+/// The SHA-256 of a file in hex, by the tool the platform has: `shasum`, `sha256sum` or, on Windows,
+/// `certutil`.
+fn sha256_of(file: &Path) -> String {
+    let path = file.to_str().expect("UTF-8");
+    for tool in ["shasum", "sha256sum", "certutil"] {
+        let mut command = Command::new(tool);
+        match tool {
+            "shasum" => command.args(["-a", "256", path]),
+            "certutil" => command.args(["-hashfile", path, "SHA256"]),
+            _ => command.arg(path),
+        };
+        let Ok(out) = command.output() else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // `certutil` prints the digest alone on its second line, in groups of two digits on some systems.
+        let digest = if tool == "certutil" {
+            text.lines().nth(1).unwrap_or_default().replace(' ', "")
+        } else {
+            text.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        if digest.len() == 64 {
+            return digest.to_lowercase();
+        }
+    }
+    panic!("no tool for a SHA-256 (shasum, sha256sum, certutil)");
+}
+
 #[test]
 fn a_master_of_another_generator_is_checked_from_its_own_bytes() {
     let a = Home::new();
@@ -1843,15 +1903,7 @@ fn a_master_of_another_generator_is_checked_from_its_own_bytes() {
         .status()
         .expect("tar runs");
     assert!(status.success());
-    let sum = Command::new("shasum")
-        .args(["-a", "256", corrupt.to_str().expect("UTF-8")])
-        .output()
-        .expect("shasum runs");
-    let sum = String::from_utf8_lossy(&sum.stdout)
-        .split_whitespace()
-        .next()
-        .expect("a digest")
-        .to_owned();
+    let sum = sha256_of(&corrupt);
     let manifest =
         std::fs::read_to_string(format!("{}.manifest", archive.display())).expect("the manifest");
     let manifest: String = manifest
@@ -2217,10 +2269,9 @@ const UNSUPPORTED_OK: [&str; 2] = ["--allow-unsupported", "ceiling_digest"];
 fn small_matrix_is_complete_and_conforms() {
     let home = Home::new();
     let out = home.path().join("out");
-    let grid = write_grid(home.path(), "macos", &SMALL);
-    let ran = matrix(
+    let grid = write_grid(home.path(), this_host(), &SMALL);
+    let ran = matrix_here(
         home.path(),
-        "macos",
         &grid,
         &out,
         &[
@@ -2234,7 +2285,7 @@ fn small_matrix_is_complete_and_conforms() {
     );
     assert!(ran.status.success(), "{ran:?}");
 
-    let checked = coverage("macos", &out, &grid, &UNSUPPORTED_OK);
+    let checked = coverage(this_host(), &out, &grid, &UNSUPPORTED_OK);
     assert!(
         checked.status.success(),
         "every cell is in runs.csv, each exclusion has its reason: {checked:?}"
@@ -2286,6 +2337,51 @@ fn write_table(path: &Path, header: &[String], rows: &[Vec<String>]) {
     }
     text.push('\n');
     std::fs::write(path, text).expect("written");
+}
+
+/// The host name, in the words of `cells_expected.csv`, of the machine the tests run on. A test that
+/// holds a matrix to the study's rules names the host it ran on, because the rules differ by host:
+/// the load column (the load average on a Unix host, the CPU share on Windows) and the two passes of
+/// a Windows host. It does not run as a host it is not.
+fn this_host() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "ubuntu"
+    }
+}
+
+/// Run a matrix of `grid` on this host as the study asks of it: once, or on Windows in its two
+/// passes (`runner_temp` and `workspace`, each a matrix of its own with a `run_id` of its own),
+/// merged into `out`.
+fn matrix_here(home: &Path, grid: &Path, out: &Path, extra: &[&str]) -> Output {
+    if !cfg!(windows) {
+        return matrix(home, this_host(), grid, out, extra);
+    }
+    let mut merged: BTreeMap<&str, (Vec<String>, Vec<Vec<String>>)> = BTreeMap::new();
+    let mut last = None;
+    for (place, id) in [("runner_temp", "w1"), ("workspace", "w2")] {
+        let pass = home.join(format!("pass-{place}"));
+        let mut args = extra.to_vec();
+        args.extend(["--run-location", place, "--run-id", id]);
+        let ran = matrix(home, this_host(), grid, &pass, &args);
+        if !ran.status.success() {
+            return ran;
+        }
+        for name in ["runs", "stages", "throughput"] {
+            let (header, rows) = read_table(&pass.join(format!("{name}.csv")));
+            let entry = merged.entry(name).or_insert((header, Vec::new()));
+            entry.1.extend(rows);
+        }
+        last = Some(ran);
+    }
+    std::fs::create_dir_all(out).expect("an output directory");
+    for (name, (header, rows)) in &merged {
+        write_table(&out.join(format!("{name}.csv")), header, rows);
+    }
+    last.expect("two passes")
 }
 
 /// The data of a run, editable: `runs.csv` as a table, in a directory of its own.
@@ -2690,8 +2786,8 @@ fn ceiling_digest_is_unsupported_without_the_profile_feature() {
 /// A copy of the baseline data of a small matrix, to edit.
 fn baseline(home: &Path, grid_cells: &[(&str, u32, u32)], extra: &[&str]) -> (PathBuf, Data) {
     let out = home.join("out");
-    let grid = write_grid(home, "macos", grid_cells);
-    let ran = matrix(home, "macos", &grid, &out, extra);
+    let grid = write_grid(home, this_host(), grid_cells);
+    let ran = matrix_here(home, &grid, &out, extra);
     assert!(ran.status.success(), "{ran:?}");
     let (header, rows) = read_table(&out.join("runs.csv"));
     (
@@ -2729,7 +2825,7 @@ fn check_coverage_fails_on_a_cell_that_was_never_measured() {
     let excluded = data.column("excluded");
     let check = |data: &Data, extra: &[&str]| {
         write_table(&data.dir.join("runs.csv"), &data.header, &data.rows);
-        coverage("macos", &data.dir, &grid, extra)
+        coverage(this_host(), &data.dir, &grid, extra)
     };
     let original = data.rows.clone();
 
@@ -2850,7 +2946,7 @@ fn check_coverage_warns_about_a_writer_that_wrote_nothing_and_does_not_fail() {
         .iter()
         .position(|c| c == "writes")
         .expect("a writes column");
-    let run = |dir: &Path| coverage("macos", dir, &grid, &[]);
+    let run = |dir: &Path| coverage(this_host(), dir, &grid, &[]);
 
     for row in &mut rows {
         row[writes] = "0".to_owned();
