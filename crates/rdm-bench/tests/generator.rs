@@ -921,9 +921,9 @@ fn a_master_is_checked_against_its_sidecar_on_reuse() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sharded generation: a master written as 20 shards and merged by rename (`bench_generator_shards`)
+// Sharded generation: a master written as 40 shards and merged by rename (`bench_generator_shards`)
 
-/// The spec the shard tests write by hand: aged, large enough for 20 shards of a few nodes.
+/// The spec the shard tests write by hand: aged, large enough for 40 shards of a few nodes.
 const SHARD_SPEC: generator::Spec = generator::Spec {
     nodes: 500,
     history: 10,
@@ -949,8 +949,8 @@ fn assert_written_as_shards(master: &Path) {
         .collect();
     assert_eq!(
         sharded,
-        (0..20).collect::<BTreeSet<usize>>(),
-        "every one of the 20 shards left its op ids in the master"
+        (0..40).collect::<BTreeSet<usize>>(),
+        "every one of the 40 shards left its op ids in the master"
     );
 }
 
@@ -990,7 +990,7 @@ fn write_shards(root: &Path, which: &[usize]) -> Vec<(PathBuf, BTreeSet<String>)
 #[test]
 fn spine_is_byte_identical_in_every_shard() {
     let root = Scratch::new();
-    let shards = write_shards(root.path(), &[0, 7, 19]);
+    let shards = write_shards(root.path(), &[0, 1, 7, 39]);
     let (first_dir, first_spine) = shards.first().expect("a shard");
     // The root and its 20 children, each with 10 amendments, 2 comments and its own file.
     assert_eq!(first_spine.len(), 21 * 13, "the spine of the 500 x 10 cell");
@@ -1087,8 +1087,10 @@ fn union_of_untouched_shards_holds_every_file_once() {
     for dir in RECORD_DIRS {
         total += record_files(&dest, dir).len();
     }
-    // One spine, and the own files of three shards (24 or 23 nodes of 13 files each).
-    let own: usize = (21 * 13) + [24, 24, 24].iter().sum::<usize>() * 13;
+    // One spine, and the own files of three shards: the two parts of level-1 subtree 0 and the
+    // first part of subtree 1. A subtree of 24 nodes is 5 under level-2 node 1 and 19 level-2
+    // nodes alone; the cut that balances is after the first 8 level-2 nodes (5 + 7 = 12 and 12).
+    let own: usize = (21 * 13) + [12, 12, 12].iter().sum::<usize>() * 13;
     assert_eq!(total, own, "the union of three shards");
 }
 
@@ -1140,6 +1142,36 @@ fn shape(master: &Path) -> Vec<(usize, Option<usize>, usize)> {
     shape
 }
 
+/// The order key of every node with its depth, sorted: what a node's position among its siblings
+/// is written as.
+fn order_keys(master: &Path) -> Vec<(usize, String)> {
+    let mut nodes: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
+    for path in record_files(master, "nodes") {
+        let node = json(&path);
+        nodes.insert(
+            String::from(node["id"].as_str().expect("an id")),
+            (
+                node["parent_id"].as_str().map(String::from),
+                String::from(node["order"].as_str().unwrap_or("")),
+            ),
+        );
+    }
+    let mut keys: Vec<(usize, String)> = nodes
+        .values()
+        .map(|(parent, order)| {
+            let mut depth = 0;
+            let mut up = parent.clone();
+            while let Some(id) = up {
+                depth += 1;
+                up = nodes.get(&id).and_then(|(p, _)| p.clone());
+            }
+            (depth, order.clone())
+        })
+        .collect();
+    keys.sort();
+    keys
+}
+
 #[test]
 fn topology_is_independent_of_sharding() {
     let root = Scratch::new();
@@ -1154,6 +1186,11 @@ fn topology_is_independent_of_sharding() {
         "every node is in the shape"
     );
     assert_eq!(a, b, "the same shape, sharded and not");
+    assert_eq!(
+        order_keys(&sharded),
+        order_keys(&whole),
+        "the same order keys, sharded and not (the placeholders of the second parts)"
+    );
     // The shape is the balanced fill, not the breadth-first one: the 20 level-1 nodes each carry
     // a subtree of 23 or 24 nodes below them, where a breadth-first fill gives one of them 80.
     let widest = a
@@ -1230,7 +1267,7 @@ fn every_record_of_a_sharded_master_is_in_the_stores_own_encoding() {
     assert_eq!(checked, 13 * 500);
 }
 
-/// A campaign small enough to write in a moment as 20 shards, with every kind of record.
+/// A campaign small enough to write in a moment as 40 shards, with every kind of record.
 #[cfg(unix)]
 const FEW: generator::Spec = generator::Spec {
     nodes: 45,

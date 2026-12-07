@@ -9,7 +9,7 @@
 //! generator and the store's clock is a counter, so the same spec gives the same bytes on every
 //! host and the master's hash can be compared across hosts.
 //!
-//! A master of 1 600 aged or 5 000 fresh nodes or more is written as 20 shards, one per level-1
+//! A master of 1 600 aged or 5 000 fresh nodes or more is written as 40 shards, two per level-1
 //! subtree, by a pool of workers, and merged by renames (`write_shard`, `union_shards`): each
 //! shard is its own store on its own directory and replays the same spine, and the tree, the
 //! counts and every record's bytes are those the store writes for that topology, whatever the
@@ -759,6 +759,78 @@ fn layout(nodes: usize) -> Layout {
     }
 }
 
+/// What one shard writes of a level-1 subtree: the nodes it owns, and the earlier level-2 nodes it
+/// only needs as siblings.
+#[derive(Debug, PartialEq, Eq)]
+struct Part {
+    /// Level-2 nodes written first, with a `create` and nothing else, so that the order keys of the
+    /// nodes after them are those they have in one campaign; their files are deleted when the
+    /// shard is done.
+    placeholders: Vec<usize>,
+    /// The nodes the shard owns, in creation order (a parent before its children).
+    nodes: Vec<usize>,
+}
+
+/// The shards of a layout, two per level-1 subtree (shard `2 s + p` is part `p` of subtree `s`),
+/// and a function of the layout alone.
+///
+/// A subtree is cut at a level-2 boundary: part 0 owns the first `k` level-2 nodes (in creation
+/// order) with all their descendants, part 1 the others, `k` being the cut that makes the two
+/// closest in size (the first of equal cuts). A level-2 subtree is never split. Part 1 writes the
+/// `k` level-2 nodes of part 0 as placeholders.
+fn parts(layout: &Layout) -> Vec<Part> {
+    let mut shards = Vec::with_capacity(2 * layout.own.len());
+    for (subtree, own) in layout.own.iter().enumerate() {
+        let level1 = subtree + 1;
+        // The level-2 ancestor of each node of the subtree, by position, and the size under each.
+        let mut level2: Vec<usize> = Vec::new();
+        let mut ancestor: Vec<usize> = Vec::with_capacity(own.len());
+        let mut sizes: Vec<usize> = Vec::new();
+        for i in own.clone() {
+            let parent = layout.parents.get(i).copied().flatten();
+            let up = match parent {
+                Some(p) if p == level1 => {
+                    level2.push(i);
+                    sizes.push(0);
+                    level2.len() - 1
+                }
+                Some(p) => ancestor
+                    .get(p.saturating_sub(own.start))
+                    .copied()
+                    .unwrap_or(0),
+                None => 0,
+            };
+            ancestor.push(up);
+            if let Some(size) = sizes.get_mut(up) {
+                *size += 1;
+            }
+        }
+        let total = own.len();
+        let mut best = (usize::MAX, 0usize);
+        let mut taken = 0usize;
+        for k in 0..=level2.len() {
+            let gap = (2 * taken).abs_diff(total);
+            if gap < best.0 {
+                best = (gap, k);
+            }
+            taken += sizes.get(k).copied().unwrap_or(0);
+        }
+        let cut = best.1;
+        let (first, rest): (Vec<usize>, Vec<usize>) = own
+            .clone()
+            .partition(|i| ancestor.get(i - own.start).is_some_and(|a| *a < cut));
+        shards.push(Part {
+            placeholders: Vec::new(),
+            nodes: first,
+        });
+        shards.push(Part {
+            placeholders: level2.iter().copied().take(cut).collect(),
+            nodes: rest,
+        });
+    }
+    shards
+}
+
 /// The store on `dest`, at `Durability::Process`, with the ULIDs drawn from `rng` and a clock that
 /// starts `clock_offset` seconds after [`CLOCK_START_SECS`].
 fn open_store(
@@ -807,15 +879,21 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Writes the nodes at the positions `range` of the layout through `store`, one by one.
-    fn write(&mut self, store: &mut CachedCampaign, range: Range<usize>) -> io::Result<()> {
-        for i in range {
-            self.write_one(store, i)?;
+    /// Writes the nodes at the positions `nodes` of the layout through `store`, one by one, with
+    /// their history, or with the `create` alone when `bare`.
+    fn write(
+        &mut self,
+        store: &mut CachedCampaign,
+        nodes: impl IntoIterator<Item = usize>,
+        bare: bool,
+    ) -> io::Result<()> {
+        for i in nodes {
+            self.write_one(store, i, bare)?;
         }
         Ok(())
     }
 
-    fn write_one(&mut self, store: &mut CachedCampaign, i: usize) -> io::Result<()> {
+    fn write_one(&mut self, store: &mut CachedCampaign, i: usize, bare: bool) -> io::Result<()> {
         let taken = &self.taken;
         let id: NodeId =
             mint_id(&mut self.rng, |c: &NodeId| taken.contains(c)).map_err(io::Error::other)?;
@@ -845,7 +923,7 @@ impl<'a> Pass<'a> {
             })
             .map_err(store_error)?;
         self.ids.insert(i, id.clone());
-        if self.spec.history == 1 {
+        if bare || self.spec.history == 1 {
             return Ok(());
         }
         let mut node = stored_node(self.dest, &id)?;
@@ -895,7 +973,7 @@ fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io
     let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
     let layout = layout(nodes);
     let mut store = open_store(dest, fs, SplitMix::new(spec.seed, 1), 0)?;
-    Pass::new(spec, &layout, dest, SplitMix::new(spec.seed, 2)).write(&mut store, 0..nodes)
+    Pass::new(spec, &layout, dest, SplitMix::new(spec.seed, 2)).write(&mut store, 0..nodes, false)
 }
 
 /// A cold open of the campaign at `dest` on the plain file system must show no diagnostics.
@@ -917,8 +995,8 @@ pub(crate) fn open_cold(dest: &Path) -> io::Result<()> {
 // ---------------------------------------------------------------------------------------------
 // Shards, and their union
 
-/// Level-1 subtrees, hence shards.
-const SHARDS: usize = FANOUT;
+/// Shards: two per level-1 subtree (see [`parts`]).
+const SHARDS: usize = 2 * FANOUT;
 
 /// The seconds of the store's clock one shard may use: the spine takes the first span, shard `s`
 /// the span `s + 1`. A call reads the clock a handful of times and a shard makes about 10 000
@@ -980,16 +1058,17 @@ fn listed(dir: &Path) -> io::Result<BTreeSet<String>> {
 /// The shard replays the spine with the streams and the clock of an unsharded campaign, so every
 /// shard's spine is the same files, byte for byte. It then opens the store again, with a stream of
 /// its own for the ULIDs, the node ids and the text, and a clock that starts after the spine and
-/// after the shards before it, and writes its own subtree: its names are its own, and its ULIDs
-/// sort after the spine and the shards before it.
+/// after the shards before it, writes the placeholders of its [`Part`] (a `create` each), then its
+/// own nodes: its names are its own, and its ULIDs sort after the spine and the shards before it.
+/// The placeholders' files are deleted at the end, so `dir` holds the spine and the shard's own
+/// records.
 pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<BTreeSet<String>> {
     prepare(dir)?;
     let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
     let layout = layout(nodes);
-    let own = layout
-        .own
-        .get(shard)
-        .cloned()
+    let part = parts(&layout)
+        .into_iter()
+        .nth(shard)
         .ok_or_else(|| io::Error::other(format!("no shard {shard}")))?;
     let stream = u64::try_from(shard).map_err(io::Error::other)?;
     let mut pass = Pass::new(spec, &layout, dir, SplitMix::new(spec.seed, 2));
@@ -999,7 +1078,7 @@ pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<B
         SplitMix::new(spec.seed, 1),
         0,
     )?;
-    pass.write(&mut store, 0..layout.spine)?;
+    pass.write(&mut store, 0..layout.spine, false)?;
     drop(store);
     let spine = listed(dir)?;
     let mut store = open_store(
@@ -1010,8 +1089,13 @@ pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<B
     )?;
     pass.rng = SplitMix::apart(spec.seed, 2_000 + stream);
     pass.infix = format!("s{shard}-");
-    pass.write(&mut store, own)?;
+    pass.write(&mut store, part.placeholders.iter().copied(), true)?;
+    let placeholders: Vec<String> = listed(dir)?.difference(&spine).cloned().collect();
+    pass.write(&mut store, part.nodes.iter().copied(), false)?;
     drop(store);
+    for name in placeholders {
+        std::fs::remove_file(dir.join(name))?;
+    }
     // The writer's scratch is not part of a campaign: no lock, no holder, no tmp, no intent.
     match std::fs::remove_dir_all(dir.join(".rdm")) {
         Ok(()) => {}
@@ -1218,7 +1302,7 @@ fn meta_of(spec: &Spec, tree: Tree, started: Instant) -> Meta {
 ///
 /// `dest` must be absent or an empty directory. The store is driven one call per record, at
 /// `Durability::Process`, on one handle for a campaign below the sharding threshold, and on a pair
-/// of handles per shard for a larger one (20 shards written by a pool of workers, then merged into
+/// of handles per shard for a larger one (40 shards written by a pool of workers, then merged into
 /// `dest` by renames); the campaign is recounted from the files, hashed, and opened
 /// cold on the plain file system, and the writer's `.rdm/` scratch is removed.
 ///
@@ -2059,5 +2143,87 @@ mod tests {
                 "{jobs} workers wrote other bytes"
             );
         }
+    }
+
+    /// The shards of 16 000 nodes, by hand: every level-1 subtree holds the level-2 node 1 with
+    /// its 20 children and its 379 (378 in the last subtree) grandchildren, and 19 level-2 nodes
+    /// with 20 children each. Part 0 is the first (400, or 399, nodes), part 1 the 19 others (399
+    /// nodes: 19 x 21), with the one level-2 node of part 0 as its placeholder.
+    #[test]
+    fn the_parts_of_16k_nodes_are_two_balanced_shards_per_subtree() {
+        let l = layout(16_000);
+        let shards = parts(&l);
+        assert_eq!(shards.len(), SHARDS);
+        for (s, own) in l.own.iter().enumerate() {
+            let (first, second) = (&shards[2 * s], &shards[2 * s + 1]);
+            let big = if s < 19 { 400 } else { 399 };
+            assert_eq!(
+                (first.nodes.len(), second.nodes.len()),
+                (big, 399),
+                "subtree {s}"
+            );
+            assert!(first.placeholders.is_empty(), "subtree {s}");
+            assert_eq!(
+                second.placeholders,
+                [own.start],
+                "subtree {s}: level-2 node 1"
+            );
+            // Part 0 starts with level-2 node 1, then its 20 children, then the level 4.
+            assert_eq!(first.nodes.first(), Some(&own.start));
+            // Together they are the subtree, once each, parents before children.
+            let mut all: Vec<usize> = first.nodes.iter().chain(&second.nodes).copied().collect();
+            all.sort_unstable();
+            assert_eq!(all, own.clone().collect::<Vec<_>>(), "subtree {s}");
+            for part in [first, second] {
+                assert!(part.nodes.windows(2).all(|w| w[0] < w[1]));
+                let placed: BTreeSet<usize> = part
+                    .placeholders
+                    .iter()
+                    .chain(&part.nodes)
+                    .copied()
+                    .chain(std::iter::once(s + 1))
+                    .collect();
+                for i in &part.nodes {
+                    let parent = l.parents[*i].expect("a parent");
+                    assert!(
+                        placed.contains(&parent),
+                        "node {i} of subtree {s} lacks its parent"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 500 nodes: a subtree of 24 is level-2 node 1 with 4 children (5 nodes) and 19 level-2 nodes
+    /// alone. Cutting after `k` level-2 nodes leaves `k + 4` in part 0: 12 against 12 at `k = 8`.
+    /// The last subtree has 23 (4 under level-2 node 1): `k + 3` against `20 - k`, a gap of 1 at
+    /// `k = 8` (11 and 12) and at `k = 9`, of which the first is taken.
+    #[test]
+    fn the_parts_of_500_nodes_cut_where_the_halves_are_closest() {
+        let l = layout(500);
+        let shards = parts(&l);
+        assert_eq!(shards.len(), SHARDS);
+        for (s, own) in l.own.iter().enumerate() {
+            let sizes = (shards[2 * s].nodes.len(), shards[2 * s + 1].nodes.len());
+            let cut = shards[2 * s + 1].placeholders.len();
+            assert_eq!(
+                sizes,
+                if s < 19 { (12, 12) } else { (11, 12) },
+                "subtree {s}"
+            );
+            assert_eq!(cut, 8, "subtree {s}");
+            assert_eq!(
+                shards[2 * s + 1].placeholders,
+                (own.start..own.start + cut).collect::<Vec<_>>()
+            );
+        }
+        // An empty subtree gives two empty shards (the spine alone), as 45 nodes do for most.
+        let few = parts(&layout(22));
+        assert!(
+            few.iter()
+                .skip(2)
+                .all(|p| p.nodes.is_empty() && p.placeholders.is_empty())
+        );
+        assert_eq!(few[0].nodes.len() + few[1].nodes.len(), 1);
     }
 }
