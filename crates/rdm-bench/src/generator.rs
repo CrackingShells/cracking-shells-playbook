@@ -1,5 +1,6 @@
 //! Campaign generation: a campaign written through the store's own create, replace and comment
-//! calls, so that its files have the shape a real producer's have. Owner: `bench_generator`.
+//! calls, so that its files have the shape a real producer's have. Owner: `bench_generator`, and
+//! for the sharded masters `bench_generator_shards`.
 //!
 //! One call writes one record, on one long-lived handle at `Durability::Process`, and the campaign
 //! is written node by node: a `create` (which writes the node's first amendment), then, for an aged
@@ -8,6 +9,12 @@
 //! generator and the store's clock is a counter, so the same spec gives the same bytes on every
 //! host and the master's hash can be compared across hosts.
 //!
+//! A master of 1 600 aged or 5 000 fresh nodes or more is written as 40 shards, two per level-1
+//! subtree, by a pool of workers, and merged by renames (`write_shard`, `union_shards`): each
+//! shard is its own store on its own directory and replays the same spine, and the tree, the
+//! counts and every record's bytes are those the store writes for that topology, whatever the
+//! number of workers.
+//!
 //! Every call costs a revalidation of all the files and a re-derivation of all the nodes, so the
 //! whole pass is quadratic in the size of the campaign. `GenFs` answers the store's `list_dir` and
 //! `stat` of the three record directories from a mirror of what the store itself wrote, and reports
@@ -15,11 +22,11 @@
 //! never writes anything itself; the test `a_mirrored_and_a_plain_campaign_are_the_same_bytes`
 //! (`tests/generator.rs`) holds it to that.
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +36,7 @@ use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
 use rdm_engine::ids::{IdRng, mint_id};
 use rdm_engine::store::Options;
 use rdm_schema::error::StoreError;
-use rdm_schema::ids::{CriterionId, Name, NodeId, OpId, OrderKey, Rev, StepId};
+use rdm_schema::ids::{CriterionId, Name, NodeId, OpId, OrderKey, Rev, StepId, ULID_ALPHABET};
 use rdm_schema::ops::{CommentOp, CreateOp, EditNote, Header, ReplaceOp, Request};
 use rdm_schema::stored::{
     Actor, ActorKind, Check, Commit, Criterion, Directory, DirectoryKind, Expected, Extra, Leaf,
@@ -259,7 +266,8 @@ fn hash_tree(root: &Path) -> io::Result<Tree> {
 // ---------------------------------------------------------------------------------------------
 // The file system the generator hands the store
 
-type Mirror = BTreeMap<PathBuf, BTreeMap<String, FileStat>>;
+/// The files of each mirrored record directory, by directory name.
+type Mirror = BTreeMap<&'static str, BTreeMap<String, FileStat>>;
 
 /// An `Fs` that forwards every call to the real file system and answers `list_dir` and `stat` of
 /// the three record directories of one campaign from a mirror.
@@ -276,7 +284,9 @@ type Mirror = BTreeMap<PathBuf, BTreeMap<String, FileStat>>;
 /// open on the plain file system read the files, never the mirror.
 struct GenFs {
     inner: RealFs,
-    root: PathBuf,
+    /// The root as text, without a trailing separator. A path that is not UTF-8 is never one of
+    /// the mirrored, so a root that is not is mirrored nowhere.
+    root_text: String,
     dirs: Mutex<Mirror>,
 }
 
@@ -284,7 +294,10 @@ impl GenFs {
     fn new(root: &Path) -> Self {
         Self {
             inner: RealFs,
-            root: root.to_path_buf(),
+            root_text: root
+                .to_string_lossy()
+                .trim_end_matches(std::path::MAIN_SEPARATOR)
+                .to_owned(),
             dirs: Mutex::new(BTreeMap::new()),
         }
     }
@@ -293,18 +306,20 @@ impl GenFs {
         self.dirs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is_record_dir(&self, path: &Path) -> bool {
-        path.parent() == Some(self.root.as_path())
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| RECORD_DIRS.contains(&n))
+    /// The record directory `text` (a path) is, when it is one of the campaign's: read from the text, which is what the store builds by joining names to the root, so that a lookup does
+    /// not parse the path into components.
+    fn record_dir(&self, text: &str) -> Option<&'static str> {
+        let rest = text.strip_prefix(self.root_text.as_str())?;
+        let name = rest.strip_prefix(std::path::MAIN_SEPARATOR)?;
+        RECORD_DIRS.iter().copied().find(|dir| *dir == name)
     }
 
     /// The record directory and the file name, when `path` is a file of a record directory.
-    fn entry<'a>(&self, path: &'a Path) -> Option<(&'a Path, &'a str)> {
-        let dir = path.parent().filter(|d| self.is_record_dir(d))?;
-        Some((dir, path.file_name()?.to_str()?))
+    fn entry<'a>(&self, path: &'a Path) -> Option<(&'static str, &'a str)> {
+        let text = path.to_str()?;
+        let (dir, name) = text.rsplit_once(std::path::MAIN_SEPARATOR)?;
+        let dir = self.record_dir(dir)?;
+        Some((dir, name))
     }
 
     /// Records the file now at `path`, if its directory is mirrored.
@@ -380,11 +395,11 @@ impl Fs for GenFs {
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<String>> {
-        if !self.is_record_dir(path) {
+        let Some(dir) = path.to_str().and_then(|text| self.record_dir(text)) else {
             return self.inner.list_dir(path);
-        }
+        };
         let mut dirs = self.held();
-        if let Some(files) = dirs.get(path) {
+        if let Some(files) = dirs.get(dir) {
             return Ok(files.keys().cloned().collect());
         }
         let mut files = BTreeMap::new();
@@ -398,7 +413,7 @@ impl Fs for GenFs {
             }
         }
         let names = files.keys().cloned().collect();
-        dirs.insert(path.to_path_buf(), files);
+        dirs.insert(dir, files);
         Ok(names)
     }
 
@@ -425,6 +440,14 @@ struct SplitMix(u64);
 impl SplitMix {
     const fn new(seed: u64, stream: u64) -> Self {
         Self(seed ^ stream.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    /// A stream unrelated to the others of the seed. The streams of [`SplitMix::new`] are the same
+    /// sequence shifted (stream `a` at draw `k` is stream `b` at draw `k + a - b`, up to the
+    /// seed's low bits), so shards drawing from neighbouring streams would draw the same ids;
+    /// one draw of the stream is mixed into the start of this one.
+    fn apart(seed: u64, stream: u64) -> Self {
+        Self(Self::new(seed, stream).draw())
     }
 
     fn draw(&mut self) -> u64 {
@@ -458,12 +481,16 @@ const WORDS: [&str; 16] = [
     "node", "order", "probe", "queue", "route", "stage",
 ];
 
-/// The store's clock: a counter that starts at 2026-12-04 and moves one second a reading.
+/// The store's clock: a counter that starts `offset_secs` after 2026-12-04 and moves one second a
+/// reading.
 // TRAIT_OBJECT: Options.clock is a boxed closure, the store's seam for the wall clock
-fn counter_clock() -> Box<dyn Fn() -> SystemTime + Send + Sync> {
+fn counter_clock(offset_secs: u64) -> Box<dyn Fn() -> SystemTime + Send + Sync> {
     let ticks = AtomicU64::new(0);
     Box::new(move || {
-        UNIX_EPOCH + Duration::from_secs(CLOCK_START_SECS + ticks.fetch_add(1, Ordering::Relaxed))
+        UNIX_EPOCH
+            + Duration::from_secs(
+                CLOCK_START_SECS + offset_secs + ticks.fetch_add(1, Ordering::Relaxed),
+            )
     })
 }
 
@@ -683,83 +710,282 @@ fn prepare(dest: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes the records of `spec` into `dest` through the store, node by node.
-fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io::Result<()> {
+/// The tree of a campaign: a function of the number of nodes alone, never of how the campaign is
+/// written (coordinator ruling 2026-12-07, `bench_generator_shards/00-design.md`).
+///
+/// Node 0 is the root and nodes 1 to 20 are the level-1 nodes, the **spine**. Each level-1 node
+/// then owns a subtree: the remaining nodes are shared among the 20 of them (the first
+/// `(nodes - 21) % 20` subtrees one more), numbered locally by the fanout rule (local node `m`
+/// has the parent `(m - 1) / 20`, local 0 being the level-1 node). Nodes are listed in creation
+/// order, the spine first, then subtree after subtree, so a parent always precedes its children.
+/// Below 21 nodes only the root and part of level 1 exist.
+struct Layout {
+    /// The parent of each node, by position in creation order.
+    parents: Vec<Option<usize>>,
+    /// Whether each node has children: a directory if so, a leaf if not (the root is always a
+    /// directory).
+    has_children: Vec<bool>,
+    /// The nodes of the spine: positions `0..spine`.
+    spine: usize,
+    /// The positions of the nodes each level-1 subtree owns, apart from its level-1 node.
+    own: Vec<Range<usize>>,
+}
+
+fn layout(nodes: usize) -> Layout {
+    let spine = nodes.min(FANOUT + 1);
+    let mut parents: Vec<Option<usize>> = Vec::with_capacity(nodes);
+    parents.push(None);
+    parents.extend((1..spine).map(|_| Some(0)));
+    let rest = nodes - spine;
+    let (share, extra) = (rest / FANOUT, rest % FANOUT);
+    let mut own = Vec::with_capacity(FANOUT);
+    let mut base = spine;
+    for subtree in 0..FANOUT {
+        let len = share + usize::from(subtree < extra);
+        for m in 1..=len {
+            let local = (m - 1) / FANOUT;
+            parents.push(Some(if local == 0 {
+                subtree + 1
+            } else {
+                base + local - 1
+            }));
+        }
+        own.push(base..base + len);
+        base += len;
+    }
+    let mut has_children = vec![false; nodes];
+    for parent in parents.iter().flatten() {
+        if let Some(flag) = has_children.get_mut(*parent) {
+            *flag = true;
+        }
+    }
+    Layout {
+        parents,
+        has_children,
+        spine,
+        own,
+    }
+}
+
+/// What one shard writes of a level-1 subtree: the nodes it owns, and the earlier level-2 nodes it
+/// only needs as siblings.
+#[derive(Debug, PartialEq, Eq)]
+struct Part {
+    /// Level-2 nodes written first, with a `create` and nothing else, so that the order keys of the
+    /// nodes after them are those they have in one campaign; their files are deleted when the
+    /// shard is done.
+    placeholders: Vec<usize>,
+    /// The nodes the shard owns, in creation order (a parent before its children).
+    nodes: Vec<usize>,
+}
+
+/// The shards of a layout, two per level-1 subtree (shard `2 s + p` is part `p` of subtree `s`),
+/// and a function of the layout alone.
+///
+/// A subtree is cut at a level-2 boundary: part 0 owns the first `k` level-2 nodes (in creation
+/// order) with all their descendants, part 1 the others, `k` being the cut that makes the two
+/// closest in size (the first of equal cuts). A level-2 subtree is never split. Part 1 writes the
+/// `k` level-2 nodes of part 0 as placeholders.
+fn parts(layout: &Layout) -> Vec<Part> {
+    let mut shards = Vec::with_capacity(2 * layout.own.len());
+    for (subtree, own) in layout.own.iter().enumerate() {
+        let level1 = subtree + 1;
+        // The level-2 ancestor of each node of the subtree, by position, and the size under each.
+        let mut level2: Vec<usize> = Vec::new();
+        let mut ancestor: Vec<usize> = Vec::with_capacity(own.len());
+        let mut sizes: Vec<usize> = Vec::new();
+        for i in own.clone() {
+            let parent = layout.parents.get(i).copied().flatten();
+            let up = match parent {
+                Some(p) if p == level1 => {
+                    level2.push(i);
+                    sizes.push(0);
+                    level2.len() - 1
+                }
+                Some(p) => ancestor
+                    .get(p.saturating_sub(own.start))
+                    .copied()
+                    .unwrap_or(0),
+                None => 0,
+            };
+            ancestor.push(up);
+            if let Some(size) = sizes.get_mut(up) {
+                *size += 1;
+            }
+        }
+        let total = own.len();
+        let mut best = (usize::MAX, 0usize);
+        let mut taken = 0usize;
+        for k in 0..=level2.len() {
+            let gap = (2 * taken).abs_diff(total);
+            if gap < best.0 {
+                best = (gap, k);
+            }
+            taken += sizes.get(k).copied().unwrap_or(0);
+        }
+        let cut = best.1;
+        let (first, rest): (Vec<usize>, Vec<usize>) = own
+            .clone()
+            .partition(|i| ancestor.get(i - own.start).is_some_and(|a| *a < cut));
+        shards.push(Part {
+            placeholders: Vec::new(),
+            nodes: first,
+        });
+        shards.push(Part {
+            placeholders: level2.iter().copied().take(cut).collect(),
+            nodes: rest,
+        });
+    }
+    shards
+}
+
+/// The store on `dest`, at `Durability::Process`, with the ULIDs drawn from `rng` and a clock that
+/// starts `clock_offset` seconds after [`CLOCK_START_SECS`].
+fn open_store(
+    dest: &Path,
+    fs: Arc<dyn Fs + Send + Sync>,
+    rng: SplitMix,
+    clock_offset: u64,
+) -> io::Result<CachedCampaign> {
     let options = Options {
         durability: Durability::Process,
         fs,
         // TRAIT_OBJECT: Options.rng is a boxed IdRng, the store's seam for the ULIDs it mints
-        rng: Box::new(SplitMix::new(spec.seed, 1)),
-        clock: counter_clock(),
+        rng: Box::new(rng),
+        clock: counter_clock(clock_offset),
         ..Options::default()
     };
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
-    let mut store = CachedCampaign::open(dest, &slug, options).map_err(store_error)?;
+    CachedCampaign::open(dest, &slug, options).map_err(store_error)
+}
 
-    let mut rng = SplitMix::new(spec.seed, 2);
-    let mut ids: Vec<NodeId> = Vec::new();
-    let mut taken: BTreeSet<NodeId> = BTreeSet::new();
-    let mut calls = 0u64;
-    let mut op_id = |kind: &str| {
-        calls += 1;
-        format!("gen-{kind}-{calls}")
-    };
-    let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
-    for i in 0..nodes {
+/// One writer of nodes: what it remembers between nodes (the ids minted so far, the number of
+/// calls that makes the op ids) and the stream of the ids, names and text it draws.
+struct Pass<'a> {
+    spec: &'a Spec,
+    layout: &'a Layout,
+    dest: &'a Path,
+    rng: SplitMix,
+    ids: BTreeMap<usize, NodeId>,
+    taken: BTreeSet<NodeId>,
+    calls: u64,
+    /// Makes this writer's op ids distinct from another shard's.
+    infix: String,
+}
+
+impl<'a> Pass<'a> {
+    fn new(spec: &'a Spec, layout: &'a Layout, dest: &'a Path, rng: SplitMix) -> Self {
+        Self {
+            spec,
+            layout,
+            dest,
+            rng,
+            ids: BTreeMap::new(),
+            taken: BTreeSet::new(),
+            calls: 0,
+            infix: String::new(),
+        }
+    }
+
+    /// Writes the nodes at the positions `nodes` of the layout through `store`, one by one, with
+    /// their history, or with the `create` alone when `bare`.
+    fn write(
+        &mut self,
+        store: &mut CachedCampaign,
+        nodes: impl IntoIterator<Item = usize>,
+        bare: bool,
+    ) -> io::Result<()> {
+        for i in nodes {
+            self.write_one(store, i, bare)?;
+        }
+        Ok(())
+    }
+
+    fn write_one(&mut self, store: &mut CachedCampaign, i: usize, bare: bool) -> io::Result<()> {
+        let taken = &self.taken;
         let id: NodeId =
-            mint_id(&mut rng, |c: &NodeId| taken.contains(c)).map_err(io::Error::other)?;
-        taken.insert(id.clone());
-        let name = format!("{}-{i}", rng.pick(&WORDS));
-        let node = match ids.get(i.saturating_sub(1) / FANOUT) {
+            mint_id(&mut self.rng, |c: &NodeId| taken.contains(c)).map_err(io::Error::other)?;
+        self.taken.insert(id.clone());
+        let name = format!("{}-{i}", self.rng.pick(&WORDS));
+        let parent = match self.layout.parents.get(i).copied().flatten() {
+            None => None,
+            Some(p) => Some(self.ids.get(&p).ok_or_else(|| {
+                io::Error::other(format!("node {i} was listed before its parent {p}"))
+            })?),
+        };
+        let node = match parent {
             None => dir_node(id.clone(), SLUG, None),
-            Some(parent) if i * FANOUT + 1 < nodes => dir_node(id.clone(), &name, Some(parent)),
+            Some(parent) if self.layout.has_children.get(i).copied().unwrap_or(false) => {
+                dir_node(id.clone(), &name, Some(parent))
+            }
             Some(parent) => leaf_node(id.clone(), &name, parent),
         };
+        let header = producer_header(&self.op_id("create"), Some("create"));
         let created = store
             .create(Request {
-                header: producer_header(&op_id("create"), Some("create")),
+                header,
                 op: CreateOp {
                     node,
                     position: None,
                 },
             })
             .map_err(store_error)?;
-        ids.push(id.clone());
-        if spec.history == 1 {
-            continue;
+        self.ids.insert(i, id.clone());
+        if bare || self.spec.history == 1 {
+            return Ok(());
         }
-        let mut node = stored_node(dest, &id)?;
+        let mut node = stored_node(self.dest, &id)?;
         let mut rev: Rev = created.result.rev;
-        for round in 1..spec.history {
-            amend(&mut node, round, &mut rng)?;
-            let written = store
+        for round in 1..self.spec.history {
+            amend(&mut node, round, &mut self.rng)?;
+            let header = producer_header(&self.op_id("amend"), Some("amend"));
+            let done = store
                 .replace(Request {
-                    header: producer_header(&op_id("amend"), Some("amend")),
+                    header,
                     op: ReplaceOp {
                         expected_rev: Some(rev),
                         node: node.clone(),
                     },
                 })
                 .map_err(store_error)?;
-            rev = written.result.rev;
+            rev = done.result.rev;
             if COMMENT_ROUNDS.contains(&round) {
+                let text = vec![format!(
+                    "{} {} noted",
+                    self.rng.pick(&WORDS),
+                    self.rng.pick(&WORDS)
+                )];
+                let header = producer_header(&self.op_id("comment"), None);
                 store
                     .comment(Request {
-                        header: producer_header(&op_id("comment"), None),
+                        header,
                         op: CommentOp {
                             node_id: id.clone(),
-                            text: vec![format!("{} {} noted", rng.pick(&WORDS), rng.pick(&WORDS))],
+                            text,
                         },
                     })
                     .map_err(store_error)?;
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    fn op_id(&mut self, kind: &str) -> String {
+        self.calls += 1;
+        format!("gen-{kind}-{}{}", self.infix, self.calls)
+    }
+}
+
+/// Writes the records of `spec` into `dest` through the store, node by node, on one handle.
+fn write_campaign(spec: &Spec, dest: &Path, fs: Arc<dyn Fs + Send + Sync>) -> io::Result<()> {
+    let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
+    let layout = layout(nodes);
+    let mut store = open_store(dest, fs, SplitMix::new(spec.seed, 1), 0)?;
+    Pass::new(spec, &layout, dest, SplitMix::new(spec.seed, 2)).write(&mut store, 0..nodes, false)
 }
 
 /// A cold open of the campaign at `dest` on the plain file system must show no diagnostics.
-fn open_cold(dest: &Path) -> io::Result<()> {
+pub(crate) fn open_cold(dest: &Path) -> io::Result<()> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
     let mut campaign =
         CachedCampaign::open(dest, &slug, Options::default()).map_err(store_error)?;
@@ -774,16 +1000,273 @@ fn open_cold(dest: &Path) -> io::Result<()> {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Shards, and their union
+
+/// Shards: two per level-1 subtree (see [`parts`]).
+const SHARDS: usize = 2 * FANOUT;
+
+/// The seconds of the store's clock one shard may use: the spine takes the first span, shard `s`
+/// the span `s + 1`. A call reads the clock a handful of times and a shard makes about 10 000
+/// calls, so a span of 2^17 seconds is far more than a shard needs; the union asserts it.
+const SPAN_SECS: u64 = 1 << 17;
+
+/// Aged masters of this many nodes or more are written as shards.
+const AGED_SHARDED_FROM: u32 = 1_600;
+
+/// Fresh masters of this many nodes or more are written as shards.
+const FRESH_SHARDED_FROM: u32 = 5_000;
+
+/// Whether the campaign is written as shards: `force` says so when the caller decides (the
+/// tests do), else the thresholds of the study.
+fn sharded(spec: &Spec, force: Option<bool>) -> bool {
+    force.unwrap_or(
+        spec.nodes
+            >= if spec.history > 1 {
+                AGED_SHARDED_FROM
+            } else {
+                FRESH_SHARDED_FROM
+            },
+    )
+}
+
+/// How many shards are written at once, a pure function of what the caller read from the
+/// environment: `jobs` (the value of `RDM_BENCH_JOBS`, when set) if it parses as a number, else
+/// the lesser of 6 and half the `cores`; never fewer than 1 and never more than the `shards`.
+fn workers(shards: usize, cores: usize, jobs: Option<&str>) -> usize {
+    jobs.and_then(|jobs| jobs.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| (cores / 2).min(6))
+        .clamp(1, shards.max(1))
+}
+
+/// The worker count of this host: [`workers`] on its cores and its `RDM_BENCH_JOBS`.
+fn host_workers(shards: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    workers(
+        shards,
+        cores,
+        std::env::var("RDM_BENCH_JOBS").ok().as_deref(),
+    )
+}
+
+/// The names (`dir/file`) of the record files of `dir`.
+fn listed(dir: &Path) -> io::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for record_dir in RECORD_DIRS {
+        for name in record_names(&dir.join(record_dir))? {
+            names.insert(format!("{record_dir}/{name}"));
+        }
+    }
+    Ok(names)
+}
+
+/// Writes shard `shard` of the campaign of `spec` into `dir` (absent or empty) and returns the
+/// names of its spine files. Every record goes through the store.
+///
+/// The shard replays the spine with the streams and the clock of an unsharded campaign, so every
+/// shard's spine is the same files, byte for byte. It then opens the store again, with a stream of
+/// its own for the ULIDs, the node ids and the text, and a clock that starts after the spine and
+/// after the shards before it, writes the placeholders of its [`Part`] (a `create` each), then its
+/// own nodes: its names are its own, and its ULIDs sort after the spine and the shards before it.
+/// The placeholders' files are deleted at the end, so `dir` holds the spine and the shard's own
+/// records.
+pub(crate) fn write_shard(spec: &Spec, shard: usize, dir: &Path) -> io::Result<BTreeSet<String>> {
+    prepare(dir)?;
+    let nodes = usize::try_from(spec.nodes).map_err(io::Error::other)?;
+    let layout = layout(nodes);
+    let part = parts(&layout)
+        .into_iter()
+        .nth(shard)
+        .ok_or_else(|| io::Error::other(format!("no shard {shard}")))?;
+    let stream = u64::try_from(shard).map_err(io::Error::other)?;
+    let mut pass = Pass::new(spec, &layout, dir, SplitMix::new(spec.seed, 2));
+    let mut store = open_store(
+        dir,
+        Arc::new(GenFs::new(dir)),
+        SplitMix::new(spec.seed, 1),
+        0,
+    )?;
+    pass.write(&mut store, 0..layout.spine, false)?;
+    drop(store);
+    let spine = listed(dir)?;
+    let mut store = open_store(
+        dir,
+        Arc::new(GenFs::new(dir)),
+        SplitMix::apart(spec.seed, 1_000 + stream),
+        (stream + 1) * SPAN_SECS,
+    )?;
+    pass.rng = SplitMix::apart(spec.seed, 2_000 + stream);
+    pass.infix = format!("s{shard}-");
+    pass.write(&mut store, part.placeholders.iter().copied(), true)?;
+    let placeholders: Vec<String> = listed(dir)?.difference(&spine).cloned().collect();
+    pass.write(&mut store, part.nodes.iter().copied(), false)?;
+    drop(store);
+    for name in placeholders {
+        std::fs::remove_file(dir.join(name))?;
+    }
+    // The writer's scratch is not part of a campaign: no lock, no holder, no tmp, no intent.
+    match std::fs::remove_dir_all(dir.join(".rdm")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(spine)
+}
+
+/// The time in ms of a record named by a ULID (`<ULID>.json`), when it is one.
+fn ulid_ms(name: &str) -> Option<u64> {
+    let stem = name.rsplit('/').next()?.strip_suffix(".json")?;
+    let mut ms = 0u64;
+    for c in stem.chars().take(10) {
+        ms = (ms << 5) | u64::try_from(ULID_ALPHABET.find(c)?).ok()?;
+    }
+    Some(ms)
+}
+
+/// Whether a record of `record_dir/name` is a ULID inside the clock span that starts `span`
+/// spans after the clock's start.
+fn in_span(name: &str, span: u64) -> bool {
+    let from = (CLOCK_START_SECS + span * SPAN_SECS) * 1000;
+    ulid_ms(name).is_some_and(|ms| (from..from + SPAN_SECS * 1000).contains(&ms))
+}
+
+/// Merges the shards, each given as its directory and the names of its spine files, into `dest`
+/// by renaming every file.
+///
+/// A file of the spine is in every shard and must be the same bytes: the first copy is kept, the
+/// others are compared with it, and a difference fails with the path. Any other name must be new.
+/// This is checked before the rename, which would replace a file without a word. The ULIDs of the
+/// own records of shard `s` must lie in its clock span, after the spine's and the earlier shards',
+/// so that the amendments of the union are in the order they would have had in one campaign.
+pub(crate) fn union_shards(dest: &Path, shards: &[(PathBuf, BTreeSet<String>)]) -> io::Result<()> {
+    let mut placed: HashSet<String> = HashSet::new();
+    let first = shards.first().map(|(_, spine)| spine);
+    for (s, (dir, spine)) in shards.iter().enumerate() {
+        if Some(spine) != first {
+            return Err(invalid_data(format!(
+                "the spine of {} is not the spine of the first shard",
+                dir.display()
+            )));
+        }
+        let own_span = u64::try_from(s).map_err(io::Error::other)? + 1;
+        for record_dir in RECORD_DIRS {
+            std::fs::create_dir_all(dest.join(record_dir))?;
+            for name in record_names(&dir.join(record_dir))? {
+                let key = format!("{record_dir}/{name}");
+                let from = dir.join(&key);
+                let to = dest.join(&key);
+                let of_the_spine = spine.contains(&key);
+                if record_dir != "nodes" && !in_span(&name, if of_the_spine { 0 } else { own_span })
+                {
+                    return Err(invalid_data(format!(
+                        "{} is not in the clock span of {}",
+                        from.display(),
+                        if of_the_spine {
+                            "the spine"
+                        } else {
+                            "its shard"
+                        }
+                    )));
+                }
+                if !placed.insert(key) {
+                    if !of_the_spine {
+                        return Err(invalid_data(format!(
+                            "{} is already in the union and is not a spine file",
+                            from.display()
+                        )));
+                    }
+                    if std::fs::read(&from)? != std::fs::read(&to)? {
+                        return Err(invalid_data(format!(
+                            "{} differs from the spine file already in the union",
+                            from.display()
+                        )));
+                    }
+                    std::fs::remove_file(&from)?;
+                    continue;
+                }
+                std::fs::rename(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes the campaign of `spec` as shards, a pool of `jobs` at a time, and merges them into
+/// `dest`. The shard directories are `<dest>.shards`, a sibling, and are gone when this returns.
+fn write_sharded(spec: &Spec, dest: &Path, jobs: usize) -> io::Result<()> {
+    if spec.nodes <= u32::try_from(FANOUT).unwrap_or(u32::MAX) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} nodes are too few for {SHARDS} shards", spec.nodes),
+        ));
+    }
+    let mut root = dest.as_os_str().to_os_string();
+    root.push(".shards");
+    let root = PathBuf::from(root);
+    let built = write_pool(spec, &root, jobs).and_then(|shards| union_shards(dest, &shards));
+    let removed = std::fs::remove_dir_all(&root);
+    built?;
+    removed
+}
+
+/// Writes every shard under `root`, and returns each shard's directory and spine names.
+fn write_pool(
+    spec: &Spec,
+    root: &Path,
+    jobs: usize,
+) -> io::Result<Vec<(PathBuf, BTreeSet<String>)>> {
+    prepare(root)?;
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let results: Mutex<Vec<(usize, io::Result<BTreeSet<String>>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                while !failed.load(Ordering::Relaxed) {
+                    let shard = next.fetch_add(1, Ordering::Relaxed);
+                    if shard >= SHARDS {
+                        break;
+                    }
+                    let spine = write_shard(spec, shard, &root.join(format!("s{shard:02}")));
+                    if spine.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                    results
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((shard, spine));
+                }
+            });
+        }
+    });
+    let mut done = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(shard, _)| *shard);
+    let mut shards = Vec::with_capacity(SHARDS);
+    for (shard, spine) in done {
+        shards.push((root.join(format!("s{shard:02}")), spine?));
+    }
+    if shards.len() != SHARDS {
+        return Err(io::Error::other("a shard was not written"));
+    }
+    Ok(shards)
+}
+
 /// `generate` on the file system `fs`; also returns the instant the last record was written.
 fn generate_on(
     spec: &Spec,
     dest: &Path,
     fs: Arc<dyn Fs + Send + Sync>,
+    force: Option<bool>,
+    jobs: Option<usize>,
 ) -> io::Result<(Meta, Instant)> {
     check_spec(spec)?;
     prepare(dest)?;
     let started = Instant::now();
-    write_campaign(spec, dest, fs)?;
+    if sharded(spec, force) {
+        write_sharded(spec, dest, jobs.unwrap_or_else(|| host_workers(SHARDS)))?;
+    } else {
+        write_campaign(spec, dest, fs)?;
+    }
     let written = Instant::now();
     // The writer's scratch is not part of a campaign: no lock, no holder, no tmp, no intent.
     match std::fs::remove_dir_all(dest.join(".rdm")) {
@@ -825,8 +1308,10 @@ fn meta_of(spec: &Spec, tree: Tree, started: Instant) -> Meta {
 
 /// Write the campaign `spec` describes into `dest`, through the store only.
 ///
-/// `dest` must be absent or an empty directory. The store is driven one call per record on one
-/// handle, at `Durability::Process`; the campaign is recounted from the files, hashed, and opened
+/// `dest` must be absent or an empty directory. The store is driven one call per record, at
+/// `Durability::Process`, on one handle for a campaign below the sharding threshold, and on a pair
+/// of handles per shard for a larger one (40 shards written by a pool of workers, then merged into
+/// `dest` by renames); the campaign is recounted from the files, hashed, and opened
 /// cold on the plain file system, and the writer's `.rdm/` scratch is removed.
 ///
 /// # Errors
@@ -841,13 +1326,33 @@ pub fn generate(spec: &Spec, dest: &Path) -> io::Result<Meta> {
 /// `generate` through `GenFs`, and the instant the last record was written.
 fn generate_through_mirror(spec: &Spec, dest: &Path) -> io::Result<(Meta, Instant)> {
     // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
-    generate_on(spec, dest, Arc::new(GenFs::new(dest)))
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)), None, None)
 }
 
 /// `generate` on the plain file system, for the test that holds `GenFs` to the same bytes.
 #[cfg(test)]
 pub(crate) fn generate_plain(spec: &Spec, dest: &Path) -> io::Result<Meta> {
-    generate_on(spec, dest, Arc::new(RealFs)).map(|(meta, _)| meta)
+    generate_on(spec, dest, Arc::new(RealFs), Some(false), None).map(|(meta, _)| meta)
+}
+
+/// `generate` with `force` choosing whether to write shards, for the tests that hold the two to the same shape.
+#[cfg(test)]
+pub(crate) fn generate_with(spec: &Spec, dest: &Path, force: Option<bool>) -> io::Result<Meta> {
+    generate_on(spec, dest, Arc::new(GenFs::new(dest)), force, None).map(|(meta, _)| meta)
+}
+
+/// `generate` written as shards by exactly `jobs` workers, for the test that the bytes do not
+/// depend on the pool.
+#[cfg(test)]
+pub(crate) fn generate_sharded_by(spec: &Spec, dest: &Path, jobs: usize) -> io::Result<Meta> {
+    generate_on(
+        spec,
+        dest,
+        Arc::new(GenFs::new(dest)),
+        Some(true),
+        Some(jobs),
+    )
+    .map(|(meta, _)| meta)
 }
 
 /// The directory holding masters, run copies and scratch: `RDM_BENCH_HOME`, else `.rdm-bench` in the
@@ -1294,6 +1799,22 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_campaign_written_as_shards_has_the_cell_counts() {
+        let spec = Spec {
+            nodes: 45,
+            history: 1,
+            seed: 5,
+        };
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let meta = generate_with(&spec, &root.path().join("c"), Some(true)).expect("shards");
+        assert_eq!((meta.nodes, meta.amendments, meta.comments), (45, 45, 0));
+        assert!(
+            !root.path().join("c.shards").exists(),
+            "the shard directories are gone"
+        );
+    }
+
+    #[test]
     fn a_master_is_generated_once_and_logged() {
         let spec = Spec {
             nodes: 3,
@@ -1462,5 +1983,255 @@ mod tests {
         assert_eq!(tree.hash, "c3f84f9fa3c6b7e2");
         put("nodes", "a.json", b"changed");
         assert_ne!(hash_tree(root.path()).expect("a tree").hash, tree.hash);
+    }
+
+    fn spec_of(nodes: u32, history: u32) -> Spec {
+        Spec {
+            nodes,
+            history,
+            seed: 5,
+        }
+    }
+
+    #[test]
+    fn the_worker_count_is_the_rule_of_the_cores_and_the_environment() {
+        // No override: half the cores, at most 6, at least 1, at most the shards.
+        assert_eq!(workers(20, 12, None), 6);
+        assert_eq!(workers(20, 64, None), 6);
+        assert_eq!(workers(20, 8, None), 4);
+        assert_eq!(workers(20, 3, None), 1);
+        assert_eq!(workers(20, 1, None), 1);
+        assert_eq!(workers(20, 0, None), 1);
+        assert_eq!(workers(2, 12, None), 2);
+        assert_eq!(workers(0, 12, None), 1);
+        // RDM_BENCH_JOBS wins when it is a number, spaces ignored, then is clamped to 1..=shards.
+        assert_eq!(workers(20, 12, Some("4")), 4);
+        assert_eq!(workers(20, 12, Some(" 9 ")), 9);
+        assert_eq!(workers(20, 2, Some("12")), 12);
+        assert_eq!(workers(20, 12, Some("99")), 20);
+        assert_eq!(workers(20, 12, Some("0")), 1);
+        // Anything else is ignored, as if it were not set.
+        assert_eq!(workers(20, 12, Some("")), 6);
+        assert_eq!(workers(20, 12, Some("many")), 6);
+        assert_eq!(workers(20, 12, Some("-2")), 6);
+        assert_eq!(workers(20, 12, Some("2.5")), 6);
+        assert_eq!(workers(20, 8, Some("x")), 4);
+    }
+
+    #[test]
+    fn the_sharding_threshold_is_1600_aged_and_5000_fresh() {
+        assert!(!sharded(&spec_of(1_599, 10), None));
+        assert!(sharded(&spec_of(1_600, 10), None));
+        assert!(sharded(&spec_of(16_000, 10), None));
+        assert!(!sharded(&spec_of(4_999, 1), None));
+        assert!(sharded(&spec_of(5_000, 1), None));
+        // The aged threshold does not apply to a fresh campaign, nor the fresh to an aged one.
+        assert!(!sharded(&spec_of(1_600, 1), None));
+        assert!(sharded(&spec_of(1_600, 10), None) && sharded(&spec_of(5_000, 10), None));
+        // A caller that decides is obeyed either way.
+        assert!(sharded(&spec_of(3, 1), Some(true)));
+        assert!(!sharded(&spec_of(16_000, 10), Some(false)));
+    }
+
+    /// The depth of node `i`: the length of its chain of parents.
+    fn depth_in(layout: &Layout, mut i: usize) -> usize {
+        let mut depth = 0;
+        while let Some(Some(parent)) = layout.parents.get(i) {
+            depth += 1;
+            i = *parent;
+        }
+        depth
+    }
+
+    /// `(nodes at each depth)` of the nodes in `which`.
+    fn per_depth(layout: &Layout, which: impl Iterator<Item = usize>) -> Vec<usize> {
+        let mut counts = Vec::new();
+        for i in which {
+            let d = depth_in(layout, i);
+            if counts.len() <= d {
+                counts.resize(d + 1, 0);
+            }
+            if let Some(c) = counts.get_mut(d) {
+                *c += 1;
+            }
+        }
+        counts
+    }
+
+    /// The tree, derived by hand from the balanced fill and written out as numbers, not from
+    /// `layout()`: 16 000 nodes are the root, 20 level-1 nodes, and 15 979 below them shared as
+    /// 799 for each of the first 19 subtrees and 798 for the last (15 979 = 20 x 798 + 19). In a
+    /// subtree of `L` nodes below its level-1 node, local nodes 1 to 20 are level 2 (20 nodes),
+    /// 21 to 420 level 3 (400 nodes), 421 to `L` level 4 (`L - 420`: 379, or 378 in the last).
+    /// Level-3 node `j` has the children `20 j + 1` to `min(20 j + 20, L)`: 18 level-3 nodes per
+    /// subtree (21 to 38) have 20, node 39 has 19 (or 18 in the last subtree), the others none.
+    #[test]
+    fn the_layout_of_16k_nodes_is_the_balanced_fill_to_depth_4() {
+        let l = layout(16_000);
+        assert_eq!(l.parents.len(), 16_000);
+        assert_eq!(l.spine, 21);
+        assert_eq!(per_depth(&l, 0..16_000), [1, 20, 400, 8_000, 7_579]);
+        // 1 + 20 + 400 directories above level 3, and 19 of the 40 level-3 nodes of each subtree.
+        assert_eq!(
+            l.has_children.iter().filter(|d| **d).count(),
+            1 + 20 + 400 + 20 * 19
+        );
+        let mut kids = vec![0usize; 16_000];
+        for parent in l.parents.iter().flatten() {
+            if let Some(k) = kids.get_mut(*parent) {
+                *k += 1;
+            }
+        }
+        let histogram = |n: usize| kids.iter().filter(|k| **k == n).count();
+        assert_eq!(
+            (histogram(20), histogram(19), histogram(18), histogram(0)),
+            (1 + 20 + 400 + 20 * 18, 19, 1, 16_000 - 801)
+        );
+        assert_eq!(l.own.len(), 20);
+        for (s, own) in l.own.iter().enumerate() {
+            let len = if s < 19 { 799 } else { 798 };
+            assert_eq!(own.len(), len, "subtree {s}");
+            // Its level-1 node (position s + 1) and its own nodes: 1, 20, 400, then the rest.
+            let nodes = std::iter::once(s + 1).chain(own.clone());
+            assert_eq!(
+                per_depth(&l, nodes),
+                [0, 1, 20, 400, len - 420],
+                "subtree {s}"
+            );
+        }
+        // Creation order: a parent always comes before its children, subtrees one after the other.
+        assert_eq!(l.own.first().map(|r| r.start), Some(21));
+        assert_eq!(l.own.last().map(|r| r.end), Some(16_000));
+        for (i, parent) in l.parents.iter().enumerate() {
+            assert!(parent.is_none_or(|p| p < i), "node {i}");
+        }
+    }
+
+    #[test]
+    fn the_layout_of_500_and_of_a_few_nodes() {
+        // 500 = 21 + 479 = 21 + 20 x 23 + 19: 24 below the first 19 level-1 nodes, 23 below the
+        // last; 20 at level 2 and the rest (4, or 3) at level 3.
+        let l = layout(500);
+        assert_eq!(per_depth(&l, 0..500), [1, 20, 400, 79]);
+        assert_eq!(l.has_children.iter().filter(|d| **d).count(), 1 + 20 + 20);
+        assert_eq!(l.own.iter().map(|r| r.len()).collect::<Vec<_>>(), {
+            let mut v = vec![24; 19];
+            v.push(23);
+            v
+        });
+        // Below 21 nodes only part of level 1 exists, and the subtrees are empty.
+        let l = layout(10);
+        assert_eq!(per_depth(&l, 0..10), [1, 9]);
+        assert!(l.own.iter().all(|r| r.is_empty()));
+        assert_eq!(l.has_children.iter().filter(|d| **d).count(), 1);
+        // 21 nodes: the spine and nothing else.
+        assert_eq!(per_depth(&layout(21), 0..21), [1, 20]);
+    }
+
+    /// The bytes of a merged master do not depend on how many workers wrote its shards.
+    #[test]
+    fn the_master_hash_is_the_same_for_every_worker_count() {
+        let spec = spec_of(45, 10);
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let metas: Vec<_> = [1usize, 3, 20]
+            .iter()
+            .map(|jobs| {
+                let dest = root.path().join(format!("w{jobs}"));
+                (
+                    jobs,
+                    generate_sharded_by(&spec, &dest, *jobs).expect("sharded"),
+                )
+            })
+            .collect();
+        for (jobs, meta) in &metas {
+            assert_eq!((meta.nodes, meta.amendments, meta.comments), (45, 450, 90));
+            assert_eq!(
+                Some(&meta.master_hash),
+                metas.first().map(|(_, first)| &first.master_hash),
+                "{jobs} workers wrote other bytes"
+            );
+        }
+    }
+
+    /// The shards of 16 000 nodes, by hand: every level-1 subtree holds the level-2 node 1 with
+    /// its 20 children and its 379 (378 in the last subtree) grandchildren, and 19 level-2 nodes
+    /// with 20 children each. Part 0 is the first (400, or 399, nodes), part 1 the 19 others (399
+    /// nodes: 19 x 21), with the one level-2 node of part 0 as its placeholder.
+    #[test]
+    fn the_parts_of_16k_nodes_are_two_balanced_shards_per_subtree() {
+        let l = layout(16_000);
+        let shards = parts(&l);
+        assert_eq!(shards.len(), SHARDS);
+        for (s, own) in l.own.iter().enumerate() {
+            let (first, second) = (&shards[2 * s], &shards[2 * s + 1]);
+            let big = if s < 19 { 400 } else { 399 };
+            assert_eq!(
+                (first.nodes.len(), second.nodes.len()),
+                (big, 399),
+                "subtree {s}"
+            );
+            assert!(first.placeholders.is_empty(), "subtree {s}");
+            assert_eq!(
+                second.placeholders,
+                [own.start],
+                "subtree {s}: level-2 node 1"
+            );
+            // Part 0 starts with level-2 node 1, then its 20 children, then the level 4.
+            assert_eq!(first.nodes.first(), Some(&own.start));
+            // Together they are the subtree, once each, parents before children.
+            let mut all: Vec<usize> = first.nodes.iter().chain(&second.nodes).copied().collect();
+            all.sort_unstable();
+            assert_eq!(all, own.clone().collect::<Vec<_>>(), "subtree {s}");
+            for part in [first, second] {
+                assert!(part.nodes.windows(2).all(|w| w[0] < w[1]));
+                let placed: BTreeSet<usize> = part
+                    .placeholders
+                    .iter()
+                    .chain(&part.nodes)
+                    .copied()
+                    .chain(std::iter::once(s + 1))
+                    .collect();
+                for i in &part.nodes {
+                    let parent = l.parents[*i].expect("a parent");
+                    assert!(
+                        placed.contains(&parent),
+                        "node {i} of subtree {s} lacks its parent"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 500 nodes: a subtree of 24 is level-2 node 1 with 4 children (5 nodes) and 19 level-2 nodes
+    /// alone. Cutting after `k` level-2 nodes leaves `k + 4` in part 0: 12 against 12 at `k = 8`.
+    /// The last subtree has 23 (4 under level-2 node 1): `k + 3` against `20 - k`, a gap of 1 at
+    /// `k = 8` (11 and 12) and at `k = 9`, of which the first is taken.
+    #[test]
+    fn the_parts_of_500_nodes_cut_where_the_halves_are_closest() {
+        let l = layout(500);
+        let shards = parts(&l);
+        assert_eq!(shards.len(), SHARDS);
+        for (s, own) in l.own.iter().enumerate() {
+            let sizes = (shards[2 * s].nodes.len(), shards[2 * s + 1].nodes.len());
+            let cut = shards[2 * s + 1].placeholders.len();
+            assert_eq!(
+                sizes,
+                if s < 19 { (12, 12) } else { (11, 12) },
+                "subtree {s}"
+            );
+            assert_eq!(cut, 8, "subtree {s}");
+            assert_eq!(
+                shards[2 * s + 1].placeholders,
+                (own.start..own.start + cut).collect::<Vec<_>>()
+            );
+        }
+        // An empty subtree gives two empty shards (the spine alone), as 45 nodes do for most.
+        let few = parts(&layout(22));
+        assert!(
+            few.iter()
+                .skip(2)
+                .all(|p| p.nodes.is_empty() && p.placeholders.is_empty())
+        );
+        assert_eq!(few[0].nodes.len() + few[1].nodes.len(), 1);
     }
 }
