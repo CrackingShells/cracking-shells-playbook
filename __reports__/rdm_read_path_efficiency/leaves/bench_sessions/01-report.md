@@ -42,8 +42,19 @@ group of its own (`Planted`) now; the second rehearsal has 0 failures.
 | `study_contract.py check` on the rows | runs and stages pass; the only problem is that `throughput.csv` is empty (this size has no window cell) |
 | `seams.py --data` | fails by shape of the input, not by a defect: one size, no window cell, no build-off path at two sizes (`check_inputs`, `check_data`, `check_analysis_runs`); the six checks that read code pass |
 
-The rehearsal's last point is a limit: the 1.6k-only subset cannot satisfy `seams.py --data`. It needs two
-sizes of a build-off path and a window cell, which the Mac's full grid has. Nothing was run at that scale.
+The 1.6k-only subset could not satisfy `seams.py --data` (one size, no window cell, no build-off path at
+two sizes). A second rehearsal widens it to the smallest input that can, on the same Mac:
+
+| Step | Result |
+|:--|:--|
+| masters | 160x10 (2 080 files) and 1600x10 (20 800 files), same home; `clonefile` working copies in 0.1 s and 1.2 s |
+| binaries | release without and with `--features profile`, one target dir |
+| profile-on matrix | 160x10, 19 cells of the Mac grid (18 profile-on rows plus `ceiling_decode_value`, which `check_today` needs in the grid), `--runs 2`: 38 jobs, 10 sessions, 0 failures, 2 checkpoints in 0.01 s |
+| profile-off matrix | `single_node_read`, `warm_read_nochange`, `write_replace_process` at 160 and 1600, plus one window cell `conc_threads_t1_w0` at 160 (a row added to the grid by hand: the Mac grid has window cells only at 16k), `--runs 2 --window-s 2`: 14 jobs, 10 sessions, 0 failures |
+| `seams.py --data --data-off` on the rows (it runs `study_contract.py check` and `check_coverage.py` on the merged directory) | 10 of 10 checks PASS, `seams: 0 failure(s)` |
+
+The first try of the on-matrix without `ceiling_decode_value` failed `check_today` only (the grid must
+hold the cell `TODAY` maps `ceiling_decode_value_mimalloc` to): the shape of the input, not a defect.
 
 `--ignore-builders` was passed (other agents' builds ran on the host); the refusal itself is tested.
 
@@ -63,6 +74,18 @@ The gap is in the writes (4.3x) and the ceilings (3.7x), which the 2026-12-07 pi
 single-cell runs. Three cells have no row in the table. This is a finding for `cost_model`: price a write
 cell per fsync tier with the restore it now takes, and add the missing cells. First run: 3.3 us a file walk
 and a 3-failure run, projected 54 s, actual 2 m (ratio 2.77); same shape.
+
+Second rehearsal, beside it:
+
+| Matrix | Projected | Actual wall | Ratio |
+|:--|--:|--:|--:|
+| profile-on, 160x10, 38 jobs | 5 s | 70.0 s | 13.4 |
+| profile-off, 160 and 1600, 14 jobs | 8 s | 30.5 s | 3.64 |
+
+The profile-on miss is all in the writes (4.0 s projected, 68.3 s actual, 12 write cells x 2 runs):
+the table prices a write at its own time at this size, and a write cell waits out the 2 s racy window
+before it is measured. A fixed cost per write run is missing from the table, which matters most at the
+small sizes. For `cost_model`.
 
 ## Reuse
 
@@ -90,8 +113,10 @@ and a 3-failure run, projected 54 s, actual 2 m (ratio 2.77); same shape.
 8. `tests/seams.rs` runs only with `--features profile`.
 9. A directory named after a coloured `ls` listing and holding a copy of the 1.6k master was found at the
    repository root and committed by a `git add -A`; it was removed and the commit rewritten before hand-back.
-   I could not reproduce its creation from `pack` with a bad master name; the cause is unknown. A checkout
-   of this branch holds none of it (`hygiene.py bench_sessions` passes).
+   Likely cause (coordinator): on this machine `ls` writes ANSI colour codes even into a pipe (an alias), so
+   a path built from `$(ls ...)` carried a coloured name and was read as relative. I could not reproduce it
+   from `pack` with a bad name. Scripts use `/bin/ls` or a glob; a checkout of this branch holds none of it
+   (`hygiene.py bench_sessions` passes).
 
 Extrapolations to 16k x 10 (208 000 files), none measured there: `pack` about 140 s, `unpack` about 127 s,
 `clonefile` working copy about 13 s, one checkpoint walk about 0.6 s.
