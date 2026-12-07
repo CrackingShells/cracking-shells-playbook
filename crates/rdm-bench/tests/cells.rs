@@ -176,40 +176,109 @@ fn planted_stat_delay_equals_stat_calls() {
     );
 }
 
+/// The shortest time, in ns, that `method` took in any of `calls` calls of `call`, read from the
+/// counter of the method before and after each call.
+fn fastest(fs: &CountingFs, method: &str, calls: usize, mut call: impl FnMut(usize)) -> u64 {
+    let ns_of = || {
+        fs.snapshot()
+            .rows()
+            .iter()
+            .find(|(name, _)| *name == method)
+            .map(|(_, count)| count.ns)
+            .expect("a method of the Fs trait")
+    };
+    (0..calls)
+        .map(|i| {
+            let before = ns_of();
+            call(i);
+            ns_of() - before
+        })
+        .min()
+        .expect("at least one call")
+}
+
 #[test]
 fn planted_stat_delay_stays_on_stat() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = plain_file(dir.path(), "f", b"x");
-    // A delay far above the time of any call, so a leak onto another method cannot hide in noise
-    // and a loaded machine cannot fake one: ten such calls would cost 200 ms, and they cost far
-    // less than 15 ms together.
-    let delay = Duration::from_millis(20);
+    let delay = Duration::from_millis(100);
     let fs = CountingFs::new().with_stat_delay(delay);
 
     fs.stat(&file).expect("stat");
-    for _ in 0..10 {
-        fs.read(&file).expect("read");
-        fs.list_dir(dir.path()).expect("list");
-    }
-    fs.write_new(&dir.path().join("g"), b"y").expect("write");
-    fs.sync_file(&dir.path().join("g"), Durability::Fsync)
-        .expect("sync");
-    fs.rename(&dir.path().join("g"), &dir.path().join("h"))
-        .expect("rename");
-    fs.remove_file(&dir.path().join("h")).expect("remove");
+    let delay_ns = u64::try_from(delay.as_nanos()).expect("a short delay");
+    assert!(fs.snapshot().stat.ns >= delay_ns, "the stat paid the delay");
 
-    let counts = fs.snapshot();
-    assert!(counts.stat.ns >= 20_000_000, "the stat paid the delay");
-    let others: u64 = counts
-        .rows()
-        .iter()
-        .filter(|(name, _)| *name != "stat")
-        .map(|(_, c)| c.ns)
-        .sum();
-    assert!(
-        others < 15_000_000,
-        "the delay leaked onto another method: {others} ns in 24 other calls"
-    );
+    // A delay that leaked onto a method would be paid by every call of it. A loaded machine slows
+    // some calls, an `fsync` or a rename most of all, but not all five calls of a method at once. So
+    // the verdict on each method is its fastest call, which stays far under the planted delay when
+    // nothing leaked and cannot be under it when something did. A total over all the calls would
+    // let one slow `fsync` fake a leak.
+    let (p, calls) = (dir.path(), 5);
+    let at = |prefix: &str, i: usize| p.join(format!("{prefix}{i}"));
+    let measured = [
+        (
+            "write_new",
+            fastest(&fs, "write_new", calls, |i| {
+                fs.write_new(&at("w", i), b"y").expect("write");
+            }),
+        ),
+        (
+            "sync_file",
+            fastest(&fs, "sync_file", calls, |i| {
+                fs.sync_file(&at("w", i), Durability::Fsync).expect("sync");
+            }),
+        ),
+        (
+            "sync_dir",
+            fastest(&fs, "sync_dir", calls, |_| {
+                fs.sync_dir(p, Durability::Fsync).expect("sync dir");
+            }),
+        ),
+        (
+            "rename",
+            fastest(&fs, "rename", calls, |i| {
+                fs.rename(&at("w", i), &at("r", i)).expect("rename");
+            }),
+        ),
+        (
+            "hard_link",
+            fastest(&fs, "hard_link", calls, |i| {
+                fs.hard_link(&file, &at("l", i)).expect("link");
+            }),
+        ),
+        (
+            "remove_file",
+            fastest(&fs, "remove_file", calls, |i| {
+                fs.remove_file(&at("r", i)).expect("remove");
+            }),
+        ),
+        (
+            "create_dir_all",
+            fastest(&fs, "create_dir_all", calls, |i| {
+                fs.create_dir_all(&at("d", i)).expect("create");
+            }),
+        ),
+        (
+            "read",
+            fastest(&fs, "read", calls, |_| {
+                fs.read(&file).expect("read");
+            }),
+        ),
+        (
+            "list_dir",
+            fastest(&fs, "list_dir", calls, |_| {
+                fs.list_dir(p).expect("list");
+            }),
+        ),
+    ];
+    assert_eq!(measured.len(), 9, "every method but stat is measured");
+    for (method, ns) in measured {
+        assert!(
+            ns < delay_ns / 2,
+            "the delay leaked onto {method}: even its fastest of {calls} calls took {ns} ns"
+        );
+    }
+    assert_eq!(fs.snapshot().stat.calls, 1, "no other call was a stat");
 }
 
 #[test]
