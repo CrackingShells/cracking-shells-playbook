@@ -34,7 +34,7 @@ The generator, the cost model, the gate-free seams and analysis, and the wide P3
 graph TD
     joined[Joined harness]:::amendment
     bench_generator_shards[Bench generator: sharded generation]:::inprogress
-    cells_ceilings_wide[Cells: the wide P3 ceilings]:::inprogress
+    cells_ceilings_wide[Cells: the wide P3 ceilings]:::done
     analysis_load_sensitivity[Analysis: load as a covariate]:::done
     seams_gate_free[Seams: no load gate]:::inprogress
     cost_model[Cost model: the per-cell cost table]:::done
@@ -50,7 +50,7 @@ graph TD
 |:-----|:-----|:-------|
 | `joined/` | 📁 Directory | 🔵 Amendment |
 | `bench_generator_shards.md` | 📄 Leaf Task | 🔄 In Progress |
-| `cells_ceilings_wide.md` | 📄 Leaf Task | 🔄 In Progress |
+| `cells_ceilings_wide.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_load_sensitivity.md` | 📄 Leaf Task | ✅ Done |
 | `seams_gate_free.md` | 📄 Leaf Task | 🔄 In Progress |
 | `cost_model.md` | 📄 Leaf Task | ✅ Done |
