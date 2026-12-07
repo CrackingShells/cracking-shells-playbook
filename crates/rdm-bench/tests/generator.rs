@@ -22,8 +22,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rdm_engine::cache::CachedCampaign;
+use rdm_engine::codec::{decode, encode};
 use rdm_engine::store::Options;
 use rdm_schema::ids::Name;
+use rdm_schema::stored::{Amendment, Comment, Node};
 use serde_json::Value;
 
 const SEED: u64 = 7;
@@ -1190,4 +1192,40 @@ fn a_cold_open_with_a_diagnostic_is_an_error() {
         err.to_string().contains("diagnostics"),
         "the failure is the diagnostics, not an unreadable file: {err}"
     );
+}
+
+/// Every record of a sharded master is the store's own bytes: read with the store's codec and
+/// written back by it, it is the same file. A record a shard wrote by hand, in any other layout,
+/// fails here.
+#[test]
+fn every_record_of_a_sharded_master_is_in_the_stores_own_encoding() {
+    let root = Scratch::new();
+    let dest = root.path().join("c");
+    generator::generate_with(&SHARD_SPEC, &dest, Some(true)).expect("sharded");
+    let mut checked = 0;
+    for dir in RECORD_DIRS {
+        for path in record_files(&dest, dir) {
+            let bytes = fs::read(&path).expect("a record");
+            let file = format!(
+                "{dir}/{}",
+                path.file_name().and_then(|n| n.to_str()).expect("a name")
+            );
+            let again = match dir {
+                "nodes" => encode(&decode::<Node>(&file, &bytes).expect("a node").value),
+                "_amendments" => encode(
+                    &decode::<Amendment>(&file, &bytes)
+                        .expect("an amendment")
+                        .value,
+                ),
+                _ => encode(&decode::<Comment>(&file, &bytes).expect("a comment").value),
+            };
+            assert_eq!(
+                again.as_bytes(),
+                bytes.as_slice(),
+                "{file} is not the store's encoding"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 13 * 500);
 }
