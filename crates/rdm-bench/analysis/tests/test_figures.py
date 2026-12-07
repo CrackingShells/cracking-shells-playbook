@@ -41,6 +41,15 @@ HOLES = {
 }
 ABSENT_HOST = "windows"
 
+WIDE = {
+    "ceiling_list_with_meta": "warm_read_nochange",
+    "ceiling_stat_by_name": "warm_read_nochange",
+    "ceiling_list_bulk_attr": "warm_read_nochange",
+    "ceiling_list_statx_loop": "warm_read_nochange",
+    "ceiling_list_statx_uring": "warm_read_nochange",
+    "ceiling_decode_value_mimalloc": "ceiling_decode_value",
+}
+
 
 def expected_cells():
     with open(STUDY / "cells_expected.csv", newline="") as handle:
@@ -65,7 +74,11 @@ def scope(figure):
 
 def simulated_tables():
     spec = PLANTED["scenarios"]["sim_effect"]
-    return simulate.simulate_dataset(spec, None, SEED)
+    # The simulator plants the paths of its own model; the wide ceilings (and the 1.6k baselines they
+    # add) have no planted value, so their cells carry no simulated runs and the figures must mark them.
+    with open(STUDY / "cells_expected.csv", newline="") as handle:
+        rows = [r for r in csv.DictReader(handle) if r["path"] not in WIDE]
+    return simulate.simulate_dataset(spec, None, SEED, cells=rows)
 
 
 def make(variant):
@@ -192,3 +205,30 @@ def test_stage_shares_stack_to_one(full):
     assert drawn <= set(scope("shares"))
     for gid, heights in bars.items():
         assert sum(heights) == pytest.approx(1.0, abs=1e-6), f"{gid}: the stack is {sum(heights)}"
+
+
+def test_wide_ceilings_have_a_today_path():
+    """The metadata ceilings are drawn against the warm read, the allocator against the Value decode."""
+    paths = {path for _, path, *_ in expected_cells()}
+    for ceiling, today in WIDE.items():
+        assert ceiling in paths, f"{ceiling} is not an expected cell"
+        assert figures.TODAY[ceiling] == today, ceiling
+        assert today in paths, f"{ceiling}'s today path {today} is not an expected cell"
+    # Every ceiling of the grid has one, so a new cell cannot reach the figure without a baseline.
+    assert {p for p in paths if p.startswith("ceiling_")} <= set(figures.TODAY)
+
+
+def test_ceiling_panels_hold_one_size_each(full):
+    """The wide ceilings are measured at 1.6k as well: a panel titled with one size draws only that size."""
+    _, ds, result = full
+    fig = draw("ceilings", ds, result)
+    sizes = {(c[2], c[3]) for c in scope("ceilings")}
+    titles = sorted(ax.get_title(loc="left") for ax in fig.axes if ax.get_title(loc="left"))
+    assert len(titles) == len(sizes), titles
+    for ax in fig.axes:
+        title = ax.get_title(loc="left")
+        for a in [*ax.lines, *ax.collections, *ax.texts]:
+            gid = a.get_gid()
+            if gid and gid.startswith(("cell:", "nodata:")):
+                nodes, history = cell_of(gid)[2:4]
+                assert title == f"{history}x history, {int(nodes) / 1000:g}k nodes", (title, gid)
