@@ -1425,24 +1425,118 @@ fn pure_cells_leave_the_copy_alone() {
         );
     }
     // After all of them, restored, the copy is the master's files again (the mtimes of two
-    // separately generated plain campaigns differ, so compare bytes of every record file).
+    // separately generated plain campaigns differ, so compare the name and the bytes of every
+    // record file).
     for dir in ["nodes", "_comments", "_amendments"] {
-        let names = |root: &Path| -> BTreeSet<String> {
+        let files = |root: &Path| -> BTreeMap<String, Vec<u8>> {
             std::fs::read_dir(root.join(dir))
                 .map(|d| {
                     d.map(|e| {
-                        e.expect("an entry")
-                            .file_name()
-                            .to_string_lossy()
-                            .into_owned()
+                        let e = e.expect("an entry");
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            std::fs::read(e.path()).expect("a record"),
+                        )
                     })
                     .collect()
                 })
                 .unwrap_or_default()
         };
-        assert_eq!(names(&copy), names(&master), "{dir}");
+        assert!(
+            files(&copy) == files(&master),
+            "{dir}: a record's name or bytes differ from the master's"
+        );
     }
     assert!(!copy.join(".rdm").exists(), "the writer's scratch is gone");
+}
+
+#[test]
+fn a_shared_handle_reads_the_master_after_a_restore() {
+    let home = Home::new();
+    let master = home.path().join("master");
+    let copy = home.path().join("copy");
+    plain_campaign(home.path(), &master);
+    plain_campaign(home.path(), &copy);
+    std::thread::sleep(Duration::from_secs(3));
+    // The handle the read cells share is opened before the writers and read again after their
+    // restore: its `tree_rev` and its single-node read make the calls of the first, and of a fresh
+    // open of the master in a process of its own.
+    let ran = session(
+        home.path(),
+        &copy,
+        &master,
+        "tree_rev,single_node_read,write_create_process,write_replace_process,write_move_process,warm_read_after_change,tree_rev,single_node_read",
+        &[],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let got = blocks(&ran);
+    assert_eq!(got.len(), 8, "a block for every cell");
+    let calls = |block: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+        block
+            .iter()
+            .filter(|(k, _)| k.as_str() == "signature_ok" || k.starts_with("syscall="))
+            .map(|(k, v)| {
+                let first = v.split(' ').next().unwrap_or_default().to_owned();
+                (k.clone(), first)
+            })
+            .collect()
+    };
+    let fresh = |cell: &str| {
+        let out = bench(
+            home.path(),
+            &[
+                "cell",
+                "--cell",
+                cell,
+                "--campaign",
+                master.to_str().expect("UTF-8 path"),
+                "--k",
+                "3",
+                "--warmup",
+                "1",
+            ],
+        );
+        assert!(out.status.success(), "{out:?}");
+        blocks(&out).remove(0)
+    };
+    for (before, after, cell) in [(0, 6, "tree_rev"), (1, 7, "single_node_read")] {
+        assert_eq!(got[after]["signature_ok"], "1", "{cell}: {:?}", got[after]);
+        assert_eq!(
+            calls(&got[before]),
+            calls(&got[after]),
+            "{cell}: after a restore the shared handle makes the calls it made before"
+        );
+        assert_eq!(
+            calls(&got[after]),
+            calls(&fresh(cell)),
+            "{cell}: and those of a fresh open of the master"
+        );
+    }
+}
+
+#[test]
+fn a_write_cell_does_not_wait_out_the_racy_window() {
+    let home = Home::new();
+    let master = home.path().join("master");
+    let copy = home.path().join("copy");
+    plain_campaign(home.path(), &master);
+    plain_campaign(home.path(), &copy);
+    std::thread::sleep(Duration::from_secs(3));
+    // The first cell opens the handle the writes share; the write after it prepares on that handle.
+    // Waiting the cache's 2 s window out for the files `prepare` wrote took 2.3 s of a run of about
+    // 0.3 s on this campaign: the prepared files are stamped into the past instead.
+    let ran = session(
+        home.path(),
+        &copy,
+        &master,
+        "tree_rev,write_replace_process",
+        &[],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let got = blocks(&ran);
+    assert_eq!(got[1]["signature_ok"], "1", "{:?}", got[1]);
+    let wall_s = got[1]["cell_wall_ns"].parse::<f64>().expect("a time") / 1e9;
+    assert!(wall_s < 1.8, "the write cell took {wall_s:.2} s");
 }
 
 #[test]

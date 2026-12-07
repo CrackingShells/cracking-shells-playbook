@@ -17,6 +17,7 @@ use std::hint::black_box;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::ids::{OsRng, mint_id};
@@ -47,6 +48,7 @@ const TEN: usize = 10;
 /// State of a write cell: the handle that writes, and what its kind writes to.
 pub struct Write {
     handle: CachedCampaign,
+    kind: Kind,
     /// The campaign the handle is on.
     dir: PathBuf,
     /// Counts the writes made, for the retry key and the names each one needs.
@@ -60,6 +62,40 @@ pub struct Write {
     /// The subtrees of 10 nodes made ready for the deletes, and the next one to delete.
     subtrees: Vec<(NodeId, SubtreeRev)>,
     next: usize,
+    /// The counted file system of the handle: the journal of what `prepare` wrote.
+    fs: Arc<CountingFs>,
+}
+
+/// How far into the past `prepare` stamps the files it wrote: older than the cache's racily-clean
+/// window (2 s) with room to spare, so the handle settles at once instead of waiting the window out.
+const BACKDATE: Duration = Duration::from_secs(10);
+
+/// Stamp every record file the journal says this cell's `prepare` wrote with a time [`BACKDATE`] in
+/// the past, journaling each stamp, and settle the handle: the reads that follow make the cache take
+/// the new mtimes, and none is made after. If a file still reads again, the window is waited out as
+/// before. A write cell measures a writer's steady state: the iterations write fresh files, which
+/// are racy as they are written; only the state `prepare` leaves is aged, as 2 s of waiting would.
+fn settle_aged(write: &mut Write) -> io::Result<()> {
+    let past = SystemTime::now() - BACKDATE;
+    let rdm = write.dir.join(".rdm");
+    let mut seen = std::collections::BTreeSet::new();
+    for path in write.fs.journal_paths() {
+        if !path.starts_with(&write.dir) || path.starts_with(&rdm) || !seen.insert(path.clone()) {
+            continue;
+        }
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            write.fs.touch(&path);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(past))?;
+        }
+    }
+    if read::settle_now(&mut write.handle, &write.fs)? {
+        Ok(())
+    } else {
+        read::settle(&mut write.handle, &write.fs)
+    }
 }
 
 /// Give the handle of a write cell back to the session, at its tier.
@@ -119,6 +155,7 @@ fn prepare(
     }
     let mut write = Write {
         handle,
+        kind,
         dir: dir.to_path_buf(),
         writes: 0,
         scratch: fresh_id()?,
@@ -130,6 +167,7 @@ fn prepare(
         },
         subtrees: Vec::new(),
         next: 0,
+        fs: Arc::clone(fs),
     };
     // The first write also makes `.rdm/`, its `.gitignore` and the scratch directory every create
     // and delete works under; it is not a measured one.
@@ -152,16 +190,45 @@ fn prepare(
             roots.push(subtree(&mut write, i)?);
         }
     }
-    read::settle(&mut write.handle, fs)?;
-    if !roots.is_empty() {
-        // The revision of a subtree is read once the batches that made them have settled.
-        let store = write.handle.read().map_err(store_error)?;
-        write.subtrees = roots
-            .into_iter()
-            .filter_map(|id| Some((id.clone(), store.subtree_rev(&id)?)))
-            .collect();
-    }
+    settle_aged(&mut write)?;
+    take_subtree_revs(&mut write, roots)?;
     Ok((State::Write(Box::new(write)), read::shape_of(dir)?))
+}
+
+/// The revision of each new subtree, read once the batches that made them have settled.
+fn take_subtree_revs(write: &mut Write, roots: Vec<NodeId>) -> io::Result<()> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let store = write.handle.read().map_err(store_error)?;
+    let revs: Vec<(NodeId, SubtreeRev)> = roots
+        .into_iter()
+        .filter_map(|id| Some((id.clone(), store.subtree_rev(&id)?)))
+        .collect();
+    write.subtrees.extend(revs);
+    Ok(())
+}
+
+/// Make the subtrees a delete cell needs once the run knows its count: `total` iterations in all,
+/// warm-up included, of which one was made on the subtree `prepare` built. Untimed.
+///
+/// # Errors
+///
+/// The store's error.
+pub(super) fn extend(state: &mut State, total: u32) -> io::Result<()> {
+    let State::Write(write) = state else {
+        return Ok(());
+    };
+    let have = u32::try_from(write.subtrees.len()).map_err(io::Error::other)?;
+    if write.kind != Kind::Delete || total <= have {
+        return Ok(());
+    }
+    let mut roots = Vec::new();
+    for i in have..total {
+        roots.push(subtree(write, i)?);
+    }
+    settle_aged(write)?;
+    take_subtree_revs(write, roots)
 }
 
 /// Create one directory of [`TEN`] nodes: itself and nine leaves, in one batch. Returns its id.
@@ -558,4 +625,55 @@ pub(super) fn batch_calls(shape: &Shape) -> Calls {
             stats_after: 11,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cells::registry;
+    use crate::generator::{Spec, generate};
+
+    #[test]
+    fn a_delete_cell_makes_the_subtrees_the_run_needs_and_no_more() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let dir = root.path().join("campaign");
+        let spec = Spec {
+            nodes: 160,
+            history: 1,
+            seed: 9,
+        };
+        generate(&spec, &dir).expect("a campaign");
+        // A new campaign is racy for the cache's 2 s window; a run copy of a master is not.
+        std::thread::sleep(Duration::from_secs(3));
+        let def = registry()
+            .into_iter()
+            .map(|c| c.def())
+            .find(|d| d.name == "write_delete_subtree_10_process")
+            .expect("the cell");
+        let fs = Arc::new(CountingFs::new());
+        let (mut state, _) = (def.action.prepare)(def, &dir, &fs, 1).expect("prepares");
+        let held = |state: &State| match state {
+            State::Write(w) => w.subtrees.len(),
+            _ => usize::MAX,
+        };
+        assert_eq!(held(&state), 1, "an adaptive run starts with one");
+        extend(&mut state, 5).expect("extends");
+        assert_eq!(held(&state), 5, "the count the rule decided");
+        extend(&mut state, 3).expect("extends");
+        assert_eq!(held(&state), 5, "a smaller count makes none");
+        // Everything prepare wrote is older than the generator's own files (3 s): no file waits the
+        // racily-clean window out.
+        let newest = std::fs::read_dir(dir.join("nodes"))
+            .expect("nodes")
+            .filter_map(Result::ok)
+            .filter_map(|e| e.metadata().ok()?.modified().ok())
+            .max()
+            .expect("a node");
+        assert!(
+            newest
+                .elapsed()
+                .is_ok_and(|age| age >= Duration::from_secs(3)),
+            "the prepared files are stamped into the past"
+        );
+    }
 }

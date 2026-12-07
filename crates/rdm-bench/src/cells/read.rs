@@ -103,6 +103,25 @@ pub(super) fn settle(handle: &mut CachedCampaign, fs: &CountingFs) -> io::Result
     ))
 }
 
+/// Read until a read makes no `read` call, without waiting between the reads: for a handle whose
+/// files are all older than the racily-clean window, so that the reads that follow a change of
+/// their mtimes are the only ones. `false` when it still reads after [`SETTLE_TRIES`] reads (some
+/// file is racy), and [`settle`] then waits the window out.
+///
+/// # Errors
+///
+/// The store's error.
+pub(super) fn settle_now(handle: &mut CachedCampaign, fs: &CountingFs) -> io::Result<bool> {
+    for _ in 0..SETTLE_TRIES {
+        let before = fs.snapshot().read.calls;
+        handle.read().map_err(store_error)?;
+        if fs.snapshot().read.calls == before {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Settle the handle of a run copy that has not been written to: its first read must make no `read`
 /// call. The master is older than the cache's 2 s window (the generator waits 3 s), and the run copy
 /// keeps its mtimes, so no entry is racy. A first read that reads files again means the copy lost

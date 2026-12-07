@@ -688,6 +688,17 @@ pub trait Cell {
     /// The cell is done: give the handle it opened back to the session, which the next cell of its
     /// group takes instead of opening one. Nothing outside a session.
     fn release(&mut self);
+
+    /// The run now knows it makes `total` iterations, warm-up included: a cell that uses one thing up
+    /// in each iteration (a delete) makes what the first iteration did not leave. Untimed, and
+    /// before the counts of the timed iterations start. Nothing for the other cells.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    fn extend(&mut self, _total: u32) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The time of one iteration of a cell that loops inside it (see [`Cell::reported`]).
@@ -784,6 +795,10 @@ impl Cell for Row {
 
     fn set_iterations(&mut self, iterations: u32) {
         self.iterations = iterations;
+    }
+
+    fn extend(&mut self, total: u32) -> io::Result<()> {
+        write::extend(&mut self.state, total)
     }
 
     fn release(&mut self) {
@@ -997,7 +1012,8 @@ pub fn measure(
         tuning.warmup.unwrap_or(def.warmup),
         tuning.k.unwrap_or(def.k),
     );
-    cell.set_iterations(if adaptive { MAX_ITERATIONS } else { warmup + k });
+    // An adaptive run knows its count after the first iteration, which `extend` then supplies.
+    cell.set_iterations(if adaptive { 1 } else { warmup + k });
     if let Err(e) = cell.prepare(campaign, Arc::clone(fs)) {
         return settle_error(e, measured);
     }
@@ -1030,6 +1046,9 @@ pub fn measure(
             if adaptive {
                 (warmup, k) = budget_k(elapsed);
                 measured.warmup = warmup;
+                if let Err(e) = cell.extend((warmup + k).min(MAX_ITERATIONS)) {
+                    return settle_error(e, measured);
+                }
             }
         }
         if i + 1 == warmup {

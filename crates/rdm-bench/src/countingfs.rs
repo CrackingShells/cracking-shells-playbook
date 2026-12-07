@@ -203,6 +203,15 @@ impl<F: Fs> CountingFs<F> {
         )
     }
 
+    /// The paths changed since the last [`CountingFs::take_journal`], without clearing them.
+    pub fn journal_paths(&self) -> Vec<PathBuf> {
+        self.journal
+            .paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Also append every path to `file` as it is recorded.
     pub fn journal_to(&self, file: File) {
         *self
