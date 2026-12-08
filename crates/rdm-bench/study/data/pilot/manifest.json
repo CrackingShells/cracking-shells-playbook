@@ -106,6 +106,44 @@
           "end": "2026-12-08"
         }
       }
+    },
+    {
+      "id": "plant_1ms_runs",
+      "path": "plant-1ms-2f1fbe3357d4/bicmsi/runs.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "2f1fbe3357d4",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix on bic-msi (Windows 11, NTFS, i7-12700H; CrowdStrike Falcon active, IT-managed, untouched; Defender real-time protection off, av_state off): a control-only build, branch probe/rdm-bicmsi-plant-1ms commit 2f1fbe3357d4 = tag rdm-bench-pilot (a719dac9a040) with PLANTED_STAT_US = 1000 in crates/rdm-bench/src/cells/controls.rs (never merged, never pushed), --features profile, binary rdm-bench-2f1fbe3357d4-on.exe; --cells a two-row grid (control_planted_stat 1600x10 on, 16 runs; warm_read_nochange 1600x10 on, 16 runs, the base), --window-s 2 --accept-projection, origin pilot, one matrix in randomized order, 2026-12-09. Not the tag's harness and never pooled with any other rows: it exists to answer whether the matrix recovers a 1 ms plant on this host.",
+        "dates": {
+          "start": "2026-12-09",
+          "end": "2026-12-09"
+        }
+      }
+    },
+    {
+      "id": "plant_1ms_stages",
+      "path": "plant-1ms-2f1fbe3357d4/bicmsi/stages.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "2f1fbe3357d4",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix on bic-msi (Windows 11, NTFS, i7-12700H; CrowdStrike Falcon active, IT-managed, untouched; Defender real-time protection off, av_state off): a control-only build, branch probe/rdm-bicmsi-plant-1ms commit 2f1fbe3357d4 = tag rdm-bench-pilot (a719dac9a040) with PLANTED_STAT_US = 1000 in crates/rdm-bench/src/cells/controls.rs (never merged, never pushed), --features profile, binary rdm-bench-2f1fbe3357d4-on.exe; --cells a two-row grid (control_planted_stat 1600x10 on, 16 runs; warm_read_nochange 1600x10 on, 16 runs, the base), --window-s 2 --accept-projection, origin pilot, one matrix in randomized order, 2026-12-09. Not the tag's harness and never pooled with any other rows: it exists to answer whether the matrix recovers a 1 ms plant on this host.",
+        "dates": {
+          "start": "2026-12-09",
+          "end": "2026-12-09"
+        }
+      }
     }
   ]
 }

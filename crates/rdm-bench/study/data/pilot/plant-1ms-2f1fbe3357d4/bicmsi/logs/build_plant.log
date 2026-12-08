@@ -1,0 +1,5 @@
+   Compiling stichotrope-rs v0.1.0 (C:\Users\sshuser\rdm-plant-src\crates\stichotrope-rs)
+   Compiling rdm-schema v0.1.0 (C:\Users\sshuser\rdm-plant-src\crates\rdm-schema)
+   Compiling rdm-engine v0.1.0 (C:\Users\sshuser\rdm-plant-src\crates\rdm-engine)
+   Compiling rdm-bench v0.1.0 (C:\Users\sshuser\rdm-plant-src\crates\rdm-bench)
+    Finished `release` profile [optimized] target(s) in 28.86s
