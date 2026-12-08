@@ -258,6 +258,67 @@ No test was added. `test_recommended_totals` now also pins the model to the seco
 | planted-stat delay left in the pilot check | `test_recommended_totals` |
 | `--battery-runs` default back to 10 | `test_recommended_totals`, `test_sweep_rungs`, `test_grid_counts`, `test_emit_grid_reproduces_cells_expected` |
 
+## Controls on the tagged harness
+
+Harness `a719dac9a040` (tag `rdm-bench-pilot`, `rdm-bench-a719dac9a040-{on,off}`), release builds of both profiles on the three hosts, `RDM_BENCH_SHA` and `RDM_BENCH_RUSTC` set at build time and for every run (every row: `harness_sha` a719dac9a040, `origin` pilot, none excluded; `rustc` 1.99.0 on the Mac, 1.100 on dlb2 and bic-msi). Rows: `crates/rdm-bench/study/data/pilot/tag-a719dac9a040/{mac,dlb2,bicmsi}/` (`runs.csv`, `stages.csv`, `grid.csv`, `logs/`), pooled in `tag-a719dac9a040/{runs,stages}.csv` and declared as `tag_controls_runs` and `tag_controls_stages` in `data/pilot/manifest.json` (they are not pooled with the `d5ce18a82035` rows; `throughput.csv` has no rows and is not declared). Numbers are recomputed by `tag-a719dac9a040/analysis/{ctrl2,ovh}.py` (`ctrl_<host>.json`, `ovh_<host>.json`).
+
+### Diff gate
+
+`git diff --stat d5ce18a8 rdm-bench-pilot -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` (the controls' `harness_sha` `d5ce18a82035` is the stamp of commit `d5ce18a8203c`; `git` does not resolve the stamp, which ends in `5`):
+
+```
+ crates/rdm-bench/src/main.rs   | 23 +++++++++++---
+ crates/rdm-bench/src/matrix.rs | 72 +++++++++++++++++++++++++++++++++---------
+ 2 files changed, 75 insertions(+), 20 deletions(-)
+```
+
+These are A4's two fixes (the session plants the stat delay; `unpack` with GNU tar), so the controls ran again before any run starts. `crates/rdm-engine`, `crates/stichotrope-rs` and `Cargo.lock` are unchanged.
+
+### Build check
+
+`rdm-bench version` prints `harness_sha=a719dac9a040` for the `on` and `off` binary on the Mac, dlb2 and bic-msi (`<host>/logs/versions.txt`, `bicmsi/logs/build_and_versions.txt`). Built from `git archive rdm-bench-pilot` (no git on the remote hosts) into each host's release target dir (`~/rdm-bench-target`, `%USERPROFILE%\rdm-bench-target`, `scratchpad/rdm-bench-release`); the binaries are copies beside it.
+
+### Run shape
+
+One matrix per profile per host (`--window-s 2 --accept-projection`, the same flags as Step 1; `--av-state off` on bic-msi, the dictionary's Defender value, as in Step 1, because the dictionary accepts only on, off and na: the brief's longer text would fail the contract). `on` grid: `control_planted_stat` 5 runs, `control_closure` 5, `control_overhead` 16, and `warm_read_nochange` 1600x10 5 runs (the planted control's base, as in Step 1); `off` grid: `control_overhead` 16 (the grid's n; Step 1 ran 10). The Mac's first `on` matrix lacked the base cell; it was discarded and re-run whole (`mac/logs/superseded/`, not pooled). dlb2 had one aborted start (killed 20 s in by me, restarted; nothing pooled from it).
+
+### Controls table (Step 1 harness `d5ce18a82035` against the tag)
+
+| Control (limit) | Mac, Step 1 | Mac, tag | dlb2, Step 1 | dlb2, tag | bic-msi, Step 1 | bic-msi, tag |
+|:--|:--|:--|:--|:--|:--|:--|
+| Planted 50 us per `stat`, **matrix cell** `control_planted_stat` (within 5%) | **FAIL** +24 ns (2 020 to 2 044) | **PASS** +50.64 us (**+1.28%**; base 2 090, planted 52 731 ns) | **FAIL** +9.5 ns | **PASS** +50.23 us (**+0.45%**; 930 to 51 155 ns) | **FAIL** +18.9 us (noise) | **FAIL** +64.3 us (**+28.6%**; base 189.9, planted 254.2 us) |
+| Planted through `cell`, in-process `seams` tests | pass | not re-run (outside this brief) | pass | not re-run | 160x1 fail, rest pass | not re-run |
+| Profile on against off, `control_overhead` 1600x10, median of per-run medians (3%) | +1.08% [-0.86, +4.52], 10 + 10 | **+1.65% [+0.26, +2.86]**, 16 + 16; wall +1.01% [-1.20, +2.95]: **PASS** | +5.10% [+4.51, +8.64] | **+5.19% [+4.60, +5.77]**, wall +5.07% [+4.59, +5.61]: **FAIL** (CI wholly above 3%) | -2.58% [-11.58, +7.41] | **-3.48% [-8.27, +3.48]**, wall -3.48% [-8.21, +3.80]: **inconclusive** (point inside 3%; the CI reaches +3.48%, its width is 11.7 points) |
+| Closure, exclusive + unattributed against wall (5%) | 0.0000% | **0.0000%** (5 runs): **PASS** | 0.0000% | **0.0000%**: **PASS** | 0.0000% | **0.0000%**: **PASS** |
+
+Bootstrap as in Step 1: 10 000 resamples of the runs of each build, ratio of medians, percentile 95% CI, seed 20261204. Closure is exact again and cannot fail on this input (Finding 4 above).
+
+### Per-run values, for telling cost from noise
+
+Planted control, `stat` ns per hit, per run (sorted), base (`warm_read_nochange` 1600x10, 5 runs) then planted (5 runs):
+
+| Host | base | planted |
+|:--|:--|:--|
+| Mac | 2 031 2 062 2 090 2 110 2 725 | 52 667 52 721 52 731 52 736 52 761 |
+| dlb2 | 923 927 930 937 946 | 51 142 51 147 51 155 51 158 51 170 |
+| bic-msi | 162 851 188 806 189 864 214 531 221 261 | 228 085 242 448 254 172 267 224 269 986 |
+
+`control_overhead` per-run median (ms), on then off, 16 runs each:
+
+| Host | on | off |
+|:--|:--|:--|
+| Mac | 68.35 69.29 68.91 67.00 68.86 69.10 82.05 69.66 67.27 66.75 68.26 71.22 68.93 70.13 68.77 69.37 | 73.26 67.31 65.57 66.94 68.04 67.73 67.04 67.54 67.86 69.69 68.43 68.34 69.42 66.85 67.32 69.21 |
+| dlb2 | 45.09 45.49 45.69 45.56 45.49 44.85 45.33 45.26 45.15 45.48 46.62 45.34 44.75 44.90 45.15 45.54 | 43.53 43.61 43.20 42.91 43.05 43.27 43.10 43.31 43.13 43.20 43.00 42.94 42.94 43.10 42.93 42.95 |
+| bic-msi (s) | 3.88 4.85 4.08 4.74 4.53 4.58 4.43 3.84 4.57 4.37 4.37 4.43 4.77 4.31 4.03 4.52 | 3.88 3.97 4.81 4.58 4.66 4.79 4.17 4.49 4.54 4.28 4.67 5.06 4.60 5.25 4.78 4.13 |
+
+Load covariate (`load_avg_1m`, medians on / off): Mac 2.9 / 3.1, dlb2 0.8 / 0.9; bic-msi `cpu_busy_pct` ranges 1.5 to 13.7 on and 1.0 to 15.4 off (rows in `runs.csv`).
+
+### Verdicts
+
+1. **Planted stat through the matrix: A4 fixes it on the Mac and dlb2, not on bic-msi.** Mac +1.28% and dlb2 +0.45%, both within 5%, the delay now shows in the session path (Finding 1 closed there). bic-msi recovers +64.3 us (+28.6%): fail. This is Finding 7, not a plant failure: the plant is there (every planted run, 228 to 270 us, is above every base run, 163 to 221 us), and the base stat swings 163 to 221 us run to run (30% of its median over five runs), so a 5% test on a 50 us delay needs more than 5 + 5 runs on this host. Not retried (the host's stat noise, not a code path, sets the result); no larger positive control added, that is Eliott's decision.
+2. **Overhead:** Mac passes (+1.65%, CI inside 3%); dlb2 fails again (+5.19%, CI +4.60 to +5.77, load below 1 on both builds; Step 1 +5.10%), so it is a measured cost of the profile-on build on that host, unchanged by A4 (Finding 3 stands); bic-msi is inconclusive (-3.48%, CI -8.27 to +3.48), as in Step 1.
+3. **Closure:** exact on all three hosts.
+
 ## Steering Questions
 
 - `[done]` n = 16 agreed by Eliott on 2026-12-08 ("I also confirm that 16 runs per cell is okay."), entry `n_agreed`. The first 10 runs stand; runs 11 to 16 are added.

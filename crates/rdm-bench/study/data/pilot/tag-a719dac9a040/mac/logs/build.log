@@ -1,0 +1,9 @@
+   Compiling rdm-bench v0.1.0 (/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-pilot/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 3.62s
+   Compiling rdm-bench v0.1.0 (/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-pilot/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 2.80s
+-rwxr-xr-x@ 1 hacker  wheel  3630672 Dec  8 13:59 /private/tmp/claude-501/s/360458750224/scratchpad/rdm-bench-release/../rdm-bench-a719dac9a040-off
+-rwxr-xr-x@ 1 hacker  wheel  3707008 Dec  8 13:59 /private/tmp/claude-501/s/360458750224/scratchpad/rdm-bench-release/../rdm-bench-a719dac9a040-on
+harness_sha=a719dac9a040
+harness_sha=a719dac9a040
+BUILD_OK
