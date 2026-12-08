@@ -319,6 +319,22 @@ Load covariate (`load_avg_1m`, medians on / off): Mac 2.9 / 3.1, dlb2 0.8 / 0.9;
 2. **Overhead:** Mac passes (+1.65%, CI inside 3%); dlb2 fails again (+5.19%, CI +4.60 to +5.77, load below 1 on both builds; Step 1 +5.10%), so it is a measured cost of the profile-on build on that host, unchanged by A4 (Finding 3 stands); bic-msi is inconclusive (-3.48%, CI -8.27 to +3.48), as in Step 1.
 3. **Closure:** exact on all three hosts.
 
+## bic-msi positive control at 1 ms
+
+Eliott chose on 2026-12-08 to re-run the planted-stat control on bic-msi with a plant 20 times larger, because the 50 us plant (+64.3 us, +28.6%, Verdict 1 above) sat inside the host's stat noise. Run on 2026-12-09, after the full matrix, alone on the host.
+
+**Build.** Branch `probe/rdm-bicmsi-plant-1ms`, commit `2f1fbe3357d4` (the tag `rdm-bench-pilot` with one constant changed: `PLANTED_STAT_US` = 1000 in `crates/rdm-bench/src/cells/controls.rs`; one line in the diff, never merged, never pushed). Built on bic-msi from `git archive` of that commit (zip over scp) into `%USERPROFILE%\rdm-bench-target`, `--release -p rdm-bench --locked --features profile`, `RDM_BENCH_SHA=2f1fbe3357d4`, the same `RDM_BENCH_RUSTC`; `rdm-bench version` prints `harness_sha=2f1fbe3357d4`; binary `%USERPROFILE%\rdm-bench-2f1fbe3357d4-on.exe`.
+
+**Run.** One matrix, randomized order, detached (`Win32_Process.Create`, log and exit file), `--host bicmsi --origin pilot --filesystem ntfs --av-state off --window-s 2 --accept-projection --cells <two-row grid>`: `control_planted_stat` and `warm_read_nochange` (the base, same binary and session), both 1600x10 on, 16 runs each. 07:28 to 08:18 (projected 9 min, actual about 50 min: the 1 ms plant makes each planted run last minutes, which the cost table does not know); 32 rows, none excluded, `cpu_busy_pct` 1.2 to 11.6. Data: `crates/rdm-bench/study/data/pilot/plant-1ms-2f1fbe3357d4/bicmsi/` (declared as `plant_1ms_runs` and `plant_1ms_stages` in `data/pilot/manifest.json`, `RESULT=OK`; not pooled with the tag's rows); analysis `data/pilot/analysis/plant1ms_bicmsi.json`, from `ctrl2.py <dir> 1000000` and a bootstrap of the runs (10 000 resamples of each cell, difference of medians, percentile 95% CI, seed 20261204, script `plant_ci.py`).
+
+| | base `warm_read_nochange` | planted `control_planted_stat` | recovered | error against 1 000 us | bootstrap 95% CI of the recovered delay |
+|:--|--:|--:|--:|--:|:--|
+| `stat` ns per hit, median of 16 per-run values | 201 266 | 1 252 871 | **1 051.6 us** | **+5.16%** | 1 039.6 to 1 060.6 us (error +3.96% to +6.06%) |
+
+Per-run `stat` ns per hit, sorted. Base (16): 170 181, 179 334, 190 205, 191 613, 193 734, 194 110, 200 442, 200 713, 201 819, 206 158, 208 877, 209 492, 217 096, 220 791, 224 937, 232 427. Planted (16): 1 210 448, 1 243 236, 1 246 059, 1 246 228, 1 246 366, 1 249 075, 1 250 714, 1 252 250, 1 253 493, 1 254 126, 1 254 532, 1 254 652, 1 261 378, 1 284 287, 1 312 522, 1 636 164.
+
+**Verdict: the plant is recovered, but just outside the 5% limit (+5.16%), and the CI does not contain the planted value.** Every planted run (1 210 to 1 636 us) is above every base run (170 to 232 us), and 15 of 16 planted runs lie within 1 210 to 1 312 us, so at 1 ms the host's stat noise (the base ranges 36% of its median) no longer decides the test: the 50 us plant could not be told from noise, the 1 ms plant can. What remains is a systematic excess of about 52 us per stat over the nominal 1 000 us (the 50 us plant showed +64 us, about the same absolute figure): the delay as executed on Windows costs about 50 us more than asked (timer granularity of the delay loop, or the filter stack's cost on the call that carries it), so the harness recovers a planted delay with a constant overshoot of about 50 us on this host, not a proportional one. Read as a positive control: the matrix path plants and measures the planted delay on bic-msi, with a constant offset of 52 us (CI 40 to 61 us) that a 5% test on 1 ms flags and that no test on the 50 us plant could separate from noise. The one outlier (1 636 us) is a single run and moves neither the median nor the CI. No harness change is proposed here; whether the offset matters belongs to whoever sets the control's limit (a limit stated in absolute us would pass this).
+
 ## Steering Questions
 
 - `[done]` n = 16 agreed by Eliott on 2026-12-08 ("I also confirm that 16 runs per cell is okay."), entry `n_agreed`. The first 10 runs stand; runs 11 to 16 are added.
