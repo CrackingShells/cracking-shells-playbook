@@ -6,6 +6,7 @@
 - [ ] Eliott has answered the Phase 0 asks: rustup on dlb2 (stable and 1.88) and `.cargo\bin` on bic-msi's ssh PATH; nothing is installed or changed on a host without that answer
 - [ ] The harness level is merged (`harness/` and `harness/joined/`, amendment A2): the sessions matrix, the sharded generator, the cost model and the wide ceilings. The pilot's tag freezes that harness, not the one the pilot started on
 - [ ] For Step 2b (amendment A3): `grid_ci_rows` is merged into `feat/rdm-read-path`, and this branch is rebased onto it
+- [ ] For Step 3 (amendment A4): `harness_pilot_fixes` is merged into `feat/rdm-read-path` and this branch is rebased onto it; the controls are then re-run on the tagged binary (the A3 diff gate below fails otherwise)
 - [ ] Nothing of ours builds or generates on a host while its controls run. The host's load is recorded, not waited for (Eliott, 2026-12-07)
 **Success Gates**:
 - ⬜ [run] The controls pass on each of the Mac, dlb2 and bic-msi: the planted 50 µs per `stat` is recovered as +50 µs × files in the stat stage within 5%; the profile-off build against the profile-on build on the same cell differs by 3% or less in wall time; exclusive times sum to the wall time within 5%. Checked by `uv run crates/rdm-bench/study/seams.py --data crates/rdm-bench/study/data/pilot/<host>` with the data copied back from the host

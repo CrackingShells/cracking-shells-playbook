@@ -251,6 +251,17 @@ globs = [
     "crates/rdm-bench/study/cost_table.csv",
 ]
 
+[owner.harness_pilot_fixes]
+kind = "leaf"
+level = 5
+# Amendment A4 (Eliott, 2026-12-08): the pilot's two harness defects, fixed before its tag.
+globs = [
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/harness_pilot_fixes/**",
+]
+
 [owner.grid_ci_rows]
 kind = "leaf"
 level = 4
