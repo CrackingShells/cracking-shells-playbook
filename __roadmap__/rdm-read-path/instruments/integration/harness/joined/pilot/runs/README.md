@@ -43,9 +43,9 @@ Every pre-specified cell of the matrix is measured on each host and CI OS at its
 ## Status
 ```mermaid
 graph TD
-    run_mac[Run: Mac]:::planned
-    run_dlb2[Run: dlb2]:::planned
-    run_bicmsi[Run: bic-msi]:::planned
+    run_mac[Run: Mac]:::inprogress
+    run_dlb2[Run: dlb2]:::inprogress
+    run_bicmsi[Run: bic-msi]:::inprogress
     run_ci[Run: CI]:::planned
     analysis_truth[Analysis: known-truth run (G7)]:::planned
     report[Report]:::planned
@@ -59,9 +59,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `run_mac.md` | 📄 Leaf Task | ⬜ Planned |
-| `run_dlb2.md` | 📄 Leaf Task | ⬜ Planned |
-| `run_bicmsi.md` | 📄 Leaf Task | ⬜ Planned |
+| `run_mac.md` | 📄 Leaf Task | 🔄 In Progress |
+| `run_dlb2.md` | 📄 Leaf Task | 🔄 In Progress |
+| `run_bicmsi.md` | 📄 Leaf Task | 🔄 In Progress |
 | `run_ci.md` | 📄 Leaf Task | ⬜ Planned |
 | `analysis_truth.md` | 📄 Leaf Task | ⬜ Planned |
 | `report/` | 📁 Directory | ⬜ Planned |
