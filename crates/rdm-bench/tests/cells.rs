@@ -1719,6 +1719,7 @@ fn all_files(dir: &Path, into: &mut Vec<PathBuf>) {
 }
 
 /// Make a master as a shipped one is: old, and each file with a nanosecond of its own to lose.
+/// The master comes back writable (the callers change it); `make_tree_read_only` gives it back.
 fn age_master(master: &Path) {
     make_tree_writable(master);
     let mut files = Vec::new();
@@ -1735,6 +1736,19 @@ fn age_master(master: &Path) {
     }
 }
 
+/// Read-only as `generate` leaves a master: every file and directory, the directories after their
+/// contents.
+fn make_tree_read_only(path: &Path) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).expect("a directory") {
+            make_tree_read_only(&entry.expect("an entry").path());
+        }
+    }
+    let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).expect("makes it read-only");
+}
+
 #[test]
 fn pack_unpack_keeps_nanosecond_mtimes() {
     let a = Home::new();
@@ -1743,6 +1757,8 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
     assert!(made.status.success(), "{made:?}");
     let master = master_path_of(&made);
     age_master(&master);
+    // A shipped master is read-only, directories included: that is what is packed and unpacked.
+    make_tree_read_only(&master);
     let archive = a.path().join("master.tar.gz");
     let packed = bench(
         a.path(),
@@ -1775,6 +1791,19 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
     let name = master.file_name().expect("a name");
     let there = b.path().join("masters").join(name);
     let work = b.path().join("work").join(name);
+    // The unpacked master is read-only as `generate` leaves it, its root and a file in it.
+    let readonly = |path: &Path| {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .readonly()
+    };
+    let mut inside = Vec::new();
+    all_files(&there, &mut inside);
+    assert!(
+        readonly(&there) && readonly(&inside[0]),
+        "the master is read-only"
+    );
     // Path, size and mtime to the nanosecond, in the master, the unpacked master and its working copy.
     for copy in [&there, &work] {
         let same = bench(

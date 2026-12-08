@@ -1165,12 +1165,18 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
 
 /// Run the system `tar` and hand back its failure as text.
 fn tar(args: &[&std::ffi::OsStr]) -> io::Result<()> {
-    let done = Command::new("tar").args(args).output().map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("the system tar did not start ({e}): pack and unpack need one"),
-        )
-    })?;
+    // bsdtar on macOS adds AppleDouble `._*` entries for extended attributes unless told not to;
+    // the variable is ignored by GNU tar and by Windows.
+    let done = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .args(args)
+        .output()
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("the system tar did not start ({e}): pack and unpack need one"),
+            )
+        })?;
     if done.status.success() {
         Ok(())
     } else {
@@ -1179,6 +1185,14 @@ fn tar(args: &[&std::ffi::OsStr]) -> io::Result<()> {
             String::from_utf8_lossy(&done.stderr).trim()
         )))
     }
+}
+
+/// Whether the system `tar` is GNU tar (it says so in `--version`; bsdtar says `bsdtar`).
+fn tar_is_gnu() -> bool {
+    Command::new("tar")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))
 }
 
 /// The master `Spec` a master directory is named for: `n<nodes>-h<history>-s<seed>-g<sha>`.
@@ -1539,13 +1553,24 @@ fn unpack_into(
     master: &Path,
 ) -> io::Result<(u64, u64)> {
     let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
-    tar(&[
+    // bsdtar lists every directory first, read-only as `generate` left it. GNU tar then restores a
+    // directory's mode before its files are in, and cannot create them: it is told to wait. bsdtar
+    // rejects that flag, and has no such need.
+    let mut args: Vec<&std::ffi::OsStr> = Vec::new();
+    if tar_is_gnu() {
+        args.push("--delay-directory-restore".as_ref());
+    }
+    args.extend([
         "-xzf".as_ref(),
         archive.as_os_str(),
         "-C".as_ref(),
         stage.as_os_str(),
-    ])?;
+    ]);
+    tar(&args)?;
     let extracted = stage.join(&recorded.name);
+    // The master is read-only; Linux refuses to rename a read-only directory to another parent, so
+    // the extraction is writable until it is in place (`unpack` makes it read-only again).
+    make_writable(&extracted)?;
     let files = count_files(&extracted)?;
     if files != recorded.files {
         return Err(bad(format!(
