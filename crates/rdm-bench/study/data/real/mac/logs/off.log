@@ -1,0 +1,32 @@
+START off 2026-12-08 14:59:19 load: 14:59  up 2 days,  3:34, 3 users, load averages: 3.11 3.34 3.38
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n160-h1-s20261204-gc6c094b823ae1805 by clonefile in 0.0 s
+projected 1h24 (47 cells, 557 runs; 0% of the seconds from E rows, 90% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 6s and checkpoints 18s (this host: walk 20.2 us a file, copy 52.8 us a file)
+  conc_procs_p30_w0 16000x10: 16 runs, 34m
+  write_replace_process 16000x10: 16 runs, 10m
+  single_node_read 16000x10: 16 runs, 5m
+  warm_read_nochange 16000x10: 16 runs, 5m
+  write_replace_process 5000x10: 16 runs, 1m
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n500-h1-s20261204-gc6c094b823ae1805 by clonefile in 0.1 s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n1600-h1-s20261204-gc6c094b823ae1805 by clonefile in 0.2 s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n500-h10-s20261204-gc6c094b823ae1805 by clonefile in 0.5 s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n5000-h1-s20261204-gc6c094b823ae1805 by clonefile in 0.7 s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n16000-h1-s20261204-gc6c094b823ae1805 by clonefile in 2.4 s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n5000-h10-s20261204-gc6c094b823ae1805 by clonefile in 5.2 s
+jobs=557 sessions=339 host=mac build_profile=off failures=0 checkpoints=11 checkpoint_s=8.93
+projected 1h24 against actual 1h23 (wall clock, ratio 0.99)
+  concurrency: projected 3219.9 s, actual 2900.3 s
+  control: projected 18.9 s, actual 24.1 s
+  read: projected 960.3 s, actual 1114.1 s
+  write: projected 861.5 s, actual 940.3 s
+END off rc=0 2026-12-08 16:23:57 load: 16:23  up 2 days,  4:58, 3 users, load averages: 2.61 3.30 4.03
