@@ -1,0 +1,11 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n1600-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.3 s
+projected 14s (2 cells, 6 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 3s and checkpoints 0s (this host: walk 1.6 us a file, copy 14.6 us a file)
+  ceiling_list_statx_uring 16000x10: 3 runs, 9s
+  ceiling_list_statx_uring 1600x10: 3 runs, 2s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n16000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 2.7 s
+jobs=6 sessions=6 host=dlb2 build_profile=on failures=0 checkpoints=2 checkpoint_s=0.50
+projected 14s against actual 11s (wall clock, ratio 0.79)
+  ceiling: projected 10.8 s, actual 7.2 s

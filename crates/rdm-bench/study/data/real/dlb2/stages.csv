@@ -7576,3 +7576,15 @@ off-00338-00,unattributed,unattributed,NA,NA,NA,0,18864490,NA,NA,NA,NA,NA
 off-00338-01,syscall,list_dir,NA,NA,NA,30,9036815,NA,NA,NA,NA,NA
 off-00338-01,syscall,stat,NA,NA,NA,32000,21142525,NA,NA,NA,NA,NA
 off-00338-01,unattributed,unattributed,NA,NA,NA,0,19215675,NA,NA,NA,NA,NA
+ceil_uring-00000-00,unattributed,unattributed,NA,NA,NA,0,1016618331,NA,NA,NA,NA,NA
+ceil_uring-00001-00,unattributed,unattributed,NA,NA,NA,0,289639425,NA,NA,NA,NA,NA
+ceil_uring-00002-00,unattributed,unattributed,NA,NA,NA,0,283990004,NA,NA,NA,NA,NA
+ceil_uring-00003-00,unattributed,unattributed,NA,NA,NA,0,758092741,NA,NA,NA,NA,NA
+ceil_uring-00004-00,unattributed,unattributed,NA,NA,NA,0,261966179,NA,NA,NA,NA,NA
+ceil_uring-00005-00,unattributed,unattributed,NA,NA,NA,0,815396796,NA,NA,NA,NA,NA
+ceil_alloc-00000-00,unattributed,unattributed,NA,NA,NA,0,160542050,NA,NA,NA,NA,NA
+ceil_alloc-00001-00,unattributed,unattributed,NA,NA,NA,0,160478093,NA,NA,NA,NA,NA
+ceil_alloc-00002-00,unattributed,unattributed,NA,NA,NA,0,161164792,NA,NA,NA,NA,NA
+ceil_alloc-00003-00,unattributed,unattributed,NA,NA,NA,0,161192177,NA,NA,NA,NA,NA
+ceil_alloc-00004-00,unattributed,unattributed,NA,NA,NA,0,160865111,NA,NA,NA,NA,NA
+ceil_alloc-00005-00,unattributed,unattributed,NA,NA,NA,0,161512880,NA,NA,NA,NA,NA

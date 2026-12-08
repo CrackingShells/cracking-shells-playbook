@@ -5,8 +5,8 @@ type: findings
 topic: rdm_read_path_efficiency/leaves/run_dlb2
 date: 2026-12-08
 version: v0
-key-metric: dlb2 matrix, 813 rows, 801 kept, 12 excluded; wall 1h13 against 38 min projected
-decision-required: unmeasured ceiling cells (uring, mimalloc) need two more builds of the tag, or an explicit skip
+key-metric: dlb2 matrix, 825 rows, 813 kept, 12 excluded as attrition; wall 1h13 against 38 min projected (plus a 16 s follow-up)
+decision-required: none (the uring and mimalloc ceilings were measured in a follow-up, see Follow-up)
 ---
 
 Data: `crates/rdm-bench/study/data/real/dlb2/{runs,stages,throughput}.csv` (origin `real`, `harness_sha` a719dac9a040 on every row), raw logs in `.../dlb2/logs/`, manifest `.../dlb2/manifest.json`.
@@ -60,3 +60,24 @@ No row was excluded for signature mismatch, `copy_dirty` or the gate (the matrix
 ## Left on the host
 
 `~/rdm-run` (960 KB: logs, `run.sh`, outputs), masters `~/rdm-bench-home/masters` (1.4 GB), binaries `~/rdm-bench-a719dac9a040-{on,off}`, `~/rdm-bench-target` (165 MB), `~/rdm-bench-src` (24 MB): all to be removed when the findings report lands and when the campaign closes. Deleted: the matrix working copies in `~/rdm-bench-home/work` (1.4 GB) and its scratch. `~/gen16k*` and the old `d5ce18a82035` binaries are not ours or not this leaf's and were left.
+
+## Follow-up: the uring and mimalloc ceilings (2026-12-08, after the main run)
+
+The 12 rows excluded above stay in `runs.csv` as recorded attrition (`allocator`, 6; `unsupported`, 6). Their cells were then measured, from the same tag, and the new rows sit beside them (12 rows, `excluded` 0, `harness_sha` a719dac9a040; no harness change, so no new run version).
+
+- Binaries, built in `~/rdm-bench-src` (verified identical to the tag's `crates`, `Cargo.toml` and `Cargo.lock` by checksum rsync) into `~/rdm-bench-target` with `RDM_BENCH_SHA=a719dac9a040` and the same `RDM_BENCH_RUSTC`: `--features profile,uring` copied to `~/rdm-bench-a719dac9a040-uring`, `--features profile,mimalloc` copied to `~/rdm-bench-a719dac9a040-mimalloc`; both print `harness_sha=a719dac9a040`.
+- Two detached matrices (`~/rdm-run/ceil.sh`, pid 274193, `ceil.exit` 0, 15:56:35 to 15:56:51; logs in `logs/`): the uring binary with `--cell ceiling_list_statx_uring --run-id ceil_uring` (projected 14 s, actual 11 s), then the on binary with `--cell ceiling_decode_value_mimalloc --bin-mimalloc ~/rdm-bench-a719dac9a040-mimalloc --run-id ceil_alloc` (projected 4 s, actual 3 s). Same `--host dlb2 --origin real --filesystem ext4 --av-state na`. Appended by header; `load_avg_1m` 1.3 to 1.6.
+- `check_coverage.py --host dlb2` now gives `problems=0 warnings=12` without `--allow-unsupported`; `study_contract.py check` prints `RESULT=OK` (825 runs, 7 589 stages, 1 830 throughput rows).
+
+Medians of 3 runs, beside the pilot's (1600x10, pilot report "Wide ceilings", 5 runs):
+
+| Cell | size | median | per unit | pilot (1600x10) |
+|:--|:--|--:|--:|--:|
+| `ceiling_list_statx_uring` | 1600x10 | 26.25 ms | 1 262 ns per file (20 800) | 1 235 |
+| `ceiling_list_statx_uring` | 16000x10 | 254.1 ms | 1 222 ns per file (208 000) | not measured |
+| `ceiling_decode_value_mimalloc` | 1600x10 | 16.05 ms per 1 000 records | | 16.22 |
+| `ceiling_decode_value_mimalloc` | 16000x10 | 16.09 ms per 1 000 records | | not measured |
+
+On the same host and run, the plain `ceiling_list_statx_loop` is 804 ns per file at 1600x10 and 1 081 ns at 16000x10 (the 16k median is 224.9 ms), and `ceiling_decode_value` is 19.68 ms per 1 000 records (pilot 19.46). So uring is 1.57x the plain `statx` loop at 1.6k (pilot 1.5x) and 1.13x at 16k, and mimalloc decodes 18% faster than the system allocator (16.05 against 19.68), the pilot's 17% (16.22 against 19.46). Both reproduce the pilot within 3%. The mimalloc cell is flat in size by construction (1 000 records), not a scale effect. Three runs per cell is the grid's n for these ceilings.
+
+Left on dlb2 after this: the two new binaries (kept for the redesign's reruns), `~/rdm-run`; the matrices' out dirs and working copies were deleted once the data were on the Mac.
