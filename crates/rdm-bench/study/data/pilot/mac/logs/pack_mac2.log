@@ -1,0 +1,73 @@
+== pack n160-h1-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n160-h1-s20261204-gc6c094b823ae1805.tar.gz sha256=a748b8ec4ef3c8ebd3cb5336d31415f81719b908d8ac6efe40388b7f53773536 files=320 master_hash=c67cb18d5d09a569
+real 0.07
+user 0.01
+sys 0.03
+== pack n160-h10-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n160-h10-s20261204-gc6c094b823ae1805.tar.gz sha256=e8b5ba1d00291331ade63156fb843c6884b1f77c051b97408ff3951b130c96ae files=2080 master_hash=fa7ddb4dfe1613d2
+real 0.46
+user 0.05
+sys 0.23
+== pack n1600-h1-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n1600-h1-s20261204-gc6c094b823ae1805.tar.gz sha256=67d3762785991c73a2fa6171cc344629ddac19e21b10a3f373e37b30aab1869e files=3200 master_hash=510f275f2c8f289d
+real 0.40
+user 0.07
+sys 0.30
+== pack n1600-h10-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n1600-h10-s20261204-gc6c094b823ae1805.tar.gz sha256=3fb0dcb0302d28c96a7edecb9745837616f227d687d5de6806f0b7660ad7b4a8 files=20800 master_hash=f00ab432598d6095
+real 5.06
+user 0.48
+sys 2.19
+== pack n16000-h1-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n16000-h1-s20261204-gc6c094b823ae1805.tar.gz sha256=92cea60be3d31e6214a0a658e58b23f1a4741584a017240936f4c86d096f2527 files=32000 master_hash=08cfa11ad8ecffdf
+real 8.20
+user 0.76
+sys 3.60
+== pack n16000-h10-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n16000-h10-s20261204-gc6c094b823ae1805.tar.gz sha256=1718d42c55db5d55ee26e674835fa8cac26f5be8f9fdb702e26ccf5d581c36b0 files=208000 master_hash=bb0d5d525f93a003
+real 75.97
+user 4.78
+sys 24.13
+== pack n500-h1-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n500-h1-s20261204-gc6c094b823ae1805.tar.gz sha256=ef7b5511bf71a8ed880068bbbc79998c07ddf9fd1acdf15c979362cdf4581b42 files=1000 master_hash=23942b404ed1105f
+real 0.23
+user 0.02
+sys 0.11
+== pack n500-h10-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n500-h10-s20261204-gc6c094b823ae1805.tar.gz sha256=01e5f5612b88c68ab39a115be05c7de8f4de3a48fa6cc90f102563edaa071485 files=6500 master_hash=980e3c5e5374f6b2
+real 1.42
+user 0.15
+sys 0.69
+== pack n5000-h1-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n5000-h1-s20261204-gc6c094b823ae1805.tar.gz sha256=c479b6be874d2c786487ef4fd4025e90ac4791b8ae3e534702e1473a35bdeb19 files=10000 master_hash=b175a7716109d446
+real 2.59
+user 0.23
+sys 1.12
+== pack n5000-h10-s20261204-gc6c094b823ae1805
+archive=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/packs/n5000-h10-s20261204-gc6c094b823ae1805.tar.gz sha256=d173393ff0ee9728d1a1a9e5b7c6d248e18424bfb5d44e5f60b00fb48ad47685 files=65000 master_hash=7b7e167acf76a39f
+real 15.34
+user 1.53
+sys 7.18
+total 89792
+drwxr-xr-x@ 22 hacker  wheel       704 Dec  8 06:56 .
+drwxr-xr-x@ 32 hacker  wheel      1024 Dec  8 06:54 ..
+-rw-r--r--@  1 hacker  wheel     33704 Dec  8 06:54 n160-h1-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       160 Dec  8 06:54 n160-h1-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel    248516 Dec  8 06:54 n160-h10-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       162 Dec  8 06:54 n160-h10-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel    349382 Dec  8 06:54 n1600-h1-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       162 Dec  8 06:54 n1600-h1-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel   2636287 Dec  8 06:54 n1600-h10-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       164 Dec  8 06:54 n1600-h10-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel   3630600 Dec  8 06:55 n16000-h1-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       164 Dec  8 06:55 n16000-h1-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel  27396211 Dec  8 06:56 n16000-h10-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       166 Dec  8 06:56 n16000-h10-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel    104365 Dec  8 06:56 n500-h1-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       161 Dec  8 06:56 n500-h1-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel    799202 Dec  8 06:56 n500-h10-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       162 Dec  8 06:56 n500-h10-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel   1107631 Dec  8 06:56 n5000-h1-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       163 Dec  8 06:56 n5000-h1-s20261204-gc6c094b823ae1805.tar.gz.manifest
+-rw-r--r--@  1 hacker  wheel   8416897 Dec  8 06:56 n5000-h10-s20261204-gc6c094b823ae1805.tar.gz
+-rw-r--r--@  1 hacker  wheel       164 Dec  8 06:56 n5000-h10-s20261204-gc6c094b823ae1805.tar.gz.manifest

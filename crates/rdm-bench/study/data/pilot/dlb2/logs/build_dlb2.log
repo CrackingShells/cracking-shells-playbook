@@ -1,0 +1,12 @@
+   Compiling rdm-schema v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-schema)
+   Compiling rdm-engine v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-engine)
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 8.25s
+   Compiling stichotrope-rs v0.1.0 (/home/user1/rdm-bench-src/crates/stichotrope-rs)
+   Compiling rdm-engine v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-engine)
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 6.38s
+-rwxrwxr-x 1 user1 user1 4374376 Dec  8 06:33 /home/user1/rdm-bench-d5ce18a82035-off
+-rwxrwxr-x 1 user1 user1 4452832 Dec  8 06:33 /home/user1/rdm-bench-d5ce18a82035-on
+harness_sha=d5ce18a82035
+BUILD_OK

@@ -1,0 +1,8 @@
+create+utime us/file 5671.4
+copy (robocopy /MT:8) us/file 350.3 rc=1
+copy (robocopy 1 thread) us/file 8066.1
+unpack (tar.exe) us/file 2459.2
+stat by path (GetFileAttributesEx) us/file 139.5 files 10000
+read+hash us/file 661.2
+mtime kept: tar True robocopy True (638355168000000000 638355168000000000 638355168000000000)
+left=False

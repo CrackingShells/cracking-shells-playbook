@@ -1,0 +1,44 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests\seams.rs (C:\Users\sshuser\rdm-dev-target\debug\build\rdm-bench/55dcb2e78b6ebb49\out\seams-55dcb2e78b6ebb49.exe)
+
+running 6 tests
+test open_close_cost_ns ... ignored, timed: run by hand in release
+test overhead_by_track ... ignored, timed: run by hand in release
+closure: exclusive 1089424500 ns, roots 1089424500 ns, gap 0.0000%
+closure: exclusive 1759202700 ns, roots 1759202700 ns, gap 0.0000%
+test closure_control_sums_to_the_root ... ok
+test every_listed_stage_has_a_block has been running for over 60 seconds
+test planted_stat_delay_lands_in_load_file_stat has been running for over 60 seconds
+test positive_control_recovers_the_planted_delay has been running for over 60 seconds
+test every_listed_stage_has_a_block ... ok
+planted 160x1: 960 stats, load_file.stat grew 234673500 ns, planted 48000000 ns (+388.90%)
+
+thread 'planted_stat_delay_lands_in_load_file_stat' (4852) panicked at crates\rdm-bench\tests\seams.rs:342:9:
+160x1: load_file.stat grew by 234673500 ns, the planted delay is 48000000 ns
+stack backtrace:
+   0: std::panicking::panic_handler
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:676
+   1: core::panicking::panic_fmt
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\panicking.rs:80
+   2: seams::planted_stat_delay_lands_in_load_file_stat
+             at .\tests\seams.rs:342
+   3: seams::planted_stat_delay_lands_in_load_file_stat::closure$0
+             at .\tests\seams.rs:308
+   4: core::ops::function::FnOnce::call_once<seams::planted_stat_delay_lands_in_load_file_stat::closure_env$0,tuple$<> >
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\ops\function.rs:250
+   5: core::ops::function::FnOnce::call_once
+             at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\ops\function.rs:250
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+test planted_stat_delay_lands_in_load_file_stat ... FAILED
+positive control: CountingFs stat grew 504055800 ns for 10400 stats, expected 520000000 ns (-3.07%)
+positive control: load_file.stat grew 503875800 ns for 10400 stats, expected 520000000 ns (-3.10%)
+test positive_control_recovers_the_planted_delay ... ok
+
+failures:
+
+failures:
+    planted_stat_delay_lands_in_load_file_stat
+
+test result: FAILED. 3 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out; finished in 250.81s
+
+error: test failed, to rerun pass `-p rdm-bench --test seams`

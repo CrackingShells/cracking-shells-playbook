@@ -1,0 +1,2 @@
+rdm-bench: master of 1600 nodes, history 10
+jobs=10 host=dlb2 build_profile=off failures=0 own_load_polls=0

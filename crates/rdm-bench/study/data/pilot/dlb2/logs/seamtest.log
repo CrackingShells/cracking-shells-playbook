@@ -1,0 +1,68 @@
+STEP controls_tests start 2026-12-08 07:14:36
+   Compiling fastrand v2.5.0
+   Compiling once_cell v1.21.4
+   Compiling tempfile v3.27.0
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 1.96s
+     Running tests/seams.rs (/home/user1/rdm-bench-target/release/build/rdm-bench/8f775e69bc9d9862/out/seams-8f775e69bc9d9862)
+
+running 4 tests
+test closure_control_sums_to_the_root ... load_avg_1m=Some(0.67578125)
+closure: exclusive 31912278 ns, roots 31912278 ns, gap 0.0000%
+closure: exclusive 26121654 ns, roots 26121654 ns, gap 0.0000%
+ok
+test every_listed_stage_has_a_block ... ok
+test planted_stat_delay_lands_in_load_file_stat ... load_avg_1m=Some(0.4443359375)
+planted 160x1: 960 stats, load_file.stat grew 47819934 ns, planted 48000000 ns (-0.38%)
+load_avg_1m=Some(0.44970703125)
+planted 160x10: 6240 stats, load_file.stat grew 312827705 ns, planted 312000000 ns (+0.27%)
+ok
+test positive_control_recovers_the_planted_delay ... load_avg_1m=Some(0.44970703125)
+positive control: CountingFs stat grew 521246896 ns for 10400 stats, expected 520000000 ns (+0.24%)
+positive control: load_file.stat grew 521268889 ns for 10400 stats, expected 520000000 ns (+0.24%)
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 43.73s
+
+STEP open_close start 2026-12-08 07:15:22
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/seams.rs (/home/user1/rdm-bench-target/release/build/rdm-bench/8f775e69bc9d9862/out/seams-8f775e69bc9d9862)
+
+running 1 test
+load_avg_1m=Some(0.41357421875)
+open_close_pairs_per_row=11000000
+empty_loop_ns=0.34
+open_close_ns flat: median 34.89 min 34.79 max 58.68
+open_close_ns nested: median 35.03 min 34.74 max 35.25
+open_close_ns bytes: median 35.18 min 35.09 max 35.29
+open_close_ns track_off: median 1.54 min 1.54 max 1.55
+test open_close_cost_ns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.24s
+
+STEP overhead_by_track start 2026-12-08 07:15:23
+    Finished `release` profile [optimized] target(s) in 0.04s
+     Running tests/seams.rs (/home/user1/rdm-bench-target/release/build/rdm-bench/8f775e69bc9d9862/out/seams-8f775e69bc9d9862)
+
+running 1 test
+load_avg_1m=Some(0.4609375)
+files=1000 reads_per_batch=100 rounds=24
+per_read_ns all_on: median 1497615
+per_read_ns track0_only: median 1461437
+per_read_ns all_off: median 1407634
+ratio all_on / all_off: median 1.0646 ci95 [1.0631, 1.0652]
+ratio track0_only / all_off: median 1.0379 ci95 [1.0359, 1.0391]
+ratio all_on / track0_only: median 1.0258 ci95 [1.0242, 1.0271]
+spans_per_read all_on track 0 cached.read: 1.00
+spans_per_read all_on track 0 entries.revalidate: 1.00
+spans_per_read all_on track 0 load_file: 1000.00
+spans_per_read all_on track 1 load_file.stat: 1000.00
+spans_per_read all_on track 1 sync_kind: 3.00
+spans_per_read track0_only track 0 cached.read: 1.00
+spans_per_read track0_only track 0 entries.revalidate: 1.00
+spans_per_read track0_only track 0 load_file: 1000.00
+test overhead_by_track ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 14.58s
+
+SEAMTEST_DONE

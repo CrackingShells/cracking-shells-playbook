@@ -1,0 +1,57 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.229
+   Compiling typenum v1.20.1
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.154
+   Compiling hashbrown v0.17.1
+   Compiling ref-cast v1.0.27
+   Compiling rustix v1.1.6
+   Compiling equivalent v1.0.3
+   Compiling serde v1.0.229
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling foldhash v0.2.0
+   Compiling getrandom v0.4.3
+   Compiling linux-raw-sys v0.12.1
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling bitflags v2.13.2
+   Compiling dyn-clone v1.0.20
+   Compiling const-oid v0.10.3
+   Compiling cpufeatures v0.3.1
+   Compiling stichotrope-rs v0.1.0 (/home/user1/rdm-bench-src/crates/stichotrope-rs)
+   Compiling fastrand v2.5.0
+   Compiling once_cell v1.21.4
+   Compiling indexmap v2.14.2
+   Compiling syn v3.0.10
+   Compiling hybrid-array v0.4.15
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling fs4 v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling serde_derive_internals v0.30.0
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.1
+   Compiling ref-cast-impl v1.0.27
+   Compiling serde_derive v1.0.229
+   Compiling schemars_derive v1.2.3
+   Compiling schemars v1.2.3
+   Compiling rdm-schema v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-schema)
+   Compiling rdm-engine v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-engine)
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 11.79s
+     Running tests/seams.rs (/home/user1/rdm-dev-target/release/build/rdm-bench/67dc8e3aa5884119/out/seams-67dc8e3aa5884119)
+
+running 1 test
+open_close_pairs_per_row=11000000
+empty_loop_ns=0.84
+open_close_ns flat: median 35.09 min 34.99 max 63.01
+open_close_ns nested: median 34.83 min 34.75 max 35.09
+open_close_ns bytes: median 34.64 min 34.60 max 34.96
+open_close_ns track_off: median 1.04 min 1.04 max 1.04
+test open_close_cost_ns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.27s
+

@@ -1,0 +1,15 @@
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running tests\seams.rs (C:\Users\sshuser\rdm-bench-target\release\build\rdm-bench/f992eb9e82eec41e\out\seams-f992eb9e82eec41e.exe)
+
+running 1 test
+load_avg_1m=None
+open_close_pairs_per_row=11000000
+empty_loop_ns=0.12
+open_close_ns flat: median 51.81 min 51.35 max 57.15
+open_close_ns nested: median 51.36 min 51.25 max 51.56
+open_close_ns bytes: median 51.67 min 51.56 max 92.51
+open_close_ns track_off: median 3.75 min 3.52 max 3.88
+test open_close_cost_ns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 3.09s
+

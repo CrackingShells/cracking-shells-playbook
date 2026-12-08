@@ -1,0 +1,20 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running tests/seams.rs (/home/user1/rdm-dev-target/debug/build/rdm-bench/e20628ef4507db24/out/seams-e20628ef4507db24)
+
+running 6 tests
+test open_close_cost_ns ... ignored, timed: run by hand in release
+test overhead_by_track ... ignored, timed: run by hand in release
+closure: exclusive 86323748 ns, roots 86323748 ns, gap 0.0000%
+closure: exclusive 64449639 ns, roots 64449639 ns, gap 0.0000%
+test closure_control_sums_to_the_root ... ok
+planted 160x1: 960 stats, load_file.stat grew 48129283 ns, planted 48000000 ns (+0.27%)
+planted 160x10: 6240 stats, load_file.stat grew 313007572 ns, planted 312000000 ns (+0.32%)
+test planted_stat_delay_lands_in_load_file_stat ... ok
+positive control: CountingFs stat grew 521742962 ns for 10400 stats, expected 520000000 ns (+0.34%)
+positive control: load_file.stat grew 521941944 ns for 10400 stats, expected 520000000 ns (+0.37%)
+test positive_control_recovers_the_planted_delay ... ok
+test every_listed_stage_has_a_block has been running for over 60 seconds
+test every_listed_stage_has_a_block ... ok
+
+test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 79.99s
+

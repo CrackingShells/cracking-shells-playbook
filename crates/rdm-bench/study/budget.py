@@ -39,7 +39,6 @@ GZ_BYTES_PER_FILE = 1_834_605 / 10_400    # MEASURED: tar (pax) + gzip of the n8
 RAW_BYTES_PER_FILE = 4_985_796 / 10_400   # MEASURED: bytes of the same master
 LINK_MB_S = 20.0                          # ASSUMED ssh throughput; the archive is tens of MB so this barely matters
 D_CLONE_DERIVE = 4.5e-6                   # MEASURED (bench_generator 00-design section 4): clone + derive, s per node per store call
-OWNER_BICMSI_WARM_16K_AGED_S = 36.0       # OWNER: "a 16k warm read there ~36 s per iteration"
 WINDOW_DEFAULT = 35                       # cells/mod.rs WINDOW_S
 # Generation on the Mac, MEASURED, seconds, store API with GenFs, Process tier (bench_generator 00-design section 4;
 # n=800 rows measured for this note, load 2).
@@ -49,6 +48,13 @@ SHARDS, SPINE = 20, 21                    # level-1 subtrees of the fanout-20 tr
 GEN_WORKERS, GEN_EFF = 6, 0.8             # ASSUMED parallel efficiency of generation workers
 READONLY_US, HASH_US, UNION_US = 42.0, 33.0, 20.0   # MEASURED (readonly, hash) / ASSUMED (union by rename) per file
 SETTLE_S = 3.0
+# FITTED on the pilot's own matrices (sessions harness d5ce18a8; `--pilot-check` prints each matrix against its wall clock).
+# Cold open of one session at 16k aged (208 000 files): the model's open there (7.7 s, 4.1 s, 78 s, extrapolated from the
+# small masters) plus what the ten 16k sessions of each host's `spread` matrix spent beyond it: (actual - projected) / 10.
+COLD_OPEN_16K_AGED_S = {"mac": 33.8, "dlb2": 4.73, "bicmsi": 220.3}
+# Fixed seconds of one write run beyond its restore: least squares of (actual - projected) over the host's `on` and `off`
+# matrices, which hold 25 and 5 write runs. Zero on the Mac and dlb2, whose matrices the model already over-projects.
+WRITE_RUN_S = {"mac": 0.0, "dlb2": 0.0, "bicmsi": 8.54}
 # Wide ceilings (cells_ceilings_wide), us per file, ASSUMED until the pilot runs them: R02 probe 1.2 us for the
 # listing's metadata on bic-msi, about 1 us each way on the Mac and dlb2.
 LISTMETA_US = {"mac": 1.0, "dlb2": 1.0, "bicmsi": 1.2}
@@ -61,89 +67,92 @@ BULK_US = 1.0
 # preferred; build_frac is the share of a cold open spent in `entries.build.*` (profile-on, 1.6k aged).
 # Source: the pilot's runs.csv and stages.csv of the Mac, dlb2 and bic-msi (recompute: --print-measured).
 MEASURED = {
-    "mac": {"build_frac": 0.1089770710988946, "rows": {
-        ('ceiling_decode_typed', 160, 1): 0.000391,
-        ('ceiling_decode_value', 160, 1): 0.001887583,
-        ('ceiling_digest', 160, 1): 3.83335e-05,
-        ('ceiling_list_only', 160, 1): 0.000143188,
-        ('ceiling_list_stat_nodes', 160, 1): 0.000233646,
-        ('ceiling_read_no_revalidate', 160, 1): 1.0050415e-08,
-        ('ceiling_rev_one_encode', 160, 1): 0.0007653545,
-        ('ceiling_rev_two_encodes', 160, 1): 0.0009365205,
-        ('cold_open', 160, 1): 0.0101088955,
-        ('cold_open', 160, 10): 0.059400375,
-        ('cold_open', 1600, 1): 0.114920188,
-        ('cold_open', 1600, 10): 0.652155854,
-        ('control_closure', 1600, 10): 0.055962396,
-        ('control_overhead', 1600, 10): 0.0541577915,
-        ('control_planted_stat', 1600, 10): 1.110272375,
-        ('diagnostics', 160, 1): 0.0011740625,
-        ('single_node_read', 160, 1): 0.0005925835,
-        ('tree_rev', 160, 1): 0.000585896,
-        ('warm_read_nochange', 160, 1): 0.000509375,
-        ('warm_read_nochange', 160, 10): 0.003875771,
-        ('warm_read_nochange', 1600, 1): 0.005565354,
-        ('warm_read_nochange', 1600, 10): 0.054052521,
-        ('write_comment_fsync', 160, 1): 0.0021237495,
-        ('write_comment_process', 160, 1): 0.0024317915,
-        ('write_create_process', 160, 1): 0.0034010205,
-        ('write_replace_process', 160, 1): 0.0031027915,
+    "mac": {"build_frac": 0.09680527909002887, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.000377479,
+        ('ceiling_decode_value', 160, 1): 0.001931958,
+        ('ceiling_digest', 160, 1): 3.6833e-05,
+        ('ceiling_list_only', 160, 1): 0.000148917,
+        ('ceiling_list_stat_nodes', 160, 1): 0.0002919375,
+        ('ceiling_read_no_revalidate', 160, 1): 1.099688e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.000780604,
+        ('ceiling_rev_two_encodes', 160, 1): 0.000954187,
+        ('cold_open', 160, 1): 0.013291709,
+        ('cold_open', 160, 10): 0.070109792,
+        ('cold_open', 1600, 1): 0.135169708,
+        ('cold_open', 1600, 10): 0.761804916,
+        ('control_closure', 1600, 10): 0.066626563,
+        ('control_overhead', 1600, 10): 0.06710372925,
+        ('control_planted_stat', 1600, 10): 0.0670892295,
+        ('diagnostics', 160, 1): 0.0012420205,
+        ('single_node_read', 160, 1): 0.0007468125,
+        ('tree_rev', 160, 1): 0.0007507705,
+        ('warm_read_nochange', 160, 1): 0.0006975,
+        ('warm_read_nochange', 160, 10): 0.004916729,
+        ('warm_read_nochange', 1600, 1): 0.0073856665,
+        ('warm_read_nochange', 1600, 10): 0.067516729,
+        ('warm_read_nochange', 16000, 10): 0.7719894375,
+        ('write_comment_fsync', 160, 1): 0.001848125,
+        ('write_comment_process', 160, 1): 0.0018152495,
+        ('write_create_process', 160, 1): 0.002860125,
+        ('write_replace_process', 160, 1): 0.0024872495,
     }},
-    "dlb2": {"build_frac": 0.27822483569438844, "rows": {
-        ('ceiling_decode_typed', 160, 1): 0.0010494785,
-        ('ceiling_decode_value', 160, 1): 0.0028150765,
-        ('ceiling_digest', 160, 1): 0.0001109825,
-        ('ceiling_list_only', 160, 1): 0.0003716065,
-        ('ceiling_list_stat_nodes', 160, 1): 0.00028348,
-        ('ceiling_read_no_revalidate', 160, 1): 1.0972435e-08,
-        ('ceiling_rev_one_encode', 160, 1): 0.0019119635,
-        ('ceiling_rev_two_encodes', 160, 1): 0.0026009275,
-        ('cold_open', 160, 1): 0.008613288,
-        ('cold_open', 160, 10): 0.0324752095,
-        ('cold_open', 1600, 1): 0.089701232,
-        ('cold_open', 1600, 10): 0.354430548,
-        ('control_closure', 1600, 10): 0.044620305,
-        ('control_overhead', 1600, 10): 0.042541593,
-        ('control_planted_stat', 1600, 10): 1.0896532355,
-        ('diagnostics', 160, 1): 0.001291379,
-        ('single_node_read', 160, 1): 0.000640774,
-        ('tree_rev', 160, 1): 0.000600138,
-        ('warm_read_nochange', 160, 1): 0.0006175805,
-        ('warm_read_nochange', 160, 10): 0.0033354235,
-        ('warm_read_nochange', 1600, 1): 0.0047497915,
-        ('warm_read_nochange', 1600, 10): 0.0425266815,
-        ('write_comment_fsync', 160, 1): 0.003407039,
-        ('write_comment_process', 160, 1): 0.0020927585,
-        ('write_create_process', 160, 1): 0.002682007,
-        ('write_replace_process', 160, 1): 0.0027272085,
+    "dlb2": {"build_frac": 0.29331015478905603, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.000624082,
+        ('ceiling_decode_value', 160, 1): 0.002675476,
+        ('ceiling_digest', 160, 1): 2.80065e-05,
+        ('ceiling_list_only', 160, 1): 9.52785e-05,
+        ('ceiling_list_stat_nodes', 160, 1): 0.000146136,
+        ('ceiling_read_no_revalidate', 160, 1): 9.868420000000001e-09,
+        ('ceiling_rev_one_encode', 160, 1): 0.0014518105,
+        ('ceiling_rev_two_encodes', 160, 1): 0.00163614,
+        ('cold_open', 160, 1): 0.009624719,
+        ('cold_open', 160, 10): 0.055270919,
+        ('cold_open', 1600, 1): 0.09457545,
+        ('cold_open', 1600, 10): 0.391104806,
+        ('control_closure', 1600, 10): 0.044420187,
+        ('control_overhead', 1600, 10): 0.042587694,
+        ('control_planted_stat', 1600, 10): 0.044848466,
+        ('diagnostics', 160, 1): 0.0011694275,
+        ('single_node_read', 160, 1): 0.000478683,
+        ('tree_rev', 160, 1): 0.0005160905,
+        ('warm_read_nochange', 160, 1): 0.000566167,
+        ('warm_read_nochange', 160, 10): 0.003371692,
+        ('warm_read_nochange', 1600, 1): 0.004776496,
+        ('warm_read_nochange', 1600, 10): 0.0425252025,
+        ('warm_read_nochange', 16000, 10): 0.6088128935,
+        ('write_comment_fsync', 160, 1): 0.0026216555,
+        ('write_comment_process', 160, 1): 0.001031521,
+        ('write_create_process', 160, 1): 0.001573982,
+        ('write_replace_process', 160, 1): 0.0016071965,
     }},
-    "bicmsi": {"build_frac": 0.02703909670593038, "rows": {
-        ('ceiling_decode_typed', 160, 1): 0.0008302,
-        ('ceiling_decode_value', 160, 1): 0.0026077,
-        ('ceiling_digest', 160, 1): 2.68e-05,
-        ('ceiling_list_only', 160, 1): 0.0002287,
-        ('ceiling_list_stat_nodes', 160, 1): 0.00326805,
-        ('ceiling_read_no_revalidate', 160, 1): 1.0227499999999998e-08,
-        ('ceiling_rev_one_encode', 160, 1): 0.00098875,
-        ('ceiling_rev_two_encodes', 160, 1): 0.00119165,
-        ('cold_open', 160, 1): 0.04653965,
-        ('cold_open', 160, 10): 0.2744713,
-        ('cold_open', 1600, 1): 3.2947687,
-        ('cold_open', 1600, 10): 26.0866475,
-        ('control_closure', 1600, 10): 3.8996518,
-        ('control_overhead', 1600, 10): 4.958632,
-        ('control_planted_stat', 1600, 10): 5.07693565,
-        ('diagnostics', 160, 1): 0.00760365,
-        ('single_node_read', 160, 1): 0.00686595,
-        ('tree_rev', 160, 1): 0.00690965,
-        ('warm_read_nochange', 160, 1): 0.00718585,
-        ('warm_read_nochange', 160, 10): 0.0504484,
-        ('warm_read_nochange', 1600, 1): 0.07605575,
-        ('warm_read_nochange', 1600, 10): 4.8047878,
-        ('write_comment_fsync', 160, 1): 0.0162722,
-        ('write_comment_process', 160, 1): 0.0119852,
-        ('write_create_process', 160, 1): 0.01597205,
-        ('write_replace_process', 160, 1): 0.0144838,
+    "bicmsi": {"build_frac": 0.06583528607322939, "rows": {
+        ('ceiling_decode_typed', 160, 1): 0.00092385,
+        ('ceiling_decode_value', 160, 1): 0.01298815,
+        ('ceiling_digest', 160, 1): 0.00012345,
+        ('ceiling_list_only', 160, 1): 0.0017172,
+        ('ceiling_list_stat_nodes', 160, 1): 0.0286268,
+        ('ceiling_read_no_revalidate', 160, 1): 5.3626000000000007e-08,
+        ('ceiling_rev_one_encode', 160, 1): 0.00461315,
+        ('ceiling_rev_two_encodes', 160, 1): 0.00592675,
+        ('cold_open', 160, 1): 0.0831837,
+        ('cold_open', 160, 10): 0.3036252,
+        ('cold_open', 1600, 1): 0.5043635,
+        ('cold_open', 1600, 10): 9.1227812,
+        ('control_closure', 1600, 10): 4.7017367,
+        ('control_overhead', 1600, 10): 4.5445683,
+        ('control_planted_stat', 1600, 10): 4.6529938,
+        ('diagnostics', 160, 1): 0.0084388,
+        ('single_node_read', 160, 1): 0.0598852,
+        ('tree_rev', 160, 1): 0.0075446,
+        ('warm_read_nochange', 160, 1): 0.00722255,
+        ('warm_read_nochange', 160, 10): 0.05328585,
+        ('warm_read_nochange', 1600, 1): 0.0826025,
+        ('warm_read_nochange', 1600, 10): 4.7305568,
+        ('warm_read_nochange', 16000, 10): 44.1527637,
+        ('write_comment_fsync', 160, 1): 0.0187222,
+        ('write_comment_process', 160, 1): 0.01285275,
+        ('write_create_process', 160, 1): 0.01733035,
+        ('write_replace_process', 160, 1): 0.12378675,
     }},
 }
 
@@ -234,14 +243,10 @@ class Host:
         self.rw = {d: gm(v) for d, v in rw.items()}
         self.rq = {d: gm(v) for d, v in rq.items()}
         self.dmeas = set(self.rw)
-        self.owner_point = False
-        if name == "bicmsi":  # OWNER datum: 16k aged warm = 36 s -> per-file rate at D = 160,000
-            d16 = dir_of(16000, 10)
-            self.rw[d16] = OWNER_BICMSI_WARM_16K_AGED_S / files_of(16000, 10)
-            ratio = self.rw[d16] / self.rw[16000]
-            self.rq[d16] = self.rq[16000] * ratio   # the read part follows the stat part (ASSUMED)
-            self.owner_point = True
-        self.dmax_pilot = max(d for d in self.rw if not (self.owner_point and d == dir_of(16000, 10)))
+        # The pilot's sessions at 16k aged (the spread cell) are the only 16k data: their cold open sets the read part's rate there.
+        warm16 = ("warm_read_nochange", 16000, 10)
+        if warm16 in self.m:
+            self.rq[dir_of(16000, 10)] = (COLD_OPEN_16K_AGED_S[name] - self.m[warm16]) / files_of(16000, 10)
 
     def _rate(self, tbl, d):
         sig = self.sigma
@@ -257,13 +262,9 @@ class Host:
         d = dir_of(n, h)
         if path is not None and (path, n, h) in self.m:
             return "M"
-        if self.owner_point and d == dir_of(16000, 10) and path in (None, "warm_read_nochange"):
-            return "M"
-        if self.owner_point and d == dir_of(16000, 10):
-            return "E"          # anchored by the one owner datum on the warm read only
         if d in self.dmeas:
             return "I"
-        if d > max(self.dmeas | ({dir_of(16000, 10)} if self.owner_point else set())):
+        if d > max(self.dmeas):
             return "E"
         return "I"
 
@@ -292,6 +293,9 @@ class Host:
         base["delete"] = base["replace"] * 1.5        # ASSUMED: 10 removals more
         base["batch"] = base["replace"] * 1.5         # ASSUMED: 10 puts, one amendment
         return base[kind]
+
+    def write_run_s(self):         # the fixed cost of one write run, beyond its restore
+        return WRITE_RUN_S[self.name]
 
     def fsync_extra(self, kind):  # sync cost: (comment_fsync - comment_process) at 160, scaled by syncs per call (3 comment, 10 others)
         d = max(self.m[("write_comment_fsync", 160, 1)] - self.m[("write_comment_process", 160, 1)], 0.0)
@@ -430,19 +434,25 @@ def per_host(name, meas, args, expected_rows, today=False):
             t, arm, lab = iteration(host, path, n, h)
             w, k = choose_k(t, args.budget_s, today, path, args.kmin, args.k1_above)
             cell = dict(iter=t, w=w, k=k, own=(w + k) * (t + arm), prep=T_START[name] + prepare_cost(host, path, n, h), label=lab)
-        cell.update(build=bp, fam=fam, path=path, n=n, h=h, runs=nruns, copy=copy, restore=restore, tw=tw,
+        cell.update(build=bp, fam=fam, path=path, n=n, h=h, runs=nruns, copy=copy, restore=restore, tw=tw, writer=writer,
                     group=group_of(path) if sessions else None)
         cell_rows.append(cell)
-    # runs: a session shares its prepare among the cells it runs together
-    gsize = collections.Counter((c["build"], c["n"], c["h"], c["group"]) for c in cell_rows if c["group"])
+    # runs: one session per (master, run index, group), as matrix.rs `session_plan` makes them; a cell of R runs is in
+    # the sessions 0..R, so a session of the run index r is paid once and shared by the cells that still have a run r
+    runs_of_group = collections.defaultdict(list)
+    for c in cell_rows:
+        if c["group"]: runs_of_group[(c["build"], c["n"], c["h"], c["group"])].append(c["runs"])
+    def session_share(c):
+        peers = runs_of_group[(c["build"], c["n"], c["h"], c["group"])]
+        return sum(1.0 / sum(1 for r in peers if r > i) for i in range(c["runs"])) / c["runs"] if c["runs"] else 1.0
     rows = []
     for c in cell_rows:
         share = 1.0
         extra_settle = 0.0
         if c["group"]:
-            share = 1.0 / gsize[(c["build"], c["n"], c["h"], c["group"])]
+            share = session_share(c)
             extra_settle = c["tw"]        # settle again after the previous cell (a write leaves racy files)
-        setup = c["prep"] * share + c["copy"] + c["restore"] + extra_settle * (1 if c["group"] else 0)
+        setup = c["prep"] * share + c["copy"] + c["restore"] + extra_settle * (1 if c["group"] else 0) + (host.write_run_s() if c["writer"] and not today else 0.0)
         per_run = setup + c["own"]
         rows.append(dict(build=c["build"], fam=c["fam"], path=c["path"], n=c["n"], h=c["h"], iter=c["iter"], w=c["w"], k=c["k"], runs=c["runs"],
                          setup=setup, per_run=per_run, total=c["runs"] * per_run, label=c["label"]))
@@ -603,6 +613,51 @@ def ci_grid(host, names, runs):
         raise ValueError(f"{host}: cells no CI family places: {sorted(names - placed)}")
     return rows
 
+# The pilot's four matrices per host, as the binary ran them (`--window-s 2`): each one's wall clock in seconds, which the
+# binary prints as a ratio to its projection (ratio x the projection recomputed with that run's table, d5ce18a8), and the
+# seconds a file costs the host to walk (the checkpoints). Sources: `<host>/logs/matrix_{off,on}.log`, `spread.log`, `wide.log`.
+PILOT_ACTUAL_S = {
+    "mac": {"off": 41.0, "on": 60.5, "spread": 411.4, "wide": 7.0},
+    "dlb2": {"off": 29.1, "on": 41.0, "spread": 101.1, "wide": 4.6},
+    "bicmsi": {"off": 482.4, "on": 822.1, "spread": 4253.6, "wide": 118.7},
+}
+WALK_US = {"mac": 3.0, "dlb2": 1.5, "bicmsi": 4.0}
+PILOT_WINDOW_S = 2
+
+def pilot_matrices(host, data):
+    """{name: grid rows} of the pilot's matrices on `host`: `off` and `on` (the first ten off rows and the on rows of
+    grid.csv), `spread` (its warm reads at 10 runs, the rest of the off rows) and `wide` (the wide ceilings' own grid)."""
+    with open(Path(data) / host / "grid.csv", newline="") as fh:
+        grid = list(csv.DictReader(fh))
+    with open(Path(data) / host / "wide" / "grid.csv", newline="") as fh:
+        wide = list(csv.DictReader(fh))
+    off = [r for r in grid if r["build_profile"] == "off"]
+    return {"off": off[:10], "on": [r for r in grid if r["build_profile"] == "on"], "spread": off[10:], "wide": wide}
+
+def pilot_check(args, data=None):
+    """[(host, matrix, actual s, projected s)]: the model against what each pilot matrix took, the way `matrix` projects it
+    (runs x per-run seconds of each cell, plus the checkpoints). The planted-stat control is priced as it ran, without its
+    delay: the session path never planted it (pilot report, Finding 1)."""
+    data = data or STUDY / "data" / "pilot"
+    ns = argparse.Namespace(**{**vars(args), "window_s": PILOT_WINDOW_S})
+    out = []
+    for name in HOSTS:
+        for matrix, rows in pilot_matrices(name, data).items():
+            _, cells, _ = per_host(name, args.meas[name], ns, rows)
+            price = {(c["path"], c["n"], c["h"]): c["per_run"] for c in cells}
+            total, restores, masters = 0.0, collections.Counter(), set()
+            for r in rows:
+                n, h, runs = int(r["nodes"]), int(r["history"]), int(r["runs"])
+                total += runs * price[(r["path"], n, h)]
+                masters.add((n, h))
+                if r["path"] == "control_planted_stat":
+                    total -= runs * 50e-6 * files_of(n, h)
+                if parse_path(r["path"])[0] == "write" or r["path"].endswith("w1"):
+                    restores[(n, h)] += runs
+            total += sum((math.ceil(restores[m] / 25) + 1) * WALK_US[name] * 1e-6 * files_of(*m) for m in masters)
+            out.append((name, matrix, PILOT_ACTUAL_S[name][matrix], total))
+    return out
+
 def total_of(name, meas, args, rows_exp):
     _, rows, extra = per_host(name, meas, args, rows_exp)
     return sum(r["total"] for r in rows) + extra, rows
@@ -687,6 +742,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cells", default=str(STUDY / "cells_expected.csv"), help="cells_expected.csv: the cell names each host runs")
     ap.add_argument("--runs-dir", action="append", default=[], metavar="HOST=DIR[,DIR...]", help="pilot run directories of a host (runs.csv, the first also stages.csv); with --print-measured")
+    ap.add_argument("--pilot-check", action="store_true", help="print each pilot matrix's projection against its wall clock and exit")
     ap.add_argument("--print-measured", action="store_true", help="print the MEASURED table recomputed from --runs-dir and exit")
     ap.add_argument("--emit-grid", nargs="?", const="-", default=None, metavar="FILE", help="write the role-based grid (stdout if no file) and exit")
 
@@ -696,7 +752,7 @@ def build_parser():
     ap.add_argument("--budget-s", type=float, default=1.0, help="B: seconds of timed iterations a run aims at; sets k")
     ap.add_argument("--window-s", type=int, default=12, help="seconds of a throughput window (spec: 35)")
     ap.add_argument("--runs", type=int, default=10, help="runs of every cell of the OLD grid (today's column)")
-    ap.add_argument("--battery-runs", type=int, default=10)
+    ap.add_argument("--battery-runs", type=int, default=16, help="runs of every battery cell and of control_overhead (Eliott, 2026-12-08)")
     ap.add_argument("--probe-runs", type=int, default=3)
     ap.add_argument("--sq3-runs", type=int, default=0, help="runs of the SQ3 cell; 0 means --battery-runs")
     ap.add_argument("--bicmsi-probe-max", type=int, default=1600, help="largest probe size on bic-msi")
@@ -728,6 +784,12 @@ def main(argv=None):
             host, _, ds = spec.partition("=")
             dirs[host] = ds.split(",")
         print_measured(measure_from(dirs))
+        return
+    if args.pilot_check:
+        print("| host | matrix | actual s | projected s | ratio |")
+        print("|:--|:--|--:|--:|--:|")
+        for host, matrix, actual, projected in pilot_check(args):
+            print(f"| {host} | {matrix} | {actual:.1f} | {projected:.1f} | {projected / actual:.2f} |")
         return
     if args.emit_grid is not None:
         if args.emit_grid == "-":

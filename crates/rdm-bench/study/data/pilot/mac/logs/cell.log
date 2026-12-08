@@ -1,0 +1,27 @@
+cell=warm_read_nochange
+family=Read
+durability=na
+threads=1
+processes=1
+concurrent_writer=0
+ceiling_mode=none
+copy_method=set_modified
+copy_ns=2614357167
+signature_ok=1
+warmup=2
+k=562
+median_ns=53142229.5
+p95_ns=57667542
+wall_ns=30044053288
+page_faults=7068
+max_rss_bytes=111820800
+syscall=create_dir_all calls=0 ns=0 bytes=0
+syscall=write_new calls=0 ns=0 bytes=0
+syscall=sync_file calls=0 ns=0 bytes=0
+syscall=sync_dir calls=0 ns=0 bytes=0
+syscall=rename calls=0 ns=0 bytes=0
+syscall=hard_link calls=0 ns=0 bytes=0
+syscall=remove_file calls=0 ns=0 bytes=0
+syscall=read calls=0 ns=0 bytes=0
+syscall=list_dir calls=1686 ns=4908750821 bytes=0
+syscall=stat calls=11689600 ns=16999904276 bytes=0

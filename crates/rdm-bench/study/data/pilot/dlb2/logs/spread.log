@@ -1,0 +1,9 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+projected 1m (2 cells, 20 runs; 88% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 1.6 us a file, copy 0.0 us a file)
+  warm_read_nochange 16000x10: 10 runs, 52s
+  warm_read_nochange 1600x10: 10 runs, 7s
+jobs=20 sessions=20 host=dlb2 build_profile=off failures=0 checkpoints=2 checkpoint_s=0.46
+projected 1m against actual 1m (wall clock, ratio 1.69)
+  read: projected 59.5 s, actual 94.4 s

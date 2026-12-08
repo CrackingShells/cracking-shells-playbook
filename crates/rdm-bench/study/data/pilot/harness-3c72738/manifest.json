@@ -1,0 +1,73 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "3c72738754a6",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix (release binaries rdm-bench-3c72738754a6-on and -off), origin pilot, hosts dlb2 and bicmsi (the Mac is pending); the controls grid, the 1.6k aged warm-read spread cell and the build-overhead cells. Pooled from data/pilot/<host>/ with run_id and cluster_id prefixed by the host so the unit is unique across hosts",
+        "dates": {
+          "start": "2026-12-07",
+          "end": "2026-12-07"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "3c72738754a6",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix (release binaries rdm-bench-3c72738754a6-on and -off), origin pilot, hosts dlb2 and bicmsi (the Mac is pending); the controls grid, the 1.6k aged warm-read spread cell and the build-overhead cells. Pooled from data/pilot/<host>/ with run_id and cluster_id prefixed by the host so the unit is unique across hosts",
+        "dates": {
+          "start": "2026-12-07",
+          "end": "2026-12-07"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "3c72738754a6",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix (release binaries rdm-bench-3c72738754a6-on and -off), origin pilot, hosts dlb2 and bicmsi (the Mac is pending); the controls grid, the 1.6k aged warm-read spread cell and the build-overhead cells. Pooled from data/pilot/<host>/ with run_id and cluster_id prefixed by the host so the unit is unique across hosts",
+        "dates": {
+          "start": "2026-12-07",
+          "end": "2026-12-07"
+        }
+      }
+    }
+  ]
+}

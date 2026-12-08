@@ -1,0 +1,6 @@
+host,nodes,history,path,build_profile,role,runs
+dlb2,1600,10,ceiling_list_only,off,battery,5
+dlb2,1600,10,ceiling_list_stat_nodes,off,battery,5
+dlb2,1600,10,ceiling_list_with_meta,off,battery,5
+dlb2,1600,10,ceiling_decode_value,off,battery,5
+dlb2,1600,10,ceiling_list_statx_loop,off,battery,5

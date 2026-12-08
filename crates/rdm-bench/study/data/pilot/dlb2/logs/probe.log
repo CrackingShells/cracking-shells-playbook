@@ -1,0 +1,6 @@
+create+utime us/file 23.1
+copy (read,create,write,utime) us/file 43.5
+unpack (system tar) us/file 15.6
+stat walk us/file 3.3 files 10000
+read+hash us/file 11.5
+mtime ns kept through tar: True 1700000000000000000 1700000000000000000

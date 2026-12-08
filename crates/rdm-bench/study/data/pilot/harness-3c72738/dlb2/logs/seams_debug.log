@@ -1,0 +1,62 @@
+ Downloading crates ...
+  Downloaded once_cell v1.21.4
+  Downloaded tempfile v3.27.0
+  Downloaded fastrand v2.5.0
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling typenum v1.20.1
+   Compiling libc v0.2.191
+   Compiling equivalent v1.0.3
+   Compiling rustix v1.1.6
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling hashbrown v0.17.1
+   Compiling ref-cast v1.0.27
+   Compiling foldhash v0.2.0
+   Compiling memchr v2.8.3
+   Compiling linux-raw-sys v0.12.1
+   Compiling itoa v1.0.19
+   Compiling bitflags v2.13.2
+   Compiling cfg-if v1.0.5
+   Compiling getrandom v0.4.3
+   Compiling const-oid v0.10.3
+   Compiling dyn-clone v1.0.20
+   Compiling cpufeatures v0.3.1
+   Compiling stichotrope-rs v0.1.0 (/home/user1/rdm-bench-src/crates/stichotrope-rs)
+   Compiling fastrand v2.5.0
+   Compiling once_cell v1.21.4
+   Compiling indexmap v2.14.2
+   Compiling syn v3.0.10
+   Compiling hybrid-array v0.4.15
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling fs4 v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.1
+   Compiling serde_derive_internals v0.30.0
+   Compiling ref-cast-impl v1.0.27
+   Compiling serde_derive v1.0.229
+   Compiling schemars_derive v1.2.3
+   Compiling schemars v1.2.3
+   Compiling rdm-schema v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-schema)
+   Compiling rdm-engine v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-engine)
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.38s
+     Running tests/seams.rs (/home/user1/rdm-dev-target/debug/build/rdm-bench/e20628ef4507db24/out/seams-e20628ef4507db24)
+
+running 6 tests
+test open_close_cost_ns ... ignored, timed: run by hand in release
+test overhead_by_track ... ignored, timed: run by hand in release
+test closure_control_sums_to_the_root ... ok
+test every_listed_stage_has_a_block ... ok
+test planted_stat_delay_lands_in_load_file_stat has been running for over 60 seconds
+test positive_control_recovers_the_planted_delay has been running for over 60 seconds
+test planted_stat_delay_lands_in_load_file_stat ... ok
+test positive_control_recovers_the_planted_delay ... ok
+
+test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 80.10s
+

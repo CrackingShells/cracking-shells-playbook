@@ -1,0 +1,19 @@
+    Finished `release` profile [optimized] target(s) in 25.35s
+    Finished `release` profile [optimized] target(s) in 17.46s
+-a----         12/8/2026   2:03 PM        3512832 rdm-bench-a719dac9a040-off.exe
+-a----         12/8/2026   2:03 PM        3565056 rdm-bench-a719dac9a040-on.exe
+harness_sha=a719dac9a040
+harness_sha=a719dac9a040
+BUILD_OK
+harness_sha=a719dac9a040
+harness_sha=a719dac9a040
+
+Name                            Length
+----                            ------
+rdm-bench-a719dac9a040-off.exe 3512832
+rdm-bench-a719dac9a040-on.exe  3565056
+rdm-bench-d5ce18a82035-off.exe 3510272
+rdm-bench-d5ce18a82035-on.exe  3556864
+
+
+

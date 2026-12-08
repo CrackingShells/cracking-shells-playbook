@@ -1,0 +1,6 @@
+host,nodes,history,path,build_profile,role,runs
+bicmsi,1600,10,control_planted_stat,on,control,5
+bicmsi,1600,10,control_closure,on,control,5
+bicmsi,1600,10,control_overhead,on,control,16
+bicmsi,1600,10,warm_read_nochange,on,battery,5
+bicmsi,1600,10,control_overhead,off,control,16
