@@ -322,8 +322,9 @@ Load covariate (`load_avg_1m`, medians on / off): Mac 2.9 / 3.1, dlb2 0.8 / 0.9;
 ## Steering Questions
 
 - `[done]` n = 16 agreed by Eliott on 2026-12-08 ("I also confirm that 16 runs per cell is okay."), entry `n_agreed`. The first 10 runs stand; runs 11 to 16 are added.
-- `[now]` Findings 1 and 2 are being fixed by `harness_pilot_fixes` (A4); the controls re-run on the fixed, tagged binary. Finding 7 (bic-msi) needs a decision on the Windows positive control.
-- `[next run]` Decide whether the 3% overhead line stays for dlb2 (+5.1%, real) or the profile-on build is judged by `on_none` against off, which no committed code computes.
+- `[done]` Findings 1 and 2 were fixed by `harness_pilot_fixes` (A4), and the controls were re-run on the tagged binary ("Controls on the tagged harness").
+- `[decided]` Finding 7, bic-msi's positive control: Eliott chose on 2026-12-08 to re-run it with a 1 ms plant (5% = 50 us, above the host's stat noise), 16 base and 16 planted runs, after bic-msi's matrix. The binary is built from the tag with `PLANTED_STAT_US` = 1000 and nothing else changed (branch `probe/rdm-bicmsi-plant-1ms`, commit 2f1fbe33). It is used for this control only and never merged. The matrices run on the tagged binaries.
+- `[decided]` dlb2's overhead (+5.19% [+4.60, +5.77] against the 3% limit): Eliott accepted it on 2026-12-08 as a recorded caveat. The battery runs on the profile-off build and does not carry it. The findings report states that dlb2's stage shares include about 5% instrumentation cost. No new run version.
 - `[next run]` CI: drop 16k x 10x on Windows as `ci_budget` (above).
 - `[later]` Wire the host probe's us per file into `cost_model` (Step 2b: refit `cost_table.csv` from these rows; the matrices' projections and wall times are in each `logs/matrix_*.log`).
 

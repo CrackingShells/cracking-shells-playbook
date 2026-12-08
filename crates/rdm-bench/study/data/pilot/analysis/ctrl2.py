@@ -3,6 +3,7 @@ W = '/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-p
 sys.path.insert(0, W + '/crates/rdm-bench/analysis')
 from rdm_analysis.sizing import spread_upper_limit
 d = sys.argv[1]
+PLANT_NS = float(sys.argv[2]) if len(sys.argv) > 2 else 50000.0  # the planted delay of the binary that ran
 r = list(csv.DictReader(open(d + '/runs.csv'))); s = list(csv.DictReader(open(d + '/stages.csv')))
 kept = [a for a in r if a['excluded'] == '0']
 out = {'host': r[0]['host'], 'rows': len(r), 'kept': len(kept),
@@ -19,7 +20,7 @@ base, pl = stat_pc('warm_read_nochange'), stat_pc('control_planted_stat')
 if base and pl:
     mb, mp = st.median(base), st.median(pl)
     out['planted'] = {'base_ns_per_stat': mb, 'planted_ns_per_stat': mp, 'n_base': len(base), 'n_planted': len(pl),
-                      'recovered_ns': mp - mb, 'error_pct': 100 * (mp - mb - 50000) / 50000,
+                      'recovered_ns': mp - mb, 'planted_ns': PLANT_NS, 'error_pct': 100 * (mp - mb - PLANT_NS) / PLANT_NS,
                       'planted_runs_ns': sorted(round(v) for v in pl), 'base_runs_ns': sorted(round(v) for v in base)}
 def med(path, build, key='median_ns'):
     return [float(a[key]) for a in kept if a['path'] == path and a['build_profile'] == build and a['nodes'] == '1600' and a['history'] == '10']
