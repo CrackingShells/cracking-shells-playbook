@@ -1,0 +1,7 @@
+rdm-bench: master of 1600 nodes, history 10
+projected 17s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.7 us a file, copy 0.0 us a file)
+  ceiling_decode_value_mimalloc 1600x10: 3 runs, 17s
+jobs=3 sessions=3 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=0.02
+projected 17s against actual 5s (wall clock, ratio 0.31)
+  ceiling: projected 17.2 s, actual 1.1 s

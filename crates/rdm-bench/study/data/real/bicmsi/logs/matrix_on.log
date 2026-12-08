@@ -1,0 +1,16 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n160-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 1.5 s
+projected 36m (50 cells, 163 runs; 0% of the seconds from E rows, 77% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.8 us a file, copy 713.4 us a file)
+  control_overhead 1600x10: 16 runs, 6m
+  write_delete_subtree_10_fsync 1600x10: 3 runs, 1m
+  write_delete_subtree_10_process 1600x10: 3 runs, 1m
+  control_planted_stat 1600x10: 3 runs, 1m
+  write_batch_10_fsync 1600x10: 3 runs, 1m
+jobs=163 sessions=46 host=bicmsi build_profile=on failures=0 checkpoints=4 checkpoint_s=0.08
+projected 36m against actual 43m (wall clock, ratio 1.20)
+  ceiling: projected 187.9 s, actual 192.5 s
+  control: projected 509.8 s, actual 549.0 s
+  read: projected 281.2 s, actual 319.0 s
+  write: projected 1194.6 s, actual 1377.5 s
