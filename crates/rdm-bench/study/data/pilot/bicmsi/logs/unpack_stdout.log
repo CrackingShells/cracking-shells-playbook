@@ -1,0 +1,41 @@
+== unpack n160-h1-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n160-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.1 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n160-h1-s20261204-gc6c094b823ae1805 files=320 hash_tree_ns=32352700 hash_tree_us_per_file=101.10 working_copy_s=0.06
+rc=0 wall_s=0.44
+== unpack n500-h1-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n500-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.2 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n500-h1-s20261204-gc6c094b823ae1805 files=1000 hash_tree_ns=104073000 hash_tree_us_per_file=104.07 working_copy_s=0.18
+rc=0 wall_s=1.24
+== unpack n160-h10-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n160-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.4 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n160-h10-s20261204-gc6c094b823ae1805 files=2080 hash_tree_ns=209445800 hash_tree_us_per_file=100.70 working_copy_s=0.40
+rc=0 wall_s=2.64
+== unpack n1600-h1-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n1600-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 2.4 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n1600-h1-s20261204-gc6c094b823ae1805 files=3200 hash_tree_ns=307158600 hash_tree_us_per_file=95.99 working_copy_s=2.35
+rc=0 wall_s=6.92
+== unpack n500-h10-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n500-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 4.7 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n500-h10-s20261204-gc6c094b823ae1805 files=6500 hash_tree_ns=4154767700 hash_tree_us_per_file=639.20 working_copy_s=4.67
+rc=0 wall_s=38.01
+== unpack n5000-h1-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n5000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 6.9 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n5000-h1-s20261204-gc6c094b823ae1805 files=10000 hash_tree_ns=6746479300 hash_tree_us_per_file=674.65 working_copy_s=6.86
+rc=0 wall_s=62.1
+== unpack n1600-h10-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n1600-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 13.5 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n1600-h10-s20261204-gc6c094b823ae1805 files=20800 hash_tree_ns=14120923900 hash_tree_us_per_file=678.89 working_copy_s=13.45
+rc=0 wall_s=162.73
+== unpack n16000-h1-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n16000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 20.0 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n16000-h1-s20261204-gc6c094b823ae1805 files=32000 hash_tree_ns=21879839500 hash_tree_us_per_file=683.74 working_copy_s=20.04
+rc=0 wall_s=245.1
+== unpack n5000-h10-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n5000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 45.8 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n5000-h10-s20261204-gc6c094b823ae1805 files=65000 hash_tree_ns=47916079300 hash_tree_us_per_file=737.17 working_copy_s=45.78
+rc=0 wall_s=581.51
+== unpack n16000-h10-s20261204-gc6c094b823ae1805.tar
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n16000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 146.1 s
+master=C:\Users\sshuser\rdm-bench-home\masters\n16000-h10-s20261204-gc6c094b823ae1805 files=208000 hash_tree_ns=171120426500 hash_tree_us_per_file=822.69 working_copy_s=146.08
+rc=0 wall_s=2007.2
+UNPACK_DONE

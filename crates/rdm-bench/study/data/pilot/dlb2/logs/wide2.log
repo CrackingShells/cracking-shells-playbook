@@ -1,0 +1,22 @@
+STEP build_uring 2026-12-08 08:31:17
+ Downloading crates ...
+  Downloaded io-uring v0.7.17
+   Compiling io-uring v0.7.17
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 4.36s
+STEP build_mimalloc 2026-12-08 08:31:21
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.17
+   Compiling cc v1.13.0
+   Compiling libmimalloc-sys v0.1.49
+   Compiling mimalloc v0.1.52
+   Compiling rdm-bench v0.1.0 (/home/user1/rdm-bench-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 6.85s
+STEP wide2 2026-12-08 08:31:28
+STEP wide2 rc=0 2026-12-08 08:31:33
+projected 0s (3 cells, 15 runs; 0% of the seconds from E rows, 0% from A rows; 3 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 1.5 us a file, copy 0.0 us a file)
+  3 cells have no row in the table and are not in the figure
+jobs=15 sessions=10 host=dlb2 build_profile=off failures=0 checkpoints=1 checkpoint_s=0.04
+projected 0s against actual 5s (wall clock, ratio 139.92)
+WIDE2_DONE

@@ -1,0 +1,73 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "d5ce18a82035",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-d5ce18a82035-on and -off, origin pilot, hosts mac, dlb2 and bicmsi: the controls grid, the 1.6k and 16k aged warm-read spread cells and the build-overhead cells (wide ceilings and `cell` controls are kept per host under wide/ and cellctl/, not pooled). Pooled from data/pilot/<host>/ with run_id and cluster_id prefixed by the host. bicmsi: Windows 11, NTFS, CrowdStrike Falcon active (IT-managed, untouched), Defender real-time protection off (av_state off); mac also runs CrowdStrike; dlb2 runs neither. Known defect: the matrix cell control_planted_stat does not plant its delay (the session path), see leaves/pilot/01-report.md Finding 1.",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "d5ce18a82035",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-d5ce18a82035-on and -off, origin pilot, hosts mac, dlb2 and bicmsi: the controls grid, the 1.6k and 16k aged warm-read spread cells and the build-overhead cells (wide ceilings and `cell` controls are kept per host under wide/ and cellctl/, not pooled). Pooled from data/pilot/<host>/ with run_id and cluster_id prefixed by the host. bicmsi: Windows 11, NTFS, CrowdStrike Falcon active (IT-managed, untouched), Defender real-time protection off (av_state off); mac also runs CrowdStrike; dlb2 runs neither. Known defect: the matrix cell control_planted_stat does not plant its delay (the session path), see leaves/pilot/01-report.md Finding 1.",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "pilot",
+      "dictionary": "../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "d5ce18a82035",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-d5ce18a82035-on and -off, origin pilot, hosts mac, dlb2 and bicmsi: the controls grid, the 1.6k and 16k aged warm-read spread cells and the build-overhead cells (wide ceilings and `cell` controls are kept per host under wide/ and cellctl/, not pooled). Pooled from data/pilot/<host>/ with run_id and cluster_id prefixed by the host. bicmsi: Windows 11, NTFS, CrowdStrike Falcon active (IT-managed, untouched), Defender real-time protection off (av_state off); mac also runs CrowdStrike; dlb2 runs neither. Known defect: the matrix cell control_planted_stat does not plant its delay (the session path), see leaves/pilot/01-report.md Finding 1.",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    }
+  ]
+}

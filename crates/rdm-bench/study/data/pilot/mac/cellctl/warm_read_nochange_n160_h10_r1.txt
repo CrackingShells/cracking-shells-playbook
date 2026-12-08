@@ -1,0 +1,33 @@
+cell=warm_read_nochange
+family=Read
+durability=na
+threads=1
+processes=1
+concurrent_writer=0
+ceiling_mode=none
+copy_method=set_modified
+copy_ns=222497500
+signature_ok=1
+warmup=2
+k=10
+median_ns=3990000.5
+p95_ns=4043500
+wall_ns=39979835
+page_faults=1139
+max_rss_bytes=15187968
+syscall=create_dir_all calls=0 ns=0 bytes=0
+syscall=write_new calls=0 ns=0 bytes=0
+syscall=sync_file calls=0 ns=0 bytes=0
+syscall=sync_dir calls=0 ns=0 bytes=0
+syscall=rename calls=0 ns=0 bytes=0
+syscall=hard_link calls=0 ns=0 bytes=0
+syscall=remove_file calls=0 ns=0 bytes=0
+syscall=read calls=0 ns=0 bytes=0
+syscall=list_dir calls=30 ns=8220917 bytes=0
+syscall=stat calls=20800 ns=19201259 bytes=0
+profile_wall_ns=39983542
+span=0|entries.revalidate|crates/rdm-engine/src/cache.rs|351|10|39978917|1171|3971833|4043375|NA|NA
+span=1|sync_kind|crates/rdm-engine/src/cache.rs|279|30|39977746|17100279|258250|3129000|NA|NA
+span=0|load_file|crates/rdm-engine/src/cache.rs|199|20800|22877467|2789474|917|8042|NA|NA
+span=1|load_file.stat|crates/rdm-engine/src/cache.rs|202|20800|20087993|20087993|833|7875|NA|NA
+span=0|cached.read|crates/rdm-engine/src/cache.rs|668|10|39979295|378|3971917|4043417|NA|NA
