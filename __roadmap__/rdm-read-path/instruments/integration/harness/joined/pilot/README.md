@@ -43,7 +43,7 @@ The harness is frozen under a tag, the controls pass on dlb2, bic-msi and the Ma
 graph TD
     pilot[Pilot (P7)]:::inprogress
     runs[Runs]:::planned
-    harness_pilot_fixes[Harness pilot fixes]:::amendment
+    harness_pilot_fixes[Harness pilot fixes]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -56,7 +56,7 @@ graph TD
 |:-----|:-----|:-------|
 | `pilot.md` | 📄 Leaf Task | 🔄 In Progress |
 | `runs/` | 📁 Directory | ⬜ Planned |
-| `harness_pilot_fixes.md` | 📄 Leaf Task | 🔵 Amendment |
+| `harness_pilot_fixes.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
