@@ -5809,3 +5809,6 @@ off-00335-01,syscall,list_dir,NA,NA,NA,9,41015300,NA,NA,NA,NA,NA
 off-00335-01,syscall,stat,NA,NA,NA,9600,2552745500,NA,NA,NA,NA,NA
 off-00335-01,unattributed,unattributed,NA,NA,NA,0,111076700,NA,NA,NA,NA,NA
 rerun_conc-00000-00,unattributed,unattributed,NA,NA,NA,0,192237667000,NA,NA,NA,NA,NA
+ceil_alloc-00000-00,unattributed,unattributed,NA,NA,NA,0,127474300,NA,NA,NA,NA,NA
+ceil_alloc-00001-00,unattributed,unattributed,NA,NA,NA,0,133395700,NA,NA,NA,NA,NA
+ceil_alloc-00002-00,unattributed,unattributed,NA,NA,NA,0,129702800,NA,NA,NA,NA,NA
