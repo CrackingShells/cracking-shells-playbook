@@ -15,8 +15,6 @@ small sample and far above what any mutant here reaches. The mutants are then re
 threshold as the baseline: if the baseline passes and the mutant fails, the difference is the bug.
 """
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -26,18 +24,24 @@ SIMS = 8  # per scenario
 B = 400  # bootstrap draws per interval
 SEED = 20261209
 TOLERANT = 0.80
+MIN_DRAWS = 12  # a group of fewer draws is a handful of intervals at this count: reported, not gated
 SPREAD = 0.0944  # the largest upper 95% limit of the pilot's spread (manifest evolution log)
 
 
 @pytest.fixture(scope="module")
 def baseline():
     """The unmutated analysis at the default study shape: every host, nine dispatches of one run on CI."""
-    return truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT)
+    return truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, min_draws=MIN_DRAWS)
 
 
 def clustered(**kwargs):
-    """The same run at a CI shape where a run is not a cluster: nine dispatches of three runs each."""
-    return truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, dispatches=9, runs_per_dispatch=3,
+    """The same run at a CI shape where a run is not a cluster: nine dispatches of three runs each.
+
+    The spread is lowered to 0.02 so that the dispatch effect (planted sd 0.08) is most of the
+    variance: that is the regime in which treating runs of one dispatch as independent is wrong
+    by a wide margin rather than by a few points.
+    """
+    return truth.run_truth(SIMS, 0.02, SEED, B=B, threshold=TOLERANT, min_draws=MIN_DRAWS, dispatches=9, runs_per_dispatch=3,
                            scenarios=("sim_null", "sim_effect"), robustness=False, **kwargs)
 
 
@@ -118,7 +122,7 @@ def test_mutant_flipped_sign_turns_g7_red(baseline, monkeypatch):
     assert baseline.ok
     original = battery._ols_slope
     monkeypatch.setattr(battery, "_ols_slope", lambda *args: -original(*args))
-    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, scenarios=("sim_null",), robustness=False)
+    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, min_draws=MIN_DRAWS, scenarios=("sim_null",), robustness=False)
     assert not red.ok
     assert any("slope" in f for f in red.failures), red.failures
 
@@ -126,12 +130,16 @@ def test_mutant_flipped_sign_turns_g7_red(baseline, monkeypatch):
 def test_mutant_resampling_iterations_turns_g7_red(monkeypatch):
     """A bootstrap that resamples below the cluster (each run its own unit) where runs share a dispatch."""
     assert clustered().ok
-    original = battery.cluster_bootstrap
+    def below_the_cluster(estimator, at):
+        """The same estimator told that every run is its own cluster (the unit below the dispatch)."""
+        def mutant(*args, **kwargs):
+            args = list(args)
+            args[at] = np.arange(np.asarray(args[at]).size)
+            return estimator(*args, **kwargs)
+        return mutant
 
-    def finer(values, cluster_index, *args, **kwargs):
-        return original(values, np.arange(np.asarray(cluster_index).size), *args, **kwargs)
-
-    monkeypatch.setattr(battery, "cluster_bootstrap", finer)
+    for name, at in (("slope_ci", 1), ("median_ci", 1), ("throughput_bound", 1), ("stage_shares", 2)):
+        monkeypatch.setattr(battery, name, below_the_cluster(getattr(battery, name), at))
     red = clustered()
     assert not red.ok, "treating runs of one dispatch as independent left coverage above the threshold"
 
@@ -154,7 +162,7 @@ def test_mutant_dropped_cell_turns_g7_red(baseline, monkeypatch):
         return original(out, dictionaries, **kwargs)
 
     monkeypatch.setattr(load, "from_columns", without_cell)
-    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, scenarios=("sim_null",), robustness=False)
+    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, min_draws=MIN_DRAWS, scenarios=("sim_null",), robustness=False)
     assert not red.ok
     assert any("mac" in f for f in red.failures), red.failures
 
@@ -163,5 +171,5 @@ def test_mutant_excluded_runs_in_bootstrap_turns_g7_red(baseline, monkeypatch):
     """A loader that keeps the runs the harness excluded: they reach the bootstrap and G7 reports it."""
     assert baseline.ok
     monkeypatch.setattr(load, "_kept_mask", lambda excluded, signature_ok: np.ones(np.asarray(excluded).shape, dtype=bool))
-    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, scenarios=("sim_null",), robustness=False)
+    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, min_draws=MIN_DRAWS, scenarios=("sim_null",), robustness=False)
     assert not red.ok
