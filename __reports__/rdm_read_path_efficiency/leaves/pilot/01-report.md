@@ -188,6 +188,76 @@ Largest ratio to the Windows probe: 1.8x (`list_with_meta`), the others 1.3x or 
 
 dlb2's `~/rdm-fixes-src` and `~/rdm-fixes-target` belong to the A4 leaf and were not touched.
 
+## Cost table re-fit (Step 2b, amendment A3)
+
+Source of every number: the pilot's own rows (`data/pilot/{mac,dlb2,bicmsi}/runs.csv`, `stages.csv`, the `logs/matrix_{off,on}.log`, `spread.log` and `wide.log` of each host); nothing from `data/pilot/harness-3c72738/`. Reproduce with `python3 -I crates/rdm-bench/study/budget.py --pilot-check` (the table below) and `--print-measured --runs-dir HOST=data/pilot/HOST` (the rows).
+
+### What the model lacked, and what was changed
+
+| change in `budget.py` | why, with the evidence |
+|:--|:--|
+| `MEASURED` recomputed from the sessions harness's rows (16 000 x 10 warm read now measured: Mac 0.772 s, dlb2 0.609 s, bic-msi 44.2 s) | the first fit came from the old harness; bic-msi's 36 s owner datum is retired (measured 44.2 s, 23% above it) |
+| a cold open per session group is paid once per run index, shared by the cells that still have that run | the model already counted the open per group (prepare = open + 2 warm reads) but divided it by the number of cells, so a group whose cells have different n (a battery cell of 16 beside probes of 3, `control_overhead` beside P1 reads) paid fewer opens than `session_plan` makes sessions |
+| `COLD_OPEN_16K_AGED_S`: the open of a session at 16k aged, FITTED | the model's open at 16k was extrapolated from 1.6k (Mac 7.7 s, dlb2 4.1 s, bic-msi 78 s); the ten 16k sessions of each host's `spread` matrix cost (actual minus projected) / 10 more: Mac +26.1 s, dlb2 +0.63 s, bic-msi +142.7 s. Fitted opens: **Mac 33.8 s, dlb2 4.73 s, bic-msi 220.3 s** (the cost-model note assumed 6.0, 3.1, 159) |
+| `WRITE_RUN_S`: fixed cost of one write run, FITTED | least squares of (actual minus projected) over the `on` and `off` matrices (25 and 5 write runs): **bic-msi 8.54 s; Mac 0, dlb2 0**, because the model already over-projects their write matrices (residual -14 s and -19 s on `on`) and a negative cost is not a cost |
+| `--pilot-check`, `--battery-runs` default 16 | the check prints the table below; n = 16 (Eliott, 2026-12-08) |
+
+### Projected against actual, every pilot matrix on every host
+
+Actual is the binary's own wall clock (its printed ratio times its projection, recomputed with the table of that run), so it leaves out the preflight and the working copies. Window 2 s as the pilot ran (`--window-s 2`); the planted-stat control is priced without its delay, because the session path never planted it (Finding 1). "Then" is projected / actual of the first table, as the logs printed it.
+
+| host | matrix | cells / runs | actual s | projected s | ratio | then |
+|:--|:--|--:|--:|--:|--:|--:|
+| Mac | off | 10 / 55 | 41.0 | 46.0 | 1.12 | 0.39 |
+| Mac | on | 27 / 140 | 60.5 | 74.5 | 1.23 | 0.77 |
+| Mac | spread (1.6k + 16k) | 2 / 20 | 411.4 | 411.1 | 1.00 (fitted) | 0.22 |
+| Mac | wide | 5 / 25 | 7.0 | 7.3 | 1.04 | 0.012 |
+| dlb2 | off | 10 / 55 | 29.1 | 34.3 | 1.18 | 0.41 |
+| dlb2 | on | 27 / 140 | 41.0 | 59.7 | 1.46 | 0.95 |
+| dlb2 | spread | 2 / 20 | 101.1 | 101.1 | 1.00 (fitted) | 0.59 |
+| dlb2 | wide | 5 / 25 | 4.6 | 7.1 | **1.53** | 0.006 |
+| bic-msi | off | 10 / 55 | 482.4 | 460.1 | 0.95 (write term) | 0.71 |
+| bic-msi | on | 27 / 140 | 822.1 | 826.5 | 1.01 (write term) | 0.78 |
+| bic-msi | spread | 2 / 20 | 4253.6 | 4253.5 | 1.00 (fitted) | 0.53 |
+| bic-msi | wide | 5 / 25 | 118.7 | 162.1 | 1.37 | 0.0007 |
+
+Eleven of twelve are within 1.5x either way. **One miss: dlb2 wide, 1.53x over** (7.1 s against 4.6 s, a few seconds on a 5-cell matrix). Nothing was tuned for it: the wide cells are priced as upper bounds (`ceiling_list_statx_loop` and `ceiling_stat_by_name` as the warm read's stat per file, `A` rows), and dlb2's stat is the cheapest of the three hosts. The model over-projects, which is the safe side.
+
+What the table does not prove: the three `spread` rows are the anchor of the 16k open (ratio 1.00 by construction), and bic-msi `on` and `off` feed the one write parameter (two matrices, one parameter). The out-of-sample rows are Mac and dlb2 `off`, `on` and `wide`, and bic-msi `wide`.
+
+### Findings
+
+1. **The Mac's session open at 16k aged is 33.8 s, not the 6.0 s the cost model carried.** Cause not established. The Mac carried a load of 2 to 4 during `spread` (recorded in `runs.csv`). With the old extrapolated open the Mac's full matrix would project at 48 min instead of 1h38. The 16k open was measured only inside the spread sessions; a `cold_open` cell at 16k on the Mac would tell open from the rest of the session.
+2. **bic-msi pays 8.5 s per write run that the Mac and dlb2 do not**, in the fit; the cause is not isolated (CrowdStrike on file creation is a candidate; `write_replace_process` at 160 fresh is 0.124 s in the new rows against 0.0145 s in the old harness's).
+3. **bic-msi's full matrix is above its budget** (below).
+4. **`matrix::tests::the_grid_has_its_cells_per_host_and_build` fails at n = 16** (`matrix.rs` line 2684 asserts `runs == 10` for the battery rows). It is a `.rs` file outside this leaf's paths; the fix is that line (`16` for `battery`, `10` for `ci`). Two tests of `tests/cells.rs` also fail (`the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own`, which is Finding 1 of the controls, and `pack_unpack_keeps_nanosecond_mtimes`); neither reads `cost_table.csv` or `cells_expected.csv`, and I did not run them on the base to confirm they fail there. The other 44 + 41 + 38 + 3 tests pass.
+5. `control_planted_stat` is priced with its 50 us per `stat` in the table (it is a control once the session path plants it); the pilot's rows measured it without.
+
+### The full matrix at n = 16, per host
+
+Battery rows (31 per host, with the SQ3 cell) and the two `control_overhead` rows run 16 times; probe and CI rows are unchanged (diff of `cells_expected.csv`: 99 rows changed, `battery` 31 and `control` 2 on each lab host, `10` to `16`; the 237 probe and other control rows of the lab hosts and the 560 CI rows are byte-identical).
+
+| host | rows / runs | projected at n = 16 | n = 10 | budget (`default_max_hours`) | |
+|:--|--:|--:|--:|--:|:--|
+| Mac | 126 / 807 | **1h38** | 1h11 | 1 h | **above** |
+| dlb2 | 128 / 813 | 40m09 | 32m20 | 1 h | within |
+| bic-msi | 82 / 675 | **12h29** | 8h03 | 7.5 h | **above** (expected about 10 h) |
+
+Where the hours are (family totals, both builds): Mac 46 min of `conc_procs` (the 30-reader pool opens a 16k master three times per run) and 22 min of writes; bic-msi 5h20 of `conc_procs`, 3h21 of writes and 1h37 each of warm read and single-node read (44 s a 16k iteration). On bic-msi the open fitted at 16k (220 s) is paid by every session at 16k, the largest single lever (with the model's old 78 s the total would be 8h32). On the pinned grid of `test_budget.py`, the SQ3 cell at n = 3 would bring bic-msi to 8h07 and the Mac to 1h04. Both are the coordinator's and Eliott's to decide; the leaf only reports them.
+
+### Guards strengthened, and the mutants that turn them red
+
+No test was added. `test_recommended_totals` now also pins the model to the second against each pilot matrix (`PILOT_PROJECTED`), and its totals, `test_sweep_rungs` and `test_grid_counts` carry the new values; `test_emit_grid_reproduces_cells_expected` passes on the regenerated file. Each mutant was applied to `budget.py`, the suite run, and the file restored.
+
+| mutant | red tests |
+|:--|:--|
+| write-run term dropped from the setup | `test_recommended_totals`, `test_sweep_rungs` |
+| 16k cold-open anchor dropped | `test_recommended_totals`, `test_sweep_rungs` |
+| session share back to 1 / (cells of the group) | `test_recommended_totals`, `test_sweep_rungs` |
+| write-run term paid by every cell, not the writers | `test_recommended_totals`, `test_sweep_rungs` |
+| planted-stat delay left in the pilot check | `test_recommended_totals` |
+| `--battery-runs` default back to 10 | `test_recommended_totals`, `test_sweep_rungs`, `test_grid_counts`, `test_emit_grid_reproduces_cells_expected` |
+
 ## Steering Questions
 
 - `[done]` n = 16 agreed by Eliott on 2026-12-08 ("I also confirm that 16 runs per cell is okay."), entry `n_agreed`. The first 10 runs stand; runs 11 to 16 are added.
