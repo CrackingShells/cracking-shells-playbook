@@ -1099,16 +1099,47 @@ fn session_pos_is_written() {
 fn the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own() {
     let home = Home::new();
     let out = home.path().join("out");
-    let cells = [("control_planted_stat", 160, 1), ("cold_open", 160, 1)];
+    let cells = [
+        ("control_planted_stat", 160, 1),
+        ("cold_open", 160, 1),
+        ("warm_read_nochange", 160, 1),
+    ];
     let grid = write_grid(home.path(), "macos", &cells);
     let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
     assert!(ran.status.success(), "{ran:?}");
     let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    for row in &runs {
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    let run_of = |path: &str| {
+        runs.iter()
+            .find(|r| r["path"] == path)
+            .unwrap_or_else(|| panic!("no run of {path}: {runs:?}"))
+    };
+    for path in ["control_planted_stat", "cold_open"] {
+        let row = run_of(path);
         assert_eq!(row["excluded"], "0", "a solo cell is measured: {row:?}");
         assert_eq!(row["session_pos"], "0", "alone in its session: {row:?}");
     }
+    // The delay is planted, not only the cell kept apart: the planted cell's stat stage exceeds its
+    // base, the same warm read, by the calls times the delay (less 5%).
+    let stages = read_csv(&out.join("stages.csv"));
+    let stat_of = |path: &str| {
+        let id = &run_of(path)["run_id"];
+        let row = stages
+            .iter()
+            .find(|r| &r["run_id"] == id && r["kind"] == "syscall" && r["stage"] == "stat")
+            .unwrap_or_else(|| panic!("no stat stage for {path}: {stages:?}"));
+        let num = |col: &str| row[col].parse::<f64>().expect("a number");
+        (num("hits"), num("inclusive_ns"))
+    };
+    let (hits, planted_ns) = stat_of("control_planted_stat");
+    let (_, base_ns) = stat_of("warm_read_nochange");
+    // `PLANTED_STAT_US` of `cells/controls.rs`: 50 µs.
+    let owed_ns = hits * 50_000.0 * 0.95;
+    assert!(
+        planted_ns - base_ns >= owed_ns,
+        "the planted stat stage grew by {} ns over {hits} stats; {owed_ns} ns are owed",
+        planted_ns - base_ns
+    );
 }
 
 #[test]
@@ -1688,6 +1719,7 @@ fn all_files(dir: &Path, into: &mut Vec<PathBuf>) {
 }
 
 /// Make a master as a shipped one is: old, and each file with a nanosecond of its own to lose.
+/// The master comes back writable (the callers change it); `make_tree_read_only` gives it back.
 fn age_master(master: &Path) {
     make_tree_writable(master);
     let mut files = Vec::new();
@@ -1704,6 +1736,19 @@ fn age_master(master: &Path) {
     }
 }
 
+/// Read-only as `generate` leaves a master: every file and directory, the directories after their
+/// contents.
+fn make_tree_read_only(path: &Path) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).expect("a directory") {
+            make_tree_read_only(&entry.expect("an entry").path());
+        }
+    }
+    let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).expect("makes it read-only");
+}
+
 #[test]
 fn pack_unpack_keeps_nanosecond_mtimes() {
     let a = Home::new();
@@ -1712,6 +1757,8 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
     assert!(made.status.success(), "{made:?}");
     let master = master_path_of(&made);
     age_master(&master);
+    // A shipped master is read-only, directories included: that is what is packed and unpacked.
+    make_tree_read_only(&master);
     let archive = a.path().join("master.tar.gz");
     let packed = bench(
         a.path(),
@@ -1744,6 +1791,19 @@ fn pack_unpack_keeps_nanosecond_mtimes() {
     let name = master.file_name().expect("a name");
     let there = b.path().join("masters").join(name);
     let work = b.path().join("work").join(name);
+    // The unpacked master is read-only as `generate` leaves it, its root and a file in it.
+    let readonly = |path: &Path| {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .readonly()
+    };
+    let mut inside = Vec::new();
+    all_files(&there, &mut inside);
+    assert!(
+        readonly(&there) && readonly(&inside[0]),
+        "the master is read-only"
+    );
     // Path, size and mtime to the nanosecond, in the master, the unpacked master and its working copy.
     for copy in [&there, &work] {
         let same = bench(

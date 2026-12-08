@@ -1165,12 +1165,18 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
 
 /// Run the system `tar` and hand back its failure as text.
 fn tar(args: &[&std::ffi::OsStr]) -> io::Result<()> {
-    let done = Command::new("tar").args(args).output().map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("the system tar did not start ({e}): pack and unpack need one"),
-        )
-    })?;
+    // bsdtar on macOS adds AppleDouble `._*` entries for extended attributes unless told not to;
+    // the variable is ignored by GNU tar and by Windows.
+    let done = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .args(args)
+        .output()
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("the system tar did not start ({e}): pack and unpack need one"),
+            )
+        })?;
     if done.status.success() {
         Ok(())
     } else {
@@ -1179,6 +1185,14 @@ fn tar(args: &[&std::ffi::OsStr]) -> io::Result<()> {
             String::from_utf8_lossy(&done.stderr).trim()
         )))
     }
+}
+
+/// Whether the system `tar` is GNU tar (it says so in `--version`; bsdtar says `bsdtar`).
+fn tar_is_gnu() -> bool {
+    Command::new("tar")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU tar"))
 }
 
 /// The master `Spec` a master directory is named for: `n<nodes>-h<history>-s<seed>-g<sha>`.
@@ -1539,13 +1553,24 @@ fn unpack_into(
     master: &Path,
 ) -> io::Result<(u64, u64)> {
     let bad = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
-    tar(&[
+    // bsdtar lists every directory first, read-only as `generate` left it. GNU tar then restores a
+    // directory's mode before its files are in, and cannot create them: it is told to wait. bsdtar
+    // rejects that flag, and has no such need.
+    let mut args: Vec<&std::ffi::OsStr> = Vec::new();
+    if tar_is_gnu() {
+        args.push("--delay-directory-restore".as_ref());
+    }
+    args.extend([
         "-xzf".as_ref(),
         archive.as_os_str(),
         "-C".as_ref(),
         stage.as_os_str(),
-    ])?;
+    ]);
+    tar(&args)?;
     let extracted = stage.join(&recorded.name);
+    // The master is read-only; Linux refuses to rename a read-only directory to another parent, so
+    // the extraction is writable until it is in place (`unpack` makes it read-only again).
+    make_writable(&extracted)?;
     let files = count_files(&extracted)?;
     if files != recorded.files {
         return Err(bad(format!(
@@ -2657,8 +2682,9 @@ mod tests {
 
     #[test]
     fn the_grid_has_its_cells_per_host_and_build() {
-        // The role grid of `budget.py --emit-grid` for the three machines, and the CI runners' rows
-        // as they were, each with `role` ci and `runs` 10 until `run_ci` decides its n.
+        // The role grid of `budget.py --emit-grid` for the three machines and the CI runners' rows
+        // (`grid_ci_rows` writes them), each CI row with `role` ci and `runs` 10 until `run_ci`
+        // decides its n.
         let expected = |host: &str| match host {
             "mac" => 126,
             "dlb2" => 128,
@@ -2672,17 +2698,33 @@ mod tests {
             assert_eq!(
                 n,
                 expected(host),
-                "{host}: `budget.py --emit-grid` writes the three lab hosts only, so a grid regenerated \
-                 from it loses the CI runners' rows: keep them (role ci, runs 10) by hand until budget.py writes them"
+                "{host}: the row count of `cells_expected.csv` changed: regenerate it with \
+                 `budget.py --emit-grid` (which writes the CI runners' rows, role ci, runs 10) and update `expected`"
             );
         }
+        // The battery and `control_overhead` rows of the lab hosts share one n, at least 10. Its value
+        // is guarded once, in `budget.py` (`--battery-runs`) and its byte-for-byte test of the file.
+        let is_n_row = |r: &Expected| r.role == "battery" || r.path == "control_overhead";
+        let lab_n: std::collections::BTreeSet<u32> = rows
+            .iter()
+            .filter(|r| is_lab(&r.host) && is_n_row(r))
+            .map(|r| r.runs)
+            .collect();
+        assert!(
+            lab_n.len() == 1 && lab_n.iter().all(|&n| n >= 10),
+            "the lab hosts' battery and control_overhead rows share one n of 10 or more: {lab_n:?}"
+        );
+        let lab_n = lab_n.into_iter().next().unwrap_or_default();
         for row in &rows {
             assert!(row.runs > 0 && !row.role.is_empty(), "{row:?}");
             let ci = !is_lab(&row.host);
             assert_eq!(row.role == "ci", ci, "{row:?}");
-            let n = match row.role.as_str() {
-                "battery" | "control" | "ci" => (row.runs == 10) || row.role == "control",
-                _ => row.runs == 3,
+            let n = if ci {
+                row.runs == 10
+            } else if is_n_row(row) {
+                row.runs == lab_n
+            } else {
+                row.role == "control" || row.runs == 3
             };
             assert!(n, "the role's n: {row:?}");
         }
