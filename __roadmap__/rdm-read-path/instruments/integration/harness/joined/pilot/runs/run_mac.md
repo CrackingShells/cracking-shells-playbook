@@ -5,7 +5,7 @@
 - [ ] The pilot tag `rdm-bench-pilot` exists and `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes
 - [ ] The pilot's n is recorded in `crates/rdm-bench/study/manifest.json`; the run starts at n = 10 without waiting for Eliott's answer on n, and the runs he then approves are added
 - [ ] The coordinator has scheduled the run: no session of ours builds or generates while it runs (our own interference, not the machine's load), and `df -h /System/Volumes/Data` shows room for the masters and the working copies
-- [ ] The matrix's projected duration is printed before it starts and is within the Mac's budget (1 h; runtime table 32m28 for 120 cells)
+- [ ] The matrix's projected duration is printed before it starts and is within the Mac's budget, run with `--max-hours 2` (Eliott, 2026-12-08: budgets raised to keep n = 16; the pilot's re-fit projects 1h38, with a measured cold open of about 31 s at 16k aged; the default of 1 h stays in the binary)
 **Success Gates**:
 - ⬜ [run] `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes at the end of the leaf: the code that ran is the code the pilot tag froze
 - ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host mac --data crates/rdm-bench/study/data/real/mac` passes: every cell of `cells_expected.csv` for this host is in `runs.csv` at its role's n (battery 10, probes 3), each exclusion carries its reason, and every kept row has `load_avg_1m` recorded (a covariate, not a gate)
