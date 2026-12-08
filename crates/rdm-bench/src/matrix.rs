@@ -2657,8 +2657,9 @@ mod tests {
 
     #[test]
     fn the_grid_has_its_cells_per_host_and_build() {
-        // The role grid of `budget.py --emit-grid` for the three machines, and the CI runners' rows
-        // as they were, each with `role` ci and `runs` 10 until `run_ci` decides its n.
+        // The role grid of `budget.py --emit-grid` for the three machines and the CI runners' rows
+        // (`grid_ci_rows` writes them), each CI row with `role` ci and `runs` 10 until `run_ci`
+        // decides its n.
         let expected = |host: &str| match host {
             "mac" => 126,
             "dlb2" => 128,
@@ -2672,17 +2673,33 @@ mod tests {
             assert_eq!(
                 n,
                 expected(host),
-                "{host}: `budget.py --emit-grid` writes the three lab hosts only, so a grid regenerated \
-                 from it loses the CI runners' rows: keep them (role ci, runs 10) by hand until budget.py writes them"
+                "{host}: the row count of `cells_expected.csv` changed: regenerate it with \
+                 `budget.py --emit-grid` (which writes the CI runners' rows, role ci, runs 10) and update `expected`"
             );
         }
+        // The battery and `control_overhead` rows of the lab hosts share one n, at least 10. Its value
+        // is guarded once, in `budget.py` (`--battery-runs`) and its byte-for-byte test of the file.
+        let is_n_row = |r: &Expected| r.role == "battery" || r.path == "control_overhead";
+        let lab_n: std::collections::BTreeSet<u32> = rows
+            .iter()
+            .filter(|r| is_lab(&r.host) && is_n_row(r))
+            .map(|r| r.runs)
+            .collect();
+        assert!(
+            lab_n.len() == 1 && lab_n.iter().all(|&n| n >= 10),
+            "the lab hosts' battery and control_overhead rows share one n of 10 or more: {lab_n:?}"
+        );
+        let lab_n = lab_n.into_iter().next().unwrap_or_default();
         for row in &rows {
             assert!(row.runs > 0 && !row.role.is_empty(), "{row:?}");
             let ci = !is_lab(&row.host);
             assert_eq!(row.role == "ci", ci, "{row:?}");
-            let n = match row.role.as_str() {
-                "battery" | "control" | "ci" => (row.runs == 10) || row.role == "control",
-                _ => row.runs == 3,
+            let n = if ci {
+                row.runs == 10
+            } else if is_n_row(row) {
+                row.runs == lab_n
+            } else {
+                row.role == "control" || row.runs == 3
             };
             assert!(n, "the role's n: {row:?}");
         }

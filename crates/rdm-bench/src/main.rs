@@ -256,6 +256,11 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
     }
 }
 
+/// The `CountingFs` of a run, with `stat_delay_us` planted on every `stat` (0 plants none).
+fn counting_fs(stat_delay_us: u32) -> CountingFs {
+    CountingFs::new().with_stat_delay(Duration::from_micros(u64::from(stat_delay_us)))
+}
+
 fn run_cell(args: &Args) -> io::Result<()> {
     let name = args
         .cell
@@ -286,9 +291,7 @@ fn run_cell(args: &Args) -> io::Result<()> {
         (Some(dir), _) | (None, Some((dir, _, _))) => dir.clone(),
         (None, None) => return Err(io::Error::other("no campaign to run on")),
     };
-    let fs = Arc::new(
-        CountingFs::new().with_stat_delay(Duration::from_micros(u64::from(def.stat_delay_us))),
-    );
+    let fs = Arc::new(counting_fs(def.stat_delay_us));
     let tuning = Tuning {
         warmup: args.warmup,
         k: args.k,
@@ -327,7 +330,18 @@ fn run_session(args: &Args) -> io::Result<()> {
         .cells_list
         .clone()
         .ok_or_else(|| io::Error::other("session needs --cells"))?;
-    let fs = Arc::new(CountingFs::new());
+    // A cell that plants a delay runs alone (the refusal below), so the session's `CountingFs` takes
+    // that cell's delay.
+    let alone = names.split(',').filter(|n| !n.is_empty()).count() == 1;
+    let planted = if alone {
+        registry()
+            .into_iter()
+            .find(|c| c.name() == names)
+            .map_or(0, |c| c.def().stat_delay_us)
+    } else {
+        0
+    };
+    let fs = Arc::new(counting_fs(planted));
     if let Some(journal) = &args.journal {
         fs.journal_to(std::fs::File::create(journal)?);
     }
@@ -337,7 +351,6 @@ fn run_session(args: &Args) -> io::Result<()> {
         window_s: args.window_s,
     };
     cells::begin_session();
-    let alone = names.split(',').filter(|n| !n.is_empty()).count() == 1;
     for name in names.split(',').filter(|n| !n.is_empty()) {
         let mut cell = registry()
             .into_iter()
