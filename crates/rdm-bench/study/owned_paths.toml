@@ -249,6 +249,8 @@ globs = [
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/study/test_budget.py",
     "crates/rdm-bench/study/cost_table.csv",
+    # Amendment A5 (Eliott, 2026-12-08): n = 16 written into the grid before the tag.
+    "crates/rdm-bench/study/cells_expected.csv",
 ]
 
 [owner.harness_pilot_fixes]
@@ -321,6 +323,10 @@ globs = [
     "crates/rdm-bench/study/regenerate_findings.py",
     "__reports__/rdm_read_path_efficiency/02-findings_baseline_v0.md",
     "crates/rdm-bench/study/figures/real/**",
+    # Amendment A5 (Eliott, 2026-12-08): the battery's fitted line in the log-log figure.
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/tests/**",
     "__reports__/rdm_read_path_efficiency/leaves/findings_report/**",
 ]
 
