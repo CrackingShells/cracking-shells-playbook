@@ -1,0 +1,9 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 16000 nodes, history 10
+projected 5s (2 cells, 6 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.2 us a file, copy 0.0 us a file)
+  ceiling_decode_value_mimalloc 16000x10: 3 runs, 3s
+  ceiling_decode_value_mimalloc 1600x10: 3 runs, 1s
+jobs=6 sessions=6 host=mac build_profile=on failures=0 checkpoints=2 checkpoint_s=1.10
+projected 5s against actual 8s (wall clock, ratio 1.63)
+  ceiling: projected 3.5 s, actual 1.3 s
