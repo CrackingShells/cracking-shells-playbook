@@ -1,0 +1,167 @@
+"""Guard G7: the real analysis, fed simulated datasets, recovers what the simulator planted.
+
+`truth.run_truth` draws datasets from `simulate`, loads them through `load.from_columns`, runs
+`battery.run_battery` and compares every interval with the planted truth. These tests run it at a
+reduced simulation count and bootstrap size (the 1 000-simulation run is `truth.main`, in CI) and
+ask two questions:
+
+* does it recover the planted slopes, the planted side of the SQ3 line and the planted stage shares;
+* does it turn red when the analysis is wrong. Each mutant is a plausible bug patched into
+  `rdm_analysis.battery` or `rdm_analysis.load` in process, never a hook in production code.
+
+At a reduced count the 93% gate is noisy (a group's Monte Carlo error is several points), so the
+recovery tests run with `threshold=TOLERANT`, far enough below 93% to pass an honest analysis on a
+small sample and far above what any mutant here reaches. The mutants are then read against the same
+threshold as the baseline: if the baseline passes and the mutant fails, the difference is the bug.
+"""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from rdm_analysis import battery, load, truth
+
+SIMS = 8  # per scenario
+B = 400  # bootstrap draws per interval
+SEED = 20261209
+TOLERANT = 0.80
+SPREAD = 0.0944  # the largest upper 95% limit of the pilot's spread (manifest evolution log)
+
+
+@pytest.fixture(scope="module")
+def baseline():
+    """The unmutated analysis at the default study shape: every host, nine dispatches of one run on CI."""
+    return truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT)
+
+
+def clustered(**kwargs):
+    """The same run at a CI shape where a run is not a cluster: nine dispatches of three runs each."""
+    return truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, dispatches=9, runs_per_dispatch=3,
+                           scenarios=("sim_null", "sim_effect"), robustness=False, **kwargs)
+
+
+def rate_of(report, sq, outcome):
+    return report.outcome_rates[(sq, outcome)].rate
+
+
+# ---------------------------------------------------------------------------------------------
+# What the run must recover
+# ---------------------------------------------------------------------------------------------
+
+
+def test_truth_recovers_planted_slopes(baseline):
+    """Planted b = 1 reads as evidence against the SQ1 line, b = 0.05 as support, and the SQ1 slope
+    intervals cover the planted b."""
+    assert baseline.ok, baseline.failures
+    assert rate_of(baseline.scenarios["sim_null"], "SQ1", "evidence_against") >= 0.9
+    assert rate_of(baseline.scenarios["sim_effect"], "SQ1", "support") >= 0.9
+    for name in ("sim_null", "sim_effect"):
+        slopes = [c for c in baseline.scenarios[name].coverage if c.kind == "slope" and c.sq == "SQ1"]
+        assert slopes and all(c.n > 0 for c in slopes), f"{name}: no SQ1 slope interval was compared with its planted value"
+        assert all(c.rate >= TOLERANT for c in slopes), [(c.host, c.side, c.rate) for c in slopes if c.rate < TOLERANT]
+
+
+def test_truth_recovers_the_sq3_side(baseline):
+    """SQ3 reads evidence against where the planted rate is below 300 reads/s and support where it is above."""
+    assert rate_of(baseline.scenarios["sim_null"], "SQ3", "evidence_against") >= 0.9
+    assert rate_of(baseline.scenarios["sim_effect"], "SQ3", "support") >= 0.9
+    assert baseline.scenarios["sim_null"].expected_pattern == "evidence_against"
+    assert baseline.scenarios["sim_effect"].expected_pattern == "support"
+    for name, report in baseline.scenarios.items():
+        bounds = [c for c in report.coverage if c.kind == "throughput"]
+        assert bounds and all(c.n > 0 for c in bounds), f"{name}: no SQ3 bound was compared with its planted rate"
+
+
+def test_truth_recovers_stage_shares(baseline):
+    """The 16k stage shares (P1) are inside their intervals at the planted value, on both scenarios."""
+    for name, report in baseline.scenarios.items():
+        shares = [c for c in report.coverage if c.kind == "shares"]
+        assert shares and all(c.n > 0 for c in shares), f"{name}: no stage share was compared with its planted value"
+        assert all(c.rate >= TOLERANT for c in shares), [(c.host, c.rate) for c in shares if c.rate < TOLERANT]
+
+
+def test_pattern_rates_carry_their_monte_carlo_error(baseline):
+    """Each pattern of each scenario has a rate and an error, and the rates of a scenario sum to one."""
+    for report in baseline.scenarios.values():
+        assert sum(r.rate for r in report.pattern_rates.values()) == pytest.approx(1.0)
+        top = report.pattern_rates[report.expected_pattern]
+        assert top.rate >= 0.9 and top.mc_error == pytest.approx(np.sqrt(top.rate * (1 - top.rate) / SIMS))
+
+
+def test_robustness_case_is_reported_and_not_gated(baseline):
+    """The log-normal-with-drift case is run once and reported; it never decides the exit status."""
+    robust = baseline.robustness
+    assert robust is not None and robust.sims == 1
+    assert any(c.n > 0 for c in robust.coverage)
+    assert all(not f.startswith("sim_robust") for f in baseline.failures)
+
+
+def test_coverage_error_is_the_binomial_one():
+    rate, error = truth.coverage_with_mc_error(np.array([True] * 95 + [False] * 5))
+    assert rate == pytest.approx(0.95)
+    assert error == pytest.approx(np.sqrt(0.95 * 0.05 / 100))
+
+
+def test_pilot_spread_is_read_from_the_manifest():
+    """The spread is the largest upper 95% limit the pilot recorded (bicmsi 1600 x 10, 0.0944)."""
+    assert truth.pilot_spread() == pytest.approx(0.0944)
+
+
+# ---------------------------------------------------------------------------------------------
+# The mutants: each must turn G7 red while the baseline stays green
+# ---------------------------------------------------------------------------------------------
+
+
+def test_mutant_flipped_sign_turns_g7_red(baseline, monkeypatch):
+    """A fitter that returns the negative of the slope: planted b = 1 is read as b = -1."""
+    assert baseline.ok
+    original = battery._ols_slope
+    monkeypatch.setattr(battery, "_ols_slope", lambda *args: -original(*args))
+    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, scenarios=("sim_null",), robustness=False)
+    assert not red.ok
+    assert any("slope" in f for f in red.failures), red.failures
+
+
+def test_mutant_resampling_iterations_turns_g7_red(monkeypatch):
+    """A bootstrap that resamples below the cluster (each run its own unit) where runs share a dispatch."""
+    assert clustered().ok
+    original = battery.cluster_bootstrap
+
+    def finer(values, cluster_index, *args, **kwargs):
+        return original(values, np.arange(np.asarray(cluster_index).size), *args, **kwargs)
+
+    monkeypatch.setattr(battery, "cluster_bootstrap", finer)
+    red = clustered()
+    assert not red.ok, "treating runs of one dispatch as independent left coverage above the threshold"
+
+
+def test_mutant_dropped_cell_turns_g7_red(baseline, monkeypatch):
+    """A loader that loses every run of one cell: its intervals are missing, which is a miss."""
+    assert baseline.ok
+    original = load.from_columns
+
+    def without_cell(tables, dictionaries, **kwargs):
+        runs = tables["runs"]
+        gone = (np.asarray(runs["host"]) == "mac") & (np.asarray(runs["path"]) == "single_node_read")
+        keep = ~gone
+        kept_ids = set(np.asarray(runs["run_id"])[keep])
+        out = {"runs": {c: np.asarray(v)[keep] for c, v in runs.items()}}
+        for name in ("stages", "throughput"):
+            if name in tables:
+                mask = np.array([r in kept_ids for r in tables[name]["run_id"]])
+                out[name] = {c: np.asarray(v)[mask] for c, v in tables[name].items()}
+        return original(out, dictionaries, **kwargs)
+
+    monkeypatch.setattr(load, "from_columns", without_cell)
+    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, scenarios=("sim_null",), robustness=False)
+    assert not red.ok
+    assert any("mac" in f for f in red.failures), red.failures
+
+
+def test_mutant_excluded_runs_in_bootstrap_turns_g7_red(baseline, monkeypatch):
+    """A loader that keeps the runs the harness excluded: they reach the bootstrap and G7 reports it."""
+    assert baseline.ok
+    monkeypatch.setattr(load, "_kept_mask", lambda excluded, signature_ok: np.ones(np.asarray(excluded).shape, dtype=bool))
+    red = truth.run_truth(SIMS, SPREAD, SEED, B=B, threshold=TOLERANT, scenarios=("sim_null",), robustness=False)
+    assert not red.ok
