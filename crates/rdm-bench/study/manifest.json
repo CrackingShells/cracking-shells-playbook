@@ -173,6 +173,46 @@
       "change": "Six wide P3 ceiling paths join the grid and the dictionary: ceiling_list_with_meta, ceiling_stat_by_name (Windows), ceiling_list_bulk_attr (macOS), ceiling_list_statx_loop and ceiling_list_statx_uring (Linux), ceiling_decode_value_mimalloc. dictionary.json lists them in path and ceiling_mode; cells_expected.csv asks each host only for the cells it can run, at 1.6k and 16k aged. The simulator plants a base, slope and stage shares for each (planted.json).",
       "reason": "Eliott's ruling of 2026-12-07 that no gain is dismissed as small: the listing, by-name, bulk and batched metadata calls and the allocator in decode are measured on every OS they exist on, as ceilings.",
       "effect_on_claim": "None on SQ1 to SQ3 or their lines; the new cells are P3 ceilings (profile-on, n = 3). The planted values for the Windows and Linux cells and for the io_uring batching are assumptions, as the planted.json source comments say, and claim no gain."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "pilot_spread: run-to-run spread of the per-run median of warm_read_nochange (profile-off, 10 runs): mac 1600x10: sd(ln) 0.0189, upper 95% limit 0.0311; mac 16000x10: sd(ln) 0.0211, upper 95% limit 0.0347; dlb2 1600x10: sd(ln) 0.0050, upper 95% limit 0.0083; dlb2 16000x10: sd(ln) 0.0032, upper 95% limit 0.0053; bicmsi 1600x10: sd(ln) 0.0574, upper 95% limit 0.0944; bicmsi 16000x10: sd(ln) 0.0192, upper 95% limit 0.0316",
+      "reason": "P7 (exploratory), data/pilot/<host>/ and leaves/pilot/01-report.md; sd of the log of the per-run median, upper limit by sizing.spread_upper_limit, 9 degrees of freedom, level 0.95",
+      "effect_on_claim": "None on the lines. It feeds analysis_truth (noise at the pilot spread) and the sizing of n."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "proposed_n: n = 16 runs per size for the 16k battery cells (sizing.size_runs on the upper limit of the worst host, Mac 0.0347; slope target b = 0.05 against the line 0.1, 90% CI half-width at most 10% of the distance). Per host: mac 16, dlb2 2, bicmsi 13",
+      "reason": "R01, Sample size and budget: sized from the upper confidence limit, never the observed effect; runs start at n = 10 and the first 10 stand",
+      "effect_on_claim": "None on the lines; a proposal until Eliott agrees it (n_agreed)."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "minimum_detectable_effect: at n = 16 the minimum detectable slope (80% power, 90% CI, line 0.1) is mac 0.0926, dlb2 0.0989, bicmsi 0.0932; at n = 10 it is mac 0.0906, dlb2 0.0986, bicmsi 0.0915 (mac, dlb2, bicmsi); sensitivity curve over n = 3 to 100 in leaves/pilot/01-report.md",
+      "reason": "sizing.min_detectable_slope on the spread upper limits",
+      "effect_on_claim": "Slopes between about 0.09 and 0.1 cannot be told from the line at this n; reported with the SQ1 and SQ2 intervals."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "ci_16k_cell: CI keeps the 16k x 10x cell on Linux and macOS and drops it on Windows as ci_budget (matrix --skip <cell> --reason ci_budget); bic-msi carries it. Generation of 16k x 10x: 286 s wall and 1 053 s CPU on the Mac, unpack 33.5 min on bic-msi (assumed 26.4), 10.3 s on dlb2 (assumed 249 s)",
+      "reason": "R01: if generating 16k x 10x through the store exceeds the CI job budget, CI drops that cell. A proposal from the pilot numbers; run_ci re-measures it on its first dispatch and may reverse it",
+      "effect_on_claim": "SQ1 to SQ3 at 16k x 10x on Windows rest on bic-msi alone."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035",
+      "agreed_by": "Eliott",
+      "change": "n_agreed: n = 16 runs per size for the battery cells, as proposed_n. Eliott, 2026-12-08, verbatim: \"I also confirm that 16 runs per cell is okay.\"",
+      "reason": "Gate [n] of the pilot; reported to the pilot leaf by the coordinator, who relayed his words. The first 10 runs collected at n = 10 stand and runs 11 to 16 are added.",
+      "effect_on_claim": "None on the lines. The half-width at n = 16 is 0.0049 against a target of 0.005 for b = 0.05 on the worst host."
     }
   ]
 }
