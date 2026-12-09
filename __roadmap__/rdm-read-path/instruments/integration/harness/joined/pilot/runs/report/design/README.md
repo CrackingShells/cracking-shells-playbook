@@ -14,7 +14,7 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
 - [ ] `findings_report` is merged with its verifier's verdict
 
 ## Success Gates
-- ✅ Every recommendation in the report cites a P1 or P3 row id of `02-findings_baseline_v0.md`
+- ✅ Every recommendation in the report cites a P1 or P3 row id of `06-findings_baseline_v0.md`
 - ✅ Eliott has approved the report, recorded in its header
 - ✅ The redesign leaves and the rerun of the battery as closing evidence are listed for the amendment that follows
 

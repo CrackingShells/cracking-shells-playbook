@@ -321,7 +321,7 @@ kind = "leaf"
 level = 7
 globs = [
     "crates/rdm-bench/study/regenerate_findings.py",
-    "__reports__/rdm_read_path_efficiency/02-findings_baseline_v0.md",
+    "__reports__/rdm_read_path_efficiency/06-findings_baseline_v0.md",
     "crates/rdm-bench/study/figures/real/**",
     # Amendment A5 (Eliott, 2026-12-08): the battery's fitted line in the log-log figure.
     "crates/rdm-bench/analysis/rdm_analysis/figures.py",

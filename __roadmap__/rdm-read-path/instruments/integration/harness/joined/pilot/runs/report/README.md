@@ -8,7 +8,7 @@ Level 5 of the `rdm-read-path` campaign. The findings report is the first readin
 - [R02 writing-reports skill](https://github.com/CrackingShells/Pinion) — the findings report type
 
 ## Goal
-`02-findings_baseline_v0.md` states what the baseline shows, every number regenerable from the datasets with its dataset id.
+`06-findings_baseline_v0.md` states what the baseline shows, every number regenerable from the datasets with its dataset id.
 
 ## Pre-conditions
 - [ ] `run_mac`, `run_dlb2`, `run_bicmsi`, `run_ci` and `analysis_truth` are merged
