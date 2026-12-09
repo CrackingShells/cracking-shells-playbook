@@ -111,9 +111,16 @@ def _locations(ds, host):
     return sorted({str(v) for v in seen}) or ["default"]
 
 
-def _frame(fig, title, subtitle, label, handles):
+def _unmeasured(hosts, cells):
+    """The hosts that have no cell in this figure, as a subtitle clause: a host the study does not measure here is said so, never given an empty panel."""
+    present = {c[0] for c in cells}
+    missing = [h for h in hosts.order if h not in present]
+    return f"; not measured on: {', '.join(missing)}" if missing else ""
+
+
+def _frame(fig, title, subtitle, label, handles, unmeasured=""):
     fig.suptitle(title, x=0.01, y=0.995, ha="left", fontsize=11, color=INK)
-    fig.text(0.01, 0.966, subtitle, ha="left", fontsize=8, color=INK2)
+    fig.text(0.01, 0.966, subtitle + unmeasured, ha="left", fontsize=8, color=INK2)
     fig.text(0.01, 0.004, f"dataset: {label}", ha="left", va="bottom", fontsize=7, color=INK2)
     fig.legend(handles=handles, loc="upper left", ncol=min(len(handles), 9), fontsize=7, frameon=False, bbox_to_anchor=(0.005, 0.952))
 
@@ -175,7 +182,7 @@ def plot_latency_loglog(ds, result, *, expected=None, label="") -> Figure:
         _frame(fig, "Latency against files, log-log (SQ1, SQ2 and the exploratory paths)",
                "median of run medians with its 95% cluster-bootstrap interval; dashed: the b = 0.1 slope; "
                "text: the fitted slope b with its 90% interval", label,
-               hosts.handles(Line2D([], [], color=INK2, ls="--", lw=1.2, label="b = 0.1 reference"), _nodata_handle()))
+               hosts.handles(Line2D([], [], color=INK2, ls="--", lw=1.2, label="b = 0.1 reference"), _nodata_handle()), unmeasured=_unmeasured(hosts, cells))
     return fig
 
 
@@ -246,7 +253,7 @@ def plot_reads_per_second(ds, result, *, expected=None, label="") -> Figure:
         fig.get_layout_engine().set(rect=(0, 0.02, 1, 0.9))
         _frame(fig, "Reads per second against threads T and processes P (SQ3)",
                "median of run reads/s with its one-sided 95% bounds; a concurrent writer in the right-hand panels", label,
-               hosts.handles(Line2D([], [], color=INK2, ls="--", lw=1.2, label=f"{target:g} reads/s"), _nodata_handle()))
+               hosts.handles(Line2D([], [], color=INK2, ls="--", lw=1.2, label=f"{target:g} reads/s"), _nodata_handle()), unmeasured=_unmeasured(hosts, cells))
     return fig
 
 
@@ -306,7 +313,7 @@ def plot_stage_shares(ds, result, *, expected=None, label="") -> Figure:
         _frame(fig, "Exclusive stage shares of the wall time at 16k nodes (P1)",
                "a bar per host in each history group (1x, then 10x), a panel per path; segments sum to 1 and the "
                "top one is the unattributed time; ! marks a closure gap above 5%", label,
-               swatches + [_nodata_handle()])
+               swatches + [_nodata_handle()], unmeasured=_unmeasured(hosts, cells))
     return fig
 
 
@@ -395,7 +402,7 @@ def plot_option_ceilings(ds, result, *, expected=None, label="") -> Figure:
         _frame(fig, "Option ceilings (P3) beside today's cost",
                "filled: the ceiling of each option; open: today's path it targets; an option is worth its cost "
                "at 2x or more, a filled dot at or left of half the open one", label,
-               hosts.handles(Line2D([], [], color=INK2, marker="o", mfc="white", ls="", ms=4.5, label="today's path"), _nodata_handle()))
+               hosts.handles(Line2D([], [], color=INK2, marker="o", mfc="white", ls="", ms=4.5, label="today's path"), _nodata_handle()), unmeasured=_unmeasured(hosts, cells))
     return fig
 
 

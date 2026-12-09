@@ -75,20 +75,26 @@ def test_planted_slope_is_recovered_by_plain_ols(written, planted, scenario):
     files = numeric(runs["files"])
     keep = kept_latency(runs)
     spec = planted["scenarios"][scenario]
+    with open(STUDY / "cells_expected.csv", newline="") as handle:
+        grid = list(csv.DictReader(handle))
     checked = 0
     for host in np.unique(runs["host"]):
         for history in ("1", "10"):
             for path in SQ_PATHS:
+                # the sizes the grid lists for this slope: 5 on a lab host, 3 (history 1) or 2 (history 10) on CI, none where the path is not run
+                want_sizes = {r["nodes"] for r in grid if (r["host"], r["history"], r["path"], r["build_profile"]) == (host, history, path, "off")}
                 sel = keep & (runs["host"] == host) & (runs["history"] == history) & (runs["path"] == path)
                 sizes = np.unique(files[sel])
-                assert len(sizes) == 5, f"{scenario} {host} {history} {path}: {len(sizes)} sizes"
+                assert len(sizes) == len(want_sizes), f"{scenario} {host} {history} {path}: {len(sizes)} sizes, the grid lists {len(want_sizes)}"
+                if len(sizes) < 2:
+                    continue
                 x = np.log(sizes)
                 y = np.log([np.median(median[sel & (files == s)]) for s in sizes])
                 b = ols_slope(x, y)
                 want = spec["slope"]["by_path"][path]
                 assert abs(b - want) < 0.08, f"{scenario} {host} h{history} {path}: OLS {b:.3f}, planted {want}"
                 checked += 1
-    assert checked == 6 * 2 * len(SQ_PATHS)
+    assert checked >= 3 * 2 * len(SQ_PATHS)  # the lab hosts' six slopes each, and the CI slopes the grid lists
 
 
 def test_planted_slopes_sit_on_each_side_of_the_line(planted):
@@ -141,7 +147,8 @@ def test_stage_shares_sum_to_planted_closure(written, planted, scenario):
         for stage, want in shares.items():
             sel = (paths == path) & (names == stage)
             if sel.any():
-                assert abs(share[sel].mean() - want) < 0.02, f"{scenario} {path} {stage}"
+                runs_here = len({r for r in run_ids[is_span][sel]})
+                assert abs(share[sel].mean() - want) < (0.02 if runs_here >= 9 else 0.05), f"{scenario} {path} {stage}"  # a probe cell has 3 runs
     assert set(np.unique(paths)) <= set(spec["stage_shares"])
 
 
@@ -232,19 +239,15 @@ def test_spread_is_the_log_scale_sd_and_the_noise_is_heavy_tailed(written, plant
 
 
 
-def test_every_expected_cell_is_present_and_exclusions_carry_reasons(written):
+def test_every_expected_cell_is_present_and_nothing_is_excluded(written):
     with open(STUDY / "cells_expected.csv", newline="") as handle:
         want = {(r["host"], r["nodes"], r["history"], r["path"], r["build_profile"]) for r in csv.DictReader(handle)}
     for scenario in SCENARIOS:
         runs = written[scenario]["runs"]
         got = set(zip(runs["host"], runs["nodes"], runs["history"], runs["path"], runs["build_profile"]))
         assert got == want, f"{scenario}: {len(want - got)} cells missing, {len(got - want)} unexpected"
-        excluded = runs["excluded"] == "1"
-        assert excluded.any(), f"{scenario}: no exclusion rows, the attrition path is not exercised"
-        assert set(runs["exclusion_reason"][excluded]) == {"ci_budget"}  # the only exclusion since A2 removed the load gate
-        assert (runs["exclusion_reason"][~excluded] == "NA").all()
-        for col in ("median_ns", "p95_ns", "signature_ok", "master_hash", "copy_method", "wall_ns"):
-            assert (runs[col][excluded] == "NA").all(), col
+        # nothing is excluded: no load gate since A2, no ci_budget cell since the CI resize
+        assert (runs["excluded"] == "0").all() and (runs["exclusion_reason"] == "NA").all()
         # clusters: the run on a host, the dispatch on CI
         host_rows = np.isin(runs["host"], ["mac", "dlb2", "bicmsi"])
         assert (runs["cluster_id"][host_rows] == runs["run_id"][host_rows]).all()
@@ -255,7 +258,7 @@ def test_every_expected_cell_is_present_and_exclusions_carry_reasons(written):
         for key, cluster in zip(zip(runs["host"][ci], runs["nodes"][ci], runs["history"][ci], runs["path"][ci],
                                     runs["build_profile"][ci]), runs["cluster_id"][ci]):
             per_cell.setdefault(key, []).append(cluster)
-        assert all(len(c) == len(set(c)) == 9 for key, c in per_cell.items() if key[:3] != ("windows", "16000", "10"))
+        assert all(len(c) == len(set(c)) == 9 for c in per_cell.values())
         assert len(set(runs["run_id"])) == len(runs["run_id"])
 
 
@@ -380,20 +383,6 @@ def test_defaults_take_host_runs_from_the_grid_and_nine_dispatches_of_one_run():
     finally:
         simulate.argparse.ArgumentParser.parse_args = real_parse
     assert (parser_defaults["runs_per_cell"], parser_defaults["dispatches"], parser_defaults["runs_per_dispatch"]) == (None, 9, 1)
-
-
-def test_the_planted_ci_budget_drops_the_last_dispatch(written, planted):
-    for scenario in SCENARIOS:
-        assert planted["scenarios"][scenario]["exclusions"]["ci_budget"] == [
-            {"host": "windows", "nodes": 16000, "history": 10, "dispatch": 9}]
-        runs = written[scenario]["runs"]
-        cell = (runs["host"] == "windows") & (runs["nodes"] == "16000") & (runs["history"] == "10")
-        dropped = cell & (runs["exclusion_reason"] == "ci_budget")
-        assert set(runs["cluster_id"][dropped]) == {"windows-d9"}
-        paths = np.unique(runs["path"][cell])
-        for path in paths:
-            kept = cell & (runs["path"] == path) & (runs["excluded"] == "0")
-            assert len(set(runs["cluster_id"][kept])) == 8, path  # K = 8 dispatches left
 
 
 def test_a_3x3_dataset_is_still_generated_with_clusters_shared_within_a_dispatch(planted):

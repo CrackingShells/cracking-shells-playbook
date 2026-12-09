@@ -324,9 +324,6 @@ def _scenario(kind):
         "stage_shares": {p: _shares(w, closure) for p, w in weights.items()},
         "reads_per_s": rates,
         "throughput": {"window_s": 10, "writer_rate_per_s": 5.0},
-        "exclusions": {
-            "ci_budget": [{"host": "windows", "nodes": 16000, "history": 10, "dispatch": 9}],
-        },
     }
 
 
@@ -407,15 +404,11 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
     host_runs = runs_c if runs_per_cell is None else np.full(len(runs_c), runs_per_cell)
     n_kept = np.where(ci_c, dispatches * runs_per_dispatch, host_runs)
 
-    # rows: the runs of every cell (no load gate since amendment A2: only `ci_budget` excludes a run)
+    # rows: the runs of every cell (no load gate since amendment A2 and no `ci_budget` cell since the CI resize: the simulator excludes nothing, the CI cells being what `cells_expected.csv` lists)
     cell = np.repeat(np.arange(n_cells), n_kept)
     pos = np.arange(len(cell)) - np.repeat(np.cumsum(n_kept) - n_kept, n_kept)
     dispatch = np.where(ci_c[cell], pos // runs_per_dispatch, 0)
     reason = np.full(len(cell), "NA", dtype="<U16")
-    for entry in planted["exclusions"]["ci_budget"]:
-        hit = ((host_c[cell] == entry["host"]) & (nodes_c[cell] == str(entry["nodes"]))
-               & (history_c[cell] == str(entry["history"])) & (dispatch == entry["dispatch"] - 1))
-        reason[hit] = "ci_budget"
     n = len(cell)
     started = reason == "NA"
 
@@ -485,7 +478,7 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
     wall = np.rint(np.where(has_rate, window_ns, wall))
 
     # the starting conditions: load (a covariate, never a gate), page faults, what was copied and how
-    load = np.where(reason == "ci_budget", rng.uniform(0.1, 0.5, n), rng.uniform(0.2, 0.9, n) * gate)
+    load = rng.uniform(0.2, 0.9, n) * gate
     cpu_busy = rng.uniform(1.0, 8.0, n)
     load, cpu_busy = np.where(starved, starved_load, load), np.where(starved, starved_load, cpu_busy)
     page_faults = np.where(started, np.maximum(0, np.rint(150 + 0.05 * files + 30 * rng.standard_normal(n))), np.nan)

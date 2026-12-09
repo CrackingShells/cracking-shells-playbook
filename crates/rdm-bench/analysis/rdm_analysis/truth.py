@@ -48,6 +48,9 @@ ROBUST = "sim_robust"
 THRESHOLD = 0.93
 SIDES = ("two_sided", "lower", "upper")
 GATED_SIDES = {"slope": ("lower", "upper"), "throughput": ("lower", "upper"), "median": ("two_sided",), "shares": ("two_sided",)}
+LAB_HOSTS = ("mac", "dlb2", "bicmsi")
+GATED_ROLES = ("battery",)  # the confirmatory battery (g7_gate_scope, manifest evolution log): SQ1 to SQ3 on the lab hosts' battery cells
+MC_SIGMAS = 2.0  # a group fails when coverage + MC_SIGMAS x its Monte Carlo error is below the threshold
 _PILOT_ENTRY = "pilot_spread:"
 _UPPER_LIMIT = re.compile(r"upper 95% limit ([0-9.]+)")
 
@@ -68,6 +71,7 @@ class Coverage:
     kind: str  # slope, throughput, median or shares
     sq: str  # SQ1, SQ2, SQ3, explore, or P1 for the stage shares
     host: str
+    role: str  # the grid's role of the cells: battery, P1, P4, ci, ... (`cells_expected.csv`)
     side: str  # two_sided, lower or upper
     gated: bool
     covered: int
@@ -83,7 +87,8 @@ class ScenarioReport:
     expected_pattern: str  # the pattern of the planted truth: support (H1) or evidence_against (H0)
     coverage: list[Coverage]
     outcome_rates: dict[tuple[str, str], Rate]  # (sq, outcome) over the cells of that SQ that have a line
-    pattern_rates: dict[str, Rate]  # pattern of all hosts, over the simulations
+    pattern_rates: dict[str, Rate]  # pattern of the lab hosts (the confirmatory battery), over the simulations
+    all_pattern_rates: dict[str, Rate]  # pattern of every host, CI included
     host_pattern_rates: dict[str, dict[str, Rate]]
     errors: list[str]  # a simulation the analysis could not read: each one is a failure
     seconds: float
@@ -96,6 +101,7 @@ class TruthResult:
     scenarios: dict[str, ScenarioReport]
     robustness: ScenarioReport | None
     failures: list[str] = field(default_factory=list)
+    marginal: list[str] = field(default_factory=list)  # gated groups below the threshold but within their Monte Carlo error: reported, not failed
 
     @property
     def ok(self) -> bool:
@@ -122,7 +128,7 @@ def pattern_rates(patterns) -> dict[str, Rate]:
 
 
 def pilot_spread(manifest: str | Path | None = None) -> float:
-    """The spread the pilot recorded: the largest upper 95% limit in the manifest's `pilot_spread` entry.
+    """The spread the pilot recorded: the largest upper 95% limit over the manifest's `pilot_spread` entries.
 
     The entry is prose in the evolution log, so it is read with a pattern. The largest limit is the
     conservative one (R01 sizes on the upper limit, never the observed value).
@@ -131,9 +137,9 @@ def pilot_spread(manifest: str | Path | None = None) -> float:
     entries = [e["change"] for e in json.loads(path.read_text())["evolution_log"] if str(e.get("change", "")).startswith(_PILOT_ENTRY)]
     if not entries:
         raise ValueError(f"{path.name}: the evolution log has no '{_PILOT_ENTRY}' entry")
-    limits = [float(m) for m in _UPPER_LIMIT.findall(entries[-1])]
+    limits = [float(m) for entry in entries for m in _UPPER_LIMIT.findall(entry)]
     if not limits:
-        raise ValueError(f"{path.name}: the pilot_spread entry names no 'upper 95% limit'")
+        raise ValueError(f"{path.name}: the pilot_spread entries name no 'upper 95% limit'")
     return max(limits)
 
 
@@ -159,6 +165,47 @@ def _share_truth(spec: dict, path, stage) -> float:
     return float(spec["stage_shares"][path].get(stage, 0.0)) if stage else float("nan")
 
 
+def _read_grid() -> list[dict]:
+    with open(STUDY / "cells_expected.csv", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _roles(grid: list[dict]):
+    """`role_of(host, path, nodes, history, build)`: the role of a cell row; nodes 0 asks for a slope's, the role its cells share."""
+    cells = {(r["host"], r["path"], r["nodes"], r["history"], r["build_profile"]): r["role"] for r in grid}
+    slopes: dict[tuple, set] = {}
+    for (host, path, _, history, build), role in cells.items():
+        slopes.setdefault((host, path, history, build), set()).add(role)
+
+    def role_of(host, path, nodes, history, build):
+        if str(nodes) == "0":
+            return "+".join(sorted(slopes.get((host, path, str(history), build), {""})))
+        return cells.get((host, path, str(nodes), str(history), build), "")
+
+    return role_of
+
+
+def _expected_groups(grid: list[dict]) -> set[tuple]:
+    """The (kind, sq, host, role) groups the grid says the battery must estimate, derived from the grid alone."""
+    role_of = _roles(grid)
+    sq_of = {path: sq for sq, paths in battery.SQ_PATHS.items() for path in paths}
+    out, levels = set(), {}
+    for r in grid:
+        host, path, nodes, history, build = r["host"], r["path"], r["nodes"], r["history"], r["build_profile"]
+        if build == "off" and (path in sq_of or path in battery.EXPLORATORY_PATHS):
+            sq = sq_of.get(path, "explore")
+            out.add(("median", sq, host, r["role"]))
+            levels.setdefault((host, path, history), set()).add(nodes)
+        elif build == "off" and path in battery.SQ3_PATHS:
+            out.add(("throughput", "SQ3", host, r["role"]))
+        elif build == "on" and nodes == str(battery.SHARE_NODES) and not path.startswith(("control", "ceiling")):
+            out.add(("shares", "P1", host, r["role"]))
+    for (host, path, history), nodes in levels.items():
+        if len(nodes) >= 2:
+            out.add(("slope", sq_of.get(path, "explore"), host, role_of(host, path, 0, history, "off")))
+    return out
+
+
 @dataclass
 class _Frame:
     """The intervals of one scenario, fixed by the first simulation read: identity, truth, hits so far."""
@@ -168,6 +215,7 @@ class _Frame:
     kind: np.ndarray
     sq: np.ndarray
     host: np.ndarray
+    role: np.ndarray
     lower: list = field(default_factory=list)  # one bool row per simulation: planted >= lo
     upper: list = field(default_factory=list)  # planted <= hi
 
@@ -187,7 +235,10 @@ def _frame_of(spec: dict, cols: dict, shares: dict) -> _Frame:
         + [_share_truth(spec, p, s) for p, s in zip(shares["path"], shares["stage"])]
     )
     sq = np.concatenate([cols["sq"].astype(str), np.full(n_shares, "P1")])
-    return _Frame(ident, truth, ident["kind"], sq, ident["host"])
+    role_of = _roles(_read_grid())
+    role = np.array([role_of(h, p, n, hist, "off") for h, p, n, hist in zip(cols["host"], cols["path"], cols["nodes"], cols["history"])]
+                    + [role_of(h, p, n, hist, "on") for h, p, n, hist in zip(shares["host"], shares["path"], shares["nodes"], shares["history"])])
+    return _Frame(ident, truth, ident["kind"], sq, ident["host"], role)
 
 
 def _bounds(cols: dict, shares: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -231,19 +282,23 @@ def _one_simulation(task):
     try:
         ds = load.from_columns(make(spec, spread, seed, **shape), dictionaries)
         result = battery.run_battery(ds, B=B, seed=seed)
-        return result.to_columns(), result.shares_to_columns(), {k: v.value for k, v in result.pattern.items()}, None
+        pattern = {k: v.value for k, v in result.pattern.items()}
+        pattern["lab"] = battery.pattern_of([r for r in result.rows if r.host in LAB_HOSTS]).value
+        if result.absent_hosts:
+            return None, None, None, f"ValueError: the analysis has no data for hosts {list(result.absent_hosts)}"
+        return result.to_columns(), result.shares_to_columns(), pattern, None
     except Exception as error:  # a simulation the analysis cannot read is a red G7, reported with the simulation
         return None, None, None, f"{type(error).__name__}: {error}"
 
 
 def _scenario(name: str, spec: dict, make, sims: int, spread: float, seed: int, dictionaries: dict, B: int,
-              gated: bool, shape: dict, progress: bool, pool) -> ScenarioReport:
+              gated: bool, shape: dict, progress: bool, pool, gated_hosts=LAB_HOSTS, gated_roles=GATED_ROLES) -> ScenarioReport:
     started = time.perf_counter()
     seeds = [int(s) for s in np.random.SeedSequence([seed, sum(map(ord, name))]).generate_state(sims, dtype=np.uint32)]
     tasks = [(make, spec, spread, s, dictionaries, B, shape) for s in seeds]
     outputs = map(_one_simulation, tasks) if pool is None else pool.map(_one_simulation, tasks, chunksize=1)
     frame: _Frame | None = None
-    errors, patterns, hosts_pattern, outcomes = [], [], {}, {}
+    errors, patterns, lab_patterns, hosts_pattern, outcomes = [], [], [], {}, {}
     for i, (cols, shares, pattern, error) in enumerate(outputs):
         if error is None:
             if frame is None:
@@ -258,8 +313,9 @@ def _scenario(name: str, spec: dict, make, sims: int, spread: float, seed: int, 
             frame.lower.append(frame.truth >= lo)
             frame.upper.append(frame.truth <= hi)
         patterns.append(pattern["all"])
+        lab_patterns.append(pattern["lab"])
         for host, value in pattern.items():
-            if host != "all":
+            if host not in ("all", "lab"):
                 hosts_pattern.setdefault(host, []).append(value)
         for sq, outcome in zip(cols["sq"], cols["outcome"]):
             if outcome != "":
@@ -267,7 +323,7 @@ def _scenario(name: str, spec: dict, make, sims: int, spread: float, seed: int, 
         if progress and (i + 1) % 50 == 0:
             print(f"  {name}: {i + 1}/{sims} simulations, {time.perf_counter() - started:.0f} s", file=sys.stderr, flush=True)
     ran = len(patterns)
-    coverage = _coverage(frame, gated)
+    coverage = _coverage(frame, gated, gated_hosts, gated_roles)
     n_rows = {sq: int(np.sum((frame.sq == sq) & np.isin(frame.kind, ("slope", "throughput")))) for sq in {s for s, _ in outcomes}} if frame else {}
     outcome_rates = {}
     for (sq, outcome), seen in outcomes.items():
@@ -275,30 +331,31 @@ def _scenario(name: str, spec: dict, make, sims: int, spread: float, seed: int, 
         outcome_rates[(sq, outcome)] = Rate(len(seen) / (n_rows[sq] * ran), error, n_rows[sq] * ran)
     return ScenarioReport(
         scenario=name, sims=ran, expected_pattern=_expected_pattern(spec), coverage=coverage, outcome_rates=outcome_rates,
-        pattern_rates=pattern_rates(patterns), host_pattern_rates={h: pattern_rates(p) for h, p in sorted(hosts_pattern.items())},
+        pattern_rates=pattern_rates(lab_patterns), all_pattern_rates=pattern_rates(patterns), host_pattern_rates={h: pattern_rates(p) for h, p in sorted(hosts_pattern.items())},
         errors=errors, seconds=time.perf_counter() - started,
     )
 
 
-def _coverage(frame: _Frame | None, gated: bool) -> list[Coverage]:
+def _coverage(frame: _Frame | None, gated: bool, gated_hosts, gated_roles) -> list[Coverage]:
     if frame is None or not frame.lower:
         return []
     lower, upper = np.array(frame.lower), np.array(frame.upper)  # (sims, intervals)
     held = {"lower": lower, "upper": upper, "two_sided": lower & upper}
     out = []
-    keys = sorted({(k, s, h) for k, s, h in zip(frame.kind, frame.sq, frame.host) if k})
-    for kind, sq, host in keys:
-        columns = (frame.kind == kind) & (frame.sq == sq) & (frame.host == host) & np.isfinite(frame.truth)
+    keys = sorted({(k, s, h, r) for k, s, h, r in zip(frame.kind, frame.sq, frame.host, frame.role) if k})
+    for kind, sq, host, role in keys:
+        columns = (frame.kind == kind) & (frame.sq == sq) & (frame.host == host) & (frame.role == role) & np.isfinite(frame.truth)
         for side in SIDES:
             hits = held[side][:, columns]
             rate, error = coverage_with_mc_error(hits)
-            out.append(Coverage(kind, sq, host, side, gated and side in GATED_SIDES[kind], int(hits.sum()), hits.size, rate, error))
+            in_scope = gated and host in gated_hosts and role in gated_roles and side in GATED_SIDES[kind] and sq != "explore"
+            out.append(Coverage(kind, sq, host, role, side, in_scope, int(hits.sum()), hits.size, rate, error))
     return out
 
 
 def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold: float = THRESHOLD,
               dispatches: int = 9, runs_per_dispatch: int = 1, scenarios=SCENARIOS, robustness: bool = True,
-              min_draws: int = 1, gated_kinds=tuple(GATED_SIDES), jobs: int = 1, progress: bool = False) -> TruthResult:
+              min_draws: int = 1, gated_hosts=LAB_HOSTS, gated_roles=GATED_ROLES, jobs: int = 1, progress: bool = False) -> TruthResult:
     """The real analysis on `sims` simulations of each scenario, and once on the robustness case.
 
     `spread` is the log-scale sd of the run noise (the pilot's, from `pilot_spread`). `B` is the
@@ -307,7 +364,12 @@ def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold
     shape with `runs_per_dispatch` > 1 is the only one where the resampling unit can be told apart).
     A group of fewer than `min_draws` intervals is reported and not gated (at a reduced simulation
     count a one-cell group is a handful of draws); the 1 000-simulation run leaves it at 1.
-    Only the kinds in `gated_kinds` can fail the run (all four by default; the others are reported).
+    The gate is the confirmatory battery (`g7_gate_scope`): medians and slope bounds of the SQ1 and SQ2
+    cells, and the SQ3 bounds, of the `gated_hosts` (the lab hosts) whose cells have a role in `gated_roles`
+    (`battery`: so SQ3 is the 16-run `conc_procs_p30_w0` cell alone). Every other group is reported with
+    its coverage. A gated group fails when coverage + 2 x its Monte Carlo error is below `threshold`; below
+    it but within that it is `marginal`, listed and not failed. A host dropped from the data, or a group
+    the grid expects and the analysis did not return (or the reverse), is a failure too.
     `jobs` > 1 spreads the simulations over a process pool; the result is the same as with 1 for one
     seed (each simulation's seed comes from its index). Patches made in this process reach only `jobs=1`.
     The result's `failures` say what is red; `ok` is true when there are none.
@@ -320,35 +382,48 @@ def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold
     try:
         for name in scenarios:
             reports[name] = _scenario(name, planted["scenarios"][name], simulate.simulate_dataset, sims, spread, seed,
-                                      dictionaries, B, True, shape, progress, pool)
+                                      dictionaries, B, True, shape, progress, pool, gated_hosts, gated_roles)
         if robustness:
             robust = _scenario(ROBUST, planted["scenarios"][ROBUST], simulate.simulate_robustness, 1, spread, seed,
                                dictionaries, B, False, shape, progress, None)
     finally:
         if pool is not None:
             pool.shutdown()
-    failures = []
+    failures, marginal = [], []
+    expected = _expected_groups(_read_grid())
     for name, report in reports.items():
         failures += [f"{name}: {e}" for e in report.errors]
         if report.sims == 0 and not report.errors:
             failures.append(f"{name}: no simulation ran")
-        failures += [
-            f"{name}: {c.kind} {c.sq} {c.host} {c.side} coverage {c.rate:.3f} +- {c.mc_error:.3f} below {threshold}"
-            for c in report.coverage if c.gated and c.kind in gated_kinds and c.n >= min_draws and not c.rate >= threshold
-        ]
-    return TruthResult(spread, threshold, reports, robust, failures)
+        seen = {(c.kind, c.sq, c.host, c.role) for c in report.coverage}
+        if report.coverage and seen != expected:
+            failures.append(f"{name}: the analysis' groups differ from the grid's: missing {sorted(expected - seen)[:4]}, unexpected {sorted(seen - expected)[:4]}")
+        for c in report.coverage:
+            if not (c.gated and c.n >= min_draws):
+                continue
+            text = f"{name}: {c.kind} {c.sq} {c.host} {c.role} {c.side} coverage {c.rate:.3f} +- {c.mc_error:.3f} below {threshold}"
+            if not c.rate + MC_SIGMAS * c.mc_error >= threshold:
+                failures.append(text)
+            elif not c.rate >= threshold:
+                marginal.append(text)
+    return TruthResult(spread, threshold, reports, robust, failures, marginal)
 
 
-COVERAGE_HEADER = ["scenario", "kind", "sq", "host", "side", "nominal", "measured", "mc_error", "covered", "n", "gated", "sims", "spread"]
-NOMINAL = 0.95  # every interval kind is a 95% interval, or a one-sided 95% bound
+COVERAGE_HEADER = ["scenario", "kind", "sq", "host", "role", "side", "nominal", "measured", "mc_error", "covered", "n", "gated", "sims", "spread"]
+
+
+def nominal(kind: str, side: str) -> float:
+    """The level an interval is advertised at: a slope or SQ3 interval is 90% two-sided (two one-sided 95% bounds), every other one 95%."""
+    return 0.90 if kind in ("slope", "throughput") and side == "two_sided" else 0.95
 
 
 def write_coverage(result: TruthResult, path: str | Path) -> None:
     """The measured coverage of every group as a CSV, for the findings report to print beside its intervals.
 
-    One row per scenario, interval kind, SQ, host and side. `kind`, `sq` and `host` are the keys of the
-    battery's rows (`CellRow.kind`, `.sq`, `.host`; the stage shares are kind `shares`, sq `P1`), so a
-    reader joins on them and prints "nominal 95%, measured 75%" next to an interval. The robustness case
+    One row per scenario, interval kind, SQ, host, role and side. `kind`, `sq` and `host` are the keys of
+    the battery's rows (`CellRow.kind`, `.sq`, `.host`; the stage shares are kind `shares`, sq `P1`) and
+    `role` is the grid's role of the cells (a slope's is the role its cells share), so a reader joins on
+    them and prints "nominal 95%, measured 75%" next to an interval. The robustness case
     is one simulation and is left out.
     """
     with open(path, "w", newline="") as handle:
@@ -356,7 +431,7 @@ def write_coverage(result: TruthResult, path: str | Path) -> None:
         writer.writerow(COVERAGE_HEADER)
         for report in result.scenarios.values():
             for c in report.coverage:
-                writer.writerow([report.scenario, c.kind, c.sq, c.host, c.side, NOMINAL, f"{c.rate:.4f}", f"{c.mc_error:.4f}",
+                writer.writerow([report.scenario, c.kind, c.sq, c.host, c.role, c.side, nominal(c.kind, c.side), f"{c.rate:.4f}", f"{c.mc_error:.4f}",
                                  c.covered, c.n, int(c.gated), report.sims, result.spread])
 
 
@@ -367,19 +442,20 @@ def write_coverage(result: TruthResult, path: str | Path) -> None:
 
 def _print_scenario(report: ScenarioReport, out) -> None:
     print(f"\n== {report.scenario}: {report.sims} simulations in {report.seconds:.0f} s, planted pattern {report.expected_pattern}", file=out)
-    print(f"{'pattern (all hosts)':<28}{'rate':>8}{'mc_error':>10}", file=out)
+    print(f"{'pattern (lab hosts)':<28}{'rate':>8}{'mc_error':>10}   {'(all hosts)':<14}{'rate':>8}{'mc_error':>10}", file=out)
     for pattern, r in report.pattern_rates.items():
-        print(f"{pattern:<28}{r.rate:>8.3f}{r.mc_error:>10.3f}", file=out)
+        a = report.all_pattern_rates[pattern]
+        print(f"{pattern:<28}{r.rate:>8.3f}{r.mc_error:>10.3f}   {'':<14}{a.rate:>8.3f}{a.mc_error:>10.3f}", file=out)
     print(f"{'outcome by question':<28}{'rate':>8}{'mc_error':>10}{'draws':>8}", file=out)
     for (sq, outcome), r in sorted(report.outcome_rates.items()):
         print(f"{sq + ' ' + outcome:<28}{r.rate:>8.3f}{r.mc_error:>10.3f}{r.n:>8}", file=out)
-    print(f"{'coverage':<40}{'side':<11}{'gated':>6}{'covered':>9}{'n':>8}{'rate':>8}{'mc_error':>10}", file=out)
+    print(f"{'coverage (kind sq host role)':<50}{'side':<11}{'gated':>6}{'covered':>9}{'n':>8}{'rate':>8}{'mc_error':>10}", file=out)
     for c in report.coverage:
-        print(f"{c.kind + ' ' + c.sq + ' ' + c.host:<40}{c.side:<11}{'yes' if c.gated else 'no':>6}{c.covered:>9}{c.n:>8}{c.rate:>8.3f}{c.mc_error:>10.3f}", file=out)
+        print(f"{c.kind + ' ' + c.sq + ' ' + c.host + ' ' + c.role:<50}{c.side:<11}{'yes' if c.gated else 'no':>6}{c.covered:>9}{c.n:>8}{c.rate:>8.3f}{c.mc_error:>10.3f}", file=out)
 
 
 def main(argv=None) -> int:
-    """Run G7 and print coverage and pattern rates; exit 1 if any gated coverage is below the threshold."""
+    """Run G7 and print coverage and pattern rates; exit 1 if a gated group fails (coverage + 2 x its Monte Carlo error below the threshold)."""
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.truth", description=main.__doc__)
     parser.add_argument("--sims", type=int, default=1000, help="simulations per scenario (default 1000)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes over the simulations (default: the CPU count); the result does not depend on it")
@@ -402,6 +478,10 @@ def main(argv=None) -> int:
         write_coverage(result, args.coverage_csv)
     total = time.perf_counter() - started
     done = sum(r.sims for r in result.scenarios.values())
+    gated = sum(c.gated for r in result.scenarios.values() for c in r.coverage)
+    print(f"\ngated groups: {gated} (both scenarios; a group fails when coverage + 2 x Monte Carlo error < {args.threshold})")
+    for line in result.marginal:
+        print(f"  MARGINAL {line}")
     print(f"\n{done} simulations in {total:.0f} s ({total / max(done, 1):.2f} s each, robustness included)")
     if result.failures:
         print(f"\nG7 RED: {len(result.failures)} failure(s)")
