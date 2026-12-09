@@ -545,6 +545,23 @@ The four planned figures over every host at once, B = 10 000, seed 20261209: `cr
 - [next run] CI reaches "support" for all hosts in about a quarter of simulations at the pilot's spread (K13). For the redesign's rerun: more replicates per OS, or read the CI cells as per-OS ratios outside the pattern?
 - [later] `ceiling_read_no_revalidate` is under the timer floor everywhere (F6). Redefine it before option B is weighed on it, and decide whether a Defender-on measurement is worth a host (K9).
 
+## Provenance
+
+Every number of the generated tables comes from the datasets below, read through `rdm_analysis.load.load_dataset` after `study_contract.py check` printed `RESULT=OK` for each manifest, and estimated by `rdm_analysis.battery` at B = 10 000, seed 20261209. The sha256 is of each `runs.csv`, 12 hex digits.
+
+<!-- table:provenance -->
+| dataset | host | OS | origin | harness commit | rows | kept | runs.csv sha256 (12) | date |
+|:--|:--|:--|:--|:--|:--|:--|:--|:--|
+| real/mac:runs | mac | macOS | real | a719dac9a040 | 813 | 788 | 8e8ccd0e1d76 | 2026-12-08 |
+| real/dlb2:runs | dlb2 | Linux | real | a719dac9a040 | 825 | 813 | 424b611bc673 | 2026-12-08 |
+| real/bicmsi:runs | bicmsi | Windows | real | a719dac9a040 | 679 | 675 | daec858a8079 | 2026-12-08 |
+| real/ci/macos:runs | macos | macOS | real | 1bbe4f395ce5 | 135 | 135 | bc1094a88356 | 2026-12-09 |
+| real/ci/ubuntu:runs | ubuntu | Linux | real | 1bbe4f395ce5 | 135 | 135 | 94ec5e37f6aa | 2026-12-09 |
+| real/ci/windows:runs | windows | Windows | real | 1bbe4f395ce5 | 207 | 207 | 04dc2bcb637b | 2026-12-09 |
+<!-- /table:provenance -->
+
+The data were last changed by `2bd14d23` (`data(rdm-bench): declare only the runs dataset in the CI manifests`) on `feat/rdm-read-path`; the `regenerate_findings.py` of this report ran on the tree at `a8795013` plus this leaf's commits. The commit ids may change when the branch is rebased; the harness commits and the sha256 above do not. Regeneration: `uv run crates/rdm-bench/study/regenerate_findings.py --check` exits 0 when every table of this file equals a fresh run (5.5 s on the Mac, figures included when it prints; `--check` alone about 3 s).
+
 ## Pointers
 
 - Plan: `01-measurement_plan_v0.md` (R01); roadmap leaf `__roadmap__/rdm-read-path/instruments/integration/harness/joined/pilot/runs/report/findings_report.md`
