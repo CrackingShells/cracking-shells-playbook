@@ -77,6 +77,7 @@ _COPY_METHOD = {"macos": "cp_p", "linux": "cp_p", "windows": "robocopy"}
 # whether the stage's hits follow the number of files read or statted, bytes handled per hit.
 _CACHE = "crates/rdm-engine/src/cache.rs"
 _WRITE = "crates/rdm-engine/src/write.rs"
+_CEILINGS_RS = "crates/rdm-bench/src/cells/ceilings.rs"
 _STAGES = (
     ("cached_campaign.read", 0, _CACHE, 1, False, 0),
     ("store.run", 0, _WRITE, 1, False, 0),
@@ -101,6 +102,9 @@ _STAGES = (
     ("write.fsync", 1, _WRITE, 8, False, 0),
     ("write.dir_sync", 1, _WRITE, 9, False, 0),
     ("lock.acquire", 1, "crates/rdm-engine/src/lock.rs", 1, False, 0),
+    # Bench-side sites of the redesign's two comparators (`ceilings_redesign`), emitted by its cells, not engine sites.
+    ("ceiling.reverse_index_rebuild", 2, _CEILINGS_RS, 1, False, 0),
+    ("ceiling.plan_ten_inserts", 2, _CEILINGS_RS, 2, False, 0),
 )
 _STAGE_INDEX = {s[0]: i for i, s in enumerate(_STAGES)}
 _ROOTS = ("cached_campaign.read", "store.run")
@@ -167,11 +171,13 @@ _CEILING_BASE = {"list_only": 4.0e5, "list_stat_nodes": 2.4e6, "read_no_revalida
                  "list_with_meta": 2.71e6, "stat_by_name": 2.71e6, "list_bulk_attr": 8.2e5, "list_statx_loop": 2.71e6,
                  "list_statx_uring": 2.71e6, "decode_value_mimalloc": 4.65e6,
                  # the redesign's three ceilings (see the comment below)
-                 "read_unchecked": 2.6e-1, "reverse_index_incremental": 5.0e3, "plan_batch": 9.3e5}
+                 "read_unchecked": 5.0e4, "reverse_index_incremental": 5.0e3, "plan_batch": 9.3e5}
 # Sources of the redesign's three ceilings (`ceilings_redesign`; leaves/ceilings_redesign/01-report.md), measured on the
 # Mac at 16 000 x 10x (208 000 files), brought to the reference size (3 200 files) by the slope each is planted with:
-#   read_unchecked: 0.323 ns a call, slope 0.05 (flat, as read_no_revalidate was: a field read): 0.323 x (3200/208000)^0.05
-#   = 0.26 ns. The cell opens no span, so no stage row was measured; its one stage is planted as the cell it replaces.
+#   read_unchecked: 0.323 ns a call, slope 0.05 (flat, as read_no_revalidate was: a field read). The simulator writes stage
+#   rows to whole nanoseconds and its closure test needs a wall well above that, so, like the cell it replaces, it is
+#   planted at 5.0e4 ns, not at the measured size; no stage row was measured (the cell opens no span), so its one stage
+#   is planted as that cell's.
 #   reverse_index_incremental: 5.95 us a `replace_record`, slope 0.05 (the work is the record's, not the campaign's; measured
 #   6.98 us at 1.6k x 10x on one smoke run and 5.8 to 5.95 us at 16k x 10x): 5.0e3 x 65^0.05 = 6.2 us. Its stage is the
 #   rebuild the cell compares against, `ceiling.reverse_index_rebuild`, as the cell emits it.
