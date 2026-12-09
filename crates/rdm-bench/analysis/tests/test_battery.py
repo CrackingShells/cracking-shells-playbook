@@ -641,7 +641,7 @@ def test_result_columns_are_the_documented_set():
     cols = result.to_columns()
     assert list(cols) == [
         "kind", "sq", "outcome", "host", "os", "path", "history", "nodes", "run_location", "point", "lo", "hi",
-        "line", "level", "n_clusters", "n_rows", "low_k", "exploratory", "note", *LOAD_COLUMNS, "dataset_id",
+        "line", "level", "intercept", "n_clusters", "n_rows", "low_k", "exploratory", "note", *LOAD_COLUMNS, "dataset_id",
     ]
     assert {len(v) for v in cols.values()} == {len(result.rows)}
     levels = {(k, round(lv, 9)) for k, lv in zip(cols["kind"].tolist(), cols["level"].tolist())}
@@ -654,6 +654,11 @@ def test_result_columns_are_the_documented_set():
     ]
     assert shares["stage"].tolist() == ["decode", "load_file.stat", "unattributed"] * 2  # one row per cell and stage
     np.testing.assert_allclose(shares["share"][:3], [0.37, 0.6, 0.03])
+    names, matrix = battery._span_matrix(ds)
+    again = battery.share_row(ds, ds.cells(), names, matrix, result.shares[0].host, result.shares[0].path, result.shares[0].nodes,
+                              result.shares[0].history, result.shares[0].run_location, B=300, seed=5)
+    np.testing.assert_array_equal(again.point, result.shares[0].point)  # the public entry seeds as the battery does
+    np.testing.assert_array_equal(again.lo, result.shares[0].lo)
     assert shares["closure_ok"].dtype == bool and set(shares["level"].tolist()) == {0.95}
     # A cell that failed closure keeps its flag, and a cell with no data is still one row.
     failed = dataclasses.replace(result.shares[0], closure_ok=False, closure_gap=0.4)
