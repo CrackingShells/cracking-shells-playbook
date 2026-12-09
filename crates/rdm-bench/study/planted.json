@@ -451,14 +451,6 @@
         "writer_rate_per_s": 5.0
       },
       "exclusions": {
-        "load_gate_rate": {
-          "mac": 0.08,
-          "dlb2": 0.03,
-          "bicmsi": 0.03,
-          "ubuntu": 0.0,
-          "macos": 0.0,
-          "windows": 0.0
-        },
         "ci_budget": [
           {
             "host": "windows",
@@ -917,14 +909,6 @@
         "writer_rate_per_s": 5.0
       },
       "exclusions": {
-        "load_gate_rate": {
-          "mac": 0.08,
-          "dlb2": 0.03,
-          "bicmsi": 0.03,
-          "ubuntu": 0.0,
-          "macos": 0.0,
-          "windows": 0.0
-        },
         "ci_budget": [
           {
             "host": "windows",
@@ -1383,14 +1367,6 @@
         "writer_rate_per_s": 5.0
       },
       "exclusions": {
-        "load_gate_rate": {
-          "mac": 0.08,
-          "dlb2": 0.03,
-          "bicmsi": 0.03,
-          "ubuntu": 0.0,
-          "macos": 0.0,
-          "windows": 0.0
-        },
         "ci_budget": [
           {
             "host": "windows",

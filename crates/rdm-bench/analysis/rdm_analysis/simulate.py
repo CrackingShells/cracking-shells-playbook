@@ -40,7 +40,7 @@ RUNS_HEADER = [
     "run_id", "cluster_id", "host", "os", "filesystem", "cpu", "av_state", "rustc", "harness_sha",
     "load_avg_1m", "cpu_busy_pct", "path", "nodes", "files", "history", "build_profile", "durability",
     "threads", "processes", "concurrent_writer", "ceiling_mode", "master_hash", "copy_method",
-    "run_location", "order_index", "warmup", "k", "excluded", "exclusion_reason", "signature_ok",
+    "run_location", "order_index", "session_pos", "warmup", "k", "excluded", "exclusion_reason", "signature_ok",
     "median_ns", "p95_ns", "wall_ns", "page_faults", "reads_completed", "window_ns", "reads_per_s",
     "origin",
 ]
@@ -61,8 +61,8 @@ _STRING_COLUMNS = {
 _CHUNK_ROWS = 20_000
 _DECIMAL_COLUMNS = {"load_avg_1m", "cpu_busy_pct", "reads_per_s", "mb_per_s"}
 
-# What R01 says about each machine; the dictionary's allowed values bound these. `gate` is the load
-# average (Unix) or CPU busy percentage (Windows) above which a run is excluded.
+# What R01 says about each machine; the dictionary's allowed values bound these. `gate` is the old gate: the load
+# average (Unix) or CPU busy percentage (Windows) that scales a quiet start (no run is excluded by it since A2).
 _HOSTS = {
     "mac": {"os": "macos", "fs": "apfs", "cpu": "Apple M3 Pro", "av": "na", "ci": False, "unix": True, "gate": 1.5},
     "dlb2": {"os": "linux", "fs": "ext4", "cpu": "Intel Core i9-10940X", "av": "na", "ci": False, "unix": True, "gate": 1.0},
@@ -325,7 +325,6 @@ def _scenario(kind):
         "reads_per_s": rates,
         "throughput": {"window_s": 10, "writer_rate_per_s": 5.0},
         "exclusions": {
-            "load_gate_rate": {"mac": 0.08, "dlb2": 0.03, "bicmsi": 0.03, "ubuntu": 0.0, "macos": 0.0, "windows": 0.0},
             "ci_budget": [{"host": "windows", "nodes": 16000, "history": 10, "dispatch": 9}],
         },
     }
@@ -347,14 +346,15 @@ def default_planted():
 
 
 def _read_cells(cells):
-    """Cell rows as five string arrays: host, nodes, history, path, build_profile."""
+    """Cell rows as five string arrays (host, nodes, history, path, build_profile) and the runs per cell (int)."""
     if cells is None:
         cells = STUDY_DIR / "cells_expected.csv"
     if isinstance(cells, (str, Path)):
         with open(cells, newline="") as handle:
             cells = list(csv.DictReader(handle))
     rows = list(cells)
-    return tuple(np.array([str(r[name]) for r in rows]) for name in ("host", "nodes", "history", "path", "build_profile"))
+    strings = tuple(np.array([str(r[name]) for r in rows]) for name in ("host", "nodes", "history", "path", "build_profile"))
+    return (*strings, np.array([int(r["runs"]) for r in rows], dtype=np.int64))
 
 
 def _lookup(keys, mapping, dtype=float, what="key"):
@@ -392,21 +392,22 @@ def _drift(rng, host, order_index, spec):
 
 
 def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_dispatch, family=None, drift=None,
-              load_effect=None, dictionary=None):
+              load_effect=None):
     """The runs, stages and throughput tables of one scenario (see the module docstring)."""
     rng = np.random.default_rng(seed)
     noise_spec = planted["noise"]
     spread = float(noise_spec["spread"] if spread is None else spread)
     ref = float(planted["ref_files"])
     window_s = int(planted["throughput"]["window_s"])
-    host_c, nodes_c, history_c, path_c, prof_c = _read_cells(cells)
+    host_c, nodes_c, history_c, path_c, prof_c, runs_c = _read_cells(cells)
     n_cells = len(host_c)
     per_node = {k: int(v) for k, v in planted["files_per_node"].items()}
     files_c = nodes_c.astype(np.int64) * _lookup(history_c, per_node, np.int64, "files per node")
     ci_c = _lookup(host_c, {h: v["ci"] for h, v in _HOSTS.items()}, bool, "host")
-    n_kept = np.where(ci_c, dispatches * runs_per_dispatch, runs_per_cell)
+    host_runs = runs_c if runs_per_cell is None else np.full(len(runs_c), runs_per_cell)
+    n_kept = np.where(ci_c, dispatches * runs_per_dispatch, host_runs)
 
-    # rows: the kept runs of every cell, then the runs the load gate excluded before them
+    # rows: the runs of every cell (no load gate since amendment A2: only `ci_budget` excludes a run)
     cell = np.repeat(np.arange(n_cells), n_kept)
     pos = np.arange(len(cell)) - np.repeat(np.cumsum(n_kept) - n_kept, n_kept)
     dispatch = np.where(ci_c[cell], pos // runs_per_dispatch, 0)
@@ -415,13 +416,6 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
         hit = ((host_c[cell] == entry["host"]) & (nodes_c[cell] == str(entry["nodes"]))
                & (history_c[cell] == str(entry["history"])) & (dispatch == entry["dispatch"] - 1))
         reason[hit] = "ci_budget"
-    gate_rate = _lookup(host_c, planted["exclusions"]["load_gate_rate"], float, "load gate rate")
-    extra = rng.negative_binomial(n_kept, 1.0 - gate_rate)
-    cell = np.concatenate([cell, np.repeat(np.arange(n_cells), extra)])
-    dispatch = np.concatenate([dispatch, np.zeros(extra.sum(), dtype=dispatch.dtype)])
-    reason = np.concatenate([reason, np.full(extra.sum(), "load_gate", dtype="<U16")])
-    order = np.argsort(cell, kind="stable")
-    cell, dispatch, reason = cell[order], dispatch[order], reason[order]
     n = len(cell)
     started = reason == "NA"
 
@@ -490,10 +484,9 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
     window_ns = np.where(has_rate, window_s * 1e9, np.nan)
     wall = np.rint(np.where(has_rate, window_ns, wall))
 
-    # the starting conditions: load gate, page faults, what was copied and how
-    load = np.where(started, rng.uniform(0.2, 0.9, n) * gate, gate + rng.uniform(0.05, 2.0, n))
-    load = np.where(reason == "ci_budget", rng.uniform(0.1, 0.5, n), load)
-    cpu_busy = np.where(started | (reason == "ci_budget"), rng.uniform(1.0, 8.0, n), rng.uniform(10.5, 30.0, n))
+    # the starting conditions: load (a covariate, never a gate), page faults, what was copied and how
+    load = np.where(reason == "ci_budget", rng.uniform(0.1, 0.5, n), rng.uniform(0.2, 0.9, n) * gate)
+    cpu_busy = rng.uniform(1.0, 8.0, n)
     load, cpu_busy = np.where(starved, starved_load, load), np.where(starved, starved_load, cpu_busy)
     page_faults = np.where(started, np.maximum(0, np.rint(150 + 0.05 * files + 30 * rng.standard_normal(n))), np.nan)
     keys = np.char.add(np.char.add(nodes.astype(str), ":"), history.astype(str))
@@ -536,6 +529,7 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
         "copy_method": copy_method.astype(str),
         "run_location": np.full(n, "default"),
         "order_index": order_index.astype(float),
+        "session_pos": np.full(n, np.nan),  # the place in a session: the simulator draws no sessions, so NA
         "warmup": warmup.astype(float),
         "k": k.astype(float),
         "excluded": (~started).astype(float),
@@ -559,15 +553,7 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
     # stage rows come with the runs that carry spans: started, profiler on, a latency path
     carry = np.flatnonzero(started & ~conc & (prof == "on"))
     stages = _stage_rows(planted, rng, carry, run_id, path, files, slope, k, wall)
-    if _declares("session_pos", dictionary):  # a column `bench_sessions` adds; until then the dictionary says no
-        runs = {**runs, "session_pos": np.full(n, np.nan)}
     return {"runs": runs, "stages": stages, "throughput": throughput}
-
-
-def _declares(column, dictionary):
-    """Whether the runs dictionary (a path; default the study's) lists `column`."""
-    path = STUDY_DIR / "dictionary.json" if dictionary is None else Path(dictionary)
-    return column in {v["name"] for v in json.loads(path.read_text())["variables"]}
 
 
 def _stage_rows(planted, rng, carry, run_id, path, files, slope, k, wall):
@@ -650,29 +636,29 @@ def _stage_rows(planted, rng, carry, run_id, path, files, slope, k, wall):
     return {c: out[c] for c in STAGES_HEADER}
 
 
-def simulate_dataset(planted, spread, seed, *, cells=None, runs_per_cell=10, dispatches=9, runs_per_dispatch=1,
-                     load_effect=None, dictionary=None):
+def simulate_dataset(planted, spread, seed, *, cells=None, runs_per_cell=None, dispatches=9, runs_per_dispatch=1,
+                     load_effect=None):
     """The three contract tables of one scenario, generated by the fitted model.
 
     `planted` is one scenario of `planted.json`; `spread` the log-scale sd of the run noise (None
     takes the planted one: a parameter, because the pilot has not run); `seed` fixes every byte.
-    Hosts get `runs_per_cell` runs per cell, each CI runner `dispatches` x `runs_per_dispatch`: the
+    Hosts get the `runs` of the cell's row in `cells_expected.csv` (16 for a battery cell, 3 for a probe;
+    an integer `runs_per_cell` overrides it for every host cell), each CI runner `dispatches` x `runs_per_dispatch`: the
     default 9 x 1 is the study's CI shape (nine clusters of one run); a 3 x 3 or any other
     `runs_per_dispatch` > 1 shape stays available because only there can runs of one cluster
     be told apart from clusters (the cluster-unit mutant of G7). `planted["noise"]["cluster_sd"]`
     acts only when `runs_per_dispatch` > 1.
     `cells` is a path or rows of `cells_expected.csv` (default: the study's own).
     `load_effect` (the `load_effect` object of `planted.json`, or None for none) plants starved runs in
-    its named cells; `dictionary` is the runs dictionary that decides whether `session_pos` is written
-    (default: the study's). Returns `{"runs", "stages", "throughput"}`, each a dict of numpy columns in header order: text
+    its named cells. Returns `{"runs", "stages", "throughput"}`, each a dict of numpy columns in header order: text
     as str arrays, numbers as float64 with NaN for NA.
     """
     return _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_dispatch,
-                     load_effect=load_effect, dictionary=dictionary)
+                     load_effect=load_effect)
 
 
-def simulate_robustness(planted, spread, seed, *, cells=None, runs_per_cell=10, dispatches=9, runs_per_dispatch=1,
-                        load_effect=None, dictionary=None):
+def simulate_robustness(planted, spread, seed, *, cells=None, runs_per_cell=None, dispatches=9, runs_per_dispatch=1,
+                        load_effect=None):
     """The one case the fitted model does not generate: log-normal noise with run-level drift.
 
     Same arguments and result as `simulate_dataset`. The noise is normal on the log scale whatever
@@ -680,7 +666,7 @@ def simulate_robustness(planted, spread, seed, *, cells=None, runs_per_cell=10, 
     each host's randomised run order, so runs are no longer exchangeable.
     """
     return _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_dispatch,
-                     family="lognormal", drift=planted["drift"], load_effect=load_effect, dictionary=dictionary)
+                     family="lognormal", drift=planted["drift"], load_effect=load_effect)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -704,8 +690,6 @@ def write_dataset(tables, paths):
         path = Path(paths[name])
         path.parent.mkdir(parents=True, exist_ok=True)
         header = HEADERS[name]
-        if name == "runs" and "session_pos" in table:  # present only when the dictionary declared it
-            header = [*header[:header.index("order_index") + 1], "session_pos", *header[header.index("order_index") + 1:]]
         rows = len(table[header[0]])
         with open(path, "w", newline="") as handle:
             writer = csv.writer(handle, lineterminator="\n")
@@ -734,7 +718,7 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, default=STUDY_DIR / SIMULATED_PREFIX, help="directory that replaces data/simulated")
     parser.add_argument("--study-dir", type=Path, default=STUDY_DIR)
     parser.add_argument("--planted", type=Path, default=None, help="planted.json (default: <study-dir>/planted.json)")
-    parser.add_argument("--runs-per-cell", type=int, default=10)
+    parser.add_argument("--runs-per-cell", type=int, default=None, help="runs of every host cell (default: the `runs` column of cells_expected.csv)")
     parser.add_argument("--dispatches", type=int, default=9)
     parser.add_argument("--runs-per-dispatch", type=int, default=1)
     parser.add_argument("--spread", type=float, default=None, help="log-scale sd of the run noise (default: planted)")
@@ -754,8 +738,7 @@ def main(argv=None):
             raise SystemExit(f"{scenario}: the manifest says origin {origin}, planted.json {spec['origin']}")
         make = simulate_robustness if spec["generator"] == "robustness" else simulate_dataset
         tables = make(spec, args.spread, seed, cells=cells, runs_per_cell=args.runs_per_cell,
-                      dispatches=args.dispatches, runs_per_dispatch=args.runs_per_dispatch,
-                      dictionary=args.study_dir / "dictionary.json")
+                      dispatches=args.dispatches, runs_per_dispatch=args.runs_per_dispatch)
         paths = {}
         for name, declared_path in declared.items():
             try:
