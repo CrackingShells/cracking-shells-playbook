@@ -12,8 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::fs::{Durability, Fs};
-use rdm_engine::store::Options;
+use rdm_engine::fs::Durability;
 use rdm_schema::campaign::node_file;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::stored::Node;
@@ -74,13 +73,7 @@ pub(super) fn open(
     tier: Durability,
 ) -> io::Result<CachedCampaign> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
-    let options = Options {
-        durability: tier,
-        // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
-        fs: Arc::clone(fs) as Arc<dyn Fs + Send + Sync>,
-        ..Options::default()
-    };
-    CachedCampaign::open(dir, &slug, options).map_err(store_error)
+    CachedCampaign::open(dir, &slug, super::options(fs, tier)).map_err(store_error)
 }
 
 /// Read until a read makes no `read` call, so no entry is racy and the first counted iteration

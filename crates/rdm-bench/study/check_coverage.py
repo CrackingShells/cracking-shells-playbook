@@ -8,7 +8,7 @@
 The frozen interface that the seams and the run leaves use:
 
     check_coverage.py --host <host> [--data <dir>] [--cells <csv>] [--runs N]
-                      [--allow-unsupported name[,name]]
+                      [--allow-unsupported name[,name]] [--read-setting NAME] [--group drift_control]
 
 It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
 
@@ -190,6 +190,8 @@ def main(argv=None) -> int:
     parser.add_argument("--host", required=True, help="a host name used by cells_expected.csv")
     parser.add_argument("--data", type=Path, default=STUDY / "data" / "sample", help="directory holding runs.csv")
     parser.add_argument("--cells", type=Path, default=STUDY / "cells_expected.csv", help="the expected cells")
+    parser.add_argument("--read-setting", default="full", help="the read setting whose rows are checked (default: full, the baseline's: data taken under dictionary v1 have no read_setting column and are all full)")
+    parser.add_argument("--group", choices=["drift_control"], default=None, help="check only the expected cells of this group of the grid")
     parser.add_argument("--runs", type=int, default=0, help="fewest kept rows of each cell (default: not checked)")
     parser.add_argument("--allow-unsupported", default="", help="comma-separated cells that may be all unsupported")
     args = parser.parse_args(argv)
@@ -204,6 +206,11 @@ def main(argv=None) -> int:
     if missing:
         sys.stderr.write(f"runs.csv has no column {', '.join(missing)}\n")
         return 1
+
+    # A grid row runs under whatever setting the matrix was given (`any`) unless it pins one; rows of other settings are another arm.
+    expected_rows = [r for r in expected_rows if r.get("read_setting", "any") in ("any", args.read_setting)
+                     and (args.group is None or r.get("drift_control") == "1")]
+    runs_rows = [r for r in runs_rows if r.get("read_setting", "full") == args.read_setting]
 
     throughput_rows = []
     if (args.data / "throughput.csv").is_file():

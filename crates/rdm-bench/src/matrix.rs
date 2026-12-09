@@ -16,6 +16,8 @@ use std::process::Command;
 #[path = "builders.rs"]
 mod builders;
 
+use rdm_engine::store::ReadPath;
+
 use crate::cells::{Family, PathDef, registry};
 use crate::csv::{
     Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages, append_throughput,
@@ -87,7 +89,15 @@ pub struct MatrixArgs {
     pub k: Option<u32>,
     /// Passed to every child: seconds of a window.
     pub window_s: Option<u32>,
+    /// The read setting every handle of the run opens with, a `ReadPath::name`; today's `full` when `None`.
+    pub read_setting: Option<ReadPath>,
+    /// Run only the rows of a named group of the grid (`drift_control`); every row when `None`.
+    pub group: Option<String>,
 }
+
+/// The group of the grid that shows the build did not drift from the baseline: the cells of 1 600
+/// nodes on today's path (`drift_control` of `cells_expected.csv`).
+pub const DRIFT_CONTROL: &str = "drift_control";
 
 // ---------------------------------------------------------------------------------------------
 // The grid
@@ -104,7 +114,15 @@ pub struct Expected {
     pub role: String,
     /// Runs the grid asks of the cell; 0 in a grid that has no `runs` column.
     pub runs: u32,
+    /// The read setting the row runs under: `any` (the setting the matrix was given) or a
+    /// `ReadPath::name` that pins it; `any` in a grid that has no `read_setting` column.
+    pub read_setting: String,
+    /// Whether the row is of the `drift_control` group; false in a grid that has no such column.
+    pub drift_control: bool,
 }
+
+/// The `read_setting` of a grid row that runs under whatever setting the matrix was given.
+pub const ANY_SETTING: &str = "any";
 
 /// Parse the text of `cells_expected.csv`.
 ///
@@ -123,6 +141,7 @@ pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
     };
     let optional = |name: &str| header.iter().position(|c| *c == name);
     let (role, runs) = (optional("role"), optional("runs"));
+    let (setting, drift) = (optional("read_setting"), optional("drift_control"));
     let (host, nodes, history, path, build) = (
         column("host")?,
         column("nodes")?,
@@ -153,6 +172,8 @@ pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
                 Some(i) if !at(i)?.is_empty() => number(i)?,
                 _ => 0,
             },
+            read_setting: setting.map_or(Ok(ANY_SETTING), at)?.to_owned(),
+            drift_control: drift.map_or(Ok(false), |i| at(i).map(|v| v == "1"))?,
         });
     }
     Ok(rows)
@@ -672,21 +693,60 @@ pub mod host {
         minor.checked_add(u64::try_from(usage.ru_majflt).ok()?)
     }
 
-    /// The physical memory of the machine, in bytes.
-    #[cfg(unix)]
+    /// The memory available to a new process now, in bytes: what the system can hand out without
+    /// taking it from another process (Linux `MemAvailable`; on the Mac, free and inactive pages).
+    #[cfg(target_os = "linux")]
     #[must_use]
-    pub fn physical_memory_bytes() -> Option<u64> {
-        // SAFETY: `sysconf` reads a system constant, takes no pointer and has no precondition; an
-        // unknown name returns -1, which `try_from` below refuses.
-        let (pages, size) = unsafe {
-            (
-                libc::sysconf(libc::_SC_PHYS_PAGES),
-                libc::sysconf(libc::_SC_PAGESIZE),
+    pub fn available_memory_bytes() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        kib.checked_mul(1024)
+    }
+
+    /// See the Linux one.
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn available_memory_bytes() -> Option<u64> {
+        let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        // `mach_host_self` is deprecated in `libc` in favour of the `mach2` crate, which would be a new
+        // dependency for one call; the function itself is stable.
+        // SAFETY: the call takes no argument and returns this process's own host port.
+        #[allow(deprecated)]
+        let host = unsafe { libc::mach_host_self() };
+        // SAFETY: `host_statistics64` writes at most `count` integers into `stats`, which holds a
+        // whole `vm_statistics64`; `count` is that struct's size in integers and the host port is
+        // this process's own.
+        let status = unsafe {
+            libc::host_statistics64(
+                host,
+                libc::HOST_VM_INFO64,
+                stats.as_mut_ptr().cast(),
+                &mut count,
             )
         };
-        u64::try_from(pages)
-            .ok()?
-            .checked_mul(u64::try_from(size).ok()?)
+        // SAFETY: the struct was zeroed, and on success (0) the call filled it.
+        let stats = (status == 0).then(|| unsafe { stats.assume_init() })?;
+        // SAFETY: `sysconf` reads a system constant and takes no pointer.
+        let size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        u64::from(stats.free_count)
+            .checked_add(u64::from(stats.inactive_count))?
+            .checked_mul(size)
+    }
+
+    /// Not read on the other Unix systems: no memory check.
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    #[must_use]
+    pub fn available_memory_bytes() -> Option<u64> {
+        None
+    }
+
+    /// The memory available: not read on Windows (finding B1), so no memory check.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn available_memory_bytes() -> Option<u64> {
+        None
     }
 
     #[cfg(unix)]
@@ -729,13 +789,6 @@ pub mod host {
     #[must_use]
     pub fn page_faults() -> Option<u64> {
         Some(u64::from(counters()?.PageFaultCount))
-    }
-
-    /// The physical memory of the machine: not read on Windows (finding B1), so no memory check.
-    #[cfg(windows)]
-    #[must_use]
-    pub fn physical_memory_bytes() -> Option<u64> {
-        None
     }
 
     /// The 1-minute load average of the machine, `None` where the system has no such number.
@@ -2017,6 +2070,7 @@ impl Matrix<'_> {
             order_index: order,
             session_pos: Some(job.pos),
             origin: args.origin.clone(),
+            read_setting: args.read_setting.unwrap_or_default().name().to_owned(),
             ..RunRow::default()
         }
     }
@@ -2176,6 +2230,9 @@ impl Matrix<'_> {
             .arg("--journal")
             .arg(&journal)
             .args(["--cells", &names.join(",")]);
+        command
+            .arg("--read-setting")
+            .arg(args.read_setting.unwrap_or_default().name());
         for (flag, value) in [
             ("--warmup", args.warmup),
             ("--k", args.k),
@@ -2245,6 +2302,8 @@ impl Matrix<'_> {
         };
         if let Some(message) = &report.unsupported {
             let reason = unsupported_reason(message);
+            // A refusal is said when it happens, with what it was made of, not only in the row.
+            eprintln!("rdm-bench: {} {}: not run: {reason}", row.path, row.run_id);
             self.refused.insert(key.clone(), reason.clone());
             return self.exclude(row, &reason);
         }
@@ -2264,11 +2323,13 @@ impl Matrix<'_> {
         row.p95_ns = report.p95_ns;
         row.wall_ns = Some(to_f64(report.wall_ns));
         row.page_faults = report.page_faults;
+        row.peak_rss_bytes = report.peak_rss_bytes;
         if !report.seconds.is_empty() {
             // The window as measured by the cell, less the warm-up seconds: not its nominal length.
             let window_ns = to_f64(report.wall_ns);
             let reads = report.reads_completed();
             row.reads_completed = Some(reads);
+            row.late_reads = report.late_reads;
             row.window_ns = Some(window_ns);
             row.reads_per_s = Some(to_f64(reads) / (window_ns / 1e9));
         }
@@ -2306,6 +2367,23 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
     if !ORIGINS.contains(&args.origin.as_str()) {
         return Err(invalid(format!("--origin must be one of {ORIGINS:?}")));
     }
+    let setting = args.read_setting.unwrap_or_default();
+    match args.group.as_deref() {
+        None => {}
+        Some(DRIFT_CONTROL) if setting == ReadPath::Full => {}
+        Some(DRIFT_CONTROL) => {
+            return Err(invalid(format!(
+                "--group {DRIFT_CONTROL} runs on today's path: it takes --read-setting {}, not {}",
+                ReadPath::Full.name(),
+                setting.name()
+            )));
+        }
+        Some(other) => {
+            return Err(invalid(format!(
+                "--group {other}: the grid has only {DRIFT_CONTROL}"
+            )));
+        }
+    }
     let names: Vec<&str> = registry().iter().map(|c| c.name()).collect();
     for (name, reason) in &args.skips {
         if !names.contains(&name.as_str()) {
@@ -2325,6 +2403,8 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
         .filter(|r| args.cell.as_deref().is_none_or(|f| r.path.contains(f)))
         .filter(|r| args.nodes == 0 || r.nodes == args.nodes)
         .filter(|r| args.history == 0 || r.history == args.history)
+        .filter(|r| r.read_setting == ANY_SETTING || r.read_setting == setting.name())
+        .filter(|r| args.group.is_none() || r.drift_control)
         .collect();
     if rows.is_empty() {
         return Err(invalid(format!(
@@ -2693,6 +2773,22 @@ mod tests {
             _ => 17,
         };
         let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
+        // The one list of read settings is the engine's: the dictionary's allowed values are held to it here, so a
+        // setting added to `ReadPath::ALL` fails until the dictionary names it.
+        let dictionary: serde_json::Value =
+            serde_json::from_str(include_str!("../study/dictionary.json"))
+                .expect("dictionary.json parses");
+        let allowed: Vec<&str> = dictionary["variables"]
+            .as_array()
+            .and_then(|v| v.iter().find(|v| v["name"] == "read_setting"))
+            .and_then(|v| v["allowed_values"].as_array())
+            .map(|v| v.iter().filter_map(|a| a.as_str()).collect())
+            .expect("dictionary.json names read_setting's allowed values");
+        let names: Vec<&str> = ReadPath::ALL.iter().map(|p| p.name()).collect();
+        assert_eq!(
+            allowed, names,
+            "read_setting's allowed values are ReadPath::ALL"
+        );
         for host in HOSTS {
             let n = rows.iter().filter(|r| r.host == host).count();
             assert_eq!(
@@ -2744,6 +2840,8 @@ mod tests {
             build_profile: "off".to_owned(),
             role: "P1".to_owned(),
             runs,
+            read_setting: ANY_SETTING.to_owned(),
+            drift_control: false,
         };
         assert_eq!(runs_of(&row(3), 0), 3, "a probe's n");
         assert_eq!(runs_of(&row(10), 0), 10, "a battery cell's n");
@@ -2793,6 +2891,8 @@ mod tests {
             build_profile: "off".to_owned(),
             role: "battery".to_owned(),
             runs,
+            read_setting: ANY_SETTING.to_owned(),
+            drift_control: false,
         };
         let table = parse_cost_table(
             "host,build_profile,path,nodes,history,iter_s,warmup,k,setup_s,per_run_s,label\n\
@@ -2919,6 +3019,8 @@ mod tests {
                 build_profile: "off".into(),
                 role: "battery".into(),
                 runs: 1,
+                read_setting: ANY_SETTING.to_owned(),
+                drift_control: false,
             })
             .collect();
         let none = BTreeMap::new();
@@ -3051,6 +3153,8 @@ mod tests {
             build_profile: "off".into(),
             role: "battery".into(),
             runs: 3,
+            read_setting: ANY_SETTING.to_owned(),
+            drift_control: false,
         };
         let all: Vec<Expected> = [
             "warm_read_nochange",

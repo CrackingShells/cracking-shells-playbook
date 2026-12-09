@@ -18,8 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::fs::{Durability, Fs};
-use rdm_engine::store::Options;
+use rdm_engine::fs::Durability;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::ops::{CommentOp, Request};
 
@@ -37,9 +36,34 @@ pub enum Sharing {
     Processes,
 }
 
-/// Share of physical memory the handles of the reader processes may take, in percent. Past it a
-/// cell is excluded with the reason `memory` rather than swapping a shared machine.
+/// Share of the memory available the handles of the reader processes may take, in percent. Past it a
+/// cell is refused with the reason `memory`, before its readers start, rather than swapping a shared machine.
 const MEMORY_SHARE_PERCENT: u64 = 70;
+
+/// Seconds a window measures, at least, whatever the reads.
+const MIN_MEASURED_S: u64 = 30;
+
+/// How many times the longest read seen in warm-up the measured window is, at least. The rule is
+/// written in `manifest.json`'s evolution log, before any data: a window holds several of the
+/// slowest reads, so a read that straddles its close is the exception.
+const LONGEST_READS: u64 = 3;
+
+/// The seconds of a window given the longest read seen in warm-up, `longest_ns`: the measured part is
+/// the larger of [`MIN_MEASURED_S`] and [`LONGEST_READS`] times that read, and the warm-up the
+/// window discards (a seventh of it, as `measure_window` does) is added to it. `nominal` when
+/// `--window-s` fixed the window or the reads are short.
+pub(super) fn window_seconds(nominal: u32, sized: bool, longest_ns: u64) -> u32 {
+    if !sized {
+        return nominal;
+    }
+    let seen = longest_ns
+        .saturating_mul(LONGEST_READS)
+        .div_ceil(1_000_000_000);
+    let measured = seen.max(MIN_MEASURED_S);
+    // The smallest total whose six sevenths hold `measured` (35 for 30).
+    let total = (measured * 7).div_ceil(6);
+    nominal.max(u32::try_from(total).unwrap_or(u32::MAX))
+}
 
 /// State of a window cell: the parent's handle, which answers the probe, serves the threads and
 /// writes for the processes, and the series the window filled.
@@ -50,6 +74,10 @@ pub struct Window {
     node: NodeId,
     /// Seconds of the window; set by the row before the window runs.
     pub(super) seconds: u32,
+    /// Whether the window may be lengthened to hold the reads it sees: not when `--window-s` fixed it.
+    pub(super) sized: bool,
+    /// How long the probe read took, in ns.
+    first_read_ns: u64,
     pub(super) series: Option<Series>,
 }
 
@@ -66,6 +94,8 @@ fn prepare_window(
         handle: Some(handle),
         node,
         seconds: 0,
+        sized: false,
+        first_read_ns: 0,
         series: None,
     };
     Ok((State::Window(Box::new(window)), read::shape_of(dir)?))
@@ -82,7 +112,9 @@ fn probe(_: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Window(window) = state else {
         return Err(wrong_state("window probe"));
     };
+    let asked = Instant::now();
     black_box(handle_of(window)?.read().map_err(store_error)?);
+    window.first_read_ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
     Ok(())
 }
 
@@ -181,7 +213,10 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Window(window) = state else {
         return Err(wrong_state("window of threads"));
     };
-    let seconds = usize::try_from(window.seconds).map_err(io::Error::other)?;
+    // The threads take turns on one handle: the slowest read a thread sees is every thread's read in turn.
+    let longest = window.first_read_ns.saturating_mul(u64::from(def.threads));
+    let seconds = window_seconds(window.seconds, window.sized, longest);
+    let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
     let node = window.node.clone();
     let shared = Mutex::new(handle_of(window)?);
     let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -234,6 +269,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         reads,
         writes,
         late_reads,
+        peak_rss_bytes: None,
         read_stats: None,
         elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
@@ -248,6 +284,8 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
 struct ChildCounted {
     counted: Counted,
     stats: u64,
+    /// The reader's peak resident size, in bytes, when the OS says it.
+    rss: Option<u64>,
 }
 
 /// One reader process: its handle is open and settled, and it waits for `go <seconds>`.
@@ -264,6 +302,9 @@ struct Reader {
 struct ReaderPool {
     dir: PathBuf,
     readers: Vec<Reader>,
+    /// The longest first read any reader of the pool made when it opened, in ns: the longest read
+    /// seen in warm-up, under the load of its siblings opening together.
+    longest_first_read_ns: u64,
 }
 
 thread_local! {
@@ -277,6 +318,7 @@ impl ReaderPool {
         if self.dir != dir {
             self.quit();
             dir.clone_into(&mut self.dir);
+            self.longest_first_read_ns = 0;
         }
         let have = u32::try_from(self.readers.len()).map_err(io::Error::other)?;
         let exe = std::env::current_exe()?;
@@ -286,6 +328,7 @@ impl ReaderPool {
                 .arg("reader")
                 .arg("--campaign")
                 .arg(dir)
+                .args(["--read-setting", super::read_path().name()])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?;
@@ -306,11 +349,18 @@ impl ReaderPool {
         for reader in self.readers.iter_mut().skip(first_new) {
             let mut line = String::new();
             reader.out.read_line(&mut line)?;
-            if line.trim() != "ready" {
+            // `ready first_read_ns=<n>`: the handle is open, and this is how long its first read took.
+            let Some(ready) = line.trim().strip_prefix("ready") else {
                 return Err(io::Error::other(format!(
                     "a reader did not get ready: {line:?}"
                 )));
-            }
+            };
+            let first = ready
+                .trim()
+                .strip_prefix("first_read_ns=")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            self.longest_first_read_ns = self.longest_first_read_ns.max(first);
         }
         Ok(())
     }
@@ -330,6 +380,7 @@ impl ReaderPool {
                     late: 0,
                 },
                 stats: 0,
+                rss: None,
             };
             let counts = &mut child_counted.counted.seconds;
             loop {
@@ -343,6 +394,10 @@ impl ReaderPool {
                 }
                 if let Some(late) = line.strip_prefix("late_reads=") {
                     child_counted.counted.late = late.parse().map_err(io::Error::other)?;
+                    continue;
+                }
+                if let Some(rss) = line.strip_prefix("max_rss_bytes=") {
+                    child_counted.rss = rss.parse().ok();
                     continue;
                 }
                 if let Some(stats) = line.strip_prefix("stat_calls=") {
@@ -401,14 +456,16 @@ pub(super) fn give_back(window: Window) {
     }
 }
 
-/// The error of a window that would not fit in memory: the reason `memory`.
-fn memory_error(needed: u64, physical: u64) -> io::Error {
+/// The refusal of a window whose readers would not fit in the memory available: the reason
+/// `memory`, with what it was made of, so whoever reads the row or the log sees why.
+fn memory_error(handles: u64, each: u64, available: u64) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
         format!(
-            "memory: the handles need about {} MB, over {MEMORY_SHARE_PERCENT}% of the {} MB of the machine",
-            needed / 1_000_000,
-            physical / 1_000_000
+            "memory: {handles} handles of about {} MB each need about {} MB, over {MEMORY_SHARE_PERCENT}% of the {} MB available",
+            each / 1_000_000,
+            each.saturating_mul(handles) / 1_000_000,
+            available / 1_000_000
         ),
     )
 }
@@ -417,15 +474,14 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Window(window) = state else {
         return Err(wrong_state("window of processes"));
     };
-    let seconds = usize::try_from(window.seconds).map_err(io::Error::other)?;
     // One handle is what the parent's peak resident size says (the probe opened it); the writer
     // keeps the parent's, and a window without a writer gives it up before the readers open theirs.
+    // The check is against the memory available now, and comes before any reader starts.
     let handles = u64::from(def.processes) + u64::from(def.writer);
-    if let (Some(rss), Some(physical)) = (host::max_rss_bytes(), host::physical_memory_bytes()) {
-        let needed = rss.saturating_mul(handles);
-        if needed > physical / 100 * MEMORY_SHARE_PERCENT {
-            return Err(memory_error(needed, physical));
-        }
+    if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes())
+        && rss.saturating_mul(handles) > available / 100 * MEMORY_SHARE_PERCENT
+    {
+        return Err(memory_error(handles, rss, available));
     }
     let mut writer_handle = window.handle.take();
     if !def.writer {
@@ -436,6 +492,8 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let in_session = kept.is_some() || super::in_session();
     let mut pool = kept.unwrap_or_default();
     pool.ensure(def.processes, &window.dir)?;
+    let seconds = window_seconds(window.seconds, window.sized, pool.longest_first_read_ns);
+    let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
     let start = Instant::now();
     let node = window.node.clone();
     let writes = std::thread::scope(|scope| {
@@ -464,6 +522,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     };
     window.series = Some(Series {
         late_reads: reads.iter().map(|c| c.counted.late).sum(),
+        peak_rss_bytes: reads.iter().filter_map(|c| c.rss).max(),
         read_stats: Some(reads.iter().map(|c| c.stats).sum()),
         reads: summed(
             &reads
@@ -495,7 +554,7 @@ pub(super) const fn action(sharing: Sharing) -> Action {
 
 /// The `reader` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
 /// `go <seconds>` it reads for that many seconds and prints `second=<i> reads=<n>` for each second,
-/// then `late_reads=<n>`, the `stat_calls=<n>` its counted file system saw since the `go`, and `end`;
+/// then `late_reads=<n>`, `max_rss_bytes=<n>` (its peak resident size), the `stat_calls=<n>` its counted file system saw since the `go`, and `end`;
 /// on `quit` (or the end of its input) it exits.
 ///
 /// # Errors
@@ -504,15 +563,13 @@ pub(super) const fn action(sharing: Sharing) -> Action {
 pub fn reader_main(dir: &Path) -> io::Result<()> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
     let fs = Arc::new(CountingFs::new());
-    let options = Options {
-        // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
-        fs: Arc::clone(&fs) as Arc<dyn Fs + Send + Sync>,
-        ..Options::default()
-    };
-    let mut handle = CachedCampaign::open(dir, &slug, options).map_err(store_error)?;
+    let mut handle = CachedCampaign::open(dir, &slug, super::options(&fs, Durability::default()))
+        .map_err(store_error)?;
+    let asked = Instant::now();
     handle.read().map_err(store_error)?;
+    let first_read_ns = asked.elapsed().as_nanos();
     let mut out = io::stdout().lock();
-    writeln!(out, "ready")?;
+    writeln!(out, "ready first_read_ns={first_read_ns}")?;
     out.flush()?;
     let mut stdin = io::stdin().lock();
     loop {
@@ -533,6 +590,9 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
             writeln!(out, "second={second} reads={reads}")?;
         }
         writeln!(out, "late_reads={}", counted.late)?;
+        if let Some(rss) = host::max_rss_bytes() {
+            writeln!(out, "max_rss_bytes={rss}")?;
+        }
         writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
         writeln!(out, "end")?;
         out.flush()?;

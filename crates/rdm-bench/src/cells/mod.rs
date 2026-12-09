@@ -17,11 +17,12 @@ mod write;
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::fs::Durability;
+use rdm_engine::fs::{Durability, Fs};
+use rdm_engine::store::{Options, ReadPath};
 use rdm_schema::error::StoreError;
 
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
@@ -37,6 +38,34 @@ pub use concurrency::{end_reader_pool, reader_main};
 struct Shared {
     on: bool,
     handles: Vec<(PathBuf, bool, CachedCampaign)>,
+}
+
+/// The read setting of this process: set once, from `--read-setting`, before any handle opens.
+static READ_PATH: OnceLock<ReadPath> = OnceLock::new();
+
+/// Fix the read setting every handle of this process opens with. Only the first call counts: the
+/// setting is a property of the run, not of a cell.
+pub fn set_read_path(path: ReadPath) {
+    let _ = READ_PATH.set(path);
+}
+
+/// The read setting of this process; today's full check when none was set.
+#[must_use]
+pub fn read_path() -> ReadPath {
+    READ_PATH.get().copied().unwrap_or(ReadPath::Full)
+}
+
+/// The `Options` every cell opens a handle with: `fs`, the tier and the read setting. The one place
+/// a cell's options are made, so a setting reaches the reader processes, the ceilings and the writes alike.
+#[must_use]
+pub fn options(fs: &Arc<CountingFs>, tier: Durability) -> Options {
+    Options {
+        durability: tier,
+        // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
+        fs: Arc::clone(fs) as Arc<dyn Fs + Send + Sync>,
+        read_path: read_path(),
+        ..Options::default()
+    }
 }
 
 thread_local! {
@@ -720,6 +749,9 @@ pub struct Series {
     pub writes: Vec<u64>,
     /// Reads that finished after the window had closed: they made their calls and are in no second.
     pub late_reads: u64,
+    /// The largest peak resident size among the reader processes of a window, in bytes; `None` when
+    /// the readers are threads (the run's own process says it) or the OS gives none.
+    pub peak_rss_bytes: Option<u64>,
     /// The `stat` calls of the reader processes, which count their own, when the readers are
     /// processes.
     pub read_stats: Option<u64>,
@@ -740,6 +772,8 @@ struct Row {
     state: State,
     shape: Shape,
     window_s: u32,
+    /// Whether `--window-s` fixed the window: then it is not sized from the reads it sees.
+    window_tuned: bool,
     iterations: u32,
 }
 
@@ -753,6 +787,7 @@ impl Cell for Row {
             (self.def.action.prepare)(self.def, campaign, &fs, self.iterations)?;
         if let State::Window(window) = &mut state {
             window.seconds = self.window_s;
+            window.sized = !self.window_tuned;
         }
         self.state = state;
         self.shape = shape;
@@ -791,6 +826,7 @@ impl Cell for Row {
 
     fn set_window_s(&mut self, seconds: u32) {
         self.window_s = seconds;
+        self.window_tuned = true;
     }
 
     fn set_iterations(&mut self, iterations: u32) {
@@ -823,6 +859,7 @@ pub fn registry() -> Vec<Box<dyn Cell>> {
                 state: State::Nothing,
                 shape: Shape::default(),
                 window_s: def.window_s,
+                window_tuned: false,
                 iterations: def.warmup + def.k,
             }) as Box<dyn Cell>
         })

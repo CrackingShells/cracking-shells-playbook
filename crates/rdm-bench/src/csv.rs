@@ -9,7 +9,7 @@ use std::fmt::Display;
 use std::io::{self, Write};
 
 /// Header of `runs.csv`: one row per run of one cell.
-pub const RUNS_HEADER: [&str; 39] = [
+pub const RUNS_HEADER: [&str; 42] = [
     "run_id",
     "cluster_id",
     "host",
@@ -49,6 +49,9 @@ pub const RUNS_HEADER: [&str; 39] = [
     "window_ns",
     "reads_per_s",
     "origin",
+    "late_reads",
+    "read_setting",
+    "peak_rss_bytes",
 ];
 
 /// Header of `stages.csv`: one row per run and span, one per system call, and one for the
@@ -183,6 +186,12 @@ pub struct RunRow {
     pub reads_per_s: Option<f64>,
     /// Simulated-null, simulated-effect, pilot or real.
     pub origin: String,
+    /// Reads that finished after the window had closed (concurrency cells); `NA` elsewhere.
+    pub late_reads: Option<u64>,
+    /// The read setting the run opened its handles with: a `ReadPath::name`.
+    pub read_setting: String,
+    /// Peak resident size, in bytes: the run's process, or the largest reader process of a window.
+    pub peak_rss_bytes: Option<u64>,
 }
 
 impl RunRow {
@@ -227,6 +236,9 @@ impl RunRow {
             opt(&self.window_ns),
             opt(&self.reads_per_s),
             self.origin.clone(),
+            opt(&self.late_reads),
+            self.read_setting.clone(),
+            opt(&self.peak_rss_bytes),
         ]
     }
 }
@@ -413,6 +425,10 @@ pub struct Report {
     pub page_faults: Option<u64>,
     /// Seconds of a window discarded as warm-up.
     pub discard_s: u32,
+    /// Reads that finished after the window had closed; `None` for a cell with no window.
+    pub late_reads: Option<u64>,
+    /// Peak resident size of the process, or of the largest reader of a window.
+    pub peak_rss_bytes: Option<u64>,
     /// Reads and writes completed in each second of a window, from its start.
     pub seconds: Vec<(u64, u64)>,
     /// Time the writer waited for the lock of a handle its readers shared.
@@ -463,6 +479,8 @@ impl Report {
                 "wall_ns" => report.wall_ns = number(value, key)?,
                 "page_faults" => report.page_faults = Some(number(value, key)?),
                 "discard_s" => report.discard_s = number(value, key)?,
+                "late_reads" => report.late_reads = Some(number(value, key)?),
+                "peak_rss_bytes" => report.peak_rss_bytes = Some(number(value, key)?),
                 "writer_wait_ns" => report.writer_wait_ns = Some(number(value, key)?),
                 "writer_locks" => report.writer_locks = number(value, key)?,
                 "second" => {
