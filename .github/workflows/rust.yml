@@ -28,6 +28,10 @@ on:
         description: "Cells to drop from every replicate, space-separated; each is written as an excluded row with the reason ci_budget"
         type: string
         default: ""
+      truth:
+        description: 'Run the G7 known-truth job alone (it also runs with bench)'
+        type: boolean
+        default: false
       bench_runtemp:
         description: "Windows: second pass of the Defender cells with the run copies under RUNNER_TEMP"
         type: boolean
@@ -281,10 +285,20 @@ jobs:
   # G7, the known-truth run, on a runner of its own: at 1 000 simulations it takes hours, and it must
   # never share a runner with timing. It says so and passes until `analysis_truth` has merged truth.py.
   truth:
-    name: truth (G7)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
+    name: truth (G7, ${{ matrix.scenario }})
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.bench || inputs.truth) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 1 000 simulations of one scenario measured 28.5 min on ubuntu-latest at --jobs 4 (dispatch
+    # 48210806786); the two scenarios run side by side, priced at 30 min each with setup.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: sim_null
+            extra: ""
+          - scenario: sim_effect
+            extra: "--no-robustness"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -297,12 +311,12 @@ jobs:
             exit 0
           fi
           set -o pipefail
-          uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth --sims 1000 --jobs 4 --coverage-csv "$RUNNER_TEMP/truth-out/coverage.csv" 2>&1 | tee "$RUNNER_TEMP/truth-out/truth.txt"
+          uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth --sims 1000 --jobs 4 --scenario "${{ matrix.scenario }}" ${{ matrix.extra }} --coverage-csv "$RUNNER_TEMP/truth-out/coverage.csv" 2>&1 | tee "$RUNNER_TEMP/truth-out/truth.txt"
       - name: Upload the G7 output
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: truth-${{ github.run_id }}
+          name: truth-${{ matrix.scenario }}-${{ github.run_id }}
           path: ${{ runner.temp }}/truth-out
           if-no-files-found: warn
           retention-days: 90

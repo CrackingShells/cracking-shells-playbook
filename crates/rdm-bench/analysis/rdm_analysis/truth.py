@@ -464,10 +464,14 @@ def main(argv=None) -> int:
     parser.add_argument("--B", type=int, default=10_000, help="bootstrap draws per interval (the battery's default)")
     parser.add_argument("--threshold", type=float, default=THRESHOLD)
     parser.add_argument("--spread", type=float, default=None, help="log-scale sd of the run noise (default: the pilot's, from the manifest)")
+    parser.add_argument("--scenario", action="append", choices=SCENARIOS, default=None, help="run only this scenario (repeatable; default: both). Each scenario is gated on its own and draws from the same seed, so runs split by scenario give the result of one run")
+    parser.add_argument("--no-robustness", action="store_true", help="skip the robustness case (run it in one of the split runs only)")
     args = parser.parse_args(argv)
     spread = pilot_spread() if args.spread is None else args.spread
     started = time.perf_counter()
-    result = run_truth(args.sims, spread, args.seed, B=args.B, threshold=args.threshold, jobs=args.jobs, progress=True)
+    scenarios = tuple(args.scenario) if args.scenario else SCENARIOS
+    result = run_truth(args.sims, spread, args.seed, B=args.B, threshold=args.threshold, scenarios=scenarios,
+                       robustness=not args.no_robustness, jobs=args.jobs, progress=True)
     print(f"spread {spread}, threshold {args.threshold}, B {args.B}, seed {args.seed}, jobs {args.jobs}")
     for report in result.scenarios.values():
         _print_scenario(report, sys.stdout)
@@ -479,7 +483,7 @@ def main(argv=None) -> int:
     total = time.perf_counter() - started
     done = sum(r.sims for r in result.scenarios.values())
     gated = sum(c.gated for r in result.scenarios.values() for c in r.coverage)
-    print(f"\ngated groups: {gated} (both scenarios; a group fails when coverage + 2 x Monte Carlo error < {args.threshold})")
+    print(f"\ngated groups: {gated} ({', '.join(scenarios)}; a group fails when coverage + 2 x Monte Carlo error < {args.threshold})")
     for line in result.marginal:
         print(f"  MARGINAL {line}")
     print(f"\n{done} simulations in {total:.0f} s ({total / max(done, 1):.2f} s each, robustness included)")
