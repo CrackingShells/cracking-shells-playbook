@@ -17,7 +17,7 @@
       "path": "runs.csv",
       "format": "csv",
       "origin": "real",
-      "dictionary": "../../../dictionary.json",
+      "dictionary": "../../dictionary.v1.json",
       "unit": "run_id",
       "provenance": {
         "code_commit": "a719dac9a040",

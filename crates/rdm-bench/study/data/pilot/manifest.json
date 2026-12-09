@@ -17,7 +17,7 @@
       "path": "runs.csv",
       "format": "csv",
       "origin": "pilot",
-      "dictionary": "../../dictionary.json",
+      "dictionary": "../dictionary.v1.json",
       "unit": "run_id",
       "provenance": {
         "code_commit": "d5ce18a82035",
@@ -74,7 +74,7 @@
       "path": "tag-a719dac9a040/runs.csv",
       "format": "csv",
       "origin": "pilot",
-      "dictionary": "../../dictionary.json",
+      "dictionary": "../dictionary.v1.json",
       "unit": "run_id",
       "provenance": {
         "code_commit": "a719dac9a040",
@@ -112,7 +112,7 @@
       "path": "plant-1ms-2f1fbe3357d4/bicmsi/runs.csv",
       "format": "csv",
       "origin": "pilot",
-      "dictionary": "../../dictionary.json",
+      "dictionary": "../dictionary.v1.json",
       "unit": "run_id",
       "provenance": {
         "code_commit": "2f1fbe3357d4",
