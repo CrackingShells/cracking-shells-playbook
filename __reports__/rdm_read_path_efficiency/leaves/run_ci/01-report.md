@@ -6,10 +6,10 @@ topic: rdm_read_path_efficiency/leaves/run_ci
 date: 2026-12-09
 version: v0
 key-metric: 477 rows kept of 477 (135 ubuntu, 135 macos, 207 windows), 0 excluded; replicate medians 1.3 / 4.5 / 4.9 min against 3.4 / 3.0 / 19.5 projected
-decision-required: none (the contract check on the CI manifests cannot print OK, see Findings)
+decision-required: none (Defender cannot be measured on the GitHub Windows image: finding 4, for findings_report)
 ---
 
-Data: `crates/rdm-bench/study/data/real/ci/<os>/{runs,stages,throughput}.csv` (origin `real`, `harness_sha` 1bbe4f395ce5 on every row), logs and Defender json in `.../ci/<os>/logs/` (`r<rep>-<name>`), manifest `.../ci/<os>/manifest.json`. Dispatch: https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/48210806786 (`workflow_dispatch`, `bench` on, head 7ed2c272, 2026-12-09 02:09 to 02:55 UTC).
+Data: `crates/rdm-bench/study/data/real/ci/<os>/runs.csv`, the one dataset each CI manifest declares (`stages.csv` beside it is raw syscall evidence, not analysed) (origin `real`, `harness_sha` 1bbe4f395ce5 on every row), logs and Defender json in `.../ci/<os>/logs/` (`r<rep>-<name>`), manifest `.../ci/<os>/manifest.json`. Dispatch: https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/48210806786 (`workflow_dispatch`, `bench` on, head 7ed2c272, 2026-12-09 02:09 to 02:55 UTC).
 
 ## Assembly
 
@@ -57,7 +57,7 @@ None: no row excluded on any OS, every kept row has `signature_ok` 1, no cell sk
 ## Findings
 
 1. **No load gate on CI, load recorded.** Runners have none and nothing waited. The load average is recorded where the OS provides it: ubuntu `load_avg_1m` min 0.96, median 1.17, max 1.83; macos min 5.21, median 8.23, max 11.11 (high for a virtual M1, so every macos cluster ran under load; a covariate for `analysis_load_sensitivity`); windows has no load average and records `cpu_busy_pct`: min 0.8, median 3.1, max 45.3. The replicate (a VM) is the cluster.
-2. **The CI manifests cannot print `RESULT=OK`.** `study_contract.py check` on each CI manifest prints `RESULT=PROBLEMS 2`: `stages`: outcome `exclusive_ns` is entirely missing, and `throughput`: header but no data rows. The `runs` dataset passes. The cause is the CI design, not the assembly: CI's profile-on matrix runs only the listing ceilings, whose stage rows are `syscall` and `unattributed` (exclusive_ns is NA by definition), and no concurrency cell runs, so `throughput.csv` is empty. The sample `manifest.json` prints `RESULT=OK`. Resolution is the coordinator's (manifest shape for a CI instance, or the contract's handling of empty datasets); nothing was worked around here.
+2. **The CI manifests declare `runs` only** (coordinator's resolution). The first assembly declared `stages` and `throughput` too, and `study_contract.py check` printed `RESULT=PROBLEMS 2`: `exclusive_ns` entirely missing in `stages`, and `throughput` header-only. Both follow from the CI design: its profile-on matrix runs only the listing ceilings, whose stage rows are `syscall` and `unattributed` (no span time), and no concurrency cell runs on CI, which measures per-OS latency ratios and never stage shares or throughput. So `runs` is the only dataset, `stages.csv` stays as raw evidence named in the provenance, and the empty `throughput.csv` files are dropped. Each CI manifest now prints `RESULT=OK`.
 3. **The projection table has no CI row.** The matrix log prints "no model: the cost table has no row for <os>" on every replicate, so the projected duration was not printed before the matrix on CI; the numbers above are the leaf's own projection.
 4. **Defender is off on the GitHub Windows image**, with `C:\` and `D:\` excluded; the CI Defender contrast does not measure Defender's effect on this runner image. The result stays reported as a table.
 
