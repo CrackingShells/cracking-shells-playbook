@@ -65,6 +65,15 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
   battery rerun on the kept mixes decides architecture v1; then only the chosen mix stays
   (`08-design_redesign_experiments_v0.md`).
 
+## Rulings (Eliott, 2026-12-10)
+
+- **The store's promise is narrowed for history files (steering question 1 of report 07):** option A may trust
+  history files by name and verify them in full at the next git operation or diagnostics call. Eliott's reason:
+  "`rdm` and the MCP server will be the main point of entry", agents already respect the instruction never to edit
+  the leaves by hand, and "if it ever happens, it will be small enough to not matter". The promise for history
+  files becomes every change a real actor makes, seen at the next git operation or diagnostics call; node files
+  keep the full promise.
+
 ## Status
 
 Open. M1 merges with this as a limit of its implementation (Eliott, 2026-11-26). After the test-helper fix
