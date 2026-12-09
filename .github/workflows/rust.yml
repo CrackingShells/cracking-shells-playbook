@@ -107,7 +107,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ${{ matrix.os }}
     # The timeout is the leg's budget (GitHub's cap is 360). The matrix step stops `step_timeout`
-    # minutes in, which leaves the upload and the G7 step their time; the upload runs on failure.
+    # minutes in, which leaves the upload its time; the upload runs on failure.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -263,16 +263,42 @@ jobs:
           path: ${{ runner.temp }}/bench-out
           if-no-files-found: warn
           retention-days: 90
-      # G7: the known-truth run, last on the Linux leg and after its timed cells, so it never shares a
-      # runner with timing. It waits for `analysis_truth` to merge truth.py and says so until then.
+
+  # G7, the known-truth run, on a runner of its own: at 1 000 simulations it takes hours, and it must
+  # never share a runner with timing. It says so and passes until `analysis_truth` has merged truth.py.
+  truth:
+    name: truth (G7)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-        if: ${{ matrix.host == 'ubuntu' && !cancelled() }}
       - name: G7 known-truth run
-        if: ${{ matrix.host == 'ubuntu' && !cancelled() }}
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/truth-out"
           if [ ! -f crates/rdm-bench/analysis/rdm_analysis/truth.py ]; then
-            echo "G7 skipped: crates/rdm-bench/analysis/rdm_analysis/truth.py does not exist yet (analysis_truth has not merged it)"
+            echo "G7 skipped: crates/rdm-bench/analysis/rdm_analysis/truth.py does not exist yet (analysis_truth has not merged it)" | tee "$RUNNER_TEMP/truth-out/truth.txt"
             exit 0
           fi
-          uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth
+          set -o pipefail
+          uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth --sims 1000 --jobs 4 2>&1 | tee "$RUNNER_TEMP/truth-out/truth.txt"
+      - name: Upload the G7 output
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: truth-${{ github.run_id }}
+          path: ${{ runner.temp }}/truth-out
+          if-no-files-found: warn
+          retention-days: 90
+
+  # The Python tests of the study: the analysis package and the study scripts (measured 39 s warm).
+  analysis:
+    name: analysis (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --project crates/rdm-bench/analysis --with pytest pytest crates/rdm-bench/analysis/tests crates/rdm-bench/study/test_budget.py crates/rdm-bench/study/test_hygiene.py -q
