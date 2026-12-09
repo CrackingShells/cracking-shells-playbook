@@ -427,6 +427,9 @@ globs = [
     "crates/rdm-bench/src/matrix.rs",
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/study/test_budget.py",
+    # Passed from analysis_gain_lens (done at 82cf26bc) at the merge review: the simulator plants a base, a
+    # slope and stage weights per cell of cells_expected.csv, so the three new cells need theirs.
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
     "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
 ]
 
@@ -462,7 +465,12 @@ globs = [
 kind = "leaf"
 level = 10
 globs = [
-    "crates/rdm-bench/analysis/**",
+    # Done at 82cf26bc; the simulator passed to ceilings_redesign (below), the rest stays here.
+    "crates/rdm-bench/analysis/rdm_analysis/[!s]*.py",
+    "crates/rdm-bench/analysis/rdm_analysis/sizing.py",
+    "crates/rdm-bench/analysis/tests/**",
+    "crates/rdm-bench/analysis/pyproject.toml",
+    "crates/rdm-bench/analysis/uv.lock",
     "crates/rdm-bench/study/manifest.sim_gain*.json",
     "__reports__/rdm_read_path_efficiency/leaves/analysis_gain_lens/**",
 ]
