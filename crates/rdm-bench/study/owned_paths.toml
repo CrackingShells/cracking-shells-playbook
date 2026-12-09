@@ -433,6 +433,10 @@ globs = [
     # Eliott, 2026-12-10 ("You can proceed"): the simulator reads the committed planted values and
     # raises on a cell without them, so the three new cells' 45 lines are regenerated here.
     "crates/rdm-bench/study/planted.json",
+    # Coordinator, at the same review: the figures name each ceiling's today path, and the robust
+    # scenario's seed moves only by the rule in the hand-back (rate measured first, seed fixed a priori).
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/study/manifest.sim_robust.json",
     "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
 ]
 
