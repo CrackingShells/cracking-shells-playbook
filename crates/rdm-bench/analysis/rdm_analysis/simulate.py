@@ -723,6 +723,8 @@ def main(argv=None):
     planted = json.loads((args.planted or args.study_dir / "planted.json").read_text())
     cells = args.study_dir / "cells_expected.csv"
     for manifest in sorted(args.study_dir.glob("manifest.sim_*.json")):
+        if manifest.name.startswith("manifest.sim_gain"):
+            continue  # the gain pairs are not planted.json scenarios: `gain_truth --write-manifests` writes them
         scenario, origin, seed, declared = _declared(manifest)
         if scenario not in planted["scenarios"]:
             raise SystemExit(f"{manifest.name}: planted.json has no scenario {scenario!r}")

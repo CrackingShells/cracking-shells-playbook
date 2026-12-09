@@ -321,7 +321,7 @@ def test_robustness_noise_is_lognormal_not_heavy_tailed(written, planted):
 def test_main_writes_every_dataset_the_manifests_declare(tmp_path):
     out = tmp_path / "data" / "simulated"
     simulate.main(["--out", str(out), "--runs-per-cell", "2", "--dispatches", "2", "--runs-per-dispatch", "1"])
-    manifests = sorted(STUDY.glob("manifest.sim_*.json"))
+    manifests = [m for m in sorted(STUDY.glob("manifest.sim_*.json")) if not m.name.startswith("manifest.sim_gain")]  # the gain pairs are gain_truth's
     assert len(manifests) == 3
     for manifest in manifests:
         declared = json.loads(manifest.read_text())["datasets"]

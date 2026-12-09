@@ -1,0 +1,35 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "data/simulated/sim_gain/x15/runs.csv",
+      "format": "csv",
+      "origin": "simulated-effect",
+      "dictionary": "dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "6c621a75",
+        "seeds": [
+          20261214
+        ],
+        "instrument": "rdm_analysis.gain_truth.write_sim_gain: the baseline (sim_null) and the redesign with each host's host_factor divided by the planted ratio (mac 15x, ubuntu 15x, dlb2 15x, macos 15x, bicmsi 15x, windows 15x); `python -m rdm_analysis.gain_truth --write-manifests`; same seed, same bytes",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    }
+  ]
+}
