@@ -437,6 +437,9 @@ globs = [
     # scenario's seed moves only by the rule in the hand-back (rate measured first, seed fixed a priori).
     "crates/rdm-bench/analysis/rdm_analysis/figures.py",
     "crates/rdm-bench/study/manifest.sim_robust.json",
+    # Coordinator, at the 50-seed measurement: the slope check's fixed 0.08 fails 26 of 50 robust seeds
+    # even before this leaf's cells, so its tolerance is recalibrated from each fit's standard error.
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
     "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
 ]
 
@@ -474,7 +477,7 @@ globs = [
     # Done at 82cf26bc; the simulator passed to ceilings_redesign (below), the rest stays here.
     "crates/rdm-bench/analysis/rdm_analysis/[!s]*.py",
     "crates/rdm-bench/analysis/rdm_analysis/sizing.py",
-    "crates/rdm-bench/analysis/tests/**",
+    "crates/rdm-bench/analysis/tests/test_[!s]*.py",
     "crates/rdm-bench/analysis/pyproject.toml",
     "crates/rdm-bench/analysis/uv.lock",
     "crates/rdm-bench/study/manifest.sim_gain*.json",
