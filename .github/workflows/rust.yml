@@ -24,16 +24,12 @@ on:
         description: "Run the rdm-bench read-path matrix on the three runners"
         type: boolean
         default: false
-      bench_runs:
-        description: "Runs of every cell in this dispatch (the campaign is nine dispatches of 1)"
-        type: string
-        default: "1"
       bench_skip:
-        description: "Cells to drop from every leg, space-separated; each is written as an excluded row with the reason ci_budget"
+        description: "Cells to drop from every replicate, space-separated; each is written as an excluded row with the reason ci_budget"
         type: string
         default: ""
       bench_runtemp:
-        description: "Windows: second pass with the run copies under RUNNER_TEMP (Defender contrast)"
+        description: "Windows: second pass of the Defender cells with the run copies under RUNNER_TEMP"
         type: boolean
         default: true
 
@@ -96,44 +92,37 @@ jobs:
           echo "PROPTEST_CASES=10000" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked --no-fail-fast
 
-  # Runs only when dispatched with the `bench` input. The harness is frozen at the pilot tag
-  # (a719dac9a040): the job refuses to run if the harness sources differ from it, and stamps that sha on
-  # every row, so a dispatch of the branch head and a run on a lab host join by `harness_sha`.
-  # One dispatch is one cluster: the rows' `cluster_id` starts with `github.run_id`; the build and the
-  # pass are the suffix (`-on`, `-off`, `-uring`, and `-rt` for the RUNNER_TEMP pass), because the harness
-  # numbers a matrix's runs from 0 and two matrices of one id would repeat their run ids.
-  bench:
-    name: bench (${{ matrix.os }})
+  # The CI leg of the read-path study, sized from what CI alone must establish (Eliott, 2026-12-09): the
+  # per-OS ratios of the file-system paths on comparable runner hardware, and Windows Defender's effect. The
+  # battery's three-OS claim is the lab hosts'; concurrency, writes, the CPU-bound ceilings, the controls and
+  # history 10 at 16k are not measured here. The cells are the CI rows of `cells_expected.csv`.
+  #
+  # The CI leg runs its own harness version: the harness at the pilot tag plus the CI grid, which the binary
+  # embeds. `BENCH_HARNESS_SHA` is the commit that introduced that grid, every job refuses to run if the
+  # harness sources or the grid differ from it, and the rows carry it as `harness_sha`: CI rows are read per
+  # version, apart from the lab hosts' (`a719dac9a040`, whose grid and rows are unchanged).
+  #
+  # One dispatch is nine replicates per OS, each its own job on its own VM (a cluster is a runner): one run
+  # of every cell per job, so nine clusters of one run. A replicate's rows carry `cluster_id`
+  # `<run_id>-r<rep>-<build>` (`-rt` after it for the Windows RUNNER_TEMP pass): the cluster is the part up
+  # to `-r<rep>`; the build and the pass are constant within a cell (the cell key holds `build_profile` and
+  # `run_location`), so they never split a cluster. The binaries are built once per OS; each replicate
+  # generates its own masters (cheaper than restoring them from a cache that one dispatch never reuses).
+  build:
+    name: build (${{ matrix.host }})
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ${{ matrix.os }}
-    # The timeout is the leg's budget (GitHub's cap is 360). The matrix step stops `step_timeout`
-    # minutes in, which leaves the upload its time; the upload runs on failure.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            host: ubuntu
-            filesystem: ext4
-            timeout: 150
-            step_timeout: 120
-          - os: macos-latest
-            host: macos
-            filesystem: apfs
-            timeout: 150
-            step_timeout: 120
-          - os: windows-latest
-            host: windows
-            filesystem: ntfs
-            timeout: 360
-            step_timeout: 330
+          - { os: ubuntu-latest, host: ubuntu, timeout: 15 }
+          - { os: macos-latest, host: macos, timeout: 15 }
+          - { os: windows-latest, host: windows, timeout: 25 }
     env:
-      BENCH_HARNESS_SHA: a719dac9a040
-      RDM_BENCH_SHA: a719dac9a040
-      BENCH_RUNS: ${{ inputs.bench_runs || '1' }}
-      BENCH_SKIP: ${{ inputs.bench_skip }}
-      BENCH_RUNTEMP: ${{ inputs.bench_runtemp }}
+      BENCH_HARNESS_SHA: 1bbe4f395ce5
+      RDM_BENCH_SHA: 1bbe4f395ce5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -142,11 +131,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: bench
-      - name: The harness is the pilot's
+      - name: The harness is the CI version's
         shell: bash
         run: |
-          git diff --quiet "$BENCH_HARNESS_SHA" HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock
-      - name: Build the bench (profile off, on, on with mimalloc, and on with uring on Linux)
+          git diff --quiet "$BENCH_HARNESS_SHA" HEAD -- crates/rdm-bench/src crates/rdm-bench/study/cells_expected.csv crates/rdm-engine crates/stichotrope-rs Cargo.lock
+      - name: Build the bench (profile off, and on for the listing ceilings)
         shell: bash
         run: |
           set -eo pipefail
@@ -154,21 +143,49 @@ jobs:
           export RDM_BENCH_RUSTC
           ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
           bin="$RUNNER_TEMP/bench-bin"; mkdir -p "$bin"
-          build() { # name, features...
-            local name="$1"; shift
-            if [ "$#" -gt 0 ]; then
-              cargo build --release -p rdm-bench --locked --features "$1"
-            else
-              cargo build --release -p rdm-bench --locked
-            fi
-            cp "target/release/rdm-bench$ext" "$bin/rdm-bench-$name$ext"
-            "$bin/rdm-bench-$name$ext" version
-          }
-          build off
-          build on profile
-          build mimalloc profile,mimalloc
-          if [ "$RUNNER_OS" = Linux ]; then build uring profile,uring; fi
-          echo "RDM_BENCH_RUSTC=$RDM_BENCH_RUSTC" >> "$GITHUB_ENV"
+          cargo build --release -p rdm-bench --locked
+          cp "target/release/rdm-bench$ext" "$bin/rdm-bench-off$ext"
+          cargo build --release -p rdm-bench --locked --features profile
+          cp "target/release/rdm-bench$ext" "$bin/rdm-bench-on$ext"
+          "$bin/rdm-bench-on$ext" version
+          echo "$RDM_BENCH_RUSTC" > "$bin/rustc.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-bin-${{ matrix.host }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/bench-bin
+          retention-days: 1
+
+  bench:
+    name: bench (${{ matrix.host }}, r${{ matrix.rep }})
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
+    runs-on: ${{ fromJSON('{"ubuntu":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.host] }}
+    # The timeout is twice the projected time of the job (at most 60). The cells step stops a little
+    # before it, which leaves the upload its time; the upload runs on failure.
+    timeout-minutes: ${{ fromJSON('{"ubuntu":10,"macos":10,"windows":40}')[matrix.host] }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu, macos, windows]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      BENCH_HARNESS_SHA: 1bbe4f395ce5
+      RDM_BENCH_SHA: 1bbe4f395ce5
+      BENCH_SKIP: ${{ inputs.bench_skip }}
+      BENCH_RUNTEMP: ${{ inputs.bench_runtemp }}
+      RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The harness is the CI version's
+        shell: bash
+        run: |
+          git diff --quiet "$BENCH_HARNESS_SHA" HEAD -- crates/rdm-bench/src crates/rdm-bench/study/cells_expected.csv crates/rdm-engine crates/stichotrope-rs Cargo.lock
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-bin-${{ matrix.host }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/bench-bin
       - name: Defender probe (Windows)
         if: ${{ runner.os == 'Windows' }}
         shell: bash
@@ -195,20 +212,22 @@ jobs:
             "na"
           }
           PS
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/defender.ps1")" >/dev/null 2>&1 || true
-          echo "defender script written"
-      - name: Run the matrix
+      - name: Generate the masters and run the cells
         shell: bash
-        timeout-minutes: ${{ matrix.step_timeout }}
+        timeout-minutes: ${{ fromJSON('{"ubuntu":8,"macos":8,"windows":35}')[matrix.host] }}
         env:
           HOST: ${{ matrix.host }}
-          FILESYSTEM: ${{ matrix.filesystem }}
+          REP: ${{ matrix.rep }}
           DISPATCH: ${{ github.run_id }}
         run: |
           set -o pipefail
           ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
           bin="$RUNNER_TEMP/bench-bin"
+          chmod +x "$bin"/rdm-bench-*
+          RDM_BENCH_RUSTC="$(cat "$bin/rustc.txt")"
+          export RDM_BENCH_RUSTC
           out="$RUNNER_TEMP/bench-out"; mkdir -p "$out"
+          case "$HOST" in ubuntu) fs=ext4;; macos) fs=apfs;; windows) fs=ntfs;; esac
           rc=0
           skips=()
           for c in $BENCH_SKIP; do skips+=(--skip "$c" --reason ci_budget); done
@@ -219,47 +238,42 @@ jobs:
               -File "$(cygpath -w "$RUNNER_TEMP/defender.ps1")" | tr -d '\r' | tail -n 1
           }
 
-          # One pass: the on matrix (P1 and P3 cells first), on Linux the uring ceiling, then the off matrix.
-          run_pass() { # location home tag
-            local loc="$1" home="$2" tag="$3" av
-            av="$(av_state "${tag:-ws}")"; [ -n "$av" ] || av=na
-            echo "== pass $loc: home $home, av_state $av"
-            export RDM_BENCH_HOME="$home"
-            local common=(--host "$HOST" --origin real --filesystem "$FILESYSTEM" --av-state "$av" --run-location "$loc" --runs "$BENCH_RUNS")
-            "$bin/rdm-bench-on$ext" matrix "${common[@]}" "${skips[@]}" --bin-mimalloc "$bin/rdm-bench-mimalloc$ext" \
-              --run-id "$DISPATCH-on$tag" --out "$out/on$tag" 2>&1 | tee "$out/matrix-on$tag.log" || rc=1
-            if [ "$RUNNER_OS" = Linux ]; then
-              "$bin/rdm-bench-uring" matrix "${common[@]}" "${skips[@]}" --cell ceiling_list_statx_uring \
-                --run-id "$DISPATCH-uring$tag" --out "$out/uring$tag" 2>&1 | tee "$out/matrix-uring$tag.log" || rc=1
-            fi
-            "$bin/rdm-bench-off$ext" matrix "${common[@]}" "${skips[@]}" \
-              --run-id "$DISPATCH-off$tag" --out "$out/off$tag" 2>&1 | tee "$out/matrix-off$tag.log" || rc=1
+          # One matrix: build, location, tag, av_state, then the harness's own flags.
+          matrix() {
+            local build="$1" loc="$2" tag="$3" av="$4"; shift 4
+            "$bin/rdm-bench-$build$ext" matrix --host "$HOST" --origin real --filesystem "$fs" --av-state "$av" \
+              --run-location "$loc" --runs 1 "${skips[@]}" "$@" \
+              --run-id "$DISPATCH-r$REP-$build$tag" --out "$out/$build$tag" 2>&1 | tee "$out/matrix-$build$tag.log" || rc=1
           }
 
-          home1="$GITHUB_WORKSPACE/.rdm-bench-home"
-          run_pass workspace "$home1" ""
+          # The masters of the CI cells, generated here (the harness reuses what is there).
+          for spec in 160:1 1600:1 160:10 1600:10 16000:1; do
+            "$bin/rdm-bench-off$ext" generate --nodes "${spec%%:*}" --history "${spec##*:}" > /dev/null
+          done
 
+          # Pass 1, in the workspace: every cell of the host.
+          av="$(av_state ws)"; [ -n "$av" ] || av=na
+          echo "== pass workspace, av_state $av"
+          matrix on workspace "" "$av"
+          matrix off workspace "" "$av"
+
+          # Pass 2 (Windows): the Defender cells again, the run copies under RUNNER_TEMP. The masters move
+          # there (a rename on one volume; the working copies are made again from them).
           if [ "$RUNNER_OS" = Windows ] && [ "$BENCH_RUNTEMP" != false ]; then
-            # The same masters, in RUNNER_TEMP: packed and unpacked by the harness (a master that does not
-            # transfer is generated by the second pass instead).
             home2="$RUNNER_TEMP/rdm-bench-home"
-            mkdir -p "$RUNNER_TEMP/bench-pack"
-            for m in "$home1"/masters/n*-h*-s*-g*; do
-              [ -d "$m" ] || continue
-              n="$(basename "$m")"
-              "$bin/rdm-bench-off$ext" pack --master "$m" --out "$RUNNER_TEMP/bench-pack/$n.tar.gz" \
-                && RDM_BENCH_HOME="$home2" "$bin/rdm-bench-off$ext" unpack --archive "$RUNNER_TEMP/bench-pack/$n.tar.gz" --into "$home2" \
-                || echo "master $n: not transferred, the second pass generates it"
-            done
-            rm -rf "$RUNNER_TEMP/bench-pack"
-            run_pass runner_temp "$home2" "-rt"
+            mkdir -p "$home2"
+            mv "$RDM_BENCH_HOME/masters" "$home2/masters"
+            awk -F, 'NR==1 || ($1=="windows" && $6=="ci_defender")' crates/rdm-bench/study/cells_expected.csv > "$RUNNER_TEMP/grid-defender.csv"
+            av="$(av_state rt)"; [ -n "$av" ] || av=na
+            echo "== pass runner_temp, av_state $av"
+            RDM_BENCH_HOME="$home2" matrix off runner_temp "-rt" "$av" --cells "$RUNNER_TEMP/grid-defender.csv"
           fi
           exit "$rc"
       - name: Upload the bench data
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: bench-${{ matrix.host }}-${{ github.run_id }}
+          name: bench-${{ matrix.host }}-r${{ matrix.rep }}-${{ github.run_id }}
           path: ${{ runner.temp }}/bench-out
           if-no-files-found: warn
           retention-days: 90
@@ -270,7 +284,7 @@ jobs:
     name: truth (G7)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
