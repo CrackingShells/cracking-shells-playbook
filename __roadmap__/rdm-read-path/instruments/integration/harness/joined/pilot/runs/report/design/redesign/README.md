@@ -40,7 +40,7 @@ The read path's mix is chosen from measurements of the built options on three OS
 graph TD
     snapshot_probe[Snapshot probe]:::inprogress
     probe_notifications_linux_fix[Linux notification fix probe]:::inprogress
-    store_read_setting[Store read setting]:::inprogress
+    store_read_setting[Store read setting]:::done
     store_a[Option A in the store]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -54,7 +54,7 @@ graph TD
 |:-----|:-----|:-------|
 | `snapshot_probe.md` | 📄 Leaf Task | 🔄 In Progress |
 | `probe_notifications_linux_fix.md` | 📄 Leaf Task | 🔄 In Progress |
-| `store_read_setting.md` | 📄 Leaf Task | 🔄 In Progress |
+| `store_read_setting.md` | 📄 Leaf Task | ✅ Done |
 | `store_a/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log

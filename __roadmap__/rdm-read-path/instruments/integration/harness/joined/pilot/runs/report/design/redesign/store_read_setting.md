@@ -1,6 +1,6 @@
 # Store read setting
 
-**Goal**: The store's `Options` gains a read setting chosen at handle open, with today's full check as its only variant and the default, the I10 oracle runs once per variant, and the design note fixes the one seam where options A, B and E plug in
+**Goal**: The store's `Options` gains a read setting chosen at handle open, with today's full check as its only variant and the default, the I10 oracle runs once per variant, and the design note fixes the one seam where options A and B plug in, and states what E would also change (what a read returns), left open for `store_e_snapshot`
 **Pre-conditions**:
 - [ ] Amendment A6 approved (2026-12-09)
 **Success Gates**:
