@@ -2683,14 +2683,14 @@ mod tests {
     #[test]
     fn the_grid_has_its_cells_per_host_and_build() {
         // The role grid of `budget.py --emit-grid` for the three machines and the CI runners' rows
-        // (`grid_ci_rows` writes them), each CI row with `role` ci and `runs` 10 until `run_ci`
-        // decides its n.
+        // (`budget.py`'s `ci_grid` writes them): the cells CI alone must establish, each with `runs` 9
+        // (nine replicate jobs of one dispatch), and on Windows the Defender cells with role `ci_defender`.
         let expected = |host: &str| match host {
             "mac" => 126,
             "dlb2" => 128,
             "bicmsi" => 82,
-            "ubuntu" => 188,
-            _ => 186,
+            "ubuntu" | "macos" => 15,
+            _ => 17,
         };
         let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
         for host in HOSTS {
@@ -2699,7 +2699,7 @@ mod tests {
                 n,
                 expected(host),
                 "{host}: the row count of `cells_expected.csv` changed: regenerate it with \
-                 `budget.py --emit-grid` (which writes the CI runners' rows, role ci, runs 10) and update `expected`"
+                 `budget.py --emit-grid` (which writes the CI runners' rows, role ci or ci_defender, runs 9) and update `expected`"
             );
         }
         // The battery and `control_overhead` rows of the lab hosts share one n, at least 10. Its value
@@ -2718,9 +2718,13 @@ mod tests {
         for row in &rows {
             assert!(row.runs > 0 && !row.role.is_empty(), "{row:?}");
             let ci = !is_lab(&row.host);
-            assert_eq!(row.role == "ci", ci, "{row:?}");
+            assert_eq!(row.role.starts_with("ci"), ci, "{row:?}");
+            assert!(
+                row.role != "ci_defender" || row.host == "windows",
+                "only Windows runs a cell twice: {row:?}"
+            );
             let n = if ci {
-                row.runs == 10
+                row.runs == 9
             } else if is_n_row(row) {
                 row.runs == lab_n
             } else {

@@ -25,8 +25,9 @@ It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
   - a kept row of a host that can read its load (the load average on mac, dlb2, ubuntu and macos; the
     CPU share on bicmsi and windows) has none. Load is a covariate and never a fault by its value
   - a kept row's signature_ok is not 1
-  - on host windows, a cell has no row for one of the two run locations, runner_temp and
-    workspace (the Defender pass of R01), or a row from another location
+  - on host windows, a cell has no row for the run locations it is expected in: the workspace for every
+    cell, and also runner_temp unless its role is ci (role ci_defender: the Defender pass of R01, run on a few
+    cells only), or a row from any other location
 
 A kept row of a thread or process cell with a concurrent writer (`_w1`) whose run wrote nothing in
 throughput.csv is a warning on stderr: a writer that starved is data, and a reader must see it. The
@@ -52,8 +53,16 @@ LOAD_COLUMN = {
     "windows": "cpu_busy_pct",
 }
 
-# The two passes a Windows host runs: the Defender pass on the runner's temp, and one in the workspace.
+# The passes a Windows host runs: a cell of role ci in the workspace only; any other (role ci_defender, or a grid
+# with no role) in both, the workspace and the runner's temp (the Defender pass).
 WINDOWS_LOCATIONS = ("runner_temp", "workspace")
+
+
+def locations_of(cell):
+    """The run locations a Windows cell is expected in: both unless its role says ci."""
+    if cell.get("role") == "ci":
+        return ("workspace",)
+    return WINDOWS_LOCATIONS
 
 KEY = ("host", "nodes", "history", "path", "build_profile")
 
@@ -138,11 +147,12 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
             continue
         if host == "windows":
             seen = {row["run_location"] for row in rows}
-            for location in WINDOWS_LOCATIONS:
+            wanted = locations_of(cell)
+            for location in wanted:
                 if location not in seen:
                     problems.append(f"no {location} pass: {label}")
-            for location in sorted(seen - set(WINDOWS_LOCATIONS)):
-                problems.append(f"run_location {location} is not a Windows pass: {label}")
+            for location in sorted(seen - set(wanted)):
+                problems.append(f"run_location {location} is not a pass of this cell: {label}")
         kept = [row for row in rows if row["excluded"] == "0"]
         skipped = all(declared_skip(row, allowed) for row in rows)
         if not kept and not skipped:
@@ -150,7 +160,7 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
             problems.append(f"never measured: {label}; its rows are excluded for {', '.join(reasons)}")
         elif not skipped:
             runs_needed = runs or int(cell.get("runs") or 0)
-            places = sorted({row["run_location"] for row in rows}) if host == "windows" else [None]
+            places = sorted(set(locations_of(cell)) & {row["run_location"] for row in rows}) if host == "windows" else [None]
             for place in places:
                 n = sum(1 for row in kept if place is None or row["run_location"] == place)
                 if n < runs_needed:
