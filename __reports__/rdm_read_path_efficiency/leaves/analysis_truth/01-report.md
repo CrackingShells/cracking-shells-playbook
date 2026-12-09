@@ -4,6 +4,28 @@ Status (after the BCa step below): the known-truth run is built, its four mutant
 
 Commits (BCa and the coverage CSV come after `c3cc4028`): `a5ffd63e` test: state what the known-truth run must recover (red: `truth` did not exist); `c6c2b4fd` feat: recover known truth on simulated datasets; `0df0a37b` docs: first report; `202f6e45` fix: simulate the real shape; `1a563fde` feat: `--jobs`.
 
+## Round 4 (2026-12-09): the 1 000-simulation run in CI, G7 GREEN on both legs
+
+Evidence: https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/48221583449 (truth-only dispatch after `6198c47e` split the job by scenario; `--sims 1000 --jobs 4`, B = 10 000, seed 20261209, spread 0.0944). Files: `ci_1000/{sim_null,sim_effect}/{truth.txt,coverage.csv}` (the runner's output, verbatim). The first dispatch (48210806786) had cancelled the single truth job at 45 min; each leg now ran 1 553 s (`sim_null`) and 1 559 s (`sim_effect`), 1.56 s per simulation at `--jobs 4`, both green. Every number below was recomputed from the CSVs and the txt files.
+
+**G7: GREEN on both legs, 48 gated groups (24 per leg), none MARGINAL, none failed.** Minimum gated coverage 0.931 (`sim_null`, median SQ1 bicmsi two-sided, Monte Carlo error 0.003); `sim_effect` minimum 0.938 (SQ3 bicmsi lower bound, error 0.008). The seven groups MARGINAL at 50 simulations (round 3) are all at or above 0.93 now. The largest Monte Carlo error of a gated group is 0.008.
+
+Reported, not gated (ranges over groups, both legs; two-sided nominal 0.95 for shares and medians, 0.90 for slopes and SQ3):
+
+| interval | measured | note |
+|:--|:--|:--|
+| P1 and P2 stage shares, two-sided (3 runs) | 0.748 to 0.752 | one-sided 0.86 to 0.88 (error 0.001 to 0.002) |
+| P4 SQ3, two-sided (3 runs) | 0.735 to 0.754 | one-sided 0.86 to 0.88 |
+| battery SQ3, two-sided (nominal 0.90) | 0.882 to 0.899 | the gated one-sided bounds are 0.938 to 0.950 |
+| CI slopes, two-sided (nominal 0.90) | 0.922 to 0.945 | one-sided 0.957 to 0.976 |
+| CI medians, two-sided | 0.955 to 0.968 | one-sided 0.975 to 0.986 |
+
+Pattern rates: `sim_null` reads evidence against in 1.000 of the simulations (lab hosts and all hosts) and on every SQ1, SQ2 and SQ3 draw (12 000, 18 000, 9 000), exploratory cells included (4 000). `sim_effect`: lab hosts `support` 0.999 (+- 0.001, one inconclusive simulation); all hosts `support` 0.262 +- 0.014, inconclusive 0.738 (the CI cells' low power at the pilot's upper spread limit, Finding 9). By question over all hosts' cells, `sim_effect` reads support in SQ1 0.949 (+- 0.002), SQ2 0.968 (+- 0.001), SQ3 1.000, the rest inconclusive; the exploratory cells split 0.750 evidence against, 0.204 support, 0.046 inconclusive (b = 1 is planted on those paths).
+
+Robustness case (log-normal noise with run-level drift, one simulation per leg, reported and not gated): pattern `inconclusive` (planted support); SQ1 support 0.75 (9 of 12), SQ2 support 0.889 (16 of 18), SQ3 support 1.000 (9 of 9). One simulation is an anecdote.
+
+Differences from the coordinator's brief: none in the gated figures. Two ranges are wider than the brief's words, with the same reading: CI slope two-sided is 0.92 to 0.945 (brief 0.92 to 0.94; the top is `sim_effect` windows `ci+ci_defender`), and the battery SQ3 two-sided range is 0.882 to 0.899.
+
 ## Round 3 (coordinator rulings, 2026-12-09): the new CI grid, the gate's scope, the verifier's smaller fixes
 
 **Status now: G7 is GREEN at 50 simulations per scenario (`--sims 50 --jobs 12`, exit 0), 48 gated groups, 7 of them MARGINAL (listed, not failed).** The earlier statements below that the shares and SQ3 "fail the gate" describe the gate before it was scoped (`g7_gate_scope`); their measured coverage is unchanged and still reported, per group, in the CSV.
