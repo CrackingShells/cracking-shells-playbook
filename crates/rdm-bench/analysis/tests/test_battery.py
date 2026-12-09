@@ -34,7 +34,7 @@ def run_row(i, **overrides):
         "build_profile": "off", "durability": "na", "threads": 1, "processes": 1,
         "concurrent_writer": 0, "ceiling_mode": "none", "master_hash": "00ff",
         "copy_method": "set_modified", "run_location": "default", "order_index": i,
-        "warmup": 3, "k": 10, "excluded": 0, "exclusion_reason": "NA", "signature_ok": 1,
+        "session_pos": "NA", "warmup": 3, "k": 10, "excluded": 0, "exclusion_reason": "NA", "signature_ok": 1,
         "median_ns": 1e6, "p95_ns": 2e6, "wall_ns": 1e7, "page_faults": 10,
         "reads_completed": "NA", "window_ns": "NA", "reads_per_s": "NA",
         "origin": "simulated-null",
@@ -780,24 +780,24 @@ def test_load_sensitive_flag():
 
 
 def test_loader_tolerates_session_pos():
-    """`session_pos` joins the runs dictionary when `bench_sessions` lands; older data have no such column."""
-    declared = {**DICTS["runs"], "variables": [*DICTS["runs"]["variables"], {
-        "name": "session_pos", "type": "integer", "missing_codes": ["NA"], "description": "Place in the session.",
-    }]}
+    """The runs dictionary declares `session_pos`; data from before the sessions harness have no such column."""
+    declared = DICTS["runs"]
+    undeclared = {**declared, "variables": [v for v in declared["variables"] if v["name"] != "session_pos"]}
+    names = [n for n in RUN_COLUMNS if n != "session_pos"]
     rows = [run_row(i) for i in range(3)]
-    old = columns_of(rows, RUN_COLUMNS)
-    absent = load.from_columns({"runs": old}, {**DICTS, "runs": declared})
+    old = columns_of(rows, names)
+    absent = load.from_columns({"runs": old}, DICTS)
     assert np.isnan(absent.runs["session_pos"]).all() and absent.runs["run_id"].size == 3
-    na = load.from_columns({"runs": {**old, "session_pos": ["NA"] * 3}}, {**DICTS, "runs": declared})
+    na = load.from_columns({"runs": {**old, "session_pos": ["NA"] * 3}}, DICTS)
     assert np.isnan(na.runs["session_pos"]).all()
-    given = load.from_columns({"runs": {**old, "session_pos": [0, 1, "NA"]}}, {**DICTS, "runs": declared})
+    given = load.from_columns({"runs": {**old, "session_pos": [0, 1, "NA"]}}, DICTS)
     assert given.runs["session_pos"][:2].tolist() == [0.0, 1.0] and np.isnan(given.runs["session_pos"][2])
-    plain = load.from_columns({"runs": old}, DICTS)
+    plain = load.from_columns({"runs": old}, {**DICTS, "runs": undeclared})
     assert "session_pos" not in plain.runs  # not declared: not invented
     with pytest.raises(ValueError, match="session_pos"):
-        load.from_columns({"runs": {**old, "session_pos": [0, 1, 2]}}, DICTS)  # a column the dictionary does not list is still an error
+        load.from_columns({"runs": {**old, "session_pos": [0, 1, 2]}}, {**DICTS, "runs": undeclared})  # a column the dictionary does not list is still an error
     with pytest.raises(ValueError, match="load_avg_1m"):  # and only the optional column may be absent
-        load.from_columns({"runs": {k: v for k, v in old.items() if k != "load_avg_1m"}}, {**DICTS, "runs": declared})
+        load.from_columns({"runs": {k: v for k, v in old.items() if k != "load_avg_1m"}}, DICTS)
 
 
 def test_start_load_is_the_unix_load_or_the_windows_cpu_share():

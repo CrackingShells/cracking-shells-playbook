@@ -166,12 +166,14 @@ def test_throughput_on_each_side_of_300(written, planted):
         for path in ("conc_threads_t30_w0", "conc_procs_p30_w0"):
             for host in np.unique(runs["host"]):
                 sel = kept & (runs["path"] == path) & (runs["host"] == host)
-                assert sel.sum() >= 8  # 10 on a host, 9 on CI, 8 where the last dispatch was dropped
+                if not sel.any():
+                    continue  # the grid runs each concurrency cell on some hosts only
+                assert sel.sum() >= 3  # 16 or 3 on a host (the grid's `runs`), 9 on CI, 8 where the last dispatch was dropped
                 med = float(np.median(rate[sel]))
                 assert side * (med - line) > 0, f"{scenario} {host} {path}: {med:.1f} reads/s"
                 # the planted value, as seen on this host, is the median of the data
                 want = planted["scenarios"][scenario]["reads_per_s"][path] / planted["scenarios"][scenario]["host_factor"][host]
-                assert med == pytest.approx(want, rel=0.25)
+                assert med == pytest.approx(want, rel=0.25 if sel.sum() >= 9 else 0.5)  # the median of 3 runs is a wide estimate
 
 
 def test_throughput_series_adds_up_to_the_run(written):
@@ -232,14 +234,14 @@ def test_spread_is_the_log_scale_sd_and_the_noise_is_heavy_tailed(written, plant
 
 def test_every_expected_cell_is_present_and_exclusions_carry_reasons(written):
     with open(STUDY / "cells_expected.csv", newline="") as handle:
-        want = {tuple(r.values()) for r in csv.DictReader(handle)}
+        want = {(r["host"], r["nodes"], r["history"], r["path"], r["build_profile"]) for r in csv.DictReader(handle)}
     for scenario in SCENARIOS:
         runs = written[scenario]["runs"]
         got = set(zip(runs["host"], runs["nodes"], runs["history"], runs["path"], runs["build_profile"]))
         assert got == want, f"{scenario}: {len(want - got)} cells missing, {len(got - want)} unexpected"
         excluded = runs["excluded"] == "1"
         assert excluded.any(), f"{scenario}: no exclusion rows, the attrition path is not exercised"
-        assert set(runs["exclusion_reason"][excluded]) <= {"load_gate", "ci_budget"}
+        assert set(runs["exclusion_reason"][excluded]) == {"ci_budget"}  # the only exclusion since A2 removed the load gate
         assert (runs["exclusion_reason"][~excluded] == "NA").all()
         for col in ("median_ns", "p95_ns", "signature_ok", "master_hash", "copy_method", "wall_ns"):
             assert (runs[col][excluded] == "NA").all(), col
@@ -358,12 +360,12 @@ def test_simulate_shares_no_code_with_the_estimators():
     assert not foreign, f"simulate.py imports beyond the standard library and numpy: {foreign}"
 
 
-def test_defaults_are_ten_runs_per_host_cell_and_nine_dispatches_of_one_run():
+def test_defaults_take_host_runs_from_the_grid_and_nine_dispatches_of_one_run():
     import inspect
 
     for fn in (simulate.simulate_dataset, simulate.simulate_robustness):
         params = inspect.signature(fn).parameters
-        assert (params["runs_per_cell"].default, params["dispatches"].default, params["runs_per_dispatch"].default) == (10, 9, 1)
+        assert (params["runs_per_cell"].default, params["dispatches"].default, params["runs_per_dispatch"].default) == (None, 9, 1)
     parser_defaults = {}
     real_parse = simulate.argparse.ArgumentParser.parse_args
 
@@ -377,7 +379,7 @@ def test_defaults_are_ten_runs_per_host_cell_and_nine_dispatches_of_one_run():
             simulate.main([])
     finally:
         simulate.argparse.ArgumentParser.parse_args = real_parse
-    assert (parser_defaults["runs_per_cell"], parser_defaults["dispatches"], parser_defaults["runs_per_dispatch"]) == (10, 9, 1)
+    assert (parser_defaults["runs_per_cell"], parser_defaults["dispatches"], parser_defaults["runs_per_dispatch"]) == (None, 9, 1)
 
 
 def test_the_planted_ci_budget_drops_the_last_dispatch(written, planted):
@@ -432,7 +434,9 @@ LOAD_PATHS = (*SQ_PATHS, "conc_threads_t30_w0")
 @pytest.fixture(scope="module")
 def load_cells():
     with open(STUDY / "cells_expected.csv", newline="") as handle:
-        return [r for r in csv.DictReader(handle) if r["host"] in LOAD_HOSTS and r["build_profile"] == "off" and r["path"] in LOAD_PATHS]
+        # the battery-role cells (16 runs): the sensitivity flag is read where the study reads it, not at the 3 runs of a probe cell
+        return [r for r in csv.DictReader(handle)
+                if r["host"] in LOAD_HOSTS and r["build_profile"] == "off" and r["path"] in LOAD_PATHS and r["role"] == "battery"]
 
 
 def clear_of_the_line(spec):
@@ -490,28 +494,9 @@ def test_no_load_effect_flags_nothing(planted, load_cells):
     assert flagged == []
 
 
-def test_session_pos_is_written_only_when_the_dictionary_declares_it(tmp_path, planted):
-    runs = json.loads((STUDY / "dictionary.json").read_text())
-    declared = {**runs, "variables": [*runs["variables"], {"name": "session_pos", "type": "integer", "missing_codes": ["NA"], "description": "x"}]}
-    path = tmp_path / "declared.json"
-    path.write_text(json.dumps(declared))
-    spec = planted["scenarios"]["sim_null"]
-    cells = [{"host": "mac", "nodes": "160", "history": "1", "path": p, "build_profile": "off"} for p in ("cold_open", "conc_threads_t30_w0")]
-    without = simulate.simulate_dataset(spec, None, 1, cells=cells, runs_per_cell=2)
-    with_it = simulate.simulate_dataset(spec, None, 1, cells=cells, runs_per_cell=2, dictionary=path)
-    assert "session_pos" not in without["runs"] and "session_pos" in with_it["runs"]
-    assert simulate.RUNS_HEADER == [v["name"] for v in runs["variables"]]  # the contract's own header is unchanged
-    simulate.write_dataset(with_it, {name: tmp_path / f"{name}.csv" for name in with_it})
-    header = (tmp_path / "runs.csv").read_text().splitlines()[0].split(",")
-    assert "session_pos" in header and header.index("session_pos") == header.index("order_index") + 1
-    assert set(read_csv(tmp_path / "runs.csv")["session_pos"]) == {"NA"}
-    simulate.write_dataset(without, {name: tmp_path / f"w_{name}.csv" for name in without})
-    assert "session_pos" not in (tmp_path / "w_runs.csv").read_text().splitlines()[0]
-
-
 def test_cells_without_concurrency_simulate(planted):
     """A cell list with no `conc_` path has no throughput rows and is not an error."""
-    cells = [{"host": "mac", "nodes": "160", "history": "1", "path": "cold_open", "build_profile": "off"}]
+    cells = [{"host": "mac", "nodes": "160", "history": "1", "path": "cold_open", "build_profile": "off", "runs": "3"}]
     tables = simulate.simulate_dataset(planted["scenarios"]["sim_null"], None, 1, cells=cells, runs_per_cell=3)
     assert len(tables["runs"]["run_id"]) >= 3 and len(tables["throughput"]["run_id"]) == 0
     assert (tables["runs"]["threads"] == 1).all() and (tables["runs"]["processes"] == 1).all()
