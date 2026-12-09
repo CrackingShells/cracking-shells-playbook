@@ -31,6 +31,12 @@ SIBLINGS = ("stages", "throughput")
 # added to the dictionary by `bench_sessions`; the loader is ready for it before that.
 OPTIONAL_RUN_COLUMNS = ("session_pos",)
 
+# Columns that dictionary v2 added to the runs table (`data/dictionary.v1.json` has none of them): a table
+# read under v1 gets them with the value every v1 run has, so the baseline and a v2 redesign load into the
+# same columns (the union of the two dictionaries). Every v1 run was `full`, the one read setting then;
+# late reads and the peak memory were not recorded.
+V1_RUN_DEFAULTS = {"read_setting": "full", "late_reads": np.nan, "peak_rss_bytes": np.nan}
+
 
 @dataclass(frozen=True)
 class Dataset:
@@ -120,6 +126,8 @@ def from_columns(
     runs_all = _typed(tables["runs"], dictionaries["runs"], "runs", optional=OPTIONAL_RUN_COLUMNS)
     if np.unique(runs_all["run_id"]).size != runs_all["run_id"].size:
         raise ValueError("runs: run_id is not unique")
+    for column, value in V1_RUN_DEFAULTS.items():
+        runs_all.setdefault(column, np.full(runs_all["run_id"].size, value))
     kept = _kept_mask(runs_all["excluded"], runs_all["signature_ok"])
     _check_kept(runs_all, kept)
     runs = {name: col[kept] for name, col in runs_all.items()}

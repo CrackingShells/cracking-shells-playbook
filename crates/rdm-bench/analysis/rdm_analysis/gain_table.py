@@ -20,7 +20,7 @@ import argparse
 import csv
 import sys
 import zlib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -146,10 +146,28 @@ def gain_cells_expected(expected: "Sequence[Mapping[str, str]] | str | Path | No
     return [r for r in rows if r["build_profile"] == "off" and (r["path"] in LATENCY_PATHS or _is_throughput(r["path"]))]
 
 
+def for_arm(ds: Dataset, arm: str | None) -> Dataset:
+    """The runs of one read setting (`read_setting`, the arm), or `ds` itself for `None`.
+
+    Several settings can share one runs table. The gain reads only the runs and their clusters, so the
+    stage and throughput siblings are dropped from the copy. An arm with no kept run is an error that
+    names the arms the dataset has, never an empty table.
+    """
+    if arm is None:
+        return ds
+    mask = ds.runs["read_setting"] == arm
+    if not mask.any():
+        raise ValueError(f"{ds.dataset_id}: no kept run under read_setting {arm!r}; it has {sorted({str(a) for a in np.unique(ds.runs['read_setting'])})}")
+    return replace(ds, runs={c: v[mask] for c, v in ds.runs.items()}, cluster=ds.cluster[mask],
+                   stages=None, stage_run=None, series=None, series_run=None)
+
+
 def gain_rows(
     baseline: Dataset,
     redesign: Dataset,
     *,
+    baseline_arm: str | None = None,
+    redesign_arm: str | None = None,
     B: int = 10_000,
     seed: int = 0,
     expected: "Sequence[Mapping[str, str]] | str | Path | None" = None,
@@ -158,7 +176,9 @@ def gain_rows(
 
     `expected` is `cells_expected.csv` (a path, rows, or None for the study's file): a cell it lists on a
     host of either dataset and that has no kept run on either side is still a row, so a lost cell shows.
+    `baseline_arm` and `redesign_arm` pick the `read_setting` of each side (default: every run of it).
     """
+    baseline, redesign = for_arm(baseline, baseline_arm), for_arm(redesign, redesign_arm)
     base_cells, red_cells = _gain_cells(baseline), _gain_cells(redesign)
     os_of: dict[str, str] = {}
     for ds in (baseline, redesign):
@@ -219,11 +239,13 @@ def main(argv=None) -> int:
     parser.add_argument("--baseline", type=Path, required=True, help="manifest of the baseline dataset")
     parser.add_argument("--redesign", type=Path, required=True, help="manifest of the redesign dataset")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--baseline-arm", default=None, help="read_setting of the baseline runs (default: every run)")
+    parser.add_argument("--redesign-arm", default=None, help="read_setting of the redesign runs (default: every run)")
     parser.add_argument("--dataset", default="runs")
     parser.add_argument("--B", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
-    rows = gain_rows(load.load_dataset(args.baseline, args.dataset), load.load_dataset(args.redesign, args.dataset), B=args.B, seed=args.seed)
+    rows = gain_rows(load.load_dataset(args.baseline, args.dataset), load.load_dataset(args.redesign, args.dataset), baseline_arm=args.baseline_arm, redesign_arm=args.redesign_arm, B=args.B, seed=args.seed)
     write_gain_table(rows, args.out)
     made = [r for r in rows if np.isfinite(r.ratio)]
     print(f"{len(rows)} cells, {len(made)} with a gain, {sum(r.low_k for r in made)} on few clusters -> {args.out}", file=sys.stderr)

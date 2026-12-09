@@ -104,3 +104,16 @@ def test_mutant_dropped_cell_turns_it_red(monkeypatch):
     monkeypatch.setattr(load, "from_columns", without_cell)
     red = run()
     assert red.failures(TOLERANT)
+
+
+def test_a_v1_table_reads_as_full_and_an_arm_is_picked_by_name():
+    """A table under dictionary v1 (no `read_setting`) loads as every run `full`; `for_arm` keeps that arm and
+    names the arms there are when asked for one that is not."""
+    tables = gain_truth.simulate.simulate_dataset(gain_truth.planted_pair({"mac": 1.0})[0], SPREAD, 1, cells=gain_table.gain_cells_expected()[:6])
+    v1 = load.read_dictionary(gain_truth.STUDY / "data" / "dictionary.v1.json")
+    runs = {c: v for c, v in tables["runs"].items() if c in {x["name"] for x in v1["variables"]}}
+    ds = load.from_columns({"runs": runs}, {"runs": v1})
+    assert set(ds.runs["read_setting"]) == {"full"} and np.isnan(ds.runs["late_reads"]).all()
+    assert gain_table.for_arm(ds, "full").runs["run_id"].size == ds.runs["run_id"].size
+    with pytest.raises(ValueError, match="'full'"):
+        gain_table.for_arm(ds, "a")

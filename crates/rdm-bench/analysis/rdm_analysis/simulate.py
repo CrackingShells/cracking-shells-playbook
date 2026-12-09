@@ -42,7 +42,7 @@ RUNS_HEADER = [
     "threads", "processes", "concurrent_writer", "ceiling_mode", "master_hash", "copy_method",
     "run_location", "order_index", "session_pos", "warmup", "k", "excluded", "exclusion_reason", "signature_ok",
     "median_ns", "p95_ns", "wall_ns", "page_faults", "reads_completed", "window_ns", "reads_per_s",
-    "origin",
+    "origin", "late_reads", "read_setting", "peak_rss_bytes",
 ]
 STAGES_HEADER = [
     "run_id", "kind", "stage", "track", "file", "line", "hits", "inclusive_ns", "exclusive_ns",
@@ -56,7 +56,7 @@ HEADERS = {"runs": RUNS_HEADER, "stages": STAGES_HEADER, "throughput": THROUGHPU
 _STRING_COLUMNS = {
     "run_id", "cluster_id", "host", "os", "filesystem", "cpu", "av_state", "rustc", "harness_sha",
     "path", "build_profile", "durability", "ceiling_mode", "master_hash", "copy_method",
-    "run_location", "exclusion_reason", "origin", "kind", "stage", "file",
+    "run_location", "exclusion_reason", "origin", "read_setting", "kind", "stage", "file",
 }
 _CHUNK_ROWS = 20_000
 _DECIMAL_COLUMNS = {"load_avg_1m", "cpu_busy_pct", "reads_per_s", "mb_per_s"}
@@ -536,6 +536,9 @@ def _simulate(planted, spread, seed, cells, runs_per_cell, dispatches, runs_per_
         "window_ns": window_ns,
         "reads_per_s": reads_completed / window_s,
         "origin": np.full(n, planted["origin"]),
+        "late_reads": np.full(n, np.nan),  # the simulator plants no late reads and no memory reading
+        "read_setting": np.full(n, planted.get("read_setting", "full")),  # the arm a scenario plants (`full` for today's store)
+        "peak_rss_bytes": np.full(n, np.nan),
     }
     throughput = {
         "run_id": np.repeat(run_id[has_rate], window_s),
