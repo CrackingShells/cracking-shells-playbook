@@ -4,6 +4,32 @@ Status (after the BCa step below): the known-truth run is built, its four mutant
 
 Commits (BCa and the coverage CSV come after `c3cc4028`): `a5ffd63e` test: state what the known-truth run must recover (red: `truth` did not exist); `c6c2b4fd` feat: recover known truth on simulated datasets; `0df0a37b` docs: first report; `202f6e45` fix: simulate the real shape; `1a563fde` feat: `--jobs`.
 
+## Round 3 (coordinator rulings, 2026-12-09): the new CI grid, the gate's scope, the verifier's smaller fixes
+
+**Status now: G7 is GREEN at 50 simulations per scenario (`--sims 50 --jobs 12`, exit 0), 48 gated groups, 7 of them MARGINAL (listed, not failed).** The earlier statements below that the shares and SQ3 "fail the gate" describe the gate before it was scoped (`g7_gate_scope`); their measured coverage is unchanged and still reported, per group, in the CSV.
+
+**A. Why CI slope and SQ3 coverage looked below 0.8.** Not the simulator, not the estimator, not real. The sub-0.8 numbers are the test suite's: `tests/test_truth.py` runs 8 simulations with a 0.80 gate on the point rate, and a CI group at that count holds 8 to 32 draws (e.g. `median explore windows` 0.781 +- 0.073 = 25 of 32; `throughput SQ3 dlb2` 0.781 +- 0.073). That is Monte Carlo noise, which the gate did not count. At 50 simulations on the same new grid the CI groups cover: slope bounds 0.92 to 1.00, medians 0.94 to 1.00 (CI slope two-sided 0.90 to 0.98, nominal 0.90); with 9 clusters the percentile bootstrap gives 0.94 to 0.99 per bound, above the 0.88 the coordinator expected. The simulator already followed the grid (it reads the CI rows from `cells_expected.csv`). SQ3 has no CI cell now. What did break at the new grid is the tests that pinned the old one (five sizes, the windows 16000 x 10 `ci_budget` exclusion) and, in `test_truth.py`, the all-hosts pattern rate: at the new CI shape (slopes on two or three sizes, 9 runs) the CI cells are less powerful, so under `sim_effect` the pattern over all six hosts is `support` in 32% of simulations (inconclusive 68%, error 0.066) while over the three lab hosts it is `support` in 100%. CI SQ1 reads support in 95.0% of its cells and SQ2 in 98.0% (inconclusive 5% and 2%): the CI's power at the pilot's upper spread limit is the finding (Finding 9), not a coverage fault.
+
+**B. The gate (verifier F1, F9).** Gated: medians (95% two-sided) and slope bounds (each one-sided 95% bound) of the lab hosts' battery-role SQ1 and SQ2 cells, and the SQ3 bounds of each lab host's battery cell `conc_procs_p30_w0` (16000 x 10, 16 runs) alone. Reported, not gated, each with its coverage in the table and the CSV: the P1 and P2 shares, every 3-run probe (P4) cell, all CI rows (`ci`, `ci_defender`), the two-sided slope and SQ3 rows, exploratory paths and the robustness case. A gated group fails when coverage + 2 x Monte Carlo error < 0.93; below 0.93 and within that it is printed MARGINAL. **48 groups are gated** (24 per scenario: 6 medians, 12 slope bounds, 6 SQ3 bounds). `run_truth(gated_hosts=, gated_roles=)` carries the scope; `Coverage.role` is the grid's role.
+
+50-simulation result, gated groups (`sim_null`; `sim_effect` is within the same range, the full table is `~/.local/share/rdm-read-path/analysis_truth/real50_round3.txt` and `coverage_round3.csv`):
+
+| gated group | bicmsi | dlb2 | mac |
+|---|---|---|---|
+| median SQ1, two-sided (500 draws) | 0.934 | 0.920 (marginal) | 0.934 |
+| median SQ2, two-sided (1 000 draws) | 0.936 | 0.939 | 0.933 |
+| slope SQ1, lower / upper (100) | 0.98 / 0.98 | 0.99 / 0.95 | 0.96 / 0.95 |
+| slope SQ2, lower / upper (200) | 0.96 / 0.97 | 0.97 / 0.975 | 0.965 / 0.965 |
+| SQ3 battery cell, lower / upper (50) | 0.98 / 0.96 | 0.98 / 0.94 | 0.92 / 0.92 (marginal, error 0.038) |
+
+MARGINAL (7 of 48): `sim_null` median SQ1 dlb2 0.920 +- 0.012, SQ3 mac 0.920 and 0.920 (+- 0.038); `sim_effect` median SQ1 dlb2 0.918 +- 0.012, median SQ2 mac 0.927 +- 0.008, SQ3 mac 0.860 and 0.860 (+- 0.049). These are within two errors of 93% at 50 simulations; the 1 000-simulation run decides them. Reported, not gated (ranges over groups, `sim_null`): P1 and P2 shares two-sided 0.74 to 0.77 (3 runs, one-sided 0.86 to 0.89); P4 SQ3 two-sided 0.71 to 0.73 (one-sided 0.83 to 0.88); CI slope bounds 0.92 to 1.00, CI medians 0.94 to 0.97 two-sided. Pattern rates: lab hosts `sim_null` evidence_against 1.000, `sim_effect` support 1.000; all hosts `sim_effect` support 0.320 +- 0.066 (see A).
+
+Cost per simulation (B = 10 000, one scenario, 24 simulations): `--jobs 1` **1.71 s** (BCa round: 4.62 s; the grid is smaller now: 15 CI cells per OS instead of the whole old grid, no CI concurrency, no writes), `--jobs 12` **0.33 s**; `--sims 50 --jobs 12` took 35 s. Extrapolated `--sims 1000`: 2 000 x 1.71 s = 57 min at one job, about 14 min on 4 perfectly scaling jobs, 7 to 11 min on 12.
+
+**C. The verifier's smaller fixes.** F2: the CSV's `nominal` is 0.90 for slope and SQ3 two-sided rows, 0.95 for one-sided rows and for medians and shares (`truth.nominal`), and the CSV carries `role`. F3: G7 fails if the analysis reports an absent host (`BatteryResult.absent_hosts`) or if the set of (kind, sq, host, role) groups differs from the one derived from `cells_expected.csv` alone; shown red once by `test_mutant_dropped_host_turns_g7_red` (a loader that loses every `windows` run: `no data for hosts ['windows']`). F5: the leaf spec's Step 1 prose records why the iterations mutant is the identity at the real CI shape and what G7 does instead; the mutant table's commit is the one where each is red today. F6: the excluded-runs mutant asserts `a kept run has no value`; since the simulator excludes nothing now, the test plants excluded CI runs itself and a control test (`test_the_loader_keeps_excluded_runs_out_of_the_analysis`) shows the unmutated analysis stays green with them. F8: `pilot_spread` reads the maximum over every `pilot_spread:` entry (guard: `test_pilot_spread_is_the_maximum_over_every_entry`). Also: `figures.py` names a host that has no cell in a figure ("not measured on: ...") and `test_figures` absent cases follow; the simulator drops `ci_budget` and `planted.json` its `exclusions` key.
+
+**Known limits, not built (verifier F7, F10).** F7: no planted scenario puts b near the 0.1 line, so type I error at the boundary is untested (`planted.json` and the `sim_*` manifests are not this leaf's). F10: BCa has no direct unit test beyond the cluster-jackknife guard; the verifier matched `scipy.stats.bootstrap` BCa to 16 digits.
+
 ## The repair (coordinator brief, 2026-12-09)
 
 `simulate.py` predated `d5c8ab47` (role grid, no load gate, `session_pos`), so the first 50-simulation run (kept at `~/.local/share/rdm-read-path/analysis_truth/sims50_output.txt`, **superseded**) simulated 10 runs per host cell, drew runs excluded by a gate that no longer exists and left `session_pos` out. Real P1 cells have 3 runs and battery cells 16. What changed:
@@ -31,10 +57,10 @@ All four are applied in the test by patching `rdm_analysis.battery` or `rdm_anal
 
 | mutant | commit seen red | failing test | what turned red (8 simulations) |
 |---|---|---|---|
-| flipped sign on the slope (`battery._ols_slope` negated) | `c6c2b4fd` | `test_mutant_flipped_sign_turns_g7_red` | 15 groups; e.g. `slope SQ1 mac upper coverage 0.000` |
-| bootstrap resamples below the cluster (`slope_ci`, `median_ci`, `throughput_bound`, `stage_shares` told each run is its own cluster) | `c6c2b4fd` | `test_mutant_resampling_iterations_turns_g7_red` | 12 groups at 9 dispatches x 3 runs, spread 0.02; median coverage 0.74 to 0.77 against 0.93 to 0.94 unmutated |
-| a dropped cell (`load.from_columns` loses every `mac` `single_node_read` run) | `c6c2b4fd` | `test_mutant_dropped_cell_turns_g7_red` | 3 groups: `median SQ1 mac`, `slope SQ1 mac` lower and upper, all 0.000 |
-| excluded runs left in the bootstrap (`load._kept_mask` keeps every row) | `c6c2b4fd` | `test_mutant_excluded_runs_in_bootstrap_turns_g7_red` | every simulation raises `a kept run has no value (NA) for the estimator` |
+| flipped sign on the slope (`battery._ols_slope` negated) | `92525ec8` | `test_mutant_flipped_sign_turns_g7_red` | 15 groups; e.g. `slope SQ1 mac upper coverage 0.000` |
+| bootstrap resamples below the cluster (`slope_ci`, `median_ci`, `throughput_bound`, `stage_shares` told each run is its own cluster) | `92525ec8` | `test_mutant_resampling_iterations_turns_g7_red` | 12 groups at 9 dispatches x 3 runs, spread 0.02; median coverage 0.74 to 0.77 against 0.93 to 0.94 unmutated |
+| a dropped cell (`load.from_columns` loses every `mac` `single_node_read` run) | `92525ec8` | `test_mutant_dropped_cell_turns_g7_red` | 3 groups: `median SQ1 mac`, `slope SQ1 mac` lower and upper, all 0.000 |
+| excluded runs left in the bootstrap (`load._kept_mask` keeps every row) | `92525ec8` | `test_mutant_excluded_runs_in_bootstrap_turns_g7_red` | every simulation raises `a kept run has no value (NA) for the estimator` (excluded CI runs planted by the test; asserted by message) |
 
 Two honest limits of these mutants:
 - **Resampling iterations.** The runs table carries no iterations, only per-run medians, so "iterations instead of runs" is modelled as "runs instead of dispatches". That only differs from the unmutated analysis where a dispatch holds several runs, which the study's real shape (9 dispatches x 1 run) does not: the test uses 9 x 3 and a spread of 0.02 (the planted dispatch effect, sd 0.08, then dominates). At the pilot spread 0.0944 the same mutant lowers median coverage by only about 3 points (0.87 to 0.84 at 30 simulations) and does not cross even a 0.80 gate. At the real shape this mutant is invisible, by construction.
@@ -130,7 +156,8 @@ One dataset, so one pattern: `inconclusive` (planted support). Cells: SQ1 suppor
 5. **The load-sensitivity flag fires on a 3-run cell.** With the load effect absent, the battery flagged `mac`, `conc_threads_t30_w0` (3 runs) as `load_sensitive` in 2 of 200 simulations of the old fixture. The test fixture now uses the 16-run battery cells; the flag at n = 3 is the battery's and is reported, not changed.
 6. The one-sided reading of slope and SQ3 intervals (93% on each bound) is this leaf's reading of "coverage of every interval is at least 93%": a 90% two-sided slope interval cannot reach 93% by construction.
 7. CI cells are simulated at 9 dispatches whatever their role; if run_ci gives CI probes 3 dispatches, the CI P1 shares will cover worse than the 0.89 above.
-8. `hygiene.py analysis_truth`: see the run at the end of this report's commit; the ownership check names the files this repair touched, on the coordinator's authority.
+8. `hygiene.py analysis_truth`: the ownership check names the files the repair and round 3 touched, on the coordinator's authority.
+9. **The CI shape has little power at the pilot's upper spread limit**: with slopes on two (history 10) or three (history 1) sizes of 9 single-run replicates, 5% of SQ1 and 2% of SQ2 CI cells read inconclusive under the planted b = 0.05, so the all-hosts pattern is `support` in 32% of `sim_effect` simulations; the lab hosts' pattern is 100%. A question for sizing, not for G7.
 
 ## Reused
 
