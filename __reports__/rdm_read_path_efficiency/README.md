@@ -18,6 +18,22 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
   (questions, lines, protocol, known-truth run), the instruments (`stichotrope-rs`, engine spans, `rdm-bench`,
   guards G1 to G7) and the roadmap `__roadmap__/rdm-read-path/`.
 
+### Rounds 02 to 05 (2026-12-05 to 2026-12-08)
+
+- [02-findings_windows_file_cost_v0.md](02-findings_windows_file_cost_v0.md) (latest): where a file costs time on
+  Windows (bic-msi).
+- [03-design_harness_budget_v0.md](03-design_harness_budget_v0.md) (latest): rebuilding the harness to fit a budget.
+- [04-gap_cost_table_grid_v0.md](04-gap_cost_table_grid_v0.md) (latest): the cost model's two missing costs and the
+  CI rows `--emit-grid` dropped (amendment A3).
+- [05-gap_pilot_harness_defects_v0.md](05-gap_pilot_harness_defects_v0.md) (latest): two harness defects the pilot
+  found (amendment A4).
+
+### Round 06 (2026-12-09)
+
+- [06-findings_baseline_v0.md](06-findings_baseline_v0.md) (latest): the baseline against the study's lines. 0 of 33
+  cells support, 32 evidence against, 1 inconclusive; P1 to P7 exploratory, with stable row ids the architecture
+  report cites. Every number regenerates with `crates/rdm-bench/study/regenerate_findings.py --check`.
+
 ## Rulings (Eliott, 2026-12-04)
 
 - **Option C is dropped:** history is not stored as fewer, larger files, and nothing in the study measures it.
