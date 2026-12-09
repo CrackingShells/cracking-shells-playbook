@@ -14,21 +14,29 @@ Every table below is generated: `uv run crates/rdm-bench/study/regenerate_findin
 
 ## Headline
 
-```
-metric:    cells reading support against their line (SQ1, SQ2, SQ3), all hosts
-value:     0 of 33 read; 32 evidence against, 1 inconclusive (the Mac's SQ3 cell has no kept run)
-unit:      cells
-prior:     N/A, first run
-direction: new
-```
+<!-- table:headline -->
+| row | dataset | quantity | value |
+|:--|:--|:--|:--|
+| H01 | real/*:runs (all six) | cells read (SQ1, SQ2, SQ3, confirmatory) | 33 = 21 lab + 12 CI |
+| H02 | real/*:runs (all six) | support / evidence against / inconclusive | 0 / 32 / 1 |
+| H03 | real/*:runs (all six) | inconclusive cells | SQ3-mac-procs_p30_w0 |
+| H04 | real/*:runs (all six) | b of SQ1 single_node_read, lowest to highest over hosts and history levels | 1.02 (SQ1-windows-snr-h10) to 1.57 (SQ1-bicmsi-snr-h1); 12 of 12 cells against |
+| H05 | real/*:runs (all six) | b of SQ2 warm_read_nochange, lowest to highest over hosts and history levels | 1.02 (SQ2-windows-wrn-h10) to 1.58 (SQ2-bicmsi-wrn-h1); 12 of 12 cells against |
+| H06 | real/*:runs (all six) | b of SQ2 write_replace_process, lowest to highest over hosts and history levels | 0.96 (SQ2-mac-wrp-h1) to 1.44 (SQ2-bicmsi-wrp-h1); 6 of 6 cells against |
+| H07 | real/*:runs (all six) | SQ3 median reads/s, best and lowest readable cell | 22.6 (SQ3-dlb2-procs_p30_w0), 13x short of the line; 0.69 (SQ3-mac-threads_t30_w1), 437x short |
+| H08 | real/*:runs (all six) | SQ3 cells with no in-window read (no rate) | SQ3-bicmsi-procs_p30_w0 |
+| H09 | real/mac:runs | exploratory stage leaders, mac, 3 runs, not span-corrected | P1: 4 of 6 paths led by a revalidation stage; P2: 12 of 12 paths led by a revalidation stage; led by another stage: cold_open (load_file.read 86%); warm_read_after_change (entries.build.reverse 35%) |
+| H10 | real/dlb2:runs | exploratory stage leaders, dlb2, 3 runs, not span-corrected | P1: 4 of 6 paths led by a revalidation stage; P2: 10 of 12 paths led by a revalidation stage; led by another stage: cold_open (load_file.decode 35%); warm_read_after_change (entries.build.reverse 39%); write_batch_10_fsync (run.apply 49%); write_batch_10_process (run.apply 49%) |
+| H11 | real/bicmsi:runs | exploratory stage leaders, bicmsi, 3 runs, not span-corrected | P1: 5 of 6 paths led by a revalidation stage; P2: 12 of 12 paths led by a revalidation stage; led by another stage: cold_open (load_file.read 64%) |
+<!-- /table:headline -->
 
-The baseline reads as R01 expected: every cell that could be read lies wholly on the wrong side of its line, on all three OS, and nothing is read as a pass. Five lines:
+The baseline reads as R01 expected: every cell that could be read lies wholly on the wrong side of its line, on all three OS, and nothing is read as a pass (rows H01 to H03; the one inconclusive cell is the Mac's SQ3 cell, which could not be run, K3). Five lines, each from the rows named:
 
-1. **Single-node read, SQ1 (all OS):** evidence against on every host and history level; *b* is about 1 against the line 0.1 (rows `SQ1-*`). bic-msi is worse than linear at 1x history (rows `SQ1-bicmsi-snr-h1`).
-2. **Warm read with no change, SQ2 (all OS):** evidence against on every host and history level (rows `SQ2-*-wrn-*`), the same slope as the single-node read: a read that touches one node costs what a read of the campaign costs.
-3. **One-node replace, SQ2 (all OS):** evidence against everywhere (rows `SQ2-*-wrp-*`); the write pays the same walk.
-4. **Reads per second with 30 readers, SQ3:** far under 300 on every cell measured: the best is dlb2's 30 reader processes without a writer, the Mac has no confirmatory cell (memory, K3) and bic-msi completed no read in its windows (rows `SQ3-*`, K5, K7).
-5. **Where the time goes (P1 and P2, exploratory):** on the Mac, dlb2 and bic-msi the cache's revalidation stages, `load_file.stat` and `sync_kind`, hold most of every read path and of every write path; the write's own stages (clone, encode, intent, publish, fsync) are each under 10%, and only the batch of 10 adds one stage above it, `run.apply`.
+1. **Single-node read, SQ1 (all OS):** evidence against on every host and at both history levels (H04): the slope is about one where the line is a tenth. bic-msi is worse than linear at 1x history (O01, H04).
+2. **Warm read with no change, SQ2 (all OS):** evidence against everywhere (H05), with the slope of the single-node read: a read that touches one node costs what a read of the campaign costs.
+3. **One-node replace, SQ2 (all OS):** evidence against everywhere (H06); the write pays the same walk.
+4. **Reads per second with a fleet of readers, SQ3:** far under the line in every cell that yields a rate: the best is dlb2's largest process fleet without a writer, still short by the factor in H07. The Mac has no confirmatory cell (K3). bic-msi's cell yields no rate: no read completed inside its window (H08, O08, F8).
+5. **Where the time goes (exploratory P1 and P2, three runs per cell, shares not corrected for span cost and carrying the instrumentation cost of the controls, C2, K1, F5):** the revalidation stages `load_file.stat` and `sync_kind` lead most read and write paths (H09 to H11 count them per host). They do not lead `cold_open` (led by `load_file.read` on the Mac and bic-msi, `load_file.decode` on dlb2), `warm_read_after_change` (led by `entries.build.reverse` on the Mac and dlb2), nor, on dlb2, the batch-of-10 writes (led by `run.apply`).
 
 <!-- table:pattern -->
 | dataset | scope | cells read | support | against | inconclusive | of which no kept run | pattern |
@@ -45,7 +53,7 @@ The baseline reads as R01 expected: every cell that could be read lies wholly on
 | real/bicmsi:runs, real/ci/macos:runs, real/ci/ubuntu:runs, real/ci/windows:runs, real/dlb2:runs, real/mac:runs | all hosts | 33 | 0 | 32 | 1 | 1 | evidence against |
 <!-- /table:pattern -->
 
-*Limits:* the pattern is read on the confirmatory cells only (battery role on the lab hosts, CI role on the runners); the 3-run P4 cells and the Windows `RUNNER_TEMP` pass feed no pattern (evolution log, `probes_coverage_stated`, `ci_resize`). CI runs three sizes at 1x history and two at 10x, so a CI slope rests on 2 to 3 sizes (K12). K13 limits what "all hosts" can show for support.
+*Limits:* the pattern is read on the confirmatory cells only (battery role on the lab hosts, CI role on the runners); the three-run P4 cells and the Windows `RUNNER_TEMP` pass feed no pattern (evolution log, `probes_coverage_stated`, `ci_resize`). A CI slope rests on only two or three sizes (K12). K13 limits what "all hosts" can show for support.
 
 ## SQ1 to SQ3 against their lines
 
@@ -109,20 +117,20 @@ SQ1 and SQ2 are read on their 90% interval against *b* = 0.1 (support only if th
 The confirmatory SQ3 cell of a lab host is `conc_procs_p30_w0` (16 runs). The other three 30-reader cells have 3 runs: they are P4 cells, exploratory, and "feed no confirmatory bound" (evolution log, `probes_coverage_stated`); they are shown because R01 names all four, with the coverage G7 measured for them.
 
 <!-- table:sq3 -->
-| row | dataset | host | path | role | median reads/s | lower 95% bound (BCa) | line | outcome | clusters | G7 cover of the lower bound null/effect (nominal 0.95) |
-|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| SQ3-mac-procs_p30_w0 | real/mac:runs | mac (macOS) | conc_procs_p30_w0 | confirmatory (16 runs) | - | no kept run | 300 | inconclusive | 0 | 0.938/0.941 |
-| SQ3-mac-procs_p30_w1 | real/mac:runs | mac (macOS) | conc_procs_p30_w1 | exploratory P4 (3 runs) | - | no kept run | 300 | inconclusive | 0 | 0.858/0.871 |
-| SQ3-mac-threads_t30_w0 | real/mac:runs | mac (macOS) | conc_threads_t30_w0 | exploratory P4 (3 runs) | 0.69 | 0.64 | 300 | against | 3 | 0.858/0.871 |
-| SQ3-mac-threads_t30_w1 | real/mac:runs | mac (macOS) | conc_threads_t30_w1 | exploratory P4 (3 runs) | 0.69 | 0.65 | 300 | against | 3 | 0.858/0.871 |
-| SQ3-dlb2-procs_p30_w0 | real/dlb2:runs | dlb2 (Linux) | conc_procs_p30_w0 | confirmatory (16 runs) | 22.61 | 22.57 | 300 | against | 16 | 0.945/0.945 |
-| SQ3-dlb2-procs_p30_w1 | real/dlb2:runs | dlb2 (Linux) | conc_procs_p30_w1 | exploratory P4 (3 runs) | 5.44 | 5.33 | 300 | against | 3 | 0.880/0.871 |
-| SQ3-dlb2-threads_t30_w0 | real/dlb2:runs | dlb2 (Linux) | conc_threads_t30_w0 | exploratory P4 (3 runs) | 1.01 | 1.00 | 300 | against | 3 | 0.880/0.871 |
-| SQ3-dlb2-threads_t30_w1 | real/dlb2:runs | dlb2 (Linux) | conc_threads_t30_w1 | exploratory P4 (3 runs) | 0.97 | 0.97 | 300 | against | 3 | 0.880/0.871 |
-| SQ3-bicmsi-procs_p30_w0 | real/bicmsi:runs | bicmsi (Windows) | conc_procs_p30_w0 | confirmatory (16 runs) | 0.00 | 0.00 | 300 | against | 16 | 0.950/0.938 |
+| row | dataset | host | path | role | median reads/s | lower 95% bound (BCa) | upper 95% bound (BCa) | line | outcome | clusters | G7 cover of the lower bound null/effect (nominal 0.95) |
+|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
+| SQ3-mac-procs_p30_w0 | real/mac:runs | mac (macOS) | conc_procs_p30_w0 | confirmatory (16 runs) | - | no kept run | - | 300 | inconclusive | 0 | - |
+| SQ3-mac-procs_p30_w1 | real/mac:runs | mac (macOS) | conc_procs_p30_w1 | exploratory P4 (3 runs) | - | no kept run | - | 300 | inconclusive | 0 | - |
+| SQ3-mac-threads_t30_w0 | real/mac:runs | mac (macOS) | conc_threads_t30_w0 | exploratory P4 (3 runs) | 0.69 | 0.64 | 0.74 | 300 | against | 3 | 0.858/0.871 |
+| SQ3-mac-threads_t30_w1 | real/mac:runs | mac (macOS) | conc_threads_t30_w1 | exploratory P4 (3 runs) | 0.69 | 0.65 | 0.70 | 300 | against | 3 | 0.858/0.871 |
+| SQ3-dlb2-procs_p30_w0 | real/dlb2:runs | dlb2 (Linux) | conc_procs_p30_w0 | confirmatory (16 runs) | 22.61 | 22.57 | 22.64 | 300 | against | 16 | 0.945/0.945 |
+| SQ3-dlb2-procs_p30_w1 | real/dlb2:runs | dlb2 (Linux) | conc_procs_p30_w1 | exploratory P4 (3 runs) | 5.44 | 5.33 | 5.51 | 300 | against | 3 | 0.880/0.871 |
+| SQ3-dlb2-threads_t30_w0 | real/dlb2:runs | dlb2 (Linux) | conc_threads_t30_w0 | exploratory P4 (3 runs) | 1.01 | 1.00 | 1.01 | 300 | against | 3 | 0.880/0.871 |
+| SQ3-dlb2-threads_t30_w1 | real/dlb2:runs | dlb2 (Linux) | conc_threads_t30_w1 | exploratory P4 (3 runs) | 0.97 | 0.97 | 0.99 | 300 | against | 3 | 0.880/0.871 |
+| SQ3-bicmsi-procs_p30_w0 | real/bicmsi:runs | bicmsi (Windows) | conc_procs_p30_w0 | confirmatory (16 runs) | 0 in-window reads: not a rate | - | - | 300 | against | 16 | - |
 <!-- /table:sq3 -->
 
-*Limits:* the Mac's confirmatory cell was not run: the harness's memory guard refuses 30 processes at 16k x 10x on a 36 GB machine (K3). bic-msi's one cell stands alone (P4 does not run there: campaign README, runtime table) and its 16 windows of 167 to 192 s each completed no read, so 0 reads/s is a rate below one read per window, not a measured rate of zero (K5, K7, evidence `throughput.csv`, `reads_completed`). The 3-run cells' lower bounds were measured at 0.86 to 0.88 coverage, not 0.95 (G7, `analysis_truth` Round 4).
+*Limits:* the Mac's confirmatory cell was not run: the harness's memory guard refuses 30 processes at 16k x 10x on a 36 GB machine (K3). bic-msi's one cell stands alone (P4 does not run there: campaign README, runtime table). Its row reads "0 in-window reads: not a rate". The nominal window is 30 s (30 one-second rows per run in `throughput.csv`), and a read started inside it runs to completion, so the measured window is longer (O08). One warm read alone at 16k aged takes about 43 s there (`run_bicmsi` finding 3, `warm_read_nochange` 42.9 s), longer than the window, so no run counted a read inside it. Reads that finish after the window are late reads, which `runs.csv` does not record. The cell is therefore not a measured rate of zero, and `reads_per_s` of 0 is the in-window count over the measured window. Its verdict stays "against" for a reason that needs no count: even if each of the 30 readers had completed one read in the 192 s of the longest window, the rate would be about 0.16 reads/s, far under 300 (F8). The 3-run cells' lower bounds were measured at 0.86 to 0.88 coverage, not 0.95 (G7, `analysis_truth` Round 4).
 
 ### Exploratory slopes on the CI runners
 
@@ -141,7 +149,7 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 
 ## P1 stages
 
-**Exploratory (P1).** Exclusive share of each stage in the wall time of a path on the profile-on build, 3 runs per cell. Only stages of 10% or more are listed (R01: a stage under 10% at 16k is not a target); the unattributed share and the closure gap are shown for every row. Mac and dlb2 are read at 16k nodes x 10x history. bic-msi runs no probe at 16k (its single-node read at 16k aged takes about 43 s): its rows are at 1.6k x 10x, the largest size its grid names, so they are not comparable with the other two hosts' rows by share, only by which stage leads. The shares are of the profile-on build and carry its instrumentation cost (K1, K2, K11). They are not corrected for span cost (finding F5).
+**Exploratory (P1).** Exclusive share of each stage in the wall time of a path on the profile-on build, 3 runs per cell. Only stages of 10% or more are listed (R01: a stage under 10% at 16k is not a target); the unattributed share and the closure gap are shown for every row. Mac and dlb2 are read at 16k nodes x 10x history. bic-msi runs no probe at 16k (its `warm_read_nochange` at 16k aged takes 42.9 s: `run_bicmsi` finding 3): its rows are at 1.6k x 10x, the largest size its grid names, so they are not comparable with the other two hosts' rows by share, only by which stage leads. The shares are of the profile-on build and carry its instrumentation cost (K1, K2, K11). They are not corrected for span cost (finding F5).
 
 *Coverage:* three runs per cell give an interval whose measured coverage is 0.75, not 0.95 (the column; Eliott, `probes_coverage_stated`). G7 measured no bic-msi share group, so its column is empty.
 
@@ -150,12 +158,12 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p1_mac -->
 | row | dataset | path | nodes x history | clusters | stages at 10% or more [95% CI] | unattributed | closure gap | G7 cover null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P1-mac-01 | real/mac:runs | cold_open | 16000x10 | 3 | load_file.read 86% [84%, 90%] | 0.0% | 0.00% | 0.751/0.750 |
-| P1-mac-02 | real/mac:runs | diagnostics | 16000x10 | 3 | load_file.stat 57% [57%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P1-mac-03 | real/mac:runs | single_node_read | 16000x10 | 3 | load_file.stat 62% [62%, 63%]; sync_kind 34% [34%, 34%] | 0.0% | 0.00% | 0.751/0.750 |
-| P1-mac-04 | real/mac:runs | tree_rev | 16000x10 | 3 | load_file.stat 63% [62%, 63%]; sync_kind 34% [34%, 34%] | 0.0% | 0.00% | 0.751/0.750 |
-| P1-mac-05 | real/mac:runs | warm_read_after_change | 16000x10 | 3 | entries.build.reverse 35% [34%, 36%]; load_file.stat 32% [31%, 32%]; sync_kind 17% [17%, 18%] | 0.0% | 0.00% | 0.751/0.750 |
-| P1-mac-06 | real/mac:runs | warm_read_nochange | 16000x10 | 3 | load_file.stat 63% [63%, 63%]; sync_kind 34% [34%, 34%] | 0.0% | 0.00% | 0.751/0.750 |
+| P1-mac-cold_open-16000x10 | real/mac:runs | cold_open | 16000x10 | 3 | load_file.read 86% [84%, 90%] | 0.0% | 0.00% | 0.751/0.750 |
+| P1-mac-diagnostics-16000x10 | real/mac:runs | diagnostics | 16000x10 | 3 | load_file.stat 57% [57%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P1-mac-single_node_read-16000x10 | real/mac:runs | single_node_read | 16000x10 | 3 | load_file.stat 62% [62%, 63%]; sync_kind 34% [34%, 34%] | 0.0% | 0.00% | 0.751/0.750 |
+| P1-mac-tree_rev-16000x10 | real/mac:runs | tree_rev | 16000x10 | 3 | load_file.stat 63% [62%, 63%]; sync_kind 34% [34%, 34%] | 0.0% | 0.00% | 0.751/0.750 |
+| P1-mac-warm_read_after_change-16000x10 | real/mac:runs | warm_read_after_change | 16000x10 | 3 | entries.build.reverse 35% [34%, 36%]; load_file.stat 32% [31%, 32%]; sync_kind 17% [17%, 18%] | 0.0% | 0.00% | 0.751/0.750 |
+| P1-mac-warm_read_nochange-16000x10 | real/mac:runs | warm_read_nochange | 16000x10 | 3 | load_file.stat 63% [63%, 63%]; sync_kind 34% [34%, 34%] | 0.0% | 0.00% | 0.751/0.750 |
 <!-- /table:p1_mac -->
 
 ### dlb2
@@ -163,12 +171,12 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p1_dlb2 -->
 | row | dataset | path | nodes x history | clusters | stages at 10% or more [95% CI] | unattributed | closure gap | G7 cover null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P1-dlb2-01 | real/dlb2:runs | cold_open | 16000x10 | 3 | load_file.decode 35% [35%, 35%]; entries.build.reverse 22% [22%, 22%]; load_file.read 12% [11%, 12%] | 0.0% | 0.00% | 0.748/0.749 |
-| P1-dlb2-02 | real/dlb2:runs | diagnostics | 16000x10 | 3 | sync_kind 49% [48%, 49%]; load_file.stat 33% [33%, 33%]; store.diagnostics 12% [12%, 13%] | 0.0% | 0.00% | 0.748/0.749 |
-| P1-dlb2-03 | real/dlb2:runs | single_node_read | 16000x10 | 3 | sync_kind 56% [55%, 56%]; load_file.stat 38% [38%, 38%] | 0.0% | 0.00% | 0.748/0.749 |
-| P1-dlb2-04 | real/dlb2:runs | tree_rev | 16000x10 | 3 | sync_kind 55% [55%, 55%]; load_file.stat 37% [37%, 38%] | 0.0% | 0.00% | 0.748/0.749 |
-| P1-dlb2-05 | real/dlb2:runs | warm_read_after_change | 16000x10 | 3 | entries.build.reverse 39% [38%, 39%]; sync_kind 17% [17%, 17%]; cached.read 14% [14%, 14%]; load_file.stat 12% [12%, 12%] | 0.0% | 0.00% | 0.748/0.749 |
-| P1-dlb2-06 | real/dlb2:runs | warm_read_nochange | 16000x10 | 3 | sync_kind 56% [55%, 56%]; load_file.stat 38% [38%, 38%] | 0.0% | 0.00% | 0.748/0.749 |
+| P1-dlb2-cold_open-16000x10 | real/dlb2:runs | cold_open | 16000x10 | 3 | load_file.decode 35% [35%, 35%]; entries.build.reverse 22% [22%, 22%]; load_file.read 12% [11%, 12%] | 0.0% | 0.00% | 0.748/0.749 |
+| P1-dlb2-diagnostics-16000x10 | real/dlb2:runs | diagnostics | 16000x10 | 3 | sync_kind 49% [48%, 49%]; load_file.stat 33% [33%, 33%]; store.diagnostics 12% [12%, 13%] | 0.0% | 0.00% | 0.748/0.749 |
+| P1-dlb2-single_node_read-16000x10 | real/dlb2:runs | single_node_read | 16000x10 | 3 | sync_kind 56% [55%, 56%]; load_file.stat 38% [38%, 38%] | 0.0% | 0.00% | 0.748/0.749 |
+| P1-dlb2-tree_rev-16000x10 | real/dlb2:runs | tree_rev | 16000x10 | 3 | sync_kind 55% [55%, 55%]; load_file.stat 37% [37%, 38%] | 0.0% | 0.00% | 0.748/0.749 |
+| P1-dlb2-warm_read_after_change-16000x10 | real/dlb2:runs | warm_read_after_change | 16000x10 | 3 | entries.build.reverse 39% [38%, 39%]; sync_kind 17% [17%, 17%]; cached.read 14% [14%, 14%]; load_file.stat 12% [12%, 12%] | 0.0% | 0.00% | 0.748/0.749 |
+| P1-dlb2-warm_read_nochange-16000x10 | real/dlb2:runs | warm_read_nochange | 16000x10 | 3 | sync_kind 56% [55%, 56%]; load_file.stat 38% [38%, 38%] | 0.0% | 0.00% | 0.748/0.749 |
 <!-- /table:p1_dlb2 -->
 
 ### bic-msi
@@ -176,12 +184,12 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p1_bicmsi -->
 | row | dataset | path | nodes x history | clusters | stages at 10% or more [95% CI] | unattributed | closure gap | G7 cover null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P1-bicmsi-01 | real/bicmsi:runs | cold_open | 1600x10 | 3 | load_file.read 64% [63%, 64%]; load_file.stat 23% [22%, 25%] | 0.0% | 0.00% | - |
-| P1-bicmsi-02 | real/bicmsi:runs | diagnostics | 1600x10 | 3 | load_file.stat 92% [91%, 93%] | 0.0% | 0.00% | - |
-| P1-bicmsi-03 | real/bicmsi:runs | single_node_read | 1600x10 | 3 | load_file.stat 94% [94%, 94%] | 0.0% | 0.00% | - |
-| P1-bicmsi-04 | real/bicmsi:runs | tree_rev | 1600x10 | 3 | load_file.stat 94% [94%, 94%] | 0.0% | 0.00% | - |
-| P1-bicmsi-05 | real/bicmsi:runs | warm_read_after_change | 1600x10 | 3 | load_file.stat 82% [79%, 84%] | 0.0% | 0.00% | - |
-| P1-bicmsi-06 | real/bicmsi:runs | warm_read_nochange | 1600x10 | 3 | load_file.stat 94% [94%, 94%] | 0.0% | 0.00% | - |
+| P1-bicmsi-cold_open-1600x10 | real/bicmsi:runs | cold_open | 1600x10 | 3 | load_file.read 64% [63%, 64%]; load_file.stat 23% [22%, 25%] | 0.0% | 0.00% | - |
+| P1-bicmsi-diagnostics-1600x10 | real/bicmsi:runs | diagnostics | 1600x10 | 3 | load_file.stat 92% [91%, 93%] | 0.0% | 0.00% | - |
+| P1-bicmsi-single_node_read-1600x10 | real/bicmsi:runs | single_node_read | 1600x10 | 3 | load_file.stat 94% [94%, 94%] | 0.0% | 0.00% | - |
+| P1-bicmsi-tree_rev-1600x10 | real/bicmsi:runs | tree_rev | 1600x10 | 3 | load_file.stat 94% [94%, 94%] | 0.0% | 0.00% | - |
+| P1-bicmsi-warm_read_after_change-1600x10 | real/bicmsi:runs | warm_read_after_change | 1600x10 | 3 | load_file.stat 82% [79%, 84%] | 0.0% | 0.00% | - |
+| P1-bicmsi-warm_read_nochange-1600x10 | real/bicmsi:runs | warm_read_nochange | 1600x10 | 3 | load_file.stat 94% [94%, 94%] | 0.0% | 0.00% | - |
 <!-- /table:p1_bicmsi -->
 
 ## P2 writes
@@ -193,18 +201,18 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p2_mac -->
 | row | dataset | path | nodes x history | clusters | stages at 10% or more [95% CI] | unattributed | closure gap | G7 cover null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P2-mac-01 | real/mac:runs | write_batch_10_fsync | 16000x10 | 3 | load_file.stat 38% [37%, 39%]; run.apply 36% [35%, 37%]; sync_kind 21% [21%, 21%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-02 | real/mac:runs | write_batch_10_process | 16000x10 | 3 | load_file.stat 38% [38%, 38%]; run.apply 37% [36%, 37%]; sync_kind 21% [20%, 21%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-03 | real/mac:runs | write_comment_fsync | 16000x10 | 3 | load_file.stat 60% [60%, 60%]; sync_kind 33% [33%, 33%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-04 | real/mac:runs | write_comment_process | 16000x10 | 3 | load_file.stat 60% [60%, 60%]; sync_kind 33% [32%, 33%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-05 | real/mac:runs | write_create_fsync | 16000x10 | 3 | load_file.stat 56% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-06 | real/mac:runs | write_create_process | 16000x10 | 3 | load_file.stat 57% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-07 | real/mac:runs | write_delete_subtree_10_fsync | 16000x10 | 3 | load_file.stat 56% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-08 | real/mac:runs | write_delete_subtree_10_process | 16000x10 | 3 | load_file.stat 56% [56%, 56%]; sync_kind 31% [30%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-09 | real/mac:runs | write_move_fsync | 16000x10 | 3 | load_file.stat 56% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-10 | real/mac:runs | write_move_process | 16000x10 | 3 | load_file.stat 57% [56%, 57%]; sync_kind 31% [30%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-11 | real/mac:runs | write_replace_fsync | 16000x10 | 3 | load_file.stat 62% [56%, 70%]; sync_kind 27% [22%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
-| P2-mac-12 | real/mac:runs | write_replace_process | 16000x10 | 3 | load_file.stat 57% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_batch_10_fsync-16000x10 | real/mac:runs | write_batch_10_fsync | 16000x10 | 3 | load_file.stat 38% [37%, 39%]; run.apply 36% [35%, 37%]; sync_kind 21% [21%, 21%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_batch_10_process-16000x10 | real/mac:runs | write_batch_10_process | 16000x10 | 3 | load_file.stat 38% [38%, 38%]; run.apply 37% [36%, 37%]; sync_kind 21% [20%, 21%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_comment_fsync-16000x10 | real/mac:runs | write_comment_fsync | 16000x10 | 3 | load_file.stat 60% [60%, 60%]; sync_kind 33% [33%, 33%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_comment_process-16000x10 | real/mac:runs | write_comment_process | 16000x10 | 3 | load_file.stat 60% [60%, 60%]; sync_kind 33% [32%, 33%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_create_fsync-16000x10 | real/mac:runs | write_create_fsync | 16000x10 | 3 | load_file.stat 56% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_create_process-16000x10 | real/mac:runs | write_create_process | 16000x10 | 3 | load_file.stat 57% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_delete_subtree_10_fsync-16000x10 | real/mac:runs | write_delete_subtree_10_fsync | 16000x10 | 3 | load_file.stat 56% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_delete_subtree_10_process-16000x10 | real/mac:runs | write_delete_subtree_10_process | 16000x10 | 3 | load_file.stat 56% [56%, 56%]; sync_kind 31% [30%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_move_fsync-16000x10 | real/mac:runs | write_move_fsync | 16000x10 | 3 | load_file.stat 56% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_move_process-16000x10 | real/mac:runs | write_move_process | 16000x10 | 3 | load_file.stat 57% [56%, 57%]; sync_kind 31% [30%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_replace_fsync-16000x10 | real/mac:runs | write_replace_fsync | 16000x10 | 3 | load_file.stat 62% [56%, 70%]; sync_kind 27% [22%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
+| P2-mac-write_replace_process-16000x10 | real/mac:runs | write_replace_process | 16000x10 | 3 | load_file.stat 57% [56%, 57%]; sync_kind 31% [31%, 31%] | 0.0% | 0.00% | 0.751/0.750 |
 <!-- /table:p2_mac -->
 
 ### dlb2
@@ -212,18 +220,18 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p2_dlb2 -->
 | row | dataset | path | nodes x history | clusters | stages at 10% or more [95% CI] | unattributed | closure gap | G7 cover null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P2-dlb2-01 | real/dlb2:runs | write_batch_10_fsync | 16000x10 | 3 | run.apply 49% [49%, 49%]; sync_kind 25% [25%, 25%]; load_file.stat 16% [16%, 17%] | 0.0% | 0.01% | 0.749/0.750 |
-| P2-dlb2-02 | real/dlb2:runs | write_batch_10_process | 16000x10 | 3 | run.apply 49% [49%, 50%]; sync_kind 25% [25%, 26%]; load_file.stat 16% [16%, 16%] | 0.0% | 0.01% | 0.749/0.750 |
-| P2-dlb2-03 | real/dlb2:runs | write_comment_fsync | 16000x10 | 3 | sync_kind 51% [51%, 52%]; load_file.stat 33% [33%, 34%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-04 | real/dlb2:runs | write_comment_process | 16000x10 | 3 | sync_kind 51% [50%, 52%]; load_file.stat 33% [33%, 34%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-05 | real/dlb2:runs | write_create_fsync | 16000x10 | 3 | sync_kind 45% [45%, 45%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-06 | real/dlb2:runs | write_create_process | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-07 | real/dlb2:runs | write_delete_subtree_10_fsync | 16000x10 | 3 | sync_kind 45% [45%, 45%]; load_file.stat 29% [29%, 29%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-08 | real/dlb2:runs | write_delete_subtree_10_process | 16000x10 | 3 | sync_kind 45% [45%, 45%]; load_file.stat 29% [29%, 29%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-09 | real/dlb2:runs | write_move_fsync | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-10 | real/dlb2:runs | write_move_process | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
-| P2-dlb2-11 | real/dlb2:runs | write_replace_fsync | 16000x10 | 3 | sync_kind 46% [45%, 46%]; load_file.stat 29% [29%, 29%] | 0.0% | 0.02% | 0.749/0.750 |
-| P2-dlb2-12 | real/dlb2:runs | write_replace_process | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 29% [29%, 30%] | 0.0% | 0.02% | 0.749/0.750 |
+| P2-dlb2-write_batch_10_fsync-16000x10 | real/dlb2:runs | write_batch_10_fsync | 16000x10 | 3 | run.apply 49% [49%, 49%]; sync_kind 25% [25%, 25%]; load_file.stat 16% [16%, 17%] | 0.0% | 0.01% | 0.749/0.750 |
+| P2-dlb2-write_batch_10_process-16000x10 | real/dlb2:runs | write_batch_10_process | 16000x10 | 3 | run.apply 49% [49%, 50%]; sync_kind 25% [25%, 26%]; load_file.stat 16% [16%, 16%] | 0.0% | 0.01% | 0.749/0.750 |
+| P2-dlb2-write_comment_fsync-16000x10 | real/dlb2:runs | write_comment_fsync | 16000x10 | 3 | sync_kind 51% [51%, 52%]; load_file.stat 33% [33%, 34%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_comment_process-16000x10 | real/dlb2:runs | write_comment_process | 16000x10 | 3 | sync_kind 51% [50%, 52%]; load_file.stat 33% [33%, 34%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_create_fsync-16000x10 | real/dlb2:runs | write_create_fsync | 16000x10 | 3 | sync_kind 45% [45%, 45%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_create_process-16000x10 | real/dlb2:runs | write_create_process | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_delete_subtree_10_fsync-16000x10 | real/dlb2:runs | write_delete_subtree_10_fsync | 16000x10 | 3 | sync_kind 45% [45%, 45%]; load_file.stat 29% [29%, 29%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_delete_subtree_10_process-16000x10 | real/dlb2:runs | write_delete_subtree_10_process | 16000x10 | 3 | sync_kind 45% [45%, 45%]; load_file.stat 29% [29%, 29%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_move_fsync-16000x10 | real/dlb2:runs | write_move_fsync | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_move_process-16000x10 | real/dlb2:runs | write_move_process | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 30% [29%, 30%] | 0.0% | 0.00% | 0.749/0.750 |
+| P2-dlb2-write_replace_fsync-16000x10 | real/dlb2:runs | write_replace_fsync | 16000x10 | 3 | sync_kind 46% [45%, 46%]; load_file.stat 29% [29%, 29%] | 0.0% | 0.02% | 0.749/0.750 |
+| P2-dlb2-write_replace_process-16000x10 | real/dlb2:runs | write_replace_process | 16000x10 | 3 | sync_kind 45% [45%, 46%]; load_file.stat 29% [29%, 30%] | 0.0% | 0.02% | 0.749/0.750 |
 <!-- /table:p2_dlb2 -->
 
 ### bic-msi
@@ -231,18 +239,18 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p2_bicmsi -->
 | row | dataset | path | nodes x history | clusters | stages at 10% or more [95% CI] | unattributed | closure gap | G7 cover null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P2-bicmsi-01 | real/bicmsi:runs | write_batch_10_fsync | 1600x10 | 3 | load_file.stat 83% [82%, 84%] | 0.0% | 0.00% | - |
-| P2-bicmsi-02 | real/bicmsi:runs | write_batch_10_process | 1600x10 | 3 | load_file.stat 86% [85%, 86%] | 0.0% | 0.00% | - |
-| P2-bicmsi-03 | real/bicmsi:runs | write_comment_fsync | 1600x10 | 3 | load_file.stat 93% [92%, 93%] | 0.0% | 0.00% | - |
-| P2-bicmsi-04 | real/bicmsi:runs | write_comment_process | 1600x10 | 3 | load_file.stat 93% [93%, 93%] | 0.0% | 0.00% | - |
-| P2-bicmsi-05 | real/bicmsi:runs | write_create_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 92%] | 0.0% | 0.00% | - |
-| P2-bicmsi-06 | real/bicmsi:runs | write_create_process | 1600x10 | 3 | load_file.stat 92% [91%, 92%] | 0.0% | 0.00% | - |
-| P2-bicmsi-07 | real/bicmsi:runs | write_delete_subtree_10_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 91%] | 0.0% | 0.00% | - |
-| P2-bicmsi-08 | real/bicmsi:runs | write_delete_subtree_10_process | 1600x10 | 3 | load_file.stat 91% [91%, 92%] | 0.0% | 0.00% | - |
-| P2-bicmsi-09 | real/bicmsi:runs | write_move_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 91%] | 0.0% | 0.00% | - |
-| P2-bicmsi-10 | real/bicmsi:runs | write_move_process | 1600x10 | 3 | load_file.stat 91% [91%, 92%] | 0.0% | 0.00% | - |
-| P2-bicmsi-11 | real/bicmsi:runs | write_replace_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 91%] | 0.0% | 0.00% | - |
-| P2-bicmsi-12 | real/bicmsi:runs | write_replace_process | 1600x10 | 3 | load_file.stat 92% [91%, 93%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_batch_10_fsync-1600x10 | real/bicmsi:runs | write_batch_10_fsync | 1600x10 | 3 | load_file.stat 83% [82%, 84%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_batch_10_process-1600x10 | real/bicmsi:runs | write_batch_10_process | 1600x10 | 3 | load_file.stat 86% [85%, 86%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_comment_fsync-1600x10 | real/bicmsi:runs | write_comment_fsync | 1600x10 | 3 | load_file.stat 93% [92%, 93%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_comment_process-1600x10 | real/bicmsi:runs | write_comment_process | 1600x10 | 3 | load_file.stat 93% [93%, 93%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_create_fsync-1600x10 | real/bicmsi:runs | write_create_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 92%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_create_process-1600x10 | real/bicmsi:runs | write_create_process | 1600x10 | 3 | load_file.stat 92% [91%, 92%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_delete_subtree_10_fsync-1600x10 | real/bicmsi:runs | write_delete_subtree_10_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 91%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_delete_subtree_10_process-1600x10 | real/bicmsi:runs | write_delete_subtree_10_process | 1600x10 | 3 | load_file.stat 91% [91%, 92%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_move_fsync-1600x10 | real/bicmsi:runs | write_move_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 91%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_move_process-1600x10 | real/bicmsi:runs | write_move_process | 1600x10 | 3 | load_file.stat 91% [91%, 92%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_replace_fsync-1600x10 | real/bicmsi:runs | write_replace_fsync | 1600x10 | 3 | load_file.stat 91% [91%, 91%] | 0.0% | 0.00% | - |
+| P2-bicmsi-write_replace_process-1600x10 | real/bicmsi:runs | write_replace_process | 1600x10 | 3 | load_file.stat 92% [91%, 93%] | 0.0% | 0.00% | - |
 <!-- /table:p2_bicmsi -->
 
 ## P3 ceilings
@@ -252,82 +260,82 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 ### Mac
 
 <!-- table:p3_mac -->
-| row | dataset | ceiling | nodes x history | ceiling ms | 95% CI (3 runs) | today's path | today ms | today / ceiling | 2x or more |
+| row | dataset | ceiling | nodes x history | ceiling (per iteration) | 95% CI (3 runs) | today's path | today | today / ceiling | 2x or more |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P3-mac-01 | real/mac:runs | decode_typed | 1600x10 | 3.773 | [3.746, 3.920] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-02 | real/mac:runs | decode_value | 1600x10 | 17.127 | [16.847, 17.346] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-03 | real/mac:runs | decode_value_mimalloc | 1600x10 | 10.518 | [10.511, 10.548] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-04 | real/mac:runs | digest | 1600x10 | 0.332 | [0.317, 0.346] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-05 | real/mac:runs | list_bulk_attr | 1600x10 | 14.527 | [14.354, 16.852] | warm_read_nochange, profile-off | 70.04 | 4.8x | yes |
-| P3-mac-06 | real/mac:runs | list_only | 1600x10 | 8.785 | [8.629, 9.671] | warm_read_nochange, profile-off | 70.04 | 8.0x | yes |
-| P3-mac-07 | real/mac:runs | list_stat_nodes | 1600x10 | 2.968 | [2.930, 3.066] | warm_read_nochange, profile-off | 70.04 | 23.6x | yes |
-| P3-mac-08 | real/mac:runs | list_with_meta | 1600x10 | 47.660 | [45.948, 50.571] | warm_read_nochange, profile-off | 70.04 | 1.5x | no |
-| P3-mac-09 | real/mac:runs | read_no_revalidate | 1600x10 | 0.000 | [0.000, 0.000] | warm_read_nochange, profile-off | 70.04 | unbounded: ceiling under 1 us | yes |
-| P3-mac-10 | real/mac:runs | rev_one_encode | 1600x10 | 6.591 | [6.584, 7.032] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-11 | real/mac:runs | rev_two_encodes | 1600x10 | 8.018 | [7.978, 8.099] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-12 | real/mac:runs | decode_typed | 16000x10 | 3.798 | [3.786, 3.798] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-13 | real/mac:runs | decode_value | 16000x10 | 16.990 | [16.829, 17.729] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-14 | real/mac:runs | decode_value_mimalloc | 16000x10 | 10.616 | [10.537, 10.645] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-15 | real/mac:runs | digest | 16000x10 | 0.334 | [0.333, 0.335] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-16 | real/mac:runs | list_bulk_attr | 16000x10 | 207.724 | [204.944, 209.927] | warm_read_nochange, profile-off | 838.19 | 4.0x | yes |
-| P3-mac-17 | real/mac:runs | list_only | 16000x10 | 101.776 | [100.416, 101.828] | warm_read_nochange, profile-off | 838.19 | 8.2x | yes |
-| P3-mac-18 | real/mac:runs | list_stat_nodes | 16000x10 | 47.129 | [45.951, 47.580] | warm_read_nochange, profile-off | 838.19 | 17.8x | yes |
-| P3-mac-19 | real/mac:runs | list_with_meta | 16000x10 | 572.400 | [555.237, 718.768] | warm_read_nochange, profile-off | 838.19 | 1.5x | no |
-| P3-mac-20 | real/mac:runs | read_no_revalidate | 16000x10 | 0.000 | [0.000, 0.000] | warm_read_nochange, profile-off | 838.19 | unbounded: ceiling under 1 us | yes |
-| P3-mac-21 | real/mac:runs | rev_one_encode | 16000x10 | 6.647 | [6.621, 6.946] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-mac-22 | real/mac:runs | rev_two_encodes | 16000x10 | 8.084 | [8.016, 8.126] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-decode_typed-1600x10 | real/mac:runs | decode_typed | 1600x10 | 3.77 ms | [3.75 ms, 3.92 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-decode_value-1600x10 | real/mac:runs | decode_value | 1600x10 | 17.1 ms | [16.8 ms, 17.3 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-decode_value_mimalloc-1600x10 | real/mac:runs | decode_value_mimalloc | 1600x10 | 10.5 ms | [10.5 ms, 10.5 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-digest-1600x10 | real/mac:runs | digest | 1600x10 | 332 us | [317 us, 346 us] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-list_bulk_attr-1600x10 | real/mac:runs | list_bulk_attr | 1600x10 | 14.5 ms | [14.4 ms, 16.9 ms] | warm_read_nochange, profile-off | 70 ms | 4.8x | yes |
+| P3-mac-list_only-1600x10 | real/mac:runs | list_only | 1600x10 | 8.78 ms | [8.63 ms, 9.67 ms] | warm_read_nochange, profile-off | 70 ms | 8.0x | yes |
+| P3-mac-list_stat_nodes-1600x10 | real/mac:runs | list_stat_nodes | 1600x10 | 2.97 ms | [2.93 ms, 3.07 ms] | warm_read_nochange, profile-off | 70 ms | 23.6x | yes |
+| P3-mac-list_with_meta-1600x10 | real/mac:runs | list_with_meta | 1600x10 | 47.7 ms | [45.9 ms, 50.6 ms] | warm_read_nochange, profile-off | 70 ms | 1.5x | no |
+| P3-mac-read_no_revalidate-1600x10 | real/mac:runs | read_no_revalidate | 1600x10 | 13.3 ns | [13.2 ns, 13.8 ns] | warm_read_nochange, profile-off | 70 ms | not compared | - |
+| P3-mac-rev_one_encode-1600x10 | real/mac:runs | rev_one_encode | 1600x10 | 6.59 ms | [6.58 ms, 7.03 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-rev_two_encodes-1600x10 | real/mac:runs | rev_two_encodes | 1600x10 | 8.02 ms | [7.98 ms, 8.1 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-decode_typed-16000x10 | real/mac:runs | decode_typed | 16000x10 | 3.8 ms | [3.79 ms, 3.8 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-decode_value-16000x10 | real/mac:runs | decode_value | 16000x10 | 17 ms | [16.8 ms, 17.7 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-decode_value_mimalloc-16000x10 | real/mac:runs | decode_value_mimalloc | 16000x10 | 10.6 ms | [10.5 ms, 10.6 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-digest-16000x10 | real/mac:runs | digest | 16000x10 | 334 us | [333 us, 335 us] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-list_bulk_attr-16000x10 | real/mac:runs | list_bulk_attr | 16000x10 | 208 ms | [205 ms, 210 ms] | warm_read_nochange, profile-off | 838 ms | 4.0x | yes |
+| P3-mac-list_only-16000x10 | real/mac:runs | list_only | 16000x10 | 102 ms | [100 ms, 102 ms] | warm_read_nochange, profile-off | 838 ms | 8.2x | yes |
+| P3-mac-list_stat_nodes-16000x10 | real/mac:runs | list_stat_nodes | 16000x10 | 47.1 ms | [46 ms, 47.6 ms] | warm_read_nochange, profile-off | 838 ms | 17.8x | yes |
+| P3-mac-list_with_meta-16000x10 | real/mac:runs | list_with_meta | 16000x10 | 572 ms | [555 ms, 719 ms] | warm_read_nochange, profile-off | 838 ms | 1.5x | no |
+| P3-mac-read_no_revalidate-16000x10 | real/mac:runs | read_no_revalidate | 16000x10 | 15.9 ns | [15.9 ns, 15.9 ns] | warm_read_nochange, profile-off | 838 ms | not compared | - |
+| P3-mac-rev_one_encode-16000x10 | real/mac:runs | rev_one_encode | 16000x10 | 6.65 ms | [6.62 ms, 6.95 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-mac-rev_two_encodes-16000x10 | real/mac:runs | rev_two_encodes | 16000x10 | 8.08 ms | [8.02 ms, 8.13 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
 <!-- /table:p3_mac -->
 
 ### dlb2
 
 <!-- table:p3_dlb2 -->
-| row | dataset | ceiling | nodes x history | ceiling ms | 95% CI (3 runs) | today's path | today ms | today / ceiling | 2x or more |
+| row | dataset | ceiling | nodes x history | ceiling (per iteration) | 95% CI (3 runs) | today's path | today | today / ceiling | 2x or more |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P3-dlb2-01 | real/dlb2:runs | decode_typed | 1600x10 | 5.932 | [5.902, 6.010] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-02 | real/dlb2:runs | decode_value | 1600x10 | 19.676 | [19.634, 19.864] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-03 | real/dlb2:runs | decode_value_mimalloc | 1600x10 | 16.051 | [15.999, 16.058] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-04 | real/dlb2:runs | digest | 1600x10 | 0.255 | [0.255, 0.255] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-05 | real/dlb2:runs | list_only | 1600x10 | 6.459 | [6.458, 6.700] | warm_read_nochange, profile-off | 43.07 | 6.7x | yes |
-| P3-dlb2-06 | real/dlb2:runs | list_stat_nodes | 1600x10 | 1.541 | [1.536, 1.542] | warm_read_nochange, profile-off | 43.07 | 28.0x | yes |
-| P3-dlb2-07 | real/dlb2:runs | list_statx_loop | 1600x10 | 16.728 | [16.631, 16.738] | warm_read_nochange, profile-off | 43.07 | 2.6x | yes |
-| P3-dlb2-08 | real/dlb2:runs | list_statx_uring | 1600x10 | 26.248 | [26.138, 26.493] | warm_read_nochange, profile-off | 43.07 | 1.6x | no |
-| P3-dlb2-09 | real/dlb2:runs | list_with_meta | 1600x10 | 18.152 | [18.114, 18.525] | warm_read_nochange, profile-off | 43.07 | 2.4x | yes |
-| P3-dlb2-10 | real/dlb2:runs | read_no_revalidate | 1600x10 | 0.000 | [0.000, 0.000] | warm_read_nochange, profile-off | 43.07 | unbounded: ceiling under 1 us | yes |
-| P3-dlb2-11 | real/dlb2:runs | rev_one_encode | 1600x10 | 12.291 | [12.252, 12.495] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-12 | real/dlb2:runs | rev_two_encodes | 1600x10 | 14.284 | [14.259, 14.566] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-13 | real/dlb2:runs | decode_typed | 16000x10 | 6.171 | [6.088, 6.178] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-14 | real/dlb2:runs | decode_value | 16000x10 | 20.191 | [19.945, 20.354] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-15 | real/dlb2:runs | decode_value_mimalloc | 16000x10 | 16.088 | [16.000, 16.117] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-16 | real/dlb2:runs | digest | 16000x10 | 0.256 | [0.255, 0.257] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-17 | real/dlb2:runs | list_only | 16000x10 | 83.444 | [83.246, 84.078] | warm_read_nochange, profile-off | 617.61 | 7.4x | yes |
-| P3-dlb2-18 | real/dlb2:runs | list_stat_nodes | 16000x10 | 18.589 | [18.472, 18.671] | warm_read_nochange, profile-off | 617.61 | 33.2x | yes |
-| P3-dlb2-19 | real/dlb2:runs | list_statx_loop | 16000x10 | 224.899 | [224.241, 241.081] | warm_read_nochange, profile-off | 617.61 | 2.7x | yes |
-| P3-dlb2-20 | real/dlb2:runs | list_statx_uring | 16000x10 | 254.145 | [251.419, 270.764] | warm_read_nochange, profile-off | 617.61 | 2.4x | yes |
-| P3-dlb2-21 | real/dlb2:runs | list_with_meta | 16000x10 | 230.731 | [230.638, 230.868] | warm_read_nochange, profile-off | 617.61 | 2.7x | yes |
-| P3-dlb2-22 | real/dlb2:runs | read_no_revalidate | 16000x10 | 0.000 | [0.000, 0.000] | warm_read_nochange, profile-off | 617.61 | unbounded: ceiling under 1 us | yes |
-| P3-dlb2-23 | real/dlb2:runs | rev_one_encode | 16000x10 | 12.364 | [12.320, 12.455] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-dlb2-24 | real/dlb2:runs | rev_two_encodes | 16000x10 | 14.166 | [13.944, 14.177] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-decode_typed-1600x10 | real/dlb2:runs | decode_typed | 1600x10 | 5.93 ms | [5.9 ms, 6.01 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-decode_value-1600x10 | real/dlb2:runs | decode_value | 1600x10 | 19.7 ms | [19.6 ms, 19.9 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-decode_value_mimalloc-1600x10 | real/dlb2:runs | decode_value_mimalloc | 1600x10 | 16.1 ms | [16 ms, 16.1 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-digest-1600x10 | real/dlb2:runs | digest | 1600x10 | 255 us | [255 us, 255 us] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-list_only-1600x10 | real/dlb2:runs | list_only | 1600x10 | 6.46 ms | [6.46 ms, 6.7 ms] | warm_read_nochange, profile-off | 43.1 ms | 6.7x | yes |
+| P3-dlb2-list_stat_nodes-1600x10 | real/dlb2:runs | list_stat_nodes | 1600x10 | 1.54 ms | [1.54 ms, 1.54 ms] | warm_read_nochange, profile-off | 43.1 ms | 28.0x | yes |
+| P3-dlb2-list_statx_loop-1600x10 | real/dlb2:runs | list_statx_loop | 1600x10 | 16.7 ms | [16.6 ms, 16.7 ms] | warm_read_nochange, profile-off | 43.1 ms | 2.6x | yes |
+| P3-dlb2-list_statx_uring-1600x10 | real/dlb2:runs | list_statx_uring | 1600x10 | 26.2 ms | [26.1 ms, 26.5 ms] | warm_read_nochange, profile-off | 43.1 ms | 1.6x | no |
+| P3-dlb2-list_with_meta-1600x10 | real/dlb2:runs | list_with_meta | 1600x10 | 18.2 ms | [18.1 ms, 18.5 ms] | warm_read_nochange, profile-off | 43.1 ms | 2.4x | yes |
+| P3-dlb2-read_no_revalidate-1600x10 | real/dlb2:runs | read_no_revalidate | 1600x10 | 13 ns | [12.7 ns, 14.8 ns] | warm_read_nochange, profile-off | 43.1 ms | not compared | - |
+| P3-dlb2-rev_one_encode-1600x10 | real/dlb2:runs | rev_one_encode | 1600x10 | 12.3 ms | [12.3 ms, 12.5 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-rev_two_encodes-1600x10 | real/dlb2:runs | rev_two_encodes | 1600x10 | 14.3 ms | [14.3 ms, 14.6 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-decode_typed-16000x10 | real/dlb2:runs | decode_typed | 16000x10 | 6.17 ms | [6.09 ms, 6.18 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-decode_value-16000x10 | real/dlb2:runs | decode_value | 16000x10 | 20.2 ms | [19.9 ms, 20.4 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-decode_value_mimalloc-16000x10 | real/dlb2:runs | decode_value_mimalloc | 16000x10 | 16.1 ms | [16 ms, 16.1 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-digest-16000x10 | real/dlb2:runs | digest | 16000x10 | 256 us | [255 us, 257 us] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-list_only-16000x10 | real/dlb2:runs | list_only | 16000x10 | 83.4 ms | [83.2 ms, 84.1 ms] | warm_read_nochange, profile-off | 618 ms | 7.4x | yes |
+| P3-dlb2-list_stat_nodes-16000x10 | real/dlb2:runs | list_stat_nodes | 16000x10 | 18.6 ms | [18.5 ms, 18.7 ms] | warm_read_nochange, profile-off | 618 ms | 33.2x | yes |
+| P3-dlb2-list_statx_loop-16000x10 | real/dlb2:runs | list_statx_loop | 16000x10 | 225 ms | [224 ms, 241 ms] | warm_read_nochange, profile-off | 618 ms | 2.7x | yes |
+| P3-dlb2-list_statx_uring-16000x10 | real/dlb2:runs | list_statx_uring | 16000x10 | 254 ms | [251 ms, 271 ms] | warm_read_nochange, profile-off | 618 ms | 2.4x | yes |
+| P3-dlb2-list_with_meta-16000x10 | real/dlb2:runs | list_with_meta | 16000x10 | 231 ms | [231 ms, 231 ms] | warm_read_nochange, profile-off | 618 ms | 2.7x | yes |
+| P3-dlb2-read_no_revalidate-16000x10 | real/dlb2:runs | read_no_revalidate | 16000x10 | 16.2 ns | [15.3 ns, 18.5 ns] | warm_read_nochange, profile-off | 618 ms | not compared | - |
+| P3-dlb2-rev_one_encode-16000x10 | real/dlb2:runs | rev_one_encode | 16000x10 | 12.4 ms | [12.3 ms, 12.5 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-dlb2-rev_two_encodes-16000x10 | real/dlb2:runs | rev_two_encodes | 16000x10 | 14.2 ms | [13.9 ms, 14.2 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
 <!-- /table:p3_dlb2 -->
 
 ### bic-msi
 
 <!-- table:p3_bicmsi -->
-| row | dataset | ceiling | nodes x history | ceiling ms | 95% CI (3 runs) | today's path | today ms | today / ceiling | 2x or more |
+| row | dataset | ceiling | nodes x history | ceiling (per iteration) | 95% CI (3 runs) | today's path | today | today / ceiling | 2x or more |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P3-bicmsi-01 | real/bicmsi:runs | decode_typed | 1600x10 | 25.622 | [7.182, 36.977] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-bicmsi-02 | real/bicmsi:runs | decode_value | 1600x10 | 126.886 | [122.236, 152.605] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-bicmsi-03 | real/bicmsi:runs | decode_value_mimalloc | 1600x10 | 12.769 | [12.669, 13.488] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-bicmsi-04 | real/bicmsi:runs | digest | 1600x10 | 0.951 | [0.231, 1.174] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-bicmsi-05 | real/bicmsi:runs | list_only | 1600x10 | 9.016 | [8.525, 55.926] | warm_read_nochange, profile-off | 4150.94 | 460.4x | yes |
-| P3-bicmsi-06 | real/bicmsi:runs | list_stat_nodes | 1600x10 | 276.589 | [33.971, 287.800] | warm_read_nochange, profile-off | 4150.94 | 15.0x | yes |
-| P3-bicmsi-07 | real/bicmsi:runs | list_with_meta | 1600x10 | 45.854 | [44.967, 45.944] | warm_read_nochange, profile-off | 4150.94 | 90.5x | yes |
-| P3-bicmsi-08 | real/bicmsi:runs | read_no_revalidate | 1600x10 | 0.000 | [0.000, 0.000] | warm_read_nochange, profile-off | 4150.94 | unbounded: ceiling under 1 us | yes |
-| P3-bicmsi-09 | real/bicmsi:runs | rev_one_encode | 1600x10 | 45.713 | [37.958, 46.792] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-bicmsi-10 | real/bicmsi:runs | rev_two_encodes | 1600x10 | 50.618 | [9.308, 60.157] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
-| P3-bicmsi-11 | real/bicmsi:runs | stat_by_name | 1600x10 | 4109.810 | [3857.299, 4176.880] | warm_read_nochange, profile-off | 4150.94 | 1.0x | no |
+| P3-bicmsi-decode_typed-1600x10 | real/bicmsi:runs | decode_typed | 1600x10 | 25.6 ms | [7.18 ms, 37 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-bicmsi-decode_value-1600x10 | real/bicmsi:runs | decode_value | 1600x10 | 127 ms | [122 ms, 153 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-bicmsi-decode_value_mimalloc-1600x10 | real/bicmsi:runs | decode_value_mimalloc | 1600x10 | 12.8 ms | [12.7 ms, 13.5 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-bicmsi-digest-1600x10 | real/bicmsi:runs | digest | 1600x10 | 951 us | [231 us, 1.17 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-bicmsi-list_only-1600x10 | real/bicmsi:runs | list_only | 1600x10 | 9.02 ms | [8.53 ms, 55.9 ms] | warm_read_nochange, profile-off | 4.15 s | 460.4x | yes |
+| P3-bicmsi-list_stat_nodes-1600x10 | real/bicmsi:runs | list_stat_nodes | 1600x10 | 277 ms | [34 ms, 288 ms] | warm_read_nochange, profile-off | 4.15 s | 15.0x | yes |
+| P3-bicmsi-list_with_meta-1600x10 | real/bicmsi:runs | list_with_meta | 1600x10 | 45.9 ms | [45 ms, 45.9 ms] | warm_read_nochange, profile-off | 4.15 s | 90.5x | yes |
+| P3-bicmsi-read_no_revalidate-1600x10 | real/bicmsi:runs | read_no_revalidate | 1600x10 | 72.3 ns | [68.2 ns, 148 ns] | warm_read_nochange, profile-off | 4.15 s | not compared | - |
+| P3-bicmsi-rev_one_encode-1600x10 | real/bicmsi:runs | rev_one_encode | 1600x10 | 45.7 ms | [38 ms, 46.8 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-bicmsi-rev_two_encodes-1600x10 | real/bicmsi:runs | rev_two_encodes | 1600x10 | 50.6 ms | [9.31 ms, 60.2 ms] | fixed-size microbenchmark, not a whole-path cost | - | - | - |
+| P3-bicmsi-stat_by_name-1600x10 | real/bicmsi:runs | stat_by_name | 1600x10 | 4.11 s | [3.86 s, 4.18 s] | warm_read_nochange, profile-off | 4.15 s | 1.0x | no |
 <!-- /table:p3_bicmsi -->
 
-*Limits:* the io_uring and mimalloc rows are separate binaries run after the main matrix (K4). On every host, `read_no_revalidate` (option B's ceiling) reads under 1 us: it is below what a run can time (the pilot's timer steps by 100 ns at worst), so its ratio is a floor, not a number (finding F6). bic-msi's rows are at 1.6k only (K8).
+*Limits:* the io_uring and mimalloc rows are separate binaries run after the main matrix (K4). `read_no_revalidate` (option B's ceiling) reads tens of ns per iteration on the Mac and dlb2 and about 70 ns on bic-msi (`median_ns` is a per-iteration value over a batch of k iterations, so this is not a timer limit; O07). It is hypothesised that the cell does not exercise what a read pays for, to be checked before option B is weighed on it (F6); no ratio is made for it. bic-msi's rows are at 1.6k only (K8).
 
 ## P4 concurrency
 
@@ -338,22 +346,22 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p4_mac -->
 | row | dataset | readers | concurrent writer | role | runs | median reads/s | 95% one-sided bounds (BCa) | G7 cover of the lower bound null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P4-mac-01 | real/mac:runs | P = 1 | no | P4 | 3 | 1.20 | [0.93, 1.21] | 0.858/0.871 |
-| P4-mac-02 | real/mac:runs | P = 4 | no | P4 | 3 | 2.21 | [1.95, 2.30] | 0.858/0.871 |
-| P4-mac-03 | real/mac:runs | P = 16 | no | P4 | 3 | 1.55 | [1.46, 1.89] | 0.858/0.871 |
-| P4-mac-04 | real/mac:runs | P = 30 | no | battery | - | - | - | not measured: memory |
-| P4-mac-05 | real/mac:runs | P = 1 | yes | P4 | 3 | 0.49 | [0.44, 0.49] | 0.858/0.871 |
-| P4-mac-06 | real/mac:runs | P = 4 | yes | P4 | 3 | 1.57 | [1.39, 1.58] | 0.858/0.871 |
-| P4-mac-07 | real/mac:runs | P = 16 | yes | P4 | 3 | 1.21 | [1.04, 1.25] | 0.858/0.871 |
-| P4-mac-08 | real/mac:runs | P = 30 | yes | P4 | - | - | - | not measured: memory |
-| P4-mac-09 | real/mac:runs | T = 1 | no | P4 | 3 | 1.18 | [1.12, 1.26] | 0.858/0.871 |
-| P4-mac-10 | real/mac:runs | T = 4 | no | P4 | 3 | 1.12 | [1.08, 1.15] | 0.858/0.871 |
-| P4-mac-11 | real/mac:runs | T = 16 | no | P4 | 3 | 0.84 | [0.70, 0.88] | 0.858/0.871 |
-| P4-mac-12 | real/mac:runs | T = 30 | no | P4 | 3 | 0.69 | [0.64, 0.74] | 0.858/0.871 |
-| P4-mac-13 | real/mac:runs | T = 1 | yes | P4 | 3 | 1.26 | [1.06, 1.27] | 0.858/0.871 |
-| P4-mac-14 | real/mac:runs | T = 4 | yes | P4 | 3 | 1.00 | [0.97, 1.13] | 0.858/0.871 |
-| P4-mac-15 | real/mac:runs | T = 16 | yes | P4 | 3 | 0.85 | [0.79, 0.85] | 0.858/0.871 |
-| P4-mac-16 | real/mac:runs | T = 30 | yes | P4 | 3 | 0.69 | [0.65, 0.70] | 0.858/0.871 |
+| P4-mac-procs_p1_w0-16000x10 | real/mac:runs | P = 1 | no | P4 | 3 | 1.20 | [0.93, 1.21] | 0.858/0.871 |
+| P4-mac-procs_p4_w0-16000x10 | real/mac:runs | P = 4 | no | P4 | 3 | 2.21 | [1.95, 2.30] | 0.858/0.871 |
+| P4-mac-procs_p16_w0-16000x10 | real/mac:runs | P = 16 | no | P4 | 3 | 1.55 | [1.46, 1.89] | 0.858/0.871 |
+| P4-mac-procs_p30_w0-16000x10 | real/mac:runs | P = 30 | no | battery | - | - | - | not measured: memory |
+| P4-mac-procs_p1_w1-16000x10 | real/mac:runs | P = 1 | yes | P4 | 3 | 0.49 | [0.44, 0.49] | 0.858/0.871 |
+| P4-mac-procs_p4_w1-16000x10 | real/mac:runs | P = 4 | yes | P4 | 3 | 1.57 | [1.39, 1.58] | 0.858/0.871 |
+| P4-mac-procs_p16_w1-16000x10 | real/mac:runs | P = 16 | yes | P4 | 3 | 1.21 | [1.04, 1.25] | 0.858/0.871 |
+| P4-mac-procs_p30_w1-16000x10 | real/mac:runs | P = 30 | yes | P4 | - | - | - | not measured: memory |
+| P4-mac-threads_t1_w0-16000x10 | real/mac:runs | T = 1 | no | P4 | 3 | 1.18 | [1.12, 1.26] | 0.858/0.871 |
+| P4-mac-threads_t4_w0-16000x10 | real/mac:runs | T = 4 | no | P4 | 3 | 1.12 | [1.08, 1.15] | 0.858/0.871 |
+| P4-mac-threads_t16_w0-16000x10 | real/mac:runs | T = 16 | no | P4 | 3 | 0.84 | [0.70, 0.88] | 0.858/0.871 |
+| P4-mac-threads_t30_w0-16000x10 | real/mac:runs | T = 30 | no | P4 | 3 | 0.69 | [0.64, 0.74] | 0.858/0.871 |
+| P4-mac-threads_t1_w1-16000x10 | real/mac:runs | T = 1 | yes | P4 | 3 | 1.26 | [1.06, 1.27] | 0.858/0.871 |
+| P4-mac-threads_t4_w1-16000x10 | real/mac:runs | T = 4 | yes | P4 | 3 | 1.00 | [0.97, 1.13] | 0.858/0.871 |
+| P4-mac-threads_t16_w1-16000x10 | real/mac:runs | T = 16 | yes | P4 | 3 | 0.85 | [0.79, 0.85] | 0.858/0.871 |
+| P4-mac-threads_t30_w1-16000x10 | real/mac:runs | T = 30 | yes | P4 | 3 | 0.69 | [0.65, 0.70] | 0.858/0.871 |
 <!-- /table:p4_mac -->
 
 ### dlb2
@@ -361,22 +369,22 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p4_dlb2 -->
 | row | dataset | readers | concurrent writer | role | runs | median reads/s | 95% one-sided bounds (BCa) | G7 cover of the lower bound null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P4-dlb2-01 | real/dlb2:runs | P = 1 | no | P4 | 3 | 1.59 | [1.58, 1.60] | 0.880/0.871 |
-| P4-dlb2-02 | real/dlb2:runs | P = 4 | no | P4 | 3 | 5.45 | [5.44, 5.59] | 0.880/0.871 |
-| P4-dlb2-03 | real/dlb2:runs | P = 16 | no | P4 | 3 | 17.80 | [17.60, 17.89] | 0.880/0.871 |
-| P4-dlb2-04 | real/dlb2:runs | P = 30 | no | battery | 16 | 22.61 | [22.57, 22.64] | 0.945/0.945 |
-| P4-dlb2-05 | real/dlb2:runs | P = 1 | yes | P4 | 3 | 0.46 | [0.45, 0.46] | 0.880/0.871 |
-| P4-dlb2-06 | real/dlb2:runs | P = 4 | yes | P4 | 3 | 1.59 | [1.58, 1.61] | 0.880/0.871 |
-| P4-dlb2-07 | real/dlb2:runs | P = 16 | yes | P4 | 3 | 4.65 | [4.60, 4.79] | 0.880/0.871 |
-| P4-dlb2-08 | real/dlb2:runs | P = 30 | yes | P4 | 3 | 5.44 | [5.33, 5.51] | 0.880/0.871 |
-| P4-dlb2-09 | real/dlb2:runs | T = 1 | no | P4 | 3 | 1.61 | [1.57, 1.61] | 0.880/0.871 |
-| P4-dlb2-10 | real/dlb2:runs | T = 4 | no | P4 | 3 | 1.51 | [1.51, 1.51] | 0.880/0.871 |
-| P4-dlb2-11 | real/dlb2:runs | T = 16 | no | P4 | 3 | 1.20 | [1.20, 1.23] | 0.880/0.871 |
-| P4-dlb2-12 | real/dlb2:runs | T = 30 | no | P4 | 3 | 1.01 | [1.00, 1.01] | 0.880/0.871 |
-| P4-dlb2-13 | real/dlb2:runs | T = 1 | yes | P4 | 3 | 1.60 | [1.58, 1.61] | 0.880/0.871 |
-| P4-dlb2-14 | real/dlb2:runs | T = 4 | yes | P4 | 3 | 1.49 | [1.48, 1.51] | 0.880/0.871 |
-| P4-dlb2-15 | real/dlb2:runs | T = 16 | yes | P4 | 3 | 1.20 | [1.18, 1.20] | 0.880/0.871 |
-| P4-dlb2-16 | real/dlb2:runs | T = 30 | yes | P4 | 3 | 0.97 | [0.97, 0.99] | 0.880/0.871 |
+| P4-dlb2-procs_p1_w0-16000x10 | real/dlb2:runs | P = 1 | no | P4 | 3 | 1.59 | [1.58, 1.60] | 0.880/0.871 |
+| P4-dlb2-procs_p4_w0-16000x10 | real/dlb2:runs | P = 4 | no | P4 | 3 | 5.45 | [5.44, 5.59] | 0.880/0.871 |
+| P4-dlb2-procs_p16_w0-16000x10 | real/dlb2:runs | P = 16 | no | P4 | 3 | 17.80 | [17.60, 17.89] | 0.880/0.871 |
+| P4-dlb2-procs_p30_w0-16000x10 | real/dlb2:runs | P = 30 | no | battery | 16 | 22.61 | [22.57, 22.64] | 0.945/0.945 |
+| P4-dlb2-procs_p1_w1-16000x10 | real/dlb2:runs | P = 1 | yes | P4 | 3 | 0.46 | [0.45, 0.46] | 0.880/0.871 |
+| P4-dlb2-procs_p4_w1-16000x10 | real/dlb2:runs | P = 4 | yes | P4 | 3 | 1.59 | [1.58, 1.61] | 0.880/0.871 |
+| P4-dlb2-procs_p16_w1-16000x10 | real/dlb2:runs | P = 16 | yes | P4 | 3 | 4.65 | [4.60, 4.79] | 0.880/0.871 |
+| P4-dlb2-procs_p30_w1-16000x10 | real/dlb2:runs | P = 30 | yes | P4 | 3 | 5.44 | [5.33, 5.51] | 0.880/0.871 |
+| P4-dlb2-threads_t1_w0-16000x10 | real/dlb2:runs | T = 1 | no | P4 | 3 | 1.61 | [1.57, 1.61] | 0.880/0.871 |
+| P4-dlb2-threads_t4_w0-16000x10 | real/dlb2:runs | T = 4 | no | P4 | 3 | 1.51 | [1.51, 1.51] | 0.880/0.871 |
+| P4-dlb2-threads_t16_w0-16000x10 | real/dlb2:runs | T = 16 | no | P4 | 3 | 1.20 | [1.20, 1.23] | 0.880/0.871 |
+| P4-dlb2-threads_t30_w0-16000x10 | real/dlb2:runs | T = 30 | no | P4 | 3 | 1.01 | [1.00, 1.01] | 0.880/0.871 |
+| P4-dlb2-threads_t1_w1-16000x10 | real/dlb2:runs | T = 1 | yes | P4 | 3 | 1.60 | [1.58, 1.61] | 0.880/0.871 |
+| P4-dlb2-threads_t4_w1-16000x10 | real/dlb2:runs | T = 4 | yes | P4 | 3 | 1.49 | [1.48, 1.51] | 0.880/0.871 |
+| P4-dlb2-threads_t16_w1-16000x10 | real/dlb2:runs | T = 16 | yes | P4 | 3 | 1.20 | [1.18, 1.20] | 0.880/0.871 |
+| P4-dlb2-threads_t30_w1-16000x10 | real/dlb2:runs | T = 30 | yes | P4 | 3 | 0.97 | [0.97, 0.99] | 0.880/0.871 |
 <!-- /table:p4_dlb2 -->
 
 ### bic-msi
@@ -384,22 +392,22 @@ Slopes of the exploratory paths, on the two or three sizes the CI leg runs. No l
 <!-- table:p4_bicmsi -->
 | row | dataset | readers | concurrent writer | role | runs | median reads/s | 95% one-sided bounds (BCa) | G7 cover of the lower bound null/effect (nominal 0.95) |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| P4-bicmsi-01 | real/bicmsi:runs | P = 30 | no | battery | 16 | 0.00 | [0.00, 0.00] | 0.950/0.938 |
+| P4-bicmsi-procs_p30_w0-16000x10 | real/bicmsi:runs | P = 30 | no | battery | 16 | 0 in-window reads: not a rate | - | - |
 <!-- /table:p4_bicmsi -->
 
-*Limits:* 12 runs of `conc_threads_t{1,4,16,30}_w1` on the Mac and 12 on dlb2 recorded that the writer wrote nothing, so their w1 shape was not exercised (run reports, finding 2 and 3); they are in the tables. The Mac's own load rises to 10 to 28 under 30-process cells and neighbouring cells inherit it (K6). The Mac's `P = 30` rows are not measured (K3).
+*Limits:* 12 runs of `conc_threads_t{1,4,16,30}_w1` on the Mac and 12 on dlb2 recorded that the writer wrote nothing, so their w1 shape was not exercised (run reports, finding 2 and 3); they are in the tables. The Mac's `load_avg_1m` rises above 10 in its 4- and 16-process cells and the cells that follow them (K6). The Mac's `P = 30` rows are not measured (K3).
 
 ## P5 to P7
 
 **Exploratory (P5, P6, P7).** Quoted from their leaf reports, not regenerated; each states its source.
 
-- **P5, does a real actor rewrite an existing amendment or comment file under the same name?** Source: `leaves/probe_amendment_rewrites/01-report.md`, "Answer". With git's configuration ignored, merge, rebase, cherry-pick, checkout, stash and conflict resolution leave records whose bytes are the same on both sides byte-identical. Git does rewrite an existing record's bytes under its name when a line-ending or filter setting converts it, when a committed or hand edit is carried, reverted or discarded, or when a same-name collision is resolved by taking one side. Line-ending and whitespace changes leave the decoded value unchanged; a filter or edit that changes values does not. So I10 narrowing to a name check (option A) holds for line-ending changes and does not hold for value-changing edits; that choice belongs to the architecture report. Measured on the Mac only.
+- **P5, does a real actor rewrite an existing amendment or comment file under the same name?** Source: `leaves/probe_amendment_rewrites/01-report.md`, "Answer". With git's configuration ignored, merge, rebase, cherry-pick, checkout, stash and conflict resolution leave records whose bytes are the same on both sides byte-identical. Git does rewrite an existing record's bytes under its name when a line-ending or filter setting converts it, when a committed or hand edit is carried, reverted or discarded, or when a same-name collision is resolved by taking one side. Line-ending and whitespace changes leave the decoded value unchanged; a filter or edit that changes values does not. So I10 narrowing to a name check (option A) holds for line-ending changes and does not hold for value-changing edits; that choice belongs to the architecture report. A delete-and-recreate with identical bytes (checkout round trip, rebase, stash pop, revert twice, sparse-checkout, `jq .`) leaves the decoded value unchanged, but the inode changes, so the cache signature (identity, mtime, size, ctime) sees a change that a content digest does not. Measured on the Mac only.
 - **P6, do change notifications report every change?** Source: `leaves/probe_notifications/01-report.md`, "Answer". macOS (FSEvents): yes for the cases tried, all 18 repeats complete including the 16 000-file burst. Linux (inotify): only with a fallback, and the loss is silent: files `git checkout` writes into a directory it has just created are sometimes never reported (worst repeat 31 of 250 at 1 000 and 158 of 4 000 at 16 000). Windows (ReadDirectoryChangesW): yes in every measurement, but not provably: the `notify` 8.2.2 source has no path by which an overflow could reach the consumer and the probe never provoked one. Measured at `git checkout` speed, three repeats per case.
 - **P7, spread, timer and generation.** Source: `leaves/pilot/01-report.md`, "Spread, timer, generation: conclusions" and the evolution log (`pilot_spread`, `proposed_n`, `n_agreed`). Spread: bic-msi is the noisiest host at 1.6k (sd(ln) 0.057) but not at 16k, where the three hosts are within 0.0053 to 0.0347 upper limit; n = 16 per battery cell, agreed by Eliott on 2026-12-08. Timer: the step is 100 ns at worst (bic-msi), so a read under 1 us cannot be timed per iteration there. Generation: 16k x 10x is 4.8 min of wall on a 12-core Mac and 17.6 min of CPU; shipping it is 38 MB.
 
 ## Controls and attrition
 
-The three controls, on the real data, per lab host (R01: positive within 5%, negative 3% or less, closure 5% or less). The ratio in `C2` is the ratio of the two arms' medians of the per-run medians; no interval of the ratio is made (the battery has no such estimator), the arms' own 95% intervals are shown. The pilot's tagged-harness values are in the pilot report.
+The three controls, on the real data, per lab host (R01: positive within 5%, negative 3% or less, closure 5% or less). The ratio in `C2` is the ratio of the two arms' medians of the per-run medians; no interval of the ratio is made (the battery has no such estimator), the arms' own 95% intervals are shown. The pilot's tagged-harness values are in the pilot report. C2 is the whole-build comparison, the profile-on build against the profile-off build on one cell. The evolution log's 2026-12-05 entry splits the control: the 3% line applies to the build with every track disabled (`on_none`) against off, and the whole-build comparison (`on_all` against off) stays reported and red where it exceeds 3%; the `on_none` arm is run in-process by `seams` (`tests/seams.rs`), not in the matrix. The data do not say which tracks `control_overhead`'s on arm enables, so C2 is read as the whole-build comparison.
 
 <!-- table:controls -->
 | row | dataset | control | measured | result | limit | verdict | runs |
@@ -449,7 +457,7 @@ No run waited for an idle host (since A2) and the cell order was randomized (K6)
 
 ### Spread
 
-Cells of the battery whose slowest run is 3 times their fastest. These are the cells whose median sits on one of two groups of runs.
+Cells of the battery whose slowest run is 3 times their fastest: either two groups of runs (many runs under half the median) or a fast group with slow outliers; the last column tells them apart. The antivirus stack's scan cache is an unmeasured hypothesis for the bic-msi rows.
 
 <!-- table:spread -->
 | row | dataset | path | nodes x history | runs | fastest ms | median ms | slowest ms | slowest / fastest | runs under half the median |
@@ -480,22 +488,31 @@ Descriptive only. Real-time protection was off in both passes and both drives ex
 
 ## Observations
 
-| Signal | Baseline / expected | Observed [source] | Interpretation |
-|:--|:--|:--|:--|
-| SQ1 and SQ2 slope | *b* about 1 today (R01); line 0.1 | every cell against; *b* 0.96 to 1.58 [tables SQ1/SQ2] | Cost follows the campaign, not the touch, on all three OS and both history levels |
-| SQ3 reads/s | about 66 reads/s at 1.6k (R01) | at 16k x 10x: dlb2 best, Mac and bic-msi far lower [table SQ3] | The 300 line is out of reach by orders of magnitude on every cell measured |
-| P2 write stages | S1 clone, `tree_rev`, double encode may matter (R01) | `load_file.stat` and `sync_kind` lead every write path; no clone, encode, intent, publish or fsync stage reaches 10%; the batch adds `run.apply` [tables P2] | A write's cost is the revalidation it does first; the options aimed at the write's own stages gain little on this evidence |
-| P4 threads against processes | T and P both scale if I/O is the limit | reads/s falls as T grows on one handle on both hosts; processes rise on dlb2 only [tables P4] | One handle is a limit (S2/S13); on the Mac more processes do not help either |
-| P3 option A and B ceilings | 2x or more is worth a cost | the list-only and list-plus-node-stat ceilings are 6.7x to 33x under today's read on the Mac and dlb2 [tables P3] | The whole-campaign walk is the cost; limited by 3 runs and K11 |
-| bic-msi runs | one mode per cell | fast and slow runs in the same cell [table Spread] | b on bic-msi at 10x is not a stable number |
+Generated, with the numbers read from the datasets. Interpretations marked hypothesis are hypotheses for the architecture report, not findings.
+
+<!-- table:observations -->
+| row | dataset | signal | baseline / expected | observed | interpretation |
+|:--|:--|:--|:--|:--|:--|
+| O01 | real/*:runs (all six) | SQ1 and SQ2 slope b | about 1 today (R01); line 0.1 | 0.96 (SQ2-mac-wrp-h1) to 1.58 (SQ2-bicmsi-wrn-h1); every cell against | Cost follows the campaign's size, not what the call touches, on every OS and history level read. |
+| O02 | real/*:runs (all six) | SQ3 reads/s, 30 readers | about 66 at 1.6k (R01); line 300 | best readable cell 22.6 (SQ3-dlb2-procs_p30_w0), 13x short; lowest 0.69 (SQ3-mac-threads_t30_w1), 437x short | No readable cell comes near the line. bic-msi's cell yields no rate (O08). |
+| O03-mac | real/mac:runs | P2 (exploratory) write stages, mac | S1 clone, tree_rev, double encode may matter (R01) | 12 of 12 write paths led by a revalidation stage; other stages at 10% or more: run.apply | On 3-run shares a write pays the revalidation first. That options aimed at the write's own stages gain little is a hypothesis for the architecture report. |
+| O03-dlb2 | real/dlb2:runs | P2 (exploratory) write stages, dlb2 | S1 clone, tree_rev, double encode may matter (R01) | 10 of 12 write paths led by a revalidation stage; other stages at 10% or more: run.apply | On 3-run shares a write pays the revalidation first. That options aimed at the write's own stages gain little is a hypothesis for the architecture report. |
+| O04 | real/mac:runs, real/dlb2:runs | P4 (exploratory) reads/s, no writer | T and P both scale if I/O is the limit | threads T=1 to 30: mac 1.18 to 0.69, dlb2 1.61 to 1.01; processes: mac P=1, 4, 16: 1.20, 2.21, 1.55 (P=4 is 1.8x P=1, P=16 below P=4); dlb2 P=1 to 30: 1.59 to 22.61 | Hypothesis (3 runs each): on one handle the readers contend (S2/S13). More processes help on dlb2, and on the Mac up to P=4 only. |
+| O05 | real/mac:runs, real/dlb2:runs | P3 (exploratory) list-only and list-plus-node-stat ceilings | 2x or more is worth a cost (R01) | 6.7x to 33.2x under today's warm read, mac and dlb2, 1.6k and 16k at 10x history | Option A's ceilings clear 2x on these hosts; 3-run intervals cover far under 0.95 (K11), so only a wide margin is read. |
+| O06 | real/bicmsi:runs | bic-msi battery cells with slowest run 3x the fastest | one mode per cell | 5 cells, slowest/fastest up to 11.8x; two groups of runs in S-bicmsi-snr-1600x1, S-bicmsi-snr-160x10; the others a fast group with slow outliers | b at 10x history is not stable on this host. A scan cache of the antivirus stack is an unmeasured hypothesis. |
+| O07 | real/*:runs (all six) | P3 (exploratory) read_no_revalidate, per-iteration median | option B's ceiling | mac 13.3 ns to 15.9 ns; dlb2 13 ns to 16.2 ns; bicmsi 72.3 ns to 72.3 ns | A value of tens of ns may mean the cell does not exercise what a read pays for. This is a hypothesis about the cell, to check before option B is weighed on it. |
+| O08 | real/bicmsi:runs | bic-msi conc_procs_p30_w0: window and in-window reads | a 30 s window with reads inside it | 30 one-second rows per run; measured window 167 to 192 s; in-window reads 0 over 16 runs | Every in-window count is 0: one read outlasts the window. The overshoot is the last read running to completion; reads finishing after the window are late reads, which runs.csv does not record. Not a rate (finding F1). |
+| O09 | real/*:runs (all six) | SQ1 b at 1x history, lab host against its CI runner | the same OS agrees | mac 1.105 [1.100, 1.108] against macos 1.107 [1.050, 1.174]: overlap; dlb2 1.075 [1.065, 1.076] against ubuntu 1.080 [1.023, 1.100]: overlap; bicmsi 1.575 [1.569, 1.584] against windows 1.022 [0.969, 1.081]: no overlap | Open question: the host, its hardware, the antivirus stack (unmeasured), or the 3-size CI slope. No cause is claimed. |
+<!-- /table:observations -->
 
 ## Contradictions and surprises
 
-- **bic-msi reads worse than linear at 1x history** (*b* 1.4 to 1.6 for the three paths) and its 10x slopes are unstable because of a split between fast and slow runs; R01 expected *b* about 1. Table Spread.
-- **The Mac's profile-on overhead is red on the real data** (above the 3% limit), where the pilot's tagged run read +1.65% and passed. Table `C2-mac`. The arms' intervals overlap.
-- **`read_no_revalidate` reads under 1 us everywhere**: the cell may measure nothing the read pays for; option B's ceiling is unbounded as the table stands (finding F6).
-- **bic-msi completed no read in sixteen windows of 167 to 192 s** of 30 reader processes at 16k x 10x, so SQ3 there is a bound of one read per window, not a rate.
-- **Linux io_uring batching is slower than the plain `statx` loop** (rows `P3-dlb2-08` and `P3-dlb2-20` against `-07` and `-19`).
+- **bic-msi reads worse than linear at 1x history** (H04 to H06) and its slopes at 10x history are unstable, two groups of runs or slow outliers (O06); R01 expected a slope about one.
+- **bic-msi against its CI runner (O09).** The SQ1 slopes at 1x history of bic-msi and of the GitHub Windows runner have non-overlapping intervals, while the Mac and its macOS runner agree, and so do dlb2 and its Ubuntu runner. Open question: the host, its hardware, the antivirus stack (unmeasured), or the 3-size CI slope. No cause is given.
+- **The Mac's profile-on overhead control is red on the real data** (C2-mac), where the pilot's tagged run passed (K1, F1); the arms' intervals overlap.
+- **`read_no_revalidate` (exploratory P3) costs tens of ns per iteration** (O07): a hypothesis about the cell, not about the timer (F6).
+- **bic-msi's SQ3 cell yields no rate**: no read completed inside any of its windows (O08, F8).
+- **Linux io_uring batching (exploratory P3) is slower than the plain `statx` loop**: rows P3-dlb2-list_statx_uring-1600x10 and P3-dlb2-list_statx_uring-16000x10 against the `list_statx_loop` rows of the same size.
 
 ## Findings about the instruments (reported, not patched)
 
@@ -503,9 +520,11 @@ Descriptive only. Real-time protection was off in both passes and both drives ex
 - **F2. The brief's dlb2 control caveat does not match its source.** The pilot report and the dlb2 run report give dlb2's *positive* control as passing (+0.45%, +50.23 us from 50 us, pilot tag) and its *negative* control, the profile overhead, as red at +5.19% [4.60, 5.77] against 3%, accepted by Eliott on 2026-12-08. The real data say the same: `C1-dlb2` passes, `C2-dlb2` is red. K1 states it that way.
 - **F3. The battery reads absent cells as inconclusive.** It makes slope rows for the Windows `RUNNER_TEMP` location over sizes that pass never ran ("no kept run at nodes ..."), 4 rows with no estimate (`windows`, `runner_temp`, SQ1 and SQ2). They are left out of the tables and of the pattern. A battery owner's decision: a location with fewer than two sizes should have no slope row.
 - **F4. `figures.render_all` cannot take the six datasets.** Run ids repeat across the lab hosts (`on-00001-00` on the Mac and on dlb2), so `from_columns` refuses them together. `regenerate_findings.py` stacks the loaded datasets (`pool`) and calls the four plot functions directly; the figures show every host at once.
-- **F5. The span correction promised in the evolution log is not applied by the analysis.** The 2026-12-05 entry says span overhead is subtracted from P1 shares and P3 ceilings. The battery's shares are not corrected. The only quantity on record is about 5% of the wall time at two spans per file on the Mac (that entry). P1 shares are therefore uncorrected, and P3 reads today's cost on the profile-off build to avoid it.
-- **F6. `ceiling_read_no_revalidate` is under the timer floor.** Table P3, every host. If the cell is meant to bound option B it needs a cost the timer can see (for example the decoded read it replaces).
+- **F5. The span correction promised in the evolution log is not applied by the analysis.** The 2026-12-05 entry says span overhead is subtracted from P1 shares and P3 ceilings. The battery's shares are not corrected. The only quantity on record is about 5% of the wall time at two spans per file on the Mac (that entry). The exploratory P1 shares are therefore uncorrected, and P3 reads today's cost on the profile-off build to avoid it.
+- **F6. `ceiling_read_no_revalidate` costs tens of ns per iteration** (exploratory P3, O07; 13 to 16 ns on the Mac and dlb2, about 72 ns on bic-msi). `median_ns` is a per-iteration value over a batch of k iterations, so this is not a timer floor (an earlier draft of this report said it was; the pilot report gives the batch). Hypothesis about the cell: it does not exercise what a read pays for (revalidation and decode), so it cannot bound option B. To check before option B is weighed on it.
 - **F7. A zero-throughput cell vanished from the reads/s figure.** bic-msi's 0 reads/s did not show on a log axis. The y axis is now symlog below 0.1 (`figures.py`, this leaf's globs).
+- **F8. bic-msi's SQ3 window.** The nominal window is 30 s (30 one-second rows per run); a read started in the window runs to completion, so the measured window is 167 to 192 s (O08). One warm read at 16k aged takes 42.9 s on bic-msi alone, longer than the window, so every run counts 0 reads in-window. Reads that finish later are late reads, which `runs.csv` does not record (verifier's reading of `crates/rdm-bench/src/cells/concurrency.rs` and `csv.rs`; I did not touch Rust). The cell is not a rate. The redesign's rerun should record `late_reads` in `runs.csv` and size the window to exceed one read.
+- **F9. Latency figure crosses.** The log-log figure marked "no data" for the Windows `RUNNER_TEMP` location at sizes the Defender pass never ran; those are not pre-specified cells and the marks are gone (`figures.py`).
 
 ## Caveats
 
@@ -518,7 +537,7 @@ Each is a limit on what a result means, with its source. Numbers are quoted, not
 | K3 | **The Mac cannot run 30 processes at 16k x 10x.** The harness's memory guard refuses `conc_procs_p30_w0` (16 rows, about 29 787 MB) and `_w1` (3 rows, about 33 620 MB) of 38 654 MB: over 70% of the machine. The Mac has no confirmatory SQ3 cell. | `leaves/run_mac/01-report.md`, "Attrition" and finding 1 |
 | K4 | **The io_uring and mimalloc rows are variants, not the baseline.** `ceiling_list_statx_uring` batches 128 `statx` calls per submission through io_uring; `ceiling_decode_value_mimalloc` runs `decode_value` under the mimalloc allocator. Each needs its own binary (`--features profile,uring` and `profile,mimalloc`), built from the tag and run after the main matrix, 3 runs, no harness change. On dlb2: uring costs 1 262 ns per file against 804 for the plain `statx` loop at 1.6k and is 1.13 times the loop at 16k; mimalloc decodes 18% faster (16.05 against 19.68 ms per 1 000 records). On the Mac mimalloc is about 38% less; on bic-msi about 10 times faster (12.8 against 126.9 ms), at 1.6k only. They are ceilings, not engine changes. | `leaves/run_dlb2/01-report.md`, "Follow-up"; `leaves/run_mac/01-report.md` finding 3; `leaves/run_bicmsi/01-report.md`, "Follow-up"; `leaves/cells_ceilings_wide/01-report.md` |
 | K5 | **bic-msi's matrix ran 1.29 times over its projection** (off matrix 15 h 10 against 11 h 46; 15 h 53 against 12 h 22 in all, 1.28) after the 13 h budget was accepted at launch. Every family was over. The source states no effect on the data. | `leaves/run_bicmsi/01-report.md`, finding 1 |
-| K6 | **Load is a covariate and cell order was randomized; nothing waited for an idle host (A2).** A run with a starved start is read, with a trimmed and a regression estimate beside it, and a verdict that differs is flagged and never dropped. The method's limit: trimming the busiest decile alone widens an interval, so on a clean null 0.56% of verdicts flag at twice the planted spread. On the Mac, 30-process cells push `load_avg_1m` to 10 to 28 and the cells that follow inherit it. The result on the real data is the `load` table. | evolution log (`load_gate_removed`); `leaves/analysis_load_sensitivity/01-report.md`, findings 1; `leaves/run_mac/01-report.md`, finding 5 |
+| K6 | **Load is a covariate and cell order was randomized; nothing waited for an idle host (A2).** A run with a starved start is read, with a trimmed and a regression estimate beside it, and a verdict that differs is flagged and never dropped. The method's limit: trimming the busiest decile alone widens an interval, so on a clean null 0.56% of verdicts flag at twice the planted spread. On the Mac, `load_avg_1m` rises above 10, up to 27.8, in the 4- and 16-process cells at 16k x 10x and the cells that follow them (no 30-process cell ran there, K3; run_mac's finding 5 names 30 processes, which is imprecise). The result on the real data is the `load` table. | evolution log (`load_gate_removed`); `leaves/analysis_load_sensitivity/01-report.md`, findings 1; `leaves/run_mac/01-report.md`, finding 5 |
 | K7 | **A process-concurrency start-up failed once on bic-msi.** Run `off-00002-00` of `conc_procs_p30_w0` at 16k x 10x: `child_failed: a reader did not get ready`; the harness exited 1 and left the other 511 jobs intact. One rerun (`rerun_conc-00000-00`, run alone, not in the randomized order, 28 min) passed and is the cell's 16th run. The cause is not established. | `leaves/run_bicmsi/01-report.md`, "Attrition" and finding 2 |
 | K8 | **P1 and P4 at 3 runs are exploratory, coverage stated.** Their intervals have measured coverage 0.75 (shares) and 0.86 to 0.88 per SQ3 bound (3-run cells), against the nominal 0.95. No extra runs (Eliott, 2026-12-09). bic-msi runs its probes at 1.6k and below and no P4 apart from its one battery cell. | evolution log (`probes_coverage_stated`, `role_based_n`); `leaves/analysis_truth/01-report.md`, Round 4 |
 | K9 | **No host or runner measures Defender's real-time scanning.** `Get-MpComputerStatus` on every replicate shows real-time protection off on the GitHub Windows image, with `C:\` and `D:\` excluded, in both passes; bic-msi has Defender's real-time protection off and runs CrowdStrike Falcon (IT-managed). The CI workspace-against-RUNNER_TEMP table is two folders on one drive. | `leaves/run_ci/01-report.md`, finding 4 and "Defender"; evolution log, 2026-12-09 entry |
@@ -533,17 +552,17 @@ Each is a limit on what a result means, with its source. Numbers are quoted, not
 The four planned figures over every host at once, B = 10 000, seed 20261209: `crates/rdm-bench/study/figures/real/`. In the latency figure each point is one cell, drawn at the median of its per-run medians with its 95% bootstrap interval as error bars; each series carries the battery's own fitted line (slope *b* and intercept, no second estimator); the dashed line is the reference slope *b* = 0.1 (amendment A5). Cells the study measures nowhere are marked "no data"; a host with no cell in a figure is named in its subtitle.
 
 - `figures/real/latency_loglog.png`: latency against files, SQ1, SQ2 and the exploratory paths.
-- `figures/real/reads_per_s.png`: reads/s against T and P with the 300 line. bic-msi's 0 reads/s is drawn on the symlog axis at 0.
+- `figures/real/reads_per_s.png`: reads/s against T and P with the 300 line. bic-msi's cell (0 in-window reads: not a rate) is drawn at 0 on the symlog axis.
 - `figures/real/stage_shares_16k.png`: stacked exclusive stage shares (P1, P2, exploratory). bic-msi's shares are at 1.6k and appear in the tables only.
 - `figures/real/option_ceilings.png`: P3 ceilings beside today's cost (exploratory).
 
 ## Steering questions
 
-- [now] The profile-on build is red on the control twice (dlb2 +5%, the Mac +6% on real data) and the span correction the evolution log promised is not applied (F1, F5). Read P1 shares and P3 ceilings uncorrected, with the 5% stated, or have a correction built before the architecture report cites them?
-- [now] SQ3 has no usable confirmatory cell on two of three hosts (the Mac's is refused by memory, bic-msi's completed no read in 170 s). Should the architecture report read SQ3 from dlb2 alone, or should the Mac and bic-msi get a cell that fits (fewer processes; a window longer than one read)?
-- [next run] bic-msi's per-run medians split into fast and slow groups at 160x10 and 1600x1, which makes its 10x slopes unstable. Is that CrowdStrike's scan cache (the redesign rerun should record it), and should the rerun's n at 16k aged on bic-msi stay open?
-- [next run] CI reaches "support" for all hosts in about a quarter of simulations at the pilot's spread (K13). For the redesign's rerun: more replicates per OS, or read the CI cells as per-OS ratios outside the pattern?
-- [later] `ceiling_read_no_revalidate` is under the timer floor everywhere (F6). Redefine it before option B is weighed on it, and decide whether a Defender-on measurement is worth a host (K9).
+- [now] The profile-on build's overhead control is red on the Mac and dlb2 (C2-mac, C2-dlb2), and the span correction the evolution log promised is not applied (F1, F5). Read the exploratory P1 shares and P3 ceilings uncorrected, with the overhead stated, or build the correction before the architecture report cites them?
+- [now] SQ3 yields no rate on two of three hosts: the Mac's cell is refused by memory, and bic-msi's completed no in-window read (O08, F8). Read SQ3 from dlb2 alone, or give those two hosts a cell that fits (fewer processes; a window longer than one read, with late reads recorded)?
+- [next run] bic-msi has two groups of runs or slow outliers (O06) and disagrees with its CI runner (O09). Is the antivirus stack's scan cache involved (unmeasured), and should the n at 16k aged on bic-msi stay open?
+- [next run] CI reaches support for all hosts in about a quarter of simulations at the pilot's spread (K13). For the redesign's rerun: more replicates per OS, or read the CI cells as per-OS ratios outside the pattern?
+- [later] `read_no_revalidate` costs tens of ns per iteration (O07, F6): check whether the cell exercises a read before exploratory P3 weighs option B on it, and decide whether a Defender-on measurement is worth a host (K9).
 
 ## Provenance
 
