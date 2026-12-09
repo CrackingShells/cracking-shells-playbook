@@ -52,14 +52,14 @@ Later values (names are the later leaves' to choose): A, B, E. D (typed decode) 
 
 ## 4. What each option keeps per handle, and the hot loop (16 000 nodes, 10x history)
 
-Assumption: 10x history means about 160 000 comment and amendment files beside 16 000 node files (derived). The 1 GB
+10x history is read from the generator's design note (`leaves/bench_generator/00-design.md`, section 3): per node one create, 9 replaces and 2 comments, which is 13 files per node (20 800 files at 1 600 nodes, 208 000 at 16 000). So 16 000 node files and 192 000 comment and amendment files (derived). The 1 GB
 per handle is measured (29 787 MB for 30 handles, `SQ3-mac-procs_p30_w0`); sizes of what is added are derived and
 unmeasured, and a leaf's own note replaces them with a measurement.
 
 | Setting | Kept per handle, beyond today's decoded entries (about 1 GB, mostly decoded records) | Hot loop per read, and its cost |
 |:--|:--|:--|
 | `Full` (today) | nothing | list three directories, stat every file: 838 ms Mac, 618 ms Linux (R07 section 3); 94% of a read |
-| A | one history stamp (git HEAD and index signature, about 2 x 56 B = 112 B). May drop the 56 B `FileStat` of each history entry, about 9 MB of 1 GB (derived: 160 000 x 56 B); the leaf decides | list three directories and stat the 16 000 node files: 149 ms Mac, 102 ms Linux (derived sum, conservative); Windows 286 ms at 1 600 nodes, so list-with-metadata on Windows; still grows with the campaign (slope about 1.1) |
+| A | one history stamp (git HEAD and index signature, about 2 x 56 B = 112 B). May drop the 56 B `FileStat` of each history entry, about 11 MB of 1 GB (derived: 192 000 x 56 B); the leaf decides | list three directories and stat the 16 000 node files: 149 ms Mac, 102 ms Linux (derived sum, conservative); Windows 286 ms at 1 600 nodes, so list-with-metadata on Windows; still grows with the campaign (slope about 1.1) |
 | B over A | A's, plus one watcher (3 directories) and a set of changed names, capped at the node count (about 16 000 x ~50 B = 0.8 MB worst case, derived); past the cap or on a lost event it holds "unknown", which means A's walk | drain the event queue, then `load_file` the names in it: cost proportional to the changes. The ceiling is **unmeasured** (probe 1a); the bound is 33x Mac, 17x Linux (Amdahl, not a ceiling); A's walk still runs after a burst and at a fixed interval |
 | E over B | a reader: one mapping and one generation number, about 100 B of heap plus shared pages (size of the snapshot is **unmeasured**, probe 1b); drops the 1 GB per reader. The one writer per campaign keeps what B keeps | reader: compare the generation, then answer from the mapping, 13 to 72 ns per lookup (`read_no_revalidate`, which is a lookup and not a read); writer: B's or A's loop once per campaign, not once per handle |
 
