@@ -46,8 +46,8 @@ graph TD
     run_mac[Run: Mac]:::done
     run_dlb2[Run: dlb2]:::done
     run_bicmsi[Run: bic-msi]:::done
-    run_ci[Run: CI]:::planned
-    analysis_truth[Analysis: known-truth run (G7)]:::planned
+    run_ci[Run: CI]:::done
+    analysis_truth[Analysis: known-truth run (G7)]:::done
     report[Report]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -62,8 +62,8 @@ graph TD
 | `run_mac.md` | 📄 Leaf Task | ✅ Done |
 | `run_dlb2.md` | 📄 Leaf Task | ✅ Done |
 | `run_bicmsi.md` | 📄 Leaf Task | ✅ Done |
-| `run_ci.md` | 📄 Leaf Task | ⬜ Planned |
-| `analysis_truth.md` | 📄 Leaf Task | ⬜ Planned |
+| `run_ci.md` | 📄 Leaf Task | ✅ Done |
+| `analysis_truth.md` | 📄 Leaf Task | ✅ Done |
 | `report/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

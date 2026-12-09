@@ -253,6 +253,14 @@
       "change": "g7_gate_scope: G7's 93% gate covers the confirmatory battery only: medians and one-sided slope bounds of the lab hosts' battery cells, and SQ3 on each lab host's battery cell (conc_procs_p30_w0, 16000 x10, 16 runs) alone, no longer pooled with the 3-run P4 cells. P1 shares, 3-run probe cells, CI rows, two-sided slope/SQ3 rows and the robustness case are reported with their coverage, not gated. A group fails when coverage + 2 x Monte Carlo error < 0.93; below 0.93 within that it is MARGINAL and reported.",
       "reason": "Verifier finding F1: the gate still gated groups declared exploratory, so G7 could never exit 0. Gating about 100 groups on the point rate alone would also fail by Monte Carlo noise (F9).",
       "effect_on_claim": "The battery's intervals are gated where the claim rests; every other interval carries its measured coverage in the findings report."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "data collection (run_ci)",
+      "agreed_by": "coordinator: a limit found in the data, not a design change; reported to Eliott",
+      "change": "The Defender contrast on CI is reported as a two-location table, not as Defender's effect.",
+      "reason": "Get-MpComputerStatus on every replicate of dispatch 48210806786 shows real-time protection off on the GitHub Windows image, with C:\\ and D:\\ excluded, in both the workspace and the RUNNER_TEMP pass; bic-msi runs CrowdStrike, not Defender.",
+      "effect_on_claim": "No host or runner in the study measures Windows Defender's real-time scanning. The findings report states this as a limit; the battery's claims (lab hosts) are unaffected."
     }
   ]
 }
