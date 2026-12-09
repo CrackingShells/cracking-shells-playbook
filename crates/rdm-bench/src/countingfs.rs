@@ -332,6 +332,18 @@ impl<F: Fs> Fs for CountingFs<F> {
             .time(|| self.inner.list_dir(path), |_| 0)
     }
 
+    /// A listing whose metadata comes with it is one `list_dir` and no `stat`: forwarded to the
+    /// inner file system, so what is timed is what the inner one really does. On Windows that is
+    /// the enumeration carrying the metadata (`RealFs`); elsewhere the trait's default body runs
+    /// through this wrapper, so its `list_dir` and its one `stat` per file are counted as they
+    /// are made.
+    #[cfg(windows)]
+    fn list_dir_stat(&self, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
+        self.counters
+            .list_dir
+            .time(|| self.inner.list_dir_stat(path), |_| 0)
+    }
+
     fn stat(&self, path: &Path) -> io::Result<FileStat> {
         self.counters.stat.time(
             || {
