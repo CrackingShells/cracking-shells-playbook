@@ -38,7 +38,7 @@ The read path's mix is chosen from measurements of the built options on three OS
 ## Status
 ```mermaid
 graph TD
-    snapshot_probe[Snapshot probe]:::inprogress
+    snapshot_probe[Snapshot probe]:::done
     probe_notifications_linux_fix[Linux notification fix probe]:::done
     store_read_setting[Store read setting]:::done
     store_a[Option A in the store]:::amendment
@@ -52,7 +52,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `snapshot_probe.md` | 📄 Leaf Task | 🔄 In Progress |
+| `snapshot_probe.md` | 📄 Leaf Task | ✅ Done |
 | `probe_notifications_linux_fix.md` | 📄 Leaf Task | ✅ Done |
 | `store_read_setting.md` | 📄 Leaf Task | ✅ Done |
 | `store_a/` | 📁 Directory | 🔵 Amendment |
