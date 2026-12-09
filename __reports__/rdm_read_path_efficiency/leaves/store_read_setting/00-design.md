@@ -2,9 +2,9 @@
 
 **What this means for the next step.** The store gets one switch, chosen when a handle opens, that says how a read
 makes sure its cached view still equals the files. This leaf builds only the switch, with today's full check as its
-only value, the oracle run once per value, and a bench-only hook. Every later store leaf (A: check fewer files;
-B: change notifications over A; E: shared snapshot over B; the final prune) adds one enum value, one method and one
-match arm, and says so in its own note. A leaf that needs a second place to branch stops and reports it. No option's
+only value, the oracle run once per value, and a bench-only hook. Every later store leaf for A (check fewer files) and B over A (change notifications) adds one enum value, one method
+and one match arm, and says so in its own note; the prune leaf then deletes the switch. E (the shared snapshot) is
+not claimed as a slot of this seam: it also changes what a read returns (section 2). A leaf that needs a second place to branch stops and reports it. No option's
 logic lands here. Figures marked *derived* come from R07 sections 3 to 5; nothing below is a new measurement except
 the oracle's run time.
 
@@ -25,7 +25,14 @@ calling one method of `Entries`. `Store::open` does not fork: opening is a cold,
 calls today's `Entries::revalidate`, which keeps its name and becomes the `Full` arm's method). Everything after the
 fork is shared and untouched: `load_file` (stat, read, digest, decode, `rev`), `Entries::build`, the generation
 counter and `is_stale`. An option only decides **which files `load_file` is asked about**; it never changes how a
-file is judged. That is why one `match` is enough for A, B over A and E over B.
+file is judged. That is why one `match` is enough for `Full`, A and B over A.
+
+**What the one fork does not hold: E.** Today `CachedCampaign::read(&mut self) -> &Store` hands out a heap `Store`.
+E's reader only drops the 1 GB per handle if it answers from mapped pages, through `&self`, without building a heap
+`Store`. An E arm inside `Store::refresh` would either rebuild the 1 GB, which defeats E, or E needs a second place to
+fork: what `read` returns, or how the `Store` accessors find their data (the snapshot probe, leaf `snapshot_probe`,
+measures E in that form). That is an open finding for `store_e_snapshot`, decided on the probe's numbers. This leaf
+claims no slot for E and designs none.
 
 ```mermaid
 graph LR
@@ -33,10 +40,10 @@ graph LR
     F -->|Full: today| V[Entries::revalidate: all three directories, stat every file]
     F -->|A| LA[node files by stat, history by name]
     F -->|B over A| LB[notified names, else A's method]
-    F -->|E over B| LE[adopt the snapshot, its one writer runs B or A]
     V --> L[load_file, build: shared, unchanged]
     LA --> L
     LB --> L
+    E[E: not a slot of this fork, open finding for store_e_snapshot]
 ```
 
 A writer's own refreshes under the lock (`write.rs`) go through the same fork. Each option's note must show its arm
@@ -45,9 +52,9 @@ own arm. That is a requirement on the arm, not a second fork.
 
 ## 3. The setting
 
-`pub enum ReadPath { Full }` in `store.rs`, `#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]` with `Full` the
-`#[default]`, and `pub const ALL: &'static [ReadPath]` beside it; `Options.read_path: ReadPath`, defaulting to `Full`.
-Later values (names are the later leaves' to choose): A, B, E. D (typed decode) is not a read path and is not a value.
+`pub enum ReadPath { Full }` in `store.rs` (`// EXHAUSTIVE:` rather than `non_exhaustive`, since the tests and the crate match it), `#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]` with `Full` the
+`#[default]`, and `ReadPath::ALL` (an associated const, `&'static [ReadPath]`) beside it; `Options.read_path: ReadPath`, defaulting to `Full`.
+Later values (names are the later leaves' to choose): A, B over A; E is not a value of this fork (section 2). D (typed decode) is not a read path and is not a value.
 `CachedCampaign` needs no new field: it already owns a `Store`, which owns `Options`.
 
 ## 4. What each option keeps per handle, and the hot loop (16 000 nodes, 10x history)
@@ -61,11 +68,11 @@ unmeasured, and a leaf's own note replaces them with a measurement.
 | `Full` (today) | nothing | list three directories, stat every file: 838 ms Mac, 618 ms Linux (R07 section 3); 94% of a read |
 | A | one history stamp (git HEAD and index signature, about 2 x 56 B = 112 B). May drop the 56 B `FileStat` of each history entry, about 11 MB of 1 GB (derived: 192 000 x 56 B); the leaf decides | list three directories and stat the 16 000 node files: 149 ms Mac, 102 ms Linux (derived sum, conservative); Windows 286 ms at 1 600 nodes, so list-with-metadata on Windows; still grows with the campaign (slope about 1.1) |
 | B over A | A's, plus one watcher (3 directories) and a set of changed names, capped at the node count (about 16 000 x ~50 B = 0.8 MB worst case, derived); past the cap or on a lost event it holds "unknown", which means A's walk | drain the event queue, then `load_file` the names in it: cost proportional to the changes. The ceiling is **unmeasured** (probe 1a); the bound is 33x Mac, 17x Linux (Amdahl, not a ceiling); A's walk still runs after a burst and at a fixed interval |
-| E over B | a reader: one mapping and one generation number, about 100 B of heap plus shared pages (size of the snapshot is **unmeasured**, probe 1b); drops the 1 GB per reader. The one writer per campaign keeps what B keeps | reader: compare the generation, then answer from the mapping, 13 to 72 ns per lookup (`read_no_revalidate`, which is a lookup and not a read); writer: B's or A's loop once per campaign, not once per handle |
+| E (not a slot of the fork, section 2) | a reader: one mapping and one generation number, about 100 B of heap plus shared pages (size of the snapshot is **unmeasured**, probe 1b); drops the 1 GB per reader. The one writer per campaign keeps what B keeps | reader: compare the generation, then answer from the mapping, 13 to 72 ns per lookup (`read_no_revalidate`, which is a lookup and not a read); writer: B's or A's loop once per campaign, not once per handle |
 
 **Composition.** B supplies the change set: the names for `load_file`. A is B's fallback: B's method calls A's method
 when it cannot vouch for completeness, so there is no second walk to maintain. E's snapshot has one writer, a handle
-whose arm is B's (or A's) arm followed by publishing; E's reader arm adopts the published view. E moves the check, it
+whose arm is B's (or A's) arm followed by publishing; E's reader would adopt the published view, through a place that is not this fork (section 2). E moves the check, it
 does not remove it (R07 section 3).
 
 ## 5. The oracle once per variant, and the planted stale variant
@@ -75,7 +82,7 @@ does not remove it (R07 section 3).
 `Options::default()` at lines 138, 550, 582, and `options_with` in `tests/common/hooked.rs`, which stays untouched
 and gains the setting through `..`) take `p`. The `cold` oracle stays `Full`: it is the reference. The child-process
 role (`child_role`, line 181) returns before the loop, as now. Adding a variant means adding it to the enum and to
-`ALL`, and a private exhaustive `match` over the enum next to `ALL` fails to compile until `ALL` is updated.
+`ALL`. The exhaustive `match` in `Store::refresh` fails to compile for a new variant, and `ALL` sits right under the enum; a variant left out of `ALL` is seen by the planted-variant check, not by a second mechanism.
 
 **The plant** (shown in the leaf report, never committed): a throwaway variant `Stale` whose arm returns `Ok(())`
 without revalidating, added to the enum and to `ALL`. Expected: `cached_read_equals_cold_read` and
