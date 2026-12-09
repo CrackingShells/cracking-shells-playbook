@@ -324,14 +324,20 @@ fn sync_kind<T: Stored, A>(
         Check::Listing => listed_with_stat(fs, root, kind.record, kind.keep)?,
         Check::Name => {
             let mut names = listed_raw(fs, root, kind.record)?;
-            // The usual read finds the names it holds, and no other: nothing to load, drop or
-            // check, and no id syntax to test, since the table holds valid ids only.
-            if names.len() == table.rows.len()
-                && names
-                    .iter()
-                    .zip(&table.rows)
-                    .all(|(n, (held, _))| n == held)
-            {
+            // The usual read finds the names it holds: nothing to load, drop or check. A name that is
+            // not the next one held is tested for the id syntax, by the predicate of the filter below,
+            // and a stray one (a `.DS_Store`, another writer's temp file) is passed over, so it costs
+            // one test and does not send the read through the filter and the merge.
+            let mut held = table.rows.iter().map(|(h, _)| h).peekable();
+            let unchanged = names.iter().all(|n| {
+                if held.peek() == Some(&n) {
+                    held.next();
+                    true
+                } else {
+                    !RecordKind::id_of_file(n).is_some_and(kind.keep)
+                }
+            }) && held.peek().is_none();
+            if unchanged {
                 return Ok(false);
             }
             names.retain(|n| RecordKind::id_of_file(n).is_some_and(kind.keep));

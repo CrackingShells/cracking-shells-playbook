@@ -42,7 +42,11 @@ impl GitStamp {
     /// The stamp of the repository that holds `root`, searching `root` and then each parent for a
     /// `.git`; `None` when there is none, which leaves only the on-demand verification.
     pub(crate) fn find(root: &Path) -> Option<Self> {
-        let root = std::path::absolute(root).ok()?;
+        // A symlink into a subdirectory of a repository has no `.git` among its plain ancestors:
+        // resolve it first, and keep the plain path when it cannot be resolved.
+        let root = std::fs::canonicalize(root)
+            .or_else(|_| std::path::absolute(root))
+            .ok()?;
         let git = root
             .ancestors()
             .find_map(|dir| git_dir_of(dir, &dir.join(".git")))?;

@@ -464,6 +464,8 @@ every change a real actor makes, seen at the next git operation or diagnostics c
   then resumes. The stamp is taken before the verification, so an operation that lands during it is seen by the next read,
   and a verification that fails stays pending. `tests/check_nodes.rs` makes each class with real git and holds the read to
   it.
+  The stamp is located once, at open (a symlinked root is resolved first): a repository created after open, or a store
+  outside any repository, is verified only by `read_verified`.
 - *The diagnostics call.* A caller that wants verified history calls `CachedCampaign::read_verified`, which verifies every
   file against its signature whatever the read setting. `read_verified()?.diagnostics()` is the "diagnostics call" of
   Eliott's ruling. `read` followed by `Store::diagnostics` is not verified: it is as stale as `read` is for history.

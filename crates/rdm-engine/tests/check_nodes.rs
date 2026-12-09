@@ -59,6 +59,7 @@ fn amendment_file(root: &Path) -> PathBuf {
     let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("_amendments"))
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|p| !p.file_name().is_some_and(|n| n == ".DS_Store"))
         .collect();
     files.sort();
     files.remove(0)
@@ -90,6 +91,11 @@ fn world() -> Disk {
             .unwrap();
     }
     let root = &disk.root;
+    // A stray file beside the records, as a file manager leaves: the fast path of a name check
+    // must ignore it, and still see every record that appears or goes.
+    for dir in ["_comments", "_amendments"] {
+        std::fs::write(root.join(dir).join(".DS_Store"), b"stray").unwrap();
+    }
     git(root, &["init", "-b", "main"]);
     git(root, &["config", "core.autocrlf", "false"]);
     git(root, &["add", "-A"]);
@@ -349,6 +355,43 @@ fn a_history_rewrite_is_seen_by_the_next_git_operation_or_by_read_verified() {
         let disk = world();
         hold(&row, &disk.root);
     }
+    // The names are trusted, not the contents: a history file that goes or appears under a new name
+    // is seen at once, a stray file beside the records or not.
+    let disk = world();
+    let root = &disk.root;
+    let mut cache = CachedCampaign::open(
+        root,
+        &name("demo"),
+        Options {
+            read_path: ReadPath::CheckNodes,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    same_as_cold("names, as opened", cache.read().unwrap(), root);
+    let comments = root.join("_comments");
+    // Another handle writes a comment: a new name in the directory.
+    cold(root)
+        .comment(req(
+            None,
+            None,
+            rdm_schema::ops::CommentOp {
+                node_id: nid(3),
+                text: vec!["another comment".into()],
+            },
+        ))
+        .unwrap();
+    same_as_cold("a history file appears", cache.read().unwrap(), root);
+    // The last name goes, so the table holds one more than the listing: the end of the listing is
+    // part of the comparison.
+    let mut names: Vec<_> = std::fs::read_dir(&comments)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| !p.file_name().is_some_and(|n| n == ".DS_Store"))
+        .collect();
+    names.sort();
+    std::fs::remove_file(names.last().unwrap()).unwrap();
+    same_as_cold("a history file goes", cache.read().unwrap(), root);
 }
 
 /// The campaign of a git worktree is found by its `.git` file, whether it holds an absolute
