@@ -132,6 +132,16 @@ pub(crate) struct Entries {
     verify_pending: bool,
 }
 
+/// The file names of a directory, sorted, as the file system lists them: a missing directory has
+/// none.
+fn listed_raw(fs: &dyn Fs, root: &Path, record: RecordKind) -> Result<Vec<String>, StoreError> {
+    match fs.list_dir(&record.dir_path(root)) {
+        Ok(names) => Ok(names),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(io_error(record.dir(), &e)),
+    }
+}
+
 /// The file names of a directory that a loader reads: `<id>.json` and no other, sorted.
 fn listed(
     fs: &dyn Fs,
@@ -139,15 +149,9 @@ fn listed(
     record: RecordKind,
     keep: fn(&str) -> bool,
 ) -> Result<Vec<String>, StoreError> {
-    let dir = record.dir();
-    match fs.list_dir(&record.dir_path(root)) {
-        Ok(mut names) => {
-            names.retain(|n| RecordKind::id_of_file(n).is_some_and(keep));
-            Ok(names)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(io_error(dir, &e)),
-    }
+    let mut names = listed_raw(fs, root, record)?;
+    names.retain(|n| RecordKind::id_of_file(n).is_some_and(keep));
+    Ok(names)
 }
 
 /// [`listed`] with the signature the listing reports for each name, in two parallel vectors.
@@ -316,10 +320,24 @@ fn sync_kind<T: Stored, A>(
     table: &mut Table<T, A>,
 ) -> Result<bool, StoreError> {
     crate::span!(crate::span::IO, "sync_kind");
-    let (names, listed_stats) = if check == Check::Listing {
-        listed_with_stat(fs, root, kind.record, kind.keep)?
-    } else {
-        (listed(fs, root, kind.record, kind.keep)?, Vec::new())
+    let (names, listed_stats) = match check {
+        Check::Listing => listed_with_stat(fs, root, kind.record, kind.keep)?,
+        Check::Name => {
+            let mut names = listed_raw(fs, root, kind.record)?;
+            // The usual read finds the names it holds, and no other: nothing to load, drop or
+            // check, and no id syntax to test, since the table holds valid ids only.
+            if names.len() == table.rows.len()
+                && names
+                    .iter()
+                    .zip(&table.rows)
+                    .all(|(n, (held, _))| n == held)
+            {
+                return Ok(false);
+            }
+            names.retain(|n| RecordKind::id_of_file(n).is_some_and(kind.keep));
+            (names, Vec::new())
+        }
+        Check::Stat => (listed(fs, root, kind.record, kind.keep)?, Vec::new()),
     };
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
