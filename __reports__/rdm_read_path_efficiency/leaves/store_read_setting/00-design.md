@@ -97,12 +97,11 @@ script is added.
 The loop lives inside the existing test binary, so the existing `cargo test --workspace --locked` and the profile
 step of `rust.yml` already run the oracle once per variant on all three OS: no step has to be added. The cost of
 the oracle: `tests/cache.rs` takes 0.43 s on the Mac (measured here, debug build, 8 tests, `cargo test -p
-rdm-engine --test cache`), so each variant adds a fraction of a second there; Windows is slower per file, but the
-suite is small campaigns and the share of the 29 min (the figure the spec and R08 give; I could not find its
-measurement in the repository) will be read from the first CI run of the leaf and stated in the report, not guessed.
-**Open question for the coordinator:** keep `rust.yml` unchanged, or add a named step `cargo test -p rdm-engine
---test cache --locked` so a red variant reads by name in the log (the oracle would then run twice per job, about 1 s)?
-Recommended: unchanged, since the spec's own charter says "extends a parameter of the existing guards".
+rdm-engine --test cache`), so each variant adds a fraction of a second there; Windows is slower per file, but the suite uses small campaigns. The 29 min is the measured duration of the
+`test (windows-latest)` job, not a cap (recent green runs on feat: 29 min 13 s, run 48234851621, and 33 min 13 s,
+run 48256902755; the cap is `timeout-minutes: 45`). The leaf's first CI run of that job is compared with those two
+in the report, by the coordinator after the merge. Decided with the coordinator: `rust.yml` stays unchanged, and
+every assert inside the loop names the variant (`{p:?}`), so a red variant reads by name in the CI log.
 
 ## 8. How the setting is deleted at the end (the prune leaf)
 
