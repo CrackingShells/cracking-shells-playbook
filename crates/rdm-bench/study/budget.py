@@ -40,6 +40,13 @@ RAW_BYTES_PER_FILE = 4_985_796 / 10_400   # MEASURED: bytes of the same master
 LINK_MB_S = 20.0                          # ASSUMED ssh throughput; the archive is tens of MB so this barely matters
 D_CLONE_DERIVE = 4.5e-6                   # MEASURED (bench_generator 00-design section 4): clone + derive, s per node per store call
 WINDOW_DEFAULT = 35                       # cells/mod.rs WINDOW_S
+WINDOW_MIN_MEASURED_S, WINDOW_LONGEST_READS = 30, 3   # cells/concurrency.rs MIN_MEASURED_S, LONGEST_READS
+
+def sized_window(nominal, longest_s):
+    """The window the harness runs (cells/concurrency.rs `window_seconds`): the measured part is the larger of 30 s and 3 times the
+    longest read seen in warm-up, and the warm-up the window discards (a seventh of it) is added."""
+    measured = max(WINDOW_MIN_MEASURED_S, math.ceil(WINDOW_LONGEST_READS * longest_s))
+    return max(nominal, math.ceil(measured * 7 / 6))
 # Generation on the Mac, MEASURED, seconds, store API with GenFs, Process tier (bench_generator 00-design section 4;
 # n=800 rows measured for this note, load 2).
 GEN_AGED = {160: 4.5, 500: 29.0, 800: 60.3, 1600: 282.6}
@@ -347,6 +354,15 @@ def iteration(host, path, n, h):
         if path in base:
             k, sc = base[path]
             return m[(k, 160, 1)] * sc, 0.0, "A"
+        # The three ceilings of the redesign (ceilings_redesign): priced as the twin each is closest to, an upper bound, labelled A
+        # until the pilot has measured them. read_unchecked is a read with no revalidation; the incremental reverse index pays one
+        # encode-sized step a node; a plan applied in a batch pays a decode-sized step a node.
+        if path == "ceiling_read_unchecked":
+            return m[("ceiling_read_no_revalidate", 160, 1)], 0.0, "A"
+        if path == "ceiling_reverse_index_incremental":
+            return m[("ceiling_rev_one_encode", 160, 1)] * s, 0.0, "A"
+        if path == "ceiling_plan_batch":
+            return m[("ceiling_decode_value", 160, 1)] * s, 0.0, "A"
         if path == "ceiling_decode_value_mimalloc":   # the same decode under another allocator: priced as its twin (upper bound)
             return m[("ceiling_decode_value", 160, 1)] * s, 0.0, "A"
         if path == "ceiling_list_with_meta":          # listing plus the metadata the listing already carries (R02 probe, Windows 1.2 us)
@@ -422,14 +438,20 @@ def per_host(name, meas, args, expected_rows, today=False):
         restore = (0.05 * FS_FACTOR[name]) if (writer and not today) else 0.0
         tw, tc = host.t_warm(n, h), host.t_cold(n, h)
         if fam in ("conc_threads", "conc_procs"):
-            own = (WINDOW_DEFAULT if today else args.window_s) + 1.0 + tw                       # probe read, window, teardown
+            window = args.window_s
+            if today:
+                # Today's path: a read of one handle takes `tw`, and the T threads of one handle wait for each other; the redesign's
+                # reads are short, so its window stays the nominal one (the rule only lengthens a window).
+                threads = int(path.split("_")[2][1:]) if fam == "conc_threads" else 1
+                window = sized_window(WINDOW_DEFAULT, tw * threads)
+            own = window + 1.0 + tw                       # probe read, window, teardown
             prep = T_START[name] + tc + 2 * tw
             if fam == "conc_procs" and sessions and args.pool:
                 prep += math.ceil(30 / CORES[name]) * (tc + tw)  # the 30 readers of the pool open once per run index
             elif fam == "conc_procs":
                 p = int(path.split("_")[2][1:])
                 own += math.ceil(p / CORES[name]) * (tc + tw)    # P readers open and settle in waves on the cores
-            cell = dict(iter=(WINDOW_DEFAULT if today else args.window_s), w=0, k=1, own=own, prep=prep, label=host.label(n, h) + "/A")
+            cell = dict(iter=window, w=0, k=1, own=own, prep=prep, label=host.label(n, h) + "/A")
         else:
             t, arm, lab = iteration(host, path, n, h)
             w, k = choose_k(t, args.budget_s, today, path, args.kmin, args.k1_above)
@@ -520,12 +542,21 @@ BATTERY = ("single_node_read", "warm_read_nochange", "write_replace_process")
 SQ3_CELL = "conc_procs_p30_w0"   # the one SQ3 cell: 30 readers at 16k aged (assumed w0; the brief did not say w0 or w1)
 PROBE_READ = ("cold_open", "warm_read_nochange", "warm_read_after_change", "single_node_read", "diagnostics", "tree_rev")
 SIZES = (160, 500, 1600, 5000, 16000)
+# The read_setting column of the grid: every row runs under the setting `matrix --read-setting` is given (`any` is matrix.rs
+# ANY_SETTING); no row pins one, so this file holds no list of settings (the engine's ReadPath::ALL is the only one).
+ANY_SETTING = "any"
+# The drift_control group (matrix.rs DRIFT_CONTROL): the cells of 1 600 nodes on today's path, re-run in the new build to show it
+# did not drift from the baseline. Defined here once and read by the matrix as the `drift_control` column.
+DRIFT_ROLES = ("battery", "control")
+DRIFT_NODES = 1600
 
 def role_grid(host, args):
     """Cells of the host by role: battery n=10 (profile off); probes n=3 at probe sizes; negative control pairing."""
     rows = []
     def add(path, n, h, bp, runs, role):
-        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role))
+        drift = "1" if role in DRIFT_ROLES and n == DRIFT_NODES else "0"
+        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role,
+                         read_setting=ANY_SETTING, drift_control=drift))
     for p in BATTERY:
         for n in SIZES:
             for h in (1, 10):
@@ -582,7 +613,8 @@ def ci_grid(host, runs):
     rows = []
     def add(path, n, h, bp):
         role = "ci_defender" if host == "windows" and path in CI_DEFENDER and (n, h) in CI_DEFENDER_SIZES and bp == "off" else "ci"
-        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role))
+        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role,
+                         read_setting=ANY_SETTING, drift_control="0"))
     for p in CI_READS:
         for n, h in CI_READ_SIZES:
             add(p, n, h, "off")
@@ -699,7 +731,7 @@ def shares(args):
     for key in sorted({k for d in per.values() for k in d}):
         print(f"| {key[0]} x{key[1]} | " + " | ".join(hms(per[h][key]) for h in HOSTS) + " |")
 
-GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs"]
+GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs", "read_setting", "drift_control"]
 TABLE_COLUMNS = ["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"]
 
 def emit_grid(args, fh):

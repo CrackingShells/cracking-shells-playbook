@@ -51,6 +51,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rdm_engine::store::ReadPath;
+
 use cells::{Measured, PathDef, Tuning, is_pure, measure, reader_main, registry};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
@@ -65,21 +67,21 @@ const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags
   generate --nodes N --history H [--seed S] [--dest DIR]
   cells
   cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
-           [--warmup W] [--k K] [--window-s S] [--run-id ID]
+           [--warmup W] [--k K] [--window-s S] [--read-setting NAME] [--run-id ID]
   session  --campaign DIR --master DIR --cells A,B,C [--journal FILE]
-           [--warmup W] [--k K] [--window-s S]
+           [--warmup W] [--k K] [--window-s S] [--read-setting NAME]
   version
   preflight   --master DIR
   verify-copy --master DIR --campaign DIR
   pack     --master DIR --out FILE
   unpack   --archive FILE --into DIR
-  reader   --campaign DIR
+  reader   --campaign DIR [--read-setting NAME]
   matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
            [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
            [--run-location L] [--filesystem FS] [--av-state S]
            [--bin-mimalloc PATH] [--max-hours H] [--accept-projection]
            [--cost-table CSV] [--ignore-builders]
-           [--warmup W] [--k K] [--window-s S]
+           [--warmup W] [--k K] [--window-s S] [--read-setting NAME] [--group drift_control]
 
 environment:
   RDM_BENCH_HOME   where masters, run copies and scratch live (default .rdm-bench here)
@@ -117,6 +119,8 @@ struct Args {
     warmup: Option<u32>,
     k: Option<u32>,
     window_s: Option<u32>,
+    read_setting: Option<ReadPath>,
+    group: Option<String>,
     runs: Option<u32>,
     skips: Vec<(String, String)>,
     run_location: Option<String>,
@@ -174,6 +178,13 @@ fn parse(subcommand: &str, flags: &[String]) -> Result<Args, String> {
             "--warmup" => args.warmup = Some(value.parse().map_err(number)?),
             "--k" => args.k = Some(value.parse().map_err(number)?),
             "--window-s" => args.window_s = Some(value.parse().map_err(number)?),
+            "--read-setting" => {
+                args.read_setting = Some(ReadPath::from_name(value).ok_or_else(|| {
+                    let names: Vec<&str> = ReadPath::ALL.iter().map(|p| p.name()).collect();
+                    format!("{flag}: {value:?} is not one of {names:?}")
+                })?);
+            }
+            "--group" => args.group = Some(value.clone()),
             "--runs" => args.runs = Some(value.parse().map_err(number)?),
             "--skip" => args.skips.push((value.clone(), String::new())),
             "--reason" => {
@@ -227,11 +238,18 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
     if let Some(faults) = host::page_faults() {
         println!("page_faults={faults}");
     }
-    if let Some(rss) = host::max_rss_bytes() {
-        println!("max_rss_bytes={rss}");
+    // The largest reader's peak for a window of processes, else this process's own.
+    let peak = measured
+        .series
+        .as_ref()
+        .and_then(|s| s.peak_rss_bytes)
+        .or_else(host::max_rss_bytes);
+    if let Some(rss) = peak {
+        println!("peak_rss_bytes={rss}");
     }
     if let Some(series) = &measured.series {
         println!("discard_s={}", measured.discard_s);
+        println!("late_reads={}", series.late_reads);
         for (second, reads) in series.reads.iter().enumerate() {
             let writes = series.writes.get(second).copied().unwrap_or(0);
             println!("second={second} reads={reads} writes={writes}");
@@ -451,6 +469,11 @@ fn refuse_masters(dest: &std::path::Path) -> io::Result<()> {
 }
 
 fn run(subcommand: &str, args: &Args) -> io::Result<()> {
+    // The one place the read setting is fixed: every handle this process opens, a reader's included
+    // (the pool passes the flag on), takes it from here.
+    if let Some(setting) = args.read_setting {
+        cells::set_read_path(setting);
+    }
     match subcommand {
         "generate" => {
             let spec = Spec {
@@ -548,6 +571,8 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
             warmup: args.warmup,
             k: args.k,
             window_s: args.window_s,
+            read_setting: args.read_setting,
+            group: args.group.clone(),
         }),
         other => Err(io::Error::other(format!("unknown subcommand {other}"))),
     }

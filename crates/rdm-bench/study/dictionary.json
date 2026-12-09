@@ -495,6 +495,43 @@
         "pilot",
         "real"
       ]
+    },
+    {
+      "name": "late_reads",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Reads that finished after the throughput window had closed, summed over the readers: they made their calls and are in no second, so reads_completed excludes them. NA outside the concurrency cells and in data taken under dictionary v1 (data/dictionary.v1.json), which has no such column.",
+      "units": "reads",
+      "range": [
+        0,
+        1000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "read_setting",
+      "type": "string",
+      "role": "factor",
+      "description": "The store's read setting the run opened its handles with: the name of a rdm_engine::ReadPath variant (ReadPath::name). Data taken under dictionary v1 (data/dictionary.v1.json) carry no such column, and every run there is full, because only one setting existed. The allowed values are exactly the names in ReadPath::ALL; a test in matrix.rs holds them equal.",
+      "allowed_values": [
+        "full"
+      ]
+    },
+    {
+      "name": "peak_rss_bytes",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Peak resident set size, in bytes: the run's own process for a latency cell, the largest of the reader processes for a conc_procs window. NA where the OS gives none (Windows) and in data taken under dictionary v1.",
+      "units": "bytes",
+      "range": [
+        0,
+        1000000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
     }
   ]
 }

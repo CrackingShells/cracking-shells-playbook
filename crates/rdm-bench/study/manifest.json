@@ -277,6 +277,14 @@
       "change": "The redesign is run as gated experiments: each option behind a store read setting, the battery rerun on the kept mixes with a column `read_setting` (baseline value `full`), and a drift-control set on today's path. The `late_reads` column, the SQ3 window sizing and the memory refusal of report 07 section 8 are added before the rerun.",
       "reason": "Report 07 is a direction; the mix is chosen from measurements of the built options on three OS.",
       "effect_on_claim": "None on the baseline's results. The rerun's datasets stay swappable with the baseline's under the same battery."
+    },
+    {
+      "date": "2026-12-10",
+      "stage": "design (redesign, harness_rerun_fixes)",
+      "agreed_by": "Eliott, 2026-12-09 (amendment A6); the coordinator's design review, 2026-12-10",
+      "change": "The runs dictionary gains three variables after origin: late_reads, read_setting (baseline value full) and peak_rss_bytes, and three ceiling cell names. The baseline data keep the dictionary they were taken under, data/dictionary.v1.json (their manifests name it; the measured files are untouched), so compare against the new dictionary reports exactly these differences and no other. The SQ3 window is the larger of 30 s and 3 times the longest first read the readers saw, with the warm-up one seventh added; a window that completed fewer than 10 reads is read as short (reads_completed < 10), with no column. A conc_procs cell is refused before its window when its readers' handles would take more than 70% of the memory available.",
+      "reason": "Report 07 section 8: one SQ3 cell of the baseline had no rate because reads finished after a 30 s window (one read took 43 s), and the 30-process cell of the Mac needs about 30 GB of 36 GB.",
+      "effect_on_claim": "None on the baseline's results. SQ1 to SQ3 and their lines are unchanged; the rerun's rows carry the read setting as the arm."
     }
   ]
 }
