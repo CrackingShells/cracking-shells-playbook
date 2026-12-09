@@ -45,6 +45,16 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
   profiler is `stichotrope-rs`, a port of the CppProfiler / Stichotrope design.
 - **Hosts:** this Mac, `dlb2` (Linux) and `bic-msi` (Windows), plus the GitHub runners.
 
+## Rulings (Eliott, 2026-12-09)
+
+- **The redesign is a mix:** the architecture report weighs combinations of options, not one option alone.
+- **The same range of gain on every OS:** the redesign is also read by its gain per OS (baseline time over
+  redesigned time, per path and size). The gain reached on one OS sets the range to reach on the others. This is
+  read beside the lines above and does not replace them (coordinator's reading, open to correction).
+- **The profiler's ~5% overhead is accepted:** the stage shares and option ceilings are used uncorrected, with
+  the overhead stated. The planned span correction is not built.
+- **CI keeps one workflow:** the Rust jobs are not split from the analysis job by path.
+
 ## Status
 
 Open. M1 merges with this as a limit of its implementation (Eliott, 2026-11-26). After the test-helper fix
