@@ -406,6 +406,8 @@ globs = [
     # setting. Both were harness_rerun_fixes's files, done at a1a5ab64.
     "crates/rdm-bench/src/countingfs.rs",
     "crates/rdm-bench/src/cells/read.rs",
+    # Passed from ceilings_redesign (done at bc12ca92): read_setting.allowed_values must equal ReadPath::ALL.
+    "crates/rdm-bench/study/dictionary.json",
     "__reports__/rdm_read_path_efficiency/leaves/store_a_check/**",
 ]
 
@@ -419,7 +421,6 @@ globs = [
     # cells, their grid and cost rows and their dictionary values land in one change.
     "crates/rdm-bench/src/cells/mod.rs",
     "crates/rdm-bench/tests/cells.rs",
-    "crates/rdm-bench/study/dictionary.json",
     "crates/rdm-bench/study/cells_expected.csv",
     "crates/rdm-bench/study/cost_table.csv",
     # Also passed on after the harness merged: the grid's per-host count test in matrix.rs, and
