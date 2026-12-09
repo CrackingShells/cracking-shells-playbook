@@ -154,6 +154,9 @@
         "ceiling_list_statx_loop",
         "ceiling_list_statx_uring",
         "ceiling_decode_value_mimalloc",
+        "ceiling_read_unchecked",
+        "ceiling_reverse_index_incremental",
+        "ceiling_plan_batch",
         "control_planted_stat",
         "control_closure",
         "control_overhead"
@@ -257,7 +260,7 @@
       "name": "ceiling_mode",
       "type": "string",
       "role": "factor",
-      "description": "The P3 ceiling the cell measures, none for every other cell.",
+      "description": "The P3 ceiling the cell measures, none for every other cell. read_no_revalidate is superseded by read_unchecked: it stays for the baseline rows only (the deleted cell timed a map lookup).",
       "allowed_values": [
         "none",
         "list_only",
@@ -273,7 +276,10 @@
         "list_bulk_attr",
         "list_statx_loop",
         "list_statx_uring",
-        "decode_value_mimalloc"
+        "decode_value_mimalloc",
+        "read_unchecked",
+        "reverse_index_incremental",
+        "plan_batch"
       ]
     },
     {

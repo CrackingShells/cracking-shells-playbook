@@ -59,6 +59,11 @@ TODAY = {
     "ceiling_decode_value_mimalloc": "ceiling_decode_value",
     "ceiling_rev_one_encode": "tree_rev",
     "ceiling_rev_two_encodes": "tree_rev",
+    # The redesign's three (ceilings_redesign): B's read against the warm read it would stop revalidating, the reverse
+    # index against the read after one change that rebuilds it, the one-pass plan against the 10-op batch that applies it.
+    "ceiling_read_unchecked": "warm_read_nochange",
+    "ceiling_reverse_index_incremental": "warm_read_after_change",
+    "ceiling_plan_batch": "write_batch_10_process",
 }
 STAGE_SLOTS = 7  # the eighth hue is never generated: the rest fold into "other stages"
 DATASETS = {

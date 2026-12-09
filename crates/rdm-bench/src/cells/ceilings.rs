@@ -1,10 +1,22 @@
 //! The P3 ceilings: the most each option could gain, measured on what the path touches.
 //!
-//! **A:** list only, and list plus a stat of node files only. **B:** a read without revalidation.
+//! **A:** list only, and list plus a stat of node files only. **B:** `read_unchecked`, the call a
+//! read still makes once the walk is gone. The two stages no option covers: the reverse index after
+//! a change (`reverse_index_incremental`) and the plan of a batch applied in one pass (`plan_batch`).
 //! **D:** decode through `Value` against typed decode, `rev` with one encode against two, and the
 //! digest in MB/s. The compute ceilings run over a preloaded sample of node files, so one iteration
 //! is milliseconds, not one file of 20 µs, and they make no system call at all: a signature of zero
 //! calls is itself the check that nothing revalidated.
+//!
+//! **The redesign's three cells** (`ceilings_redesign`). Each is a lower or upper bound, and says which
+//! in its own doc: `read_unchecked` can only pass B's 2x gate (B's real floor, the notification drain
+//! and the fallback walk, is `store_b_notifications`' measurement); `reverse_index_incremental` times
+//! `replace_record` against `ReverseIndex::build` on the same data in the same iteration, the rebuild
+//! as the span `ceiling.reverse_index_rebuild`; `plan_batch` times one `Campaign::open` over the node
+//! set with ten leaves replaced (a lower bound of a one-pass gain: `open` also validates every node)
+//! against the ten sequential `Campaign::insert`s of today's application, as the span
+//! `ceiling.plan_ten_inserts`. Both comparators are stage rows of the same run, so each ratio comes
+//! from one host, size and session. The deleted `ceiling_read_no_revalidate` timed a map lookup.
 //!
 //! The two D ceilings (`ceiling_decode_typed`, `ceiling_digest`) were `Unsupported` until the engine
 //! exposed its digest and `serde_json` became a dependency (findings D1 and E2 of the design note).
@@ -38,8 +50,11 @@ use std::os::unix::ffi::OsStrExt;
 
 use rdm_engine::codec::{decode, encode};
 use rdm_engine::fs::Fs;
+use rdm_engine::links::{Record, ReverseIndex};
 use rdm_engine::rev::rev;
-use rdm_schema::stored::{Directory, Leaf, Node};
+use rdm_schema::campaign::Campaign;
+use rdm_schema::links::RecordRef;
+use rdm_schema::stored::{Amendment, Comment, Directory, Leaf, Node};
 
 use super::{
     Action, Calls, PathDef, Reported, Shape, State, no_step, read, store_error, wrong_state,
@@ -49,8 +64,15 @@ use crate::countingfs::CountingFs;
 /// Node files in the preloaded sample of the compute ceilings.
 const SAMPLE: usize = 1000;
 
-/// Lookups of the loop of `ceiling_read_no_revalidate`: `k_inner`, recorded in the row's `k`.
-const LOOKUPS: u64 = 100_000;
+/// Calls of the loop of `ceiling_read_unchecked`: `k_inner`, recorded in the row's `k`.
+#[cfg(feature = "profile")]
+const CALLS: u64 = 100_000;
+
+/// Replacements of the loop of `ceiling_reverse_index_incremental`, recorded in the row's `k`.
+const UPDATES: u64 = 10_000;
+
+/// Leaves a batch replaces: the "10" of `write_batch_10`.
+const TEN: usize = 10;
 
 /// State of the listing ceilings: where to list, through which counted file system.
 pub struct Lists {
@@ -257,30 +279,265 @@ fn list_stat_nodes(_: &PathDef, state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
-/// One revalidating read to get the store, then [`LOOKUPS`] lookups of a node in what the read
-/// returned: the cost of answering from memory. The store cannot be got without the read
-/// (finding E1), so the iteration is the read plus the loop, and it reports the loop's time per
-/// lookup. Its calls are none: the counters are reset after the read.
-fn no_revalidate(_: &PathDef, state: &mut State) -> io::Result<()> {
+/// The call a B read still makes once the walk is gone: the view as of the last read, with no
+/// revalidation, used as `warm_read_nochange` uses what it reads. Looped inside the iteration (it
+/// is nanoseconds), reported per call. **It can only pass B's 2x gate**: B's real floor adds the
+/// notification drain and the fallback walk after an overflow, which `store_b_notifications`
+/// measures. Its signature is empty: no list, stat or read.
+#[cfg(feature = "profile")]
+fn read_unchecked(_: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Warm(warm) = state else {
-        return Err(wrong_state("ceiling read without revalidation"));
+        return Err(wrong_state("ceiling read unchecked"));
+    };
+    let started = Instant::now();
+    for _ in 0..CALLS {
+        black_box(black_box(&warm.handle).read_unchecked_for_bench());
+    }
+    // CAST: u128 -> f64 and u64 -> f64; the loop is under 104 days and CALLS is far below 2^53.
+    let ns = started.elapsed().as_nanos() as f64 / CALLS as f64;
+    warm.reported = Some(Reported { ns, lookups: CALLS });
+    Ok(())
+}
+
+#[cfg(not(feature = "profile"))]
+fn read_unchecked(_: &PathDef, _: &mut State) -> io::Result<()> {
+    Err(unsupported(
+        "ceiling_read_unchecked needs a profile build: the engine exposes the unchecked view to the bench only with the profile feature",
+    ))
+}
+
+#[cfg(feature = "profile")]
+fn prepare_read_unchecked(
+    def: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    iterations: u32,
+) -> io::Result<(State, Shape)> {
+    read::prepare_warm(def, dir, fs, iterations)
+}
+
+#[cfg(not(feature = "profile"))]
+fn prepare_read_unchecked(
+    _: &PathDef,
+    _: &Path,
+    _: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
+    Ok((State::Nothing, Shape::default()))
+}
+
+/// State of the two derived-view ceilings: what a read leaves in memory, copied out of the warm
+/// handle so no iteration reads, revalidates or touches a file.
+pub struct Derived {
+    campaign: Campaign,
+    comments: Vec<Comment>,
+    amendments: Vec<Amendment>,
+    /// A node whose record holds a link, so the incremental update has an entry to drop and add.
+    changed: Node,
+    /// The [`TEN`] leaves a batch replaces, each already edited.
+    tens: Vec<Node>,
+    reported: Option<Reported>,
+}
+
+impl Derived {
+    pub(super) fn reported(&self) -> Option<Reported> {
+        self.reported
+    }
+
+    fn rebuilt(&self) -> ReverseIndex {
+        ReverseIndex::build(&self.campaign, &self.comments, &self.amendments)
+    }
+
+    /// The nodes of the campaign with the ten replaced: the input of the one-pass open. Made outside
+    /// the timed work, as today's `run.clone` is a stage of its own.
+    fn nodes_with_tens(&self) -> Vec<Node> {
+        let mut nodes: std::collections::BTreeMap<_, _> = self
+            .campaign
+            .nodes()
+            .map(|n| (n.id().clone(), n.clone()))
+            .collect();
+        for node in &self.tens {
+            nodes.insert(node.id().clone(), node.clone());
+        }
+        nodes.into_values().collect()
+    }
+
+    fn one_pass(&self) -> io::Result<Campaign> {
+        Campaign::open(self.nodes_with_tens(), self.campaign.slug())
+            .map(|opened| opened.campaign)
+            .map_err(store_error)
+    }
+
+    fn sequential(&self) -> Campaign {
+        let mut each = self.campaign.clone();
+        for node in &self.tens {
+            each.insert(node.clone());
+        }
+        each
+    }
+}
+
+/// Open a warm handle, copy what its read left in memory, and give the handle back to the session.
+fn prepare_derived(
+    def: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    iterations: u32,
+) -> io::Result<(State, Shape)> {
+    let (state, shape) = read::prepare_warm(def, dir, fs, iterations)?;
+    let State::Warm(mut warm) = state else {
+        return Err(wrong_state("ceiling derived views"));
     };
     let store = warm.handle.read().map_err(store_error)?;
-    // The read is how the store is got, not what the cell measures: its calls and spans are left
-    // out, so the cell's stage rows show the loop and nothing a revalidation made.
-    warm.fs.reset();
-    #[cfg(feature = "profile")]
-    stichotrope::reset();
-    let started = Instant::now();
-    for _ in 0..LOOKUPS {
-        black_box(store.campaign().get(black_box(&warm.node)));
+    let campaign = store.campaign().clone();
+    let comments: Vec<Comment> = store.comments().values().cloned().collect();
+    let amendments: Vec<Amendment> = store.amendments().values().cloned().collect();
+    read::give_back(*warm);
+    let index = ReverseIndex::build(&campaign, &comments, &amendments);
+    let changed = index
+        .entries()
+        .flat_map(|(_, referrers)| referrers)
+        .find_map(|r| match &r.from {
+            RecordRef::Node(id) => campaign.get(id).cloned(),
+            RecordRef::Comment(_) | RecordRef::Amendment(_) => None,
+        })
+        .or_else(|| campaign.nodes().next().cloned())
+        .ok_or_else(|| io::Error::other("the campaign has no node"))?;
+    let tens: Vec<Node> = campaign
+        .nodes()
+        .filter_map(|n| match n {
+            Node::Leaf(leaf) => Some(leaf),
+            Node::Directory(_) => None,
+        })
+        .take(TEN)
+        .map(|leaf| {
+            let mut edited = leaf.clone();
+            edited.title.push_str(" edited");
+            Node::Leaf(edited)
+        })
+        .collect();
+    if tens.len() < TEN {
+        return Err(io::Error::other(format!(
+            "the campaign has {} leaves, a batch replaces {TEN}",
+            tens.len()
+        )));
     }
-    // CAST: u128 -> f64 and u64 -> f64; the loop is under 104 days and LOOKUPS is far below 2^53.
-    let ns = started.elapsed().as_nanos() as f64 / LOOKUPS as f64;
-    warm.reported = Some(Reported {
+    let derived = Derived {
+        campaign,
+        comments,
+        amendments,
+        changed,
+        tens,
+        reported: None,
+    };
+    Ok((State::Derived(Box::new(derived)), shape))
+}
+
+/// The derived-view state, held before the first timed iteration to the work the cell claims: the
+/// incremental update of one record leaves the index the rebuild makes.
+fn prepare_reverse(
+    def: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    iterations: u32,
+) -> io::Result<(State, Shape)> {
+    let (state, shape) = prepare_derived(def, dir, fs, iterations)?;
+    let State::Derived(derived) = &state else {
+        return Err(wrong_state("ceiling reverse index"));
+    };
+    let built = derived.rebuilt();
+    let from = RecordRef::Node(derived.changed.id().clone());
+    let mut each = built.clone();
+    each.replace_record(from.clone(), None);
+    each.replace_record(from, Some(&Record::Node(&derived.changed)));
+    if each != built {
+        return Err(io::Error::other(
+            "ceiling reverse index: dropping and adding one record did not leave the rebuilt index",
+        ));
+    }
+    Ok((state, shape))
+}
+
+/// The derived-view state, held to the work the cell claims: the one-pass open and the ten
+/// sequential inserts make the same campaign, and it is not the one before the batch.
+fn prepare_plan(
+    def: &PathDef,
+    dir: &Path,
+    fs: &Arc<CountingFs>,
+    iterations: u32,
+) -> io::Result<(State, Shape)> {
+    let (state, shape) = prepare_derived(def, dir, fs, iterations)?;
+    let State::Derived(derived) = &state else {
+        return Err(wrong_state("ceiling plan batch"));
+    };
+    let sequential = derived.sequential();
+    if derived.one_pass()? != sequential {
+        return Err(io::Error::other(
+            "ceiling plan batch: one pass and ten inserts made different campaigns",
+        ));
+    }
+    if sequential == derived.campaign {
+        return Err(io::Error::other(
+            "ceiling plan batch: the ten replacements left the campaign as it was",
+        ));
+    }
+    Ok((state, shape))
+}
+
+/// The reverse index after one changed record: `replace_record` looped, reported per update. In the
+/// same iteration the full rebuild of the index runs once on the same data, as the span
+/// `ceiling.reverse_index_rebuild`, so the ratio is of one host, size and session. The rebuild is
+/// given the copies of comments and amendments the state holds, where today's stage collects them
+/// again, so the comparator is slightly below today's stage: the gain read from it is a lower bound.
+fn reverse_index_incremental(_: &PathDef, state: &mut State) -> io::Result<()> {
+    let State::Derived(derived) = state else {
+        return Err(wrong_state("ceiling reverse index"));
+    };
+    let mut index = {
+        rdm_engine::span!(rdm_engine::span::COMPUTE, "ceiling.reverse_index_rebuild");
+        black_box(derived.rebuilt())
+    };
+    let from = RecordRef::Node(derived.changed.id().clone());
+    let record = Record::Node(&derived.changed);
+    let started = Instant::now();
+    for _ in 0..UPDATES {
+        index.replace_record(black_box(from.clone()), Some(&black_box(record)));
+    }
+    // CAST: u128 -> f64 and u64 -> f64; the loop is under 104 days and UPDATES is far below 2^53.
+    let ns = started.elapsed().as_nanos() as f64 / UPDATES as f64;
+    black_box(&index);
+    derived.reported = Some(Reported {
         ns,
-        lookups: LOOKUPS,
+        lookups: UPDATES,
     });
+    Ok(())
+}
+
+/// A batch of ten replaced leaves applied in one pass: one `Campaign::open` over the node set, which
+/// is **a lower bound of the one-pass gain**, since `open` also validates every node. In the same
+/// iteration the ten sequential `Campaign::insert`s of today's application run on a clone, as the
+/// span `ceiling.plan_ten_inserts`. A pass of the bound (the open is well below the inserts) says a
+/// one-pass application can gain at least that much; a fail says the bound is too coarse to decide,
+/// not that a one-pass would not gain, because its real cost is below `open`'s.
+fn plan_batch(_: &PathDef, state: &mut State) -> io::Result<()> {
+    let State::Derived(derived) = state else {
+        return Err(wrong_state("ceiling plan batch"));
+    };
+    let nodes = derived.nodes_with_tens();
+    let started = Instant::now();
+    let opened = Campaign::open(black_box(nodes), derived.campaign.slug()).map_err(store_error)?;
+    // CAST: u128 -> f64; an open is under 104 days.
+    let ns = started.elapsed().as_nanos() as f64;
+    black_box(&opened);
+    let mut each = derived.campaign.clone();
+    {
+        rdm_engine::span!(rdm_engine::span::COMPUTE, "ceiling.plan_ten_inserts");
+        for node in &derived.tens {
+            each.insert(node.clone());
+        }
+        black_box(&each);
+    }
+    derived.reported = Some(Reported { ns, lookups: 1 });
     Ok(())
 }
 
@@ -1236,11 +1493,23 @@ pub(super) const LIST_STAT_NODES: Action = Action {
     probe: list_stat_nodes,
     iterate: list_stat_nodes,
 };
-pub(super) const NO_REVALIDATE: Action = Action {
-    prepare: read::prepare_warm,
+pub(super) const READ_UNCHECKED: Action = Action {
+    prepare: prepare_read_unchecked,
     arm: no_step,
-    probe: no_revalidate,
-    iterate: no_revalidate,
+    probe: read_unchecked,
+    iterate: read_unchecked,
+};
+pub(super) const REVERSE_INDEX_INCREMENTAL: Action = Action {
+    prepare: prepare_reverse,
+    arm: no_step,
+    probe: reverse_index_incremental,
+    iterate: reverse_index_incremental,
+};
+pub(super) const PLAN_BATCH: Action = Action {
+    prepare: prepare_plan,
+    arm: no_step,
+    probe: plan_batch,
+    iterate: plan_batch,
 };
 pub(super) const DECODE_VALUE: Action = Action {
     prepare: prepare_bytes,

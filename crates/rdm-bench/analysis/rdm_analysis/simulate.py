@@ -77,6 +77,7 @@ _COPY_METHOD = {"macos": "cp_p", "linux": "cp_p", "windows": "robocopy"}
 # whether the stage's hits follow the number of files read or statted, bytes handled per hit.
 _CACHE = "crates/rdm-engine/src/cache.rs"
 _WRITE = "crates/rdm-engine/src/write.rs"
+_CEILINGS_RS = "crates/rdm-bench/src/cells/ceilings.rs"
 _STAGES = (
     ("cached_campaign.read", 0, _CACHE, 1, False, 0),
     ("store.run", 0, _WRITE, 1, False, 0),
@@ -101,6 +102,9 @@ _STAGES = (
     ("write.fsync", 1, _WRITE, 8, False, 0),
     ("write.dir_sync", 1, _WRITE, 9, False, 0),
     ("lock.acquire", 1, "crates/rdm-engine/src/lock.rs", 1, False, 0),
+    # Bench-side sites of the redesign's two comparators (`ceilings_redesign`), emitted by its cells, not engine sites.
+    ("ceiling.reverse_index_rebuild", 2, _CEILINGS_RS, 1, False, 0),
+    ("ceiling.plan_ten_inserts", 2, _CEILINGS_RS, 2, False, 0),
 )
 _STAGE_INDEX = {s[0]: i for i, s in enumerate(_STAGES)}
 _ROOTS = ("cached_campaign.read", "store.run")
@@ -145,7 +149,8 @@ _READ_PATHS = ("cold_open", "warm_read_nochange", "warm_read_after_change", "sin
 _WRITE_KINDS = ("create", "replace", "move", "comment", "delete_subtree_10", "batch_10")
 _CEILINGS = ("list_only", "list_stat_nodes", "read_no_revalidate", "decode_typed", "decode_value",
              "rev_one_encode", "rev_two_encodes", "digest", "list_with_meta", "stat_by_name", "list_bulk_attr",
-             "list_statx_loop", "list_statx_uring", "decode_value_mimalloc")
+             "list_statx_loop", "list_statx_uring", "decode_value_mimalloc",
+             "read_unchecked", "reverse_index_incremental", "plan_batch")
 _CONTROLS = ("control_planted_stat", "control_closure", "control_overhead")
 _CONC_DEGREES = (1, 4, 16, 30)
 _TOUCH_BOUNDED = {"warm_read_nochange", "warm_read_after_change", "single_node_read"}
@@ -164,7 +169,21 @@ _CEILING_BASE = {"list_only": 4.0e5, "list_stat_nodes": 2.4e6, "read_no_revalida
                  "decode_value": 7.5e6, "rev_one_encode": 2.1e6, "rev_two_encodes": 4.2e6, "digest": 3.4e6,
                  # the six wide ceilings, as ratios to the planted anchors above (see the comment below)
                  "list_with_meta": 2.71e6, "stat_by_name": 2.71e6, "list_bulk_attr": 8.2e5, "list_statx_loop": 2.71e6,
-                 "list_statx_uring": 2.71e6, "decode_value_mimalloc": 4.65e6}
+                 "list_statx_uring": 2.71e6, "decode_value_mimalloc": 4.65e6,
+                 # the redesign's three ceilings (see the comment below)
+                 "read_unchecked": 5.0e4, "reverse_index_incremental": 5.0e3, "plan_batch": 9.3e5}
+# Sources of the redesign's three ceilings (`ceilings_redesign`; leaves/ceilings_redesign/01-report.md), measured on the
+# Mac at 16 000 x 10x (208 000 files), brought to the reference size (3 200 files) by the slope each is planted with:
+#   read_unchecked: 0.323 ns a call, slope 0.05 (flat, as read_no_revalidate was: a field read). The simulator writes stage
+#   rows to whole nanoseconds and its closure test needs a wall well above that, so, like the cell it replaces, it is
+#   planted at 5.0e4 ns, not at the measured size; no stage row was measured (the cell opens no span), so its one stage
+#   is planted as that cell's.
+#   reverse_index_incremental: 5.95 us a `replace_record`, slope 0.05 (the work is the record's, not the campaign's; measured
+#   6.98 us at 1.6k x 10x on one smoke run and 5.8 to 5.95 us at 16k x 10x): 5.0e3 x 65^0.05 = 6.2 us. Its stage is the
+#   rebuild the cell compares against, `ceiling.reverse_index_rebuild`, as the cell emits it.
+#   plan_batch: one `Campaign::open` 60.5 ms (56.4 to 62.8), slope 1.0 as every ceiling that touches each node (4.8 ms at
+#   1.6k x 10x on one smoke run, 1.1 by the two sizes): 60.5 ms x 3200/208000 = 0.93 ms. Its stage is the ten inserts it
+#   is compared against, `ceiling.plan_ten_inserts`. No gain is planted: the sources are one host and one size.
 # Sources of the six wide ceilings' planted values (all slope 1.0, like every ceiling that touches each file).
 # Measured on the Mac at 1.6k aged (leaves/cells_ceilings_wide/01-report.md, "First numbers"):
 #   list_with_meta 84.8 ms against list_only 12.51 ms: 6.78 x 4.0e5 = 2.71e6; its shares are the listing's
@@ -225,6 +244,9 @@ _CEILING_WEIGHTS = {
     "list_only": {"entries.list": .97, "cached_campaign.read": .03},
     "list_stat_nodes": {"entries.list": .12, "load_file.stat": .85, "cached_campaign.read": .03},
     "read_no_revalidate": {"cached_campaign.read": 1.0},
+    "read_unchecked": {"cached_campaign.read": 1.0},
+    "reverse_index_incremental": {"ceiling.reverse_index_rebuild": 1.0},
+    "plan_batch": {"ceiling.plan_ten_inserts": 1.0},
     "decode_typed": {"load_file.decode": .95, "cached_campaign.read": .05},
     "decode_value": {"load_file.decode": .95, "cached_campaign.read": .05},
     "rev_one_encode": {"load_file.rev": .95, "cached_campaign.read": .05},
@@ -290,7 +312,7 @@ def _scenario(kind):
                 weights[path].update({"write.fsync": sum(stages.values()) * 0.45, "write.dir_sync": sum(stages.values()) * 0.15})
     for ceiling in _CEILINGS:
         base[f"ceiling_{ceiling}"] = _CEILING_BASE[ceiling]
-        slope[f"ceiling_{ceiling}"] = 0.05 if ceiling == "read_no_revalidate" else 1.0
+        slope[f"ceiling_{ceiling}"] = 0.05 if ceiling in ("read_no_revalidate", "read_unchecked", "reverse_index_incremental") else 1.0
         weights[f"ceiling_{ceiling}"] = _CEILING_WEIGHTS[ceiling]
     for control in _CONTROLS:
         base[control], slope[control], weights[control] = _CONTROL_BASE, 1.0, _CONTROL_WEIGHTS[control]

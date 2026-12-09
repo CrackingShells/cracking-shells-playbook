@@ -12,6 +12,7 @@ import json
 import math
 import sys
 from pathlib import Path
+from statistics import NormalDist
 
 import numpy as np
 import pytest
@@ -68,16 +69,21 @@ def kept_latency(runs, profile="off"):
     return (runs["excluded"] == "0") & ~np.isnan(median) & (runs["build_profile"] == profile)
 
 
-@pytest.mark.parametrize("scenario", ["sim_null", "sim_effect", "sim_robust"])
-def test_planted_slope_is_recovered_by_plain_ols(written, planted, scenario):
-    runs = written[scenario]["runs"]
+def slope_fits(runs, spec):
+    """Every latency slope the grid lists, as (label, sizes, OLS slope, its standard error, planted slope).
+
+    The standard error comes from the replicate spread, not from residuals, since a two-size fit has none:
+    at each size the variance of the log of the median of its runs is the asymptotic one, (pi / 2) s^2 / n
+    with s the sample sd of the log run medians (deterministic, so the test draws nothing of its own; a
+    bootstrap of the median of nine runs is discrete and under-reports the spread), and it goes through the
+    OLS weights, var(b) = sum w_i^2 var_i with w_i = (x_i - mean x) / sum (x - mean x)^2.
+    """
     median = numeric(runs["median_ns"])
     files = numeric(runs["files"])
     keep = kept_latency(runs)
-    spec = planted["scenarios"][scenario]
     with open(STUDY / "cells_expected.csv", newline="") as handle:
         grid = list(csv.DictReader(handle))
-    checked = 0
+    fits = []
     for host in np.unique(runs["host"]):
         for history in ("1", "10"):
             for path in SQ_PATHS:
@@ -85,16 +91,33 @@ def test_planted_slope_is_recovered_by_plain_ols(written, planted, scenario):
                 want_sizes = {r["nodes"] for r in grid if (r["host"], r["history"], r["path"], r["build_profile"]) == (host, history, path, "off")}
                 sel = keep & (runs["host"] == host) & (runs["history"] == history) & (runs["path"] == path)
                 sizes = np.unique(files[sel])
-                assert len(sizes) == len(want_sizes), f"{scenario} {host} {history} {path}: {len(sizes)} sizes, the grid lists {len(want_sizes)}"
+                assert len(sizes) == len(want_sizes), f"{host} {history} {path}: {len(sizes)} sizes, the grid lists {len(want_sizes)}"
                 if len(sizes) < 2:
                     continue
+                groups = [np.log(median[sel & (files == s)]) for s in sizes]
+                assert all(len(g) >= 2 for g in groups), f"{host} {history} {path}: a size has under two runs, so no spread"
                 x = np.log(sizes)
-                y = np.log([np.median(median[sel & (files == s)]) for s in sizes])
-                b = ols_slope(x, y)
-                want = spec["slope"]["by_path"][path]
-                assert abs(b - want) < 0.08, f"{scenario} {host} h{history} {path}: OLS {b:.3f}, planted {want}"
-                checked += 1
-    assert checked >= 3 * 2 * len(SQ_PATHS)  # the lab hosts' six slopes each, and the CI slopes the grid lists
+                y = np.array([np.log(np.median(np.exp(g))) for g in groups])
+                var = np.array([math.pi / 2 * np.var(g, ddof=1) / len(g) for g in groups])
+                xc = x - x.mean()
+                w = xc / (xc * xc).sum()
+                fits.append((f"{host} h{history} {path} ({len(sizes)} sizes)", len(sizes), ols_slope(x, y),
+                             math.sqrt(float((w * w * var).sum())), spec["slope"]["by_path"][path]))
+    return fits
+
+
+def slope_tolerance(m):
+    """k: the two-sided normal quantile at 0.01 / m, a 1% family-wise false-failure rate over the m slopes of a scenario."""
+    return NormalDist().inv_cdf(1.0 - 0.01 / m / 2.0)
+
+
+@pytest.mark.parametrize("scenario", ["sim_null", "sim_effect", "sim_robust"])
+def test_planted_slope_is_recovered_by_plain_ols(written, planted, scenario):
+    fits = slope_fits(written[scenario]["runs"], planted["scenarios"][scenario])
+    k = slope_tolerance(len(fits))
+    for label, _, b, se, want in fits:
+        assert abs(b - want) < k * se, f"{scenario} {label}: OLS {b:.3f}, planted {want}, standard error {se:.3f}, k {k:.2f}"
+    assert len(fits) >= 3 * 2 * len(SQ_PATHS)  # the lab hosts' six slopes each, and the CI slopes the grid lists
 
 
 def test_planted_slopes_sit_on_each_side_of_the_line(planted):
