@@ -670,6 +670,16 @@ impl CachedCampaign {
         Ok(&self.store)
     }
 
+    /// The view as of the last [`CachedCampaign::read`], without revalidating. Exposed to the
+    /// redesign's ceiling cells in profile builds only, so they time a read with its check removed
+    /// on the store's own handle; the default build's surface is unchanged. It is not a read: it
+    /// may lag the files by any amount.
+    #[cfg(feature = "profile")]
+    #[must_use]
+    pub fn read_unchecked_for_bench(&self) -> &Store {
+        &self.store
+    }
+
     /// What the last recovery did.
     #[must_use]
     pub fn last_recovered(&self) -> Option<&Recovered> {
