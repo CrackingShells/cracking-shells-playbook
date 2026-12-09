@@ -641,7 +641,7 @@ def test_result_columns_are_the_documented_set():
     cols = result.to_columns()
     assert list(cols) == [
         "kind", "sq", "outcome", "host", "os", "path", "history", "nodes", "run_location", "point", "lo", "hi",
-        "line", "level", "n_clusters", "n_rows", "low_k", "exploratory", "note", *LOAD_COLUMNS, "dataset_id",
+        "line", "level", "intercept", "n_clusters", "n_rows", "low_k", "exploratory", "note", *LOAD_COLUMNS, "dataset_id",
     ]
     assert {len(v) for v in cols.values()} == {len(result.rows)}
     levels = {(k, round(lv, 9)) for k, lv in zip(cols["kind"].tolist(), cols["level"].tolist())}

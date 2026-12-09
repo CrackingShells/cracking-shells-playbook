@@ -512,6 +512,7 @@ class CellRow:
     hi: float = float("nan")
     line: float = float("nan")
     level: float = float("nan")  # two-sided coverage of [lo, hi]
+    intercept: float = float("nan")  # a slope's OLS intercept: ln(latency in ns) at ln(files) = 0, the fitted line of A5
     n_clusters: int = 0  # for a slope, the smallest per-size count
     n_rows: int = 0
     low_k: bool = True  # fewer than `LOW_K` clusters
@@ -771,8 +772,10 @@ def _slope_row(ds, index, key, levels, common, lines, B, rng, lc) -> CellRow:
 
     cut, ref = lc.of(host, "off")
     extra = _load_fields(fit, values, ds.cluster[rows], nodes, lc.load[rows], cut, ref, est, outcome, base["line"], "below", B, rng)
+    # The fitted line of the slope, from the same per-size medians the slope used: no second fit.
+    intercept = float(np.mean(np.log(est.detail["medians"])) - est.point * np.mean(est.detail["x"]))
     return CellRow(
-        **base, outcome=outcome, point=est.point, lo=est.lo, hi=est.hi,
+        **base, outcome=outcome, point=est.point, lo=est.lo, hi=est.hi, intercept=intercept,
         n_clusters=est.n_clusters, n_rows=est.n_rows, low_k=est.low_k, **extra,
     )
 

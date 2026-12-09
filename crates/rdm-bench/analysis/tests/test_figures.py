@@ -164,6 +164,16 @@ def test_loglog_draws_the_reference_slope(full):
         assert x[-1] > x[0] > 0
         slope = (np.log10(y[-1]) - np.log10(y[0])) / (np.log10(x[-1]) - np.log10(x[0]))
         assert slope == pytest.approx(LINES["slope"], abs=1e-9), "the reference line's slope in axes data is b = 0.1"
+    # A5: each series is the battery's own fitted line (slope b and intercept of its slope row), not segments joining the points.
+    fits = {(r.host, r.path, str(r.history), r.run_location): r for r in result.rows if r.kind == "slope" and np.isfinite(r.point)}
+    drawn = [a for ax in fig.axes for a in ax.lines if (a.get_gid() or "").startswith("fit:")]
+    assert drawn, "no fitted line is drawn"
+    assert not any((a.get_gid() or "").startswith("series:") for ax in fig.axes for a in ax.lines), "points are not joined by segments"
+    for line in drawn:
+        row = fits[tuple(line.get_gid().split(":", 1)[1].split("|"))]
+        x, y = (np.asarray(v, dtype=float) for v in line.get_data())
+        assert (np.log(y[-1]) - np.log(y[0])) / (np.log(x[-1]) - np.log(x[0])) == pytest.approx(row.point, abs=1e-9)
+        assert np.log(y[0] * 1e6) - row.point * np.log(x[0]) == pytest.approx(row.intercept, abs=1e-9)
 
 
 def test_throughput_draws_the_300_line(full):

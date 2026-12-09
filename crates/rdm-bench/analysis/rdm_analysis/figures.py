@@ -180,8 +180,8 @@ def plot_latency_loglog(ds, result, *, expected=None, label="") -> Figure:
             _loglog_panel(ax, path, history, mine, hosts, files, medians, slopes)
         fig.get_layout_engine().set(rect=(0, 0.02, 1, 0.9))
         _frame(fig, "Latency against files, log-log (SQ1, SQ2 and the exploratory paths)",
-               "median of run medians with its 95% cluster-bootstrap interval; dashed: the b = 0.1 slope; "
-               "text: the fitted slope b with its 90% interval", label,
+               "a point per cell: median of run medians with its 95% cluster-bootstrap interval; line: the battery's fitted slope; "
+               "dashed: the b = 0.1 reference; text: b with its 90% interval", label,
                hosts.handles(Line2D([], [], color=INK2, ls="--", lw=1.2, label="b = 0.1 reference"), _nodata_handle()), unmeasured=_unmeasured(hosts, cells))
     return fig
 
@@ -210,12 +210,16 @@ def _loglog_panel(ax, path, history, cells, hosts, files, medians, slopes):
                     ys.append(y)
                 else:
                     _mark_nodata(ax, ax.get_xaxis_transform(), x, hosts.slot(host), _gid("nodata", host, path, nodes, history, build, loc))
+            fit = slopes.get((host, path, history, loc))
             if xs:
-                (series,) = ax.plot(xs, ys, lw=1.0, color=hosts.color(host), ls="-" if loc == "default" else ":")
-                series.set_gid(_gid("series", host, path, history, loc))
                 drawn_x += xs
                 drawn_y += ys
-            fit = slopes.get((host, path, history, loc))
+                if fit is not None and np.isfinite(fit.point) and np.isfinite(fit.intercept):
+                    # A5: the battery's own fitted line (its slope b and intercept), not segments joining the points.
+                    fx = np.array([min(xs), max(xs)])
+                    (series,) = ax.plot(fx, np.exp(fit.intercept + fit.point * np.log(fx)) / 1e6, lw=1.0,
+                                        color=hosts.color(host), ls="-" if loc == "default" else ":")
+                    series.set_gid(_gid("fit", host, path, history, loc))
             who = host if loc == "default" else f"{host}/{loc}"
             have = fit is not None and np.isfinite(fit.point)
             notes.append(f"{who}  b = {fit.point:.2f} [{fit.lo:.2f}, {fit.hi:.2f}]" if have else f"{who}  b: no data")
@@ -260,7 +264,7 @@ def plot_reads_per_second(ds, result, *, expected=None, label="") -> Figure:
 def _throughput_panel(ax, kind, writer, cells, hosts, ds, result, index, target):
     unit = "threads T" if kind == "threads_t" else "processes P"
     ax.set_xscale("log")
-    ax.set_yscale("log")
+    ax.set_yscale("symlog", linthresh=0.1)  # a fleet that completed no read is 0 reads/s: a measurement, so it is drawn, not lost off a log axis
     ax.set_title(f"{unit}, {'with' if writer else 'without'} a concurrent writer", loc="left")
     levels = sorted({int(_CONC.fullmatch(c[1]).group(2)) for c in cells})
     for host in hosts.order:
