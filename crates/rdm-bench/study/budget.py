@@ -380,6 +380,7 @@ def iteration(host, path, n, h):
 def prepare_cost(host, path, n, h):
     tw, tc = host.t_warm(n, h), host.t_cold(n, h)
     if path == "cold_open": return 0.0
+    if path in WARM_CEILINGS and n == 16000: return WARM_OPEN_16K_S[host.name] - T_START[host.name]
     if path.startswith("ceiling_"): return min(n, 1000) * host._rate(host.rq, dir_of(n, h))  # preload the sample's bytes
     return tc + 2 * tw   # open, settle_copy's read, settle
 
@@ -550,6 +551,16 @@ ANY_SETTING = "any"
 DRIFT_ROLES = ("battery", "control")
 DRIFT_NODES = 1600
 
+# The redesign's ceilings that run at a size beyond the host's probe cap (`--bicmsi-probe-max`, 1 600 on bic-msi): B's
+# real ceiling and the two stages no option covers, which the redesign's gates need at 16 000 x 10x on every OS. The
+# cap stays for every other cell; only these names get a row at the size listed.
+BEYOND_PROBE_MAX = {"bicmsi": {16000: ("ceiling_read_unchecked", "ceiling_reverse_index_incremental", "ceiling_plan_batch")}}
+# Setup of those three cells at 16 000 x 10x, seconds: the open of a warm handle, copy and settle included. MEASURED, the
+# `setup_s` of `warm_read_nochange` at 16 000 x 10x in the baseline's cost table (the cells open a handle the same way);
+# bic-msi's is 199 s where the model's extrapolation said 44 s.
+WARM_CEILINGS = BEYOND_PROBE_MAX["bicmsi"][16000]
+WARM_OPEN_16K_S = {"mac": 7.84679, "dlb2": 1.80434, "bicmsi": 198.531}
+
 def role_grid(host, args):
     """Cells of the host by role: battery n=10 (profile off); probes n=3 at probe sizes; negative control pairing."""
     rows = []
@@ -571,6 +582,10 @@ def role_grid(host, args):
             add(p, n, 10, "on", args.probe_runs, "P2")
         if n >= 1600:
             for p in sorted(x for x in exp if x.startswith("ceiling_")):
+                add(p, n, 10, "on", args.probe_runs, "P3")
+    for n, beyond in BEYOND_PROBE_MAX.get(host, {}).items():
+        if n > args.probe_max.get(host, 16000):
+            for p in sorted(x for x in beyond if x in exp):
                 add(p, n, 10, "on", args.probe_runs, "P3")
     if args.probe_max.get(host, 16000) >= 16000:
         for p in sorted(x for x in exp if x.startswith("conc_")):

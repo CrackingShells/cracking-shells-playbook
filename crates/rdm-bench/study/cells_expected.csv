@@ -340,10 +340,10 @@ bicmsi,1600,10,ceiling_read_unchecked,on,P3,3,any,0
 bicmsi,1600,10,ceiling_rev_one_encode,on,P3,3,any,0
 bicmsi,1600,10,ceiling_rev_two_encodes,on,P3,3,any,0
 bicmsi,1600,10,ceiling_reverse_index_incremental,on,P3,3,any,0
+bicmsi,1600,10,ceiling_stat_by_name,on,P3,3,any,0
 bicmsi,16000,10,ceiling_plan_batch,on,P3,3,any,0
 bicmsi,16000,10,ceiling_read_unchecked,on,P3,3,any,0
 bicmsi,16000,10,ceiling_reverse_index_incremental,on,P3,3,any,0
-bicmsi,1600,10,ceiling_stat_by_name,on,P3,3,any,0
 bicmsi,1600,10,control_overhead,off,control,16,any,1
 bicmsi,1600,10,control_overhead,on,control,16,any,1
 bicmsi,1600,10,control_planted_stat,on,control,3,any,1
