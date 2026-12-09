@@ -8,7 +8,7 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
 - [R02 Read-path findings and open question](../../../../../../../../../../__reports__/rdm_read_path_efficiency/) — options A, B and D as first framed
 
 ## Goal
-`03-architecture_read_path_v0.md` recommends a design in which each recommendation cites a P1 or P3 row of the findings report, and Eliott has approved it.
+`07-architecture_read_path_v0.md` recommends a design in which each recommendation cites a P1 or P3 row of the findings report, and Eliott has approved it.
 
 ## Pre-conditions
 - [ ] `findings_report` is merged with its verifier's verdict

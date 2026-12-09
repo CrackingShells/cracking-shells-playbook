@@ -261,6 +261,14 @@
       "change": "The Defender contrast on CI is reported as a two-location table, not as Defender's effect.",
       "reason": "Get-MpComputerStatus on every replicate of dispatch 48210806786 shows real-time protection off on the GitHub Windows image, with C:\\ and D:\\ excluded, in both the workspace and the RUNNER_TEMP pass; bic-msi runs CrowdStrike, not Defender.",
       "effect_on_claim": "No host or runner in the study measures Windows Defender's real-time scanning. The findings report states this as a limit; the battery's claims (lab hosts) are unaffected."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis (findings_report)",
+      "agreed_by": "Eliott, 2026-12-09",
+      "change": "The negative control's red result on the Mac and dlb2 (the profile-on build about 5% slower than profile-off, against a 3% line) is accepted; the span correction named earlier is not built. P1 stage shares and P3 ceilings are read uncorrected, with the overhead stated.",
+      "reason": "The stages and ceilings the architecture report compares differ by factors of 5 to 30, so an overhead of about 5% cannot change their order; Eliott: '5% is okay'.",
+      "effect_on_claim": "None on the battery, which runs on the profile-off build. The exploratory shares carry the overhead as a stated limit."
     }
   ]
 }

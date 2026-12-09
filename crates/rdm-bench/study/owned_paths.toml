@@ -334,7 +334,7 @@ globs = [
 kind = "leaf"
 level = 8
 globs = [
-    "__reports__/rdm_read_path_efficiency/03-architecture_read_path_v0.md",
+    "__reports__/rdm_read_path_efficiency/07-architecture_read_path_v0.md",
     "__reports__/rdm_read_path_efficiency/leaves/architecture_report/**",
 ]
 
