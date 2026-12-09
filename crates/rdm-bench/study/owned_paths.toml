@@ -455,7 +455,6 @@ globs = [
     "crates/rdm-bench/study/manifest.json",
     "crates/rdm-bench/study/manifest.sim_null.json",
     "crates/rdm-bench/study/manifest.sim_effect.json",
-    "crates/rdm-bench/study/manifest.sim_robust.json",
     "crates/rdm-bench/study/check_coverage.py",
     # Granted at the design review: the runs dictionary gains two variables, so the baseline data
     # keep a frozen copy of the dictionary they were taken under. Their manifests name it; the
