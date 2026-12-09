@@ -409,6 +409,14 @@ kind = "leaf"
 level = 10
 globs = [
     "crates/rdm-bench/src/cells/ceilings.rs",
+    # Passed from harness_rerun_fixes after it merged (a1a5ab64): the registry in mod.rs and the
+    # tests in tests/cells.rs bind the cells to the grid and the dictionary, so the three ceiling
+    # cells, their grid and cost rows and their dictionary values land in one change.
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/dictionary.json",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/cost_table.csv",
     "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
 ]
 
@@ -420,18 +428,16 @@ globs = [
     "crates/rdm-bench/src/cells/read.rs",
     "crates/rdm-bench/src/cells/write.rs",
     "crates/rdm-bench/src/cells/controls.rs",
-    "crates/rdm-bench/src/cells/mod.rs",
     "crates/rdm-bench/src/matrix.rs",
     "crates/rdm-bench/src/main.rs",
     "crates/rdm-bench/src/csv.rs",
     "crates/rdm-bench/src/builders.rs",
-    "crates/rdm-bench/study/dictionary*.json",
+    "crates/rdm-bench/study/dictionary.stages.json",
+    "crates/rdm-bench/study/dictionary.throughput.json",
     "crates/rdm-bench/study/manifest.json",
     "crates/rdm-bench/study/manifest.sim_null.json",
     "crates/rdm-bench/study/manifest.sim_effect.json",
     "crates/rdm-bench/study/manifest.sim_robust.json",
-    "crates/rdm-bench/study/cells_expected.csv",
-    "crates/rdm-bench/study/cost_table.csv",
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/study/test_budget.py",
     "crates/rdm-bench/study/check_coverage.py",
