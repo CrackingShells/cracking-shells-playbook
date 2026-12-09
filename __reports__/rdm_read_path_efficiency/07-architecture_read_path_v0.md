@@ -219,6 +219,8 @@ Each line cites the rows its ceiling rests on. A stage under 10% of a path at 16
 | 4 | **Do not adopt D yet**: decoding clears no path at 2x; reconsider when the P1 rerun after A and B shows decode at 10% or more of a path | `P3-dlb2-decode_typed-16000x10`, `P3-dlb2-decode_value-16000x10`, `P1-dlb2-cold_open-16000x10` | Below the rule (1.3x at most) |
 | 5 | **Bound the uncovered stages**: a ceiling for an incremental reverse index (read after a change) and for plan application in batch writes | `P1-mac-warm_read_after_change-16000x10`, `P1-dlb2-warm_read_after_change-16000x10`, `P2-dlb2-write_batch_10_process-16000x10` | No option's ceiling covers them |
 
+Every row id above, and in the rest of this report, is checked to exist in the findings report by the Step 2 check of the leaf (69 distinct ids, none missing); the report was fixed, not the findings.
+
 The coordinator's reading before this report was "B with A as its fallback, D for decoding, E for memory and fleet throughput, E bounded first". The numbers agree on B with A, and on E bounded first; they disagree on D, whose gain is under 2x on every path.
 
 ## 8. Closing evidence and the redesign leaves
