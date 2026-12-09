@@ -54,6 +54,11 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
 - **The profiler's ~5% overhead is accepted:** the stage shares and option ceilings are used uncorrected, with
   the overhead stated. The planned span correction is not built.
 - **CI keeps one workflow:** the Rust jobs are not split from the analysis job by path.
+- **A fourth option to weigh, a shared snapshot:** one read-only memory-mapped snapshot per campaign, shared by
+  every process, updated page by page rather than swapped whole (pages a multiple of the host's page size), with
+  readers that take no lock. Its costs (a versioned binary layout, publishing new versions, Windows mapping rules)
+  are accepted as the engineering work. The baseline measured only its premise: about 1 GB peak per handle at
+  16k x 10x on the Mac.
 
 ## Status
 
