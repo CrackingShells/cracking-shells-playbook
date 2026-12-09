@@ -417,6 +417,11 @@ globs = [
     "crates/rdm-bench/study/dictionary.json",
     "crates/rdm-bench/study/cells_expected.csv",
     "crates/rdm-bench/study/cost_table.csv",
+    # Also passed on after the harness merged: the grid's per-host count test in matrix.rs, and
+    # budget.py, which must emit the ceilings' bic-msi 16 000 rows itself.
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
     "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
 ]
 
@@ -428,7 +433,6 @@ globs = [
     "crates/rdm-bench/src/cells/read.rs",
     "crates/rdm-bench/src/cells/write.rs",
     "crates/rdm-bench/src/cells/controls.rs",
-    "crates/rdm-bench/src/matrix.rs",
     "crates/rdm-bench/src/main.rs",
     "crates/rdm-bench/src/csv.rs",
     "crates/rdm-bench/src/builders.rs",
@@ -438,8 +442,6 @@ globs = [
     "crates/rdm-bench/study/manifest.sim_null.json",
     "crates/rdm-bench/study/manifest.sim_effect.json",
     "crates/rdm-bench/study/manifest.sim_robust.json",
-    "crates/rdm-bench/study/budget.py",
-    "crates/rdm-bench/study/test_budget.py",
     "crates/rdm-bench/study/check_coverage.py",
     # Granted at the design review: the runs dictionary gains two variables, so the baseline data
     # keep a frozen copy of the dictionary they were taken under. Their manifests name it; the
