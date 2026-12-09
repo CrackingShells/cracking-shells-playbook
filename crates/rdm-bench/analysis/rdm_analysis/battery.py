@@ -847,6 +847,17 @@ def _share_row(ds, index, key, common, names, matrix, B, rng) -> ShareRow:
     )
 
 
+def share_row(ds: Dataset, index: Mapping, names: np.ndarray, matrix: np.ndarray, host: str, path: str, nodes: int,
+              history: int, run_location: str = "default", *, B: int = 10_000, seed: int = 0) -> ShareRow:
+    """The stage shares of one profile-on cell, seeded exactly as `run_battery` seeds it, for a caller whose cell the
+    battery does not read (it reads shares at `SHARE_NODES` only). `names` and `matrix` are `_span_matrix(ds)`."""
+    key = ("4shares", host, path, nodes, history, run_location)
+    rng = [seed, zlib.crc32("|".join(map(str, key)).encode())]
+    mine = ds.runs["host"] == host
+    os_ = str(ds.runs["os"][mine][0]) if mine.any() else ""
+    return _share_row(ds, index, key, {"host": host, "os": os_, "path": path}, names, matrix, B, rng)
+
+
 def _finite(values: np.ndarray, key: tuple) -> np.ndarray:
     if not np.isfinite(values).all():
         raise ValueError(f"{key}: a kept run has no value (NA) for the estimator")

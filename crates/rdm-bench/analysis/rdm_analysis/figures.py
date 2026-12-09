@@ -196,7 +196,8 @@ def _loglog_panel(ax, path, history, cells, hosts, files, medians, slopes):
         mine = sorted((c for c in cells if c[0] == host), key=lambda c: int(c[2]))
         if not mine:
             continue
-        for loc in sorted({k[4] for k in medians if k[0] == host}) or ["default"]:
+        # A location the study never ran this path at (the Windows RUNNER_TEMP pass covers three paths) is not a pre-specified cell here: no cross for it.
+        for loc in sorted({k[4] for k in medians if k[0] == host and k[1] == path and k[3] == history}) or ["default"]:
             xs, ys = [], []
             for _, _, nodes, _, build in mine:
                 row = medians.get((host, path, nodes, history, loc))
@@ -208,7 +209,7 @@ def _loglog_panel(ax, path, history, cells, hosts, files, medians, slopes):
                     eb.lines[0].set_gid(_gid("cell", host, path, nodes, history, build, loc))
                     xs.append(x)
                     ys.append(y)
-                else:
+                elif loc != "runner_temp":  # the Defender pass runs only the ci_defender cells: its other sizes are not pre-specified, so no cross
                     _mark_nodata(ax, ax.get_xaxis_transform(), x, hosts.slot(host), _gid("nodata", host, path, nodes, history, build, loc))
             fit = slopes.get((host, path, history, loc))
             if xs:
