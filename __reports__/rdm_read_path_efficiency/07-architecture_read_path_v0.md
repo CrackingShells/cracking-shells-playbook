@@ -7,9 +7,11 @@ date: 2026-12-09
 version: v0
 prior-version: none
 status: draft for Eliott's reading
-approval: pending (Eliott); nothing is added to the roadmap before it is recorded here
+approval: approved
 decision-required: choose
 ---
+
+**Approved by:** Eliott Jacopin, 2026-12-09, as it stands.
 
 Every number below is a row of `06-findings_baseline_v0.md` (the findings report), cited by its row id, or is marked **derived** (arithmetic on cited rows, shown) or **sourced** (read from a named file). The cost of the profiler (about 5%, accepted on 2026-12-09) is in every stage share and every option ceiling, uncorrected. Option C (history in fewer, larger files) stays dropped. Nothing in this report is code.
 
