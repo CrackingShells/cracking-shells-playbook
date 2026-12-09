@@ -14,7 +14,7 @@ The read path's mix is chosen from measurements of the built options on three OS
 
 ## Pre-conditions
 - [x] Eliott approved report 07 as direction (2026-12-09) and amendment A6 (2026-12-09)
-- [ ] The USD estimate for this level is redone from the spend so far and brought to Eliott with level 9's dispatch (R08 section 7, decision 3)
+- [x] The USD estimate for this level is redone from the spend so far and brought to Eliott with level 9's dispatch (R08 section 7, decision 3). Measured spend of the measurement: about USD 496 (coordinator 191, Sonnet 304) against 455 planned. Redesign: about USD 360 (Sonnet 239, coordinator 120), stop and ask at USD 288; about 250 if the gates drop B, E and D. Approved by Eliott with the level 9 plan, 2026-12-09
 
 ## Success Gates
 - ⬜ [static] Each option was kept or blocked by its gate as written in R08 section 3, with its numbers in its leaf report; a blocked option's leaf is marked `blocked`, never deleted
@@ -38,9 +38,9 @@ The read path's mix is chosen from measurements of the built options on three OS
 ## Status
 ```mermaid
 graph TD
-    snapshot_probe[Snapshot probe]:::amendment
-    probe_notifications_linux_fix[Linux notification fix probe]:::amendment
-    store_read_setting[Store read setting]:::amendment
+    snapshot_probe[Snapshot probe]:::inprogress
+    probe_notifications_linux_fix[Linux notification fix probe]:::inprogress
+    store_read_setting[Store read setting]:::inprogress
     store_a[Option A in the store]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -52,9 +52,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `snapshot_probe.md` | 📄 Leaf Task | 🔵 Amendment |
-| `probe_notifications_linux_fix.md` | 📄 Leaf Task | 🔵 Amendment |
-| `store_read_setting.md` | 📄 Leaf Task | 🔵 Amendment |
+| `snapshot_probe.md` | 📄 Leaf Task | 🔄 In Progress |
+| `probe_notifications_linux_fix.md` | 📄 Leaf Task | 🔄 In Progress |
+| `store_read_setting.md` | 📄 Leaf Task | 🔄 In Progress |
 | `store_a/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
