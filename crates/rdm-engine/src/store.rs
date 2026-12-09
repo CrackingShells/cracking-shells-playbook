@@ -25,7 +25,7 @@ use crate::rev;
 /// How a handle makes sure its cached view still equals the files on each read. Chosen when the
 /// handle opens. Temporary: it exists so each candidate read path can be run through the same
 /// oracle, and the pruning step of the redesign deletes it with the paths that lose.
-#[allow(clippy::exhaustive_enums)] // EXHAUSTIVE: matched in `Store::refresh` and by the oracle's list
+#[allow(clippy::exhaustive_enums)] // EXHAUSTIVE: matched in `Store::refresh` and `ReadPath::name`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReadPath {
     /// Lists the three directories and stats every file (today's path).
@@ -35,7 +35,26 @@ pub enum ReadPath {
 
 impl ReadPath {
     /// Every variant, in declaration order: the oracle tests run once per element.
+    ///
+    /// The compiler does not check that a variant is listed here: `name` and `Store::refresh` must
+    /// handle every variant, but `ALL` is a plain list. A variant left out is never run by the
+    /// oracle and never parsed by [`ReadPath::from_name`].
     pub const ALL: &'static [Self] = &[Self::Full];
+
+    /// The name the bench writes in its CSV and takes on its command line. Exhaustive, so a new
+    /// variant has to be named.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+        }
+    }
+
+    /// The variant of [`ReadPath::ALL`] called `name`, if any.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|p| p.name() == name)
+    }
 }
 
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the

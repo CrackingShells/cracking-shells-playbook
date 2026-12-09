@@ -67,9 +67,14 @@ fn cold(root: &Path) -> CachedCampaign {
 /// The options of the handle under test: the read path `p`, everything else by default. The oracle
 /// itself (`cold`) stays on the default path.
 fn opts(p: ReadPath) -> Options {
+    on(p, Options::default())
+}
+
+/// `options` with the read path `p`.
+fn on(p: ReadPath, options: Options) -> Options {
     Options {
         read_path: p,
-        ..Options::default()
+        ..options
     }
 }
 
@@ -80,7 +85,7 @@ struct Variant(ReadPath);
 impl Drop for Variant {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            eprintln!("failed under the read path {:?}", self.0);
+            eprintln!("failed under the read path {}", self.0.name());
         }
     }
 }
@@ -148,7 +153,7 @@ fn assert_same_as_files(row: &str, warm: &Store, root: &Path) {
 }
 
 fn read_same(p: ReadPath, row: &str, cache: &mut CachedCampaign, root: &Path) {
-    let row = &format!("{p:?}: {row}");
+    let row = &format!("{}: {row}", p.name());
     let warm = cache
         .read()
         .unwrap_or_else(|e| panic!("{row}: the read failed: {e:?}"));
@@ -338,7 +343,7 @@ fn cached_read_equals_cold_read() {
             &disk.root,
         );
         assert!(!cache.read().unwrap().comments().is_empty());
-        copied.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+        copied.iter().for_each(|f| std::fs::remove_file(f).unwrap());
         read_same(
             p,
             "a comment and an amendment removed",
@@ -822,15 +827,9 @@ fn a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_a
             let disk = sound();
             let (fs, armed) = vanish_at(at, &disk.path(&file(4)));
             armed.store(true, Ordering::SeqCst);
-            let mut store = CachedCampaign::open(
-                &disk.root,
-                &name("demo"),
-                Options {
-                    read_path: p,
-                    ..options_with(fs)
-                },
-            )
-            .expect("a file gone before its read is absent, not an error");
+            let mut store =
+                CachedCampaign::open(&disk.root, &name("demo"), on(p, options_with(fs)))
+                    .expect("a file gone before its read is absent, not an error");
             assert!(store.read().unwrap().campaign().get(&nid(4)).is_none());
             assert_same_as_cold(
                 "a cold open that raced a delete",
@@ -842,15 +841,8 @@ fn a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_a
             // (fresh files), so the read reaches the stat and the read.
             let disk = sound();
             let (fs, armed) = vanish_at(at, &disk.path(&file(4)));
-            let mut cache = CachedCampaign::open(
-                &disk.root,
-                &name("demo"),
-                Options {
-                    read_path: p,
-                    ..options_with(fs)
-                },
-            )
-            .unwrap();
+            let mut cache =
+                CachedCampaign::open(&disk.root, &name("demo"), on(p, options_with(fs))).unwrap();
             armed.store(true, Ordering::SeqCst);
             read_same(p, "a warm read that raced a delete", &mut cache, &disk.root);
             assert!(cache.read().unwrap().campaign().get(&nid(4)).is_none());
@@ -878,10 +870,7 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
         let mut cache = CachedCampaign::open(
             &disk.root,
             &name("demo"),
-            Options {
-                read_path: p,
-                ..options_with(frozen_stat())
-            },
+            on(p, options_with(frozen_stat())),
         )
         .unwrap();
         read_same(p, "opened", &mut cache, &disk.root);
