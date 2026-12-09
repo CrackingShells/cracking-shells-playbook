@@ -29,9 +29,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -218,33 +220,46 @@ def _expected_pattern(spec: dict) -> str:
     return "evidence_against" if sides == {"H0"} else "support"
 
 
+def _one_simulation(task):
+    """One simulation through the real analysis: its result columns, or the error that stopped it.
+
+    A top-level function of picklable arguments, so a process pool can run it; the seed in `task`
+    is derived from the base seed and the simulation's index, never from the order a pool runs them.
+    """
+    make, spec, spread, seed, dictionaries, B, shape = task
+    try:
+        ds = load.from_columns(make(spec, spread, seed, **shape), dictionaries)
+        result = battery.run_battery(ds, B=B, seed=seed)
+        return result.to_columns(), result.shares_to_columns(), {k: v.value for k, v in result.pattern.items()}, None
+    except Exception as error:  # a simulation the analysis cannot read is a red G7, reported with the simulation
+        return None, None, None, f"{type(error).__name__}: {error}"
+
+
 def _scenario(name: str, spec: dict, make, sims: int, spread: float, seed: int, dictionaries: dict, B: int,
-              gated: bool, shape: dict, progress: bool) -> ScenarioReport:
+              gated: bool, shape: dict, progress: bool, pool) -> ScenarioReport:
     started = time.perf_counter()
-    seeds = np.random.SeedSequence([seed, sum(map(ord, name))]).generate_state(sims, dtype=np.uint32)
+    seeds = [int(s) for s in np.random.SeedSequence([seed, sum(map(ord, name))]).generate_state(sims, dtype=np.uint32)]
+    tasks = [(make, spec, spread, s, dictionaries, B, shape) for s in seeds]
+    outputs = map(_one_simulation, tasks) if pool is None else pool.map(_one_simulation, tasks, chunksize=1)
     frame: _Frame | None = None
     errors, patterns, hosts_pattern, outcomes = [], [], {}, {}
-    for i, s in enumerate(seeds):
-        try:
-            tables = make(spec, spread, int(s), **shape)
-            ds = load.from_columns(tables, dictionaries)
-            result = battery.run_battery(ds, B=B, seed=int(s))
-            cols, shares = result.to_columns(), result.shares_to_columns()
+    for i, (cols, shares, pattern, error) in enumerate(outputs):
+        if error is None:
             if frame is None:
                 frame = _frame_of(spec, cols, shares)
             elif not _same_identity(frame, cols, shares):
-                raise ValueError("the analysis returned a different set of cells than the first simulation")
-            lo, hi = _bounds(cols, shares)
-        except Exception as error:  # a simulation the analysis cannot read is a red G7, reported with the simulation
-            errors.append(f"simulation {i} (seed {int(s)}): {type(error).__name__}: {error}")
+                error = "ValueError: the analysis returned a different set of cells than the first simulation"
+        if error is not None:
+            errors.append(f"simulation {i} (seed {seeds[i]}): {error}")
             continue
+        lo, hi = _bounds(cols, shares)
         with np.errstate(invalid="ignore"):  # NaN bounds compare False: a missing interval is a miss
             frame.lower.append(frame.truth >= lo)
             frame.upper.append(frame.truth <= hi)
-        patterns.append(result.pattern["all"].value)
-        for host, pattern in result.pattern.items():
+        patterns.append(pattern["all"])
+        for host, value in pattern.items():
             if host != "all":
-                hosts_pattern.setdefault(host, []).append(pattern.value)
+                hosts_pattern.setdefault(host, []).append(value)
         for sq, outcome in zip(cols["sq"], cols["outcome"]):
             if outcome != "":
                 outcomes.setdefault((str(sq), str(outcome)), []).append(i)
@@ -282,7 +297,7 @@ def _coverage(frame: _Frame | None, gated: bool) -> list[Coverage]:
 
 def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold: float = THRESHOLD,
               dispatches: int = 9, runs_per_dispatch: int = 1, scenarios=SCENARIOS, robustness: bool = True,
-              min_draws: int = 1, progress: bool = False) -> TruthResult:
+              min_draws: int = 1, gated_kinds=tuple(GATED_SIDES), jobs: int = 1, progress: bool = False) -> TruthResult:
     """The real analysis on `sims` simulations of each scenario, and once on the robustness case.
 
     `spread` is the log-scale sd of the run noise (the pilot's, from `pilot_spread`). `B` is the
@@ -291,19 +306,26 @@ def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold
     shape with `runs_per_dispatch` > 1 is the only one where the resampling unit can be told apart).
     A group of fewer than `min_draws` intervals is reported and not gated (at a reduced simulation
     count a one-cell group is a handful of draws); the 1 000-simulation run leaves it at 1.
+    Only the kinds in `gated_kinds` can fail the run (all four by default; the others are reported).
+    `jobs` > 1 spreads the simulations over a process pool; the result is the same as with 1 for one
+    seed (each simulation's seed comes from its index). Patches made in this process reach only `jobs=1`.
     The result's `failures` say what is red; `ok` is true when there are none.
     """
     planted = json.loads((STUDY / "planted.json").read_text())
     dictionaries = _read_dictionaries()
     shape = {"cells": STUDY / "cells_expected.csv", "dispatches": dispatches, "runs_per_dispatch": runs_per_dispatch}
-    reports = {}
-    for name in scenarios:
-        spec = planted["scenarios"][name]
-        reports[name] = _scenario(name, spec, simulate.simulate_dataset, sims, spread, seed, dictionaries, B, True, shape, progress)
-    robust = None
-    if robustness:
-        spec = planted["scenarios"][ROBUST]
-        robust = _scenario(ROBUST, spec, simulate.simulate_robustness, 1, spread, seed, dictionaries, B, False, shape, progress)
+    reports, robust = {}, None
+    pool = ProcessPoolExecutor(max_workers=jobs) if jobs > 1 else None
+    try:
+        for name in scenarios:
+            reports[name] = _scenario(name, planted["scenarios"][name], simulate.simulate_dataset, sims, spread, seed,
+                                      dictionaries, B, True, shape, progress, pool)
+        if robustness:
+            robust = _scenario(ROBUST, planted["scenarios"][ROBUST], simulate.simulate_robustness, 1, spread, seed,
+                               dictionaries, B, False, shape, progress, None)
+    finally:
+        if pool is not None:
+            pool.shutdown()
     failures = []
     for name, report in reports.items():
         failures += [f"{name}: {e}" for e in report.errors]
@@ -311,7 +333,7 @@ def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold
             failures.append(f"{name}: no simulation ran")
         failures += [
             f"{name}: {c.kind} {c.sq} {c.host} {c.side} coverage {c.rate:.3f} +- {c.mc_error:.3f} below {threshold}"
-            for c in report.coverage if c.gated and c.n >= min_draws and not c.rate >= threshold
+            for c in report.coverage if c.gated and c.kind in gated_kinds and c.n >= min_draws and not c.rate >= threshold
         ]
     return TruthResult(spread, threshold, reports, robust, failures)
 
@@ -338,6 +360,7 @@ def main(argv=None) -> int:
     """Run G7 and print coverage and pattern rates; exit 1 if any gated coverage is below the threshold."""
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.truth", description=main.__doc__)
     parser.add_argument("--sims", type=int, default=1000, help="simulations per scenario (default 1000)")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes over the simulations (default: the CPU count); the result does not depend on it")
     parser.add_argument("--seed", type=int, default=20261209)
     parser.add_argument("--B", type=int, default=10_000, help="bootstrap draws per interval (the battery's default)")
     parser.add_argument("--threshold", type=float, default=THRESHOLD)
@@ -345,8 +368,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     spread = pilot_spread() if args.spread is None else args.spread
     started = time.perf_counter()
-    result = run_truth(args.sims, spread, args.seed, B=args.B, threshold=args.threshold, progress=True)
-    print(f"spread {spread}, threshold {args.threshold}, B {args.B}, seed {args.seed}")
+    result = run_truth(args.sims, spread, args.seed, B=args.B, threshold=args.threshold, jobs=args.jobs, progress=True)
+    print(f"spread {spread}, threshold {args.threshold}, B {args.B}, seed {args.seed}, jobs {args.jobs}")
     for report in result.scenarios.values():
         _print_scenario(report, sys.stdout)
     if result.robustness is not None:
