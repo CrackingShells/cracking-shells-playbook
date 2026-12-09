@@ -34,15 +34,6 @@ use serde_json::Value;
 // ---------------------------------------------------------------------------------------------
 // Requests
 
-fn edit_goal(store: &Store, n: u32, goal: &str) -> ReplaceOp {
-    let mut leaf = leaf_in(store, n);
-    leaf.goal = goal.into();
-    ReplaceOp {
-        expected_rev: store.rev(&nid(n)).cloned(),
-        node: Node::Leaf(leaf),
-    }
-}
-
 fn comment_on(n: u32, text: &str) -> CommentOp {
     CommentOp {
         node_id: nid(n),
@@ -224,6 +215,16 @@ fn cached_read_equals_cold_read() {
         );
         let warm = cache.read().unwrap();
         assert_eq!(leaf_in(warm, 3).goal, "written by the child");
+        // The writer only creates history files, so a second handle's comment and amendment are
+        // new names: seen exactly now by every read path, with no deferral.
+        assert!(
+            !warm.comments().is_empty()
+                && warm
+                    .amendments()
+                    .values()
+                    .any(|a| a.description == "child edit"),
+            "the comment and the amendment the child wrote"
+        );
         assert!(
             warm.ops()
                 .records(&OpId::parse("child-op-2").unwrap())

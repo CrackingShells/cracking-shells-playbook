@@ -19,6 +19,7 @@ pub mod cache;
 pub(crate) mod clock;
 pub mod codec;
 pub mod fs;
+pub(crate) mod gitstamp;
 pub mod ids;
 pub mod intent;
 pub(crate) mod layout;

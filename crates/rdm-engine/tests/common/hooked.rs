@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
@@ -26,6 +26,9 @@ pub struct Hooked {
     report: Report,
     /// Whether `hard_link` fails with `Unsupported`, as on a volume without hard links.
     refuse_links: bool,
+    /// Whether `report` applies to the signatures of a listing only, while `stat` tells the
+    /// truth: a listing whose metadata lags the file (Windows, after a rename-published file).
+    listing_only: bool,
 }
 
 impl Hooked {
@@ -34,6 +37,7 @@ impl Hooked {
             before,
             report,
             refuse_links: false,
+            listing_only: false,
         })
     }
 }
@@ -56,6 +60,7 @@ pub fn race_at_link(
         }),
         report: Box::new(|_, s| s),
         refuse_links,
+        listing_only: false,
     });
     (fs, armed)
 }
@@ -66,6 +71,7 @@ pub fn no_hard_links() -> Arc<Hooked> {
         before: Box::new(|_, _| {}),
         report: Box::new(|_, s| s),
         refuse_links: true,
+        listing_only: false,
     })
 }
 
@@ -91,6 +97,43 @@ pub fn frozen_stat() -> Arc<Hooked> {
                 .entry(p.to_path_buf())
                 .or_insert(s)
         }),
+    )
+}
+
+/// A file system whose listing of a directory with signatures reports, for each name, what it
+/// first listed, while a `stat` is true: the lag of directory metadata after a rename-published
+/// file, which hides the replacement from a read that trusts the listing and not from one that
+/// confirms it with a stat.
+pub fn frozen_listing() -> Arc<Hooked> {
+    let first_listed = Mutex::new(BTreeMap::<PathBuf, FileStat>::new());
+    Arc::new(Hooked {
+        before: Box::new(|_, _| {}),
+        report: Box::new(move |p, s| {
+            *first_listed
+                .lock()
+                .unwrap()
+                .entry(p.to_path_buf())
+                .or_insert(s)
+        }),
+        refuse_links: false,
+        listing_only: true,
+    })
+}
+
+/// A file system that counts the reads of history files (`_amendments/`, `_comments/`) in
+/// `reads`: what a revalidation that looks at a history file again does, and one that trusts its
+/// name does not.
+pub fn counting_history_reads(reads: Arc<AtomicUsize>) -> Arc<Hooked> {
+    Hooked::new(
+        Box::new(move |when, p| {
+            let history = p
+                .components()
+                .any(|c| c.as_os_str() == "_amendments" || c.as_os_str() == "_comments");
+            if when == At::Read && history {
+                reads.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+        Box::new(|_, s| s),
     )
 }
 
@@ -145,6 +188,26 @@ impl Fs for Hooked {
     }
     fn stat(&self, p: &Path) -> std::io::Result<FileStat> {
         (self.before)(At::Stat, p);
+        if self.listing_only {
+            return RealFs.stat(p);
+        }
         RealFs.stat(p).map(|s| (self.report)(p, s))
+    }
+    fn list_dir_stat(&self, p: &Path) -> std::io::Result<Vec<(String, FileStat)>> {
+        let mut rows = Vec::new();
+        for name in self.list_dir(p)? {
+            let path = p.join(&name);
+            let stat = if self.listing_only {
+                RealFs.stat(&path).map(|s| (self.report)(&path, s))
+            } else {
+                self.stat(&path)
+            };
+            match stat {
+                Ok(s) => rows.push((name, s)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(rows)
     }
 }
