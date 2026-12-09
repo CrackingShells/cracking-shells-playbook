@@ -60,6 +60,11 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
   are accepted as the engineering work. The baseline measured only its premise: about 1 GB peak per handle at
   16k x 10x on the Mac.
 
+- **The redesign runs as gated experiments (amendment A6):** report 07 is the direction, not a commitment. Each
+  option is built behind a store read setting with today's path as default, kept or blocked by its gate, and the
+  battery rerun on the kept mixes decides architecture v1; then only the chosen mix stays
+  (`08-design_redesign_experiments_v0.md`).
+
 ## Status
 
 Open. M1 merges with this as a limit of its implementation (Eliott, 2026-11-26). After the test-helper fix

@@ -38,7 +38,8 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
 ## Status
 ```mermaid
 graph TD
-    architecture_report[Architecture report]:::inprogress
+    architecture_report[Architecture report]:::done
+    redesign[Redesign as gated experiments (A6)]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -49,11 +50,13 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `architecture_report.md` | 📄 Leaf Task | 🔄 In Progress |
+| `architecture_report.md` | 📄 Leaf Task | ✅ Done |
+| `redesign/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
 |:---|:-----|:-------|:------------|:----------|
+| A6 | 2026-12-09 | 08-design_redesign_experiments_v0.md | ["redesign/", "snapshot_probe.md", "probe_notifications_linux_fix.md", "store_read_setting.md", "store_a/", "store_a_check.md", "ceilings_redesign.md", "harness_rerun_fixes.md", "analysis_gain_lens.md", "store_b/", "store_b_notifications.md", "after_b/", "store_e_snapshot.md", "p1_rerun_after_ab.md", "d/", "store_d_typed_decode.md", "rerun/", "rerun_mac.md", "rerun_dlb2.md", "rerun_bicmsi.md", "rerun_ci.md", "report/", "findings_redesign.md", "final/", "architecture_v1.md", "prune/", "prune_to_chosen_mix.md"] | Report 07 is the direction; the redesign runs as gated experiments behind a store read setting, ending in architecture v1 and pruning to the chosen mix (Eliott, 2026-12-09) |
 
 ## Progress
 | Node | Branch | Commits | Notes |

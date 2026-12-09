@@ -1,4 +1,4 @@
-# rdm read path: the redesign as gated experiments (amendment A6, proposal v0)
+# rdm read path: the redesign as gated experiments (amendment A6, v0)
 
 ---
 type: architecture
@@ -6,7 +6,7 @@ topic: rdm_read_path_efficiency
 date: 2026-12-09
 version: v0
 prior-version: none
-status: proposal for Eliott's approval; no roadmap node is added before it
+status: approved by Eliott, 2026-12-09 ("I approve amendment but it's a big roadmap"); added to the roadmap as amendment A6. One change from section 4: `ceilings_redesign` runs at level 10, not 9, because B's real ceiling needs the bench hook `store_read_setting` adds to the engine
 source: `07-architecture_read_path_v0.md` (the direction report, approved 2026-12-09), and Eliott's ruling of the same day that the redesign is run as gated experiments
 ---
 

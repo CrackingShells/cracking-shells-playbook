@@ -367,3 +367,182 @@ globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-run-dlb2.md"]
 kind = "session"
 level = 6
 globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-run-bicmsi.md"]
+
+[owner.store_read_setting]
+kind = "leaf"
+level = 9
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    ".github/workflows/rust.yml",
+    "__reports__/rdm_read_path_efficiency/leaves/store_read_setting/**",
+]
+
+[owner.snapshot_probe]
+kind = "leaf"
+level = 9
+globs = [
+    "probes/snapshot/**",
+    "__reports__/rdm_read_path_efficiency/leaves/snapshot_probe/**",
+]
+
+[owner.probe_notifications_linux_fix]
+kind = "leaf"
+level = 9
+globs = [
+    "probes/notifications/**",
+    "__reports__/rdm_read_path_efficiency/leaves/probe_notifications_linux_fix/**",
+]
+
+[owner.store_a_check]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__design__/rdm/store.md",
+    "__reports__/rdm_read_path_efficiency/leaves/store_a_check/**",
+]
+
+[owner.ceilings_redesign]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
+]
+
+[owner.harness_rerun_fixes]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    "crates/rdm-bench/src/cells/controls.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/builders.rs",
+    "crates/rdm-bench/study/dictionary*.json",
+    "crates/rdm-bench/study/manifest.json",
+    "crates/rdm-bench/study/manifest.sim_null.json",
+    "crates/rdm-bench/study/manifest.sim_effect.json",
+    "crates/rdm-bench/study/manifest.sim_robust.json",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/cost_table.csv",
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/check_coverage.py",
+    "__reports__/rdm_read_path_efficiency/leaves/harness_rerun_fixes/**",
+]
+
+[owner.analysis_gain_lens]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-bench/analysis/**",
+    "crates/rdm-bench/study/manifest.sim_gain*.json",
+    "crates/rdm-bench/study/data/sim_gain/**",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_gain_lens/**",
+]
+
+[owner.store_b_notifications]
+kind = "leaf"
+level = 11
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__design__/rdm/store.md",
+    "__reports__/rdm_read_path_efficiency/leaves/store_b_notifications/**",
+]
+
+[owner.store_e_snapshot]
+kind = "leaf"
+level = 12
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__design__/rdm/store.md",
+    "__reports__/rdm_read_path_efficiency/leaves/store_e_snapshot/**",
+]
+
+[owner.p1_rerun_after_ab]
+kind = "leaf"
+level = 12
+globs = [
+    "crates/rdm-bench/study/data/p1_after_ab/**",
+    "__reports__/rdm_read_path_efficiency/leaves/p1_rerun_after_ab/**",
+]
+
+[owner.store_d_typed_decode]
+kind = "leaf"
+level = 13
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__reports__/rdm_read_path_efficiency/leaves/store_d_typed_decode/**",
+]
+
+[owner.rerun_mac]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/mac/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_mac/**",
+]
+
+[owner.rerun_dlb2]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/dlb2/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_dlb2/**",
+]
+
+[owner.rerun_bicmsi]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/bicmsi/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_bicmsi/**",
+]
+
+[owner.rerun_ci]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/ci/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_ci/**",
+]
+
+[owner.findings_redesign]
+kind = "leaf"
+level = 15
+globs = [
+    "__reports__/rdm_read_path_efficiency/09-findings_redesign_v0.md",
+    "crates/rdm-bench/study/regenerate_findings.py",
+    "crates/rdm-bench/study/figures/redesign/**",
+    "__reports__/rdm_read_path_efficiency/leaves/findings_redesign/**",
+]
+
+[owner.architecture_v1]
+kind = "leaf"
+level = 16
+globs = [
+    "__reports__/rdm_read_path_efficiency/10-architecture_read_path_v1.md",
+    "__reports__/rdm_read_path_efficiency/leaves/architecture_v1/**",
+]
+
+[owner.prune_to_chosen_mix]
+kind = "leaf"
+level = 17
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "crates/rdm-bench/src/**",
+    ".github/workflows/rust.yml",
+    "__design__/rdm/store.md",
+    "__reports__/rdm_read_path_efficiency/leaves/prune_to_chosen_mix/**",
+]

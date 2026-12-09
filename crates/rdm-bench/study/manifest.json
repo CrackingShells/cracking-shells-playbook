@@ -269,6 +269,14 @@
       "change": "The negative control's red result on the Mac and dlb2 (the profile-on build about 5% slower than profile-off, against a 3% line) is accepted; the span correction named earlier is not built. P1 stage shares and P3 ceilings are read uncorrected, with the overhead stated.",
       "reason": "The stages and ceilings the architecture report compares differ by factors of 5 to 30, so an overhead of about 5% cannot change their order; Eliott: '5% is okay'.",
       "effect_on_claim": "None on the battery, which runs on the profile-off build. The exploratory shares carry the overhead as a stated limit."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "design (redesign, amendment A6)",
+      "agreed_by": "Eliott, 2026-12-09",
+      "change": "The redesign is run as gated experiments: each option behind a store read setting, the battery rerun on the kept mixes with a column `read_setting` (baseline value `full`), and a drift-control set on today's path. The `late_reads` column, the SQ3 window sizing and the memory refusal of report 07 section 8 are added before the rerun.",
+      "reason": "Report 07 is a direction; the mix is chosen from measurements of the built options on three OS.",
+      "effect_on_claim": "None on the baseline's results. The rerun's datasets stay swappable with the baseline's under the same battery."
     }
   ]
 }
