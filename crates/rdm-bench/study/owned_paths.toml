@@ -430,6 +430,9 @@ globs = [
     # Passed from analysis_gain_lens (done at 82cf26bc) at the merge review: the simulator plants a base, a
     # slope and stage weights per cell of cells_expected.csv, so the three new cells need theirs.
     "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    # Eliott, 2026-12-10 ("You can proceed"): the simulator reads the committed planted values and
+    # raises on a cell without them, so the three new cells' 45 lines are regenerated here.
+    "crates/rdm-bench/study/planted.json",
     "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
 ]
 
