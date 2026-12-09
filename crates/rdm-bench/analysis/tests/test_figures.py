@@ -191,7 +191,10 @@ def test_every_cell_is_shown_in_every_figure(figure, bundle):
         assert HOLES[figure] in nodata and HOLES[figure] not in drawn, "an emptied cell is marked, not dropped"
     if variant == "absent":
         gone = [c for c in scope(figure) if c[0] == ABSENT_HOST]
-        assert gone and all(c in nodata and c not in drawn for c in gone), "an absent host's cells are marked"
+        assert all(c in nodata and c not in drawn for c in gone), "an absent host's cells are marked"
+        if not gone:  # the study does not measure this figure on that host (CI has no shares and no throughput): the figure says so
+            said = " ".join(t.get_text() for t in fig.texts)
+            assert "not measured on" in said and ABSENT_HOST in said.split("not measured on")[1], "a host with no cell here is named, not given an empty panel"
 
 
 def test_stage_shares_stack_to_one(full):

@@ -449,16 +449,6 @@
       "throughput": {
         "window_s": 10,
         "writer_rate_per_s": 5.0
-      },
-      "exclusions": {
-        "ci_budget": [
-          {
-            "host": "windows",
-            "nodes": 16000,
-            "history": 10,
-            "dispatch": 9
-          }
-        ]
       }
     },
     "sim_effect": {
@@ -907,16 +897,6 @@
       "throughput": {
         "window_s": 10,
         "writer_rate_per_s": 5.0
-      },
-      "exclusions": {
-        "ci_budget": [
-          {
-            "host": "windows",
-            "nodes": 16000,
-            "history": 10,
-            "dispatch": 9
-          }
-        ]
       }
     },
     "sim_robust": {
@@ -1365,16 +1345,6 @@
       "throughput": {
         "window_s": 10,
         "writer_rate_per_s": 5.0
-      },
-      "exclusions": {
-        "ci_budget": [
-          {
-            "host": "windows",
-            "nodes": 16000,
-            "history": 10,
-            "dispatch": 9
-          }
-        ]
       }
     }
   },
