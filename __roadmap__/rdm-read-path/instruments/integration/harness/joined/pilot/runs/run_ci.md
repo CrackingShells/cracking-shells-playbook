@@ -7,7 +7,7 @@
 - [x] Eliott approved (2026-12-04) the pushes to `feat/rdm-read-path` that the three `bench` dispatches need; the dispatches run on the branch at the pilot tag's commit, and the tag itself stays local unless he says otherwise
 - [ ] The scaffold's skeleton `bench` job and the `bench` dispatch input are in `rust.yml`
 **Success Gates**:
-- ⬜ [run] The workflow parses and the `bench` job has a three-OS matrix, runs only on the `bench` input, uploads its data as an artifact, and contains a step running `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth`: the check of Step 1 exits 0
+- ⬜ [run] The workflow parses and the `bench` job has a three-OS matrix, runs only on the `bench` input, uploads its data as an artifact; a `truth` job runs `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth` and an `analysis` job runs the study's pytest: the check of Step 1 exits 0
 - ⬜ [run] `git diff --quiet rdm-bench-pilot HEAD -- crates/rdm-bench/src crates/rdm-engine crates/stichotrope-rs Cargo.lock` passes at the end of the leaf
 - ⬜ [static] Windows cells run twice, in `RUNNER_TEMP` and in the workspace, each row recording Defender's state (from `Get-MpComputerStatus`), so that its effect is a difference between the two
 - ⬜ [static] The bench job's runtime is measured on the first dispatch and recorded in `__reports__/rdm_read_path_efficiency/leaves/run_ci/01-report.md`; if generating 16k × 10× through the store would exceed the job's `timeout-minutes` (R01 gives no number, so the leaf proposes one from the measurement and reports it), that cell is dropped before the other two, written as an excluded row by `matrix --skip <cell> --reason ci_budget`, and the evolution-log entry R01 asks for is requested from the coordinator (the manifest is not this leaf's; a finding)
@@ -24,7 +24,7 @@
 **Implementation Logic**:
 Fill the skeleton `bench` job: a matrix of `ubuntu-latest`, `macos-latest` and `windows-latest`; checkout; Rust stable with a cache scoped to the bench; `cargo build --release -p rdm-bench --locked` with and without `--features profile`; the harness's `matrix` with host set to the OS, the P1 and P3 cells first, three runs per dispatch, the dispatch's `github.run_id` as `cluster_id`, `--skip` for any dropped cell; on Windows, a second pass with the run copies under `RUNNER_TEMP`, the first in the workspace, each recording `Get-MpComputerStatus`; `actions/upload-artifact` of the CSVs; and, last on the Linux leg after its timed cells, a step setting up `uv` and running `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth` (G7). Set `timeout-minutes` from the budget in the gate.
 **Deliverables**: `.github/workflows/rust.yml`: job `bench` (matrix, build steps, `matrix` step, Defender pass, `upload-artifact`, the G7 step)
-**Consistency Checks**: `uv run --with pyyaml python -c "import yaml; w=yaml.safe_load(open('.github/workflows/rust.yml')); j=w['jobs']['bench']; t=str(j); assert 'rdm_analysis.truth' in t and 'windows' in t and 'upload-artifact' in t"` (expected: PASS)
+**Consistency Checks**: `uv run --with pyyaml python -c "import yaml; w=yaml.safe_load(open('.github/workflows/rust.yml')); b=str(w['jobs']['bench']); t=str(w['jobs']['truth']); a=str(w['jobs']['analysis']); assert 'windows' in b and 'upload-artifact' in b and 'rdm_analysis.truth' in t and 'pytest' in a"` (expected: PASS)
 **Commit**: `ci(rust): run the bench matrix on three OS and the known-truth run`
 
 ## Step 2: First dispatch and the budget decision
