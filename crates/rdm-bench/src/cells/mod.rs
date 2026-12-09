@@ -144,7 +144,9 @@ pub enum Ceiling {
     None,
     ListOnly,
     ListStatNodes,
-    ReadNoRevalidate,
+    ReadUnchecked,
+    ReverseIndexIncremental,
+    PlanBatch,
     DecodeTyped,
     DecodeValue,
     RevOneEncode,
@@ -166,7 +168,9 @@ impl Ceiling {
             Self::None => "none",
             Self::ListOnly => "list_only",
             Self::ListStatNodes => "list_stat_nodes",
-            Self::ReadNoRevalidate => "read_no_revalidate",
+            Self::ReadUnchecked => "read_unchecked",
+            Self::ReverseIndexIncremental => "reverse_index_incremental",
+            Self::PlanBatch => "plan_batch",
             Self::DecodeTyped => "decode_typed",
             Self::DecodeValue => "decode_value",
             Self::RevOneEncode => "rev_one_encode",
@@ -296,6 +300,7 @@ pub enum State {
     Window(Box<concurrency::Window>),
     Lists(ceilings::Lists),
     Bytes(ceilings::Bytes),
+    Derived(Box<ceilings::Derived>),
     /// A cell that needs nothing before its first step.
     Nothing,
 }
@@ -459,7 +464,7 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
 }
 
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
-pub static PATHS: [PathDef; 51] = [
+pub static PATHS: [PathDef; 53] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
@@ -579,9 +584,21 @@ pub static PATHS: [PathDef; 51] = [
         ceilings::list_stat_nodes_calls,
     ),
     ceiling_row(
-        "ceiling_read_no_revalidate",
-        Ceiling::ReadNoRevalidate,
-        ceilings::NO_REVALIDATE,
+        "ceiling_read_unchecked",
+        Ceiling::ReadUnchecked,
+        ceilings::READ_UNCHECKED,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_reverse_index_incremental",
+        Ceiling::ReverseIndexIncremental,
+        ceilings::REVERSE_INDEX_INCREMENTAL,
+        ceilings::no_calls,
+    ),
+    ceiling_row(
+        "ceiling_plan_batch",
+        Ceiling::PlanBatch,
+        ceilings::PLAN_BATCH,
         ceilings::no_calls,
     ),
     ceiling_row(
@@ -813,6 +830,7 @@ impl Cell for Row {
     fn reported(&self) -> Option<Reported> {
         match &self.state {
             State::Warm(warm) => warm.reported,
+            State::Derived(derived) => derived.reported(),
             _ => None,
         }
     }

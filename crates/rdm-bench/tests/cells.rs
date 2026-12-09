@@ -471,7 +471,7 @@ fn registry_names_equal_cells_expected() {
         "a name is in the registry twice"
     );
     assert_eq!(distinct, expected_paths());
-    assert_eq!(distinct.len(), 51);
+    assert_eq!(distinct.len(), 53);
 }
 
 /// The cells that cannot be measured in this build, and what the reason each gives must name: the
@@ -480,6 +480,11 @@ fn registry_names_equal_cells_expected() {
 fn unsupported_here() -> Vec<(&'static str, &'static str)> {
     [
         ("ceiling_digest", "profile", !cfg!(feature = "profile")),
+        (
+            "ceiling_read_unchecked",
+            "profile",
+            !cfg!(feature = "profile"),
+        ),
         ("ceiling_stat_by_name", "Windows only", !cfg!(windows)),
         (
             "ceiling_list_bulk_attr",
@@ -528,8 +533,12 @@ fn the_dictionary_enumerates_every_path_and_ceiling_mode() {
             .collect()
     };
     let paths = expected_paths();
-    assert_eq!(allowed("path"), paths);
-    let mut modes: BTreeSet<String> = paths
+    // The baseline's rows of the deleted `ceiling_read_no_revalidate` stay valid: the dictionary
+    // keeps its path and mode, marked superseded by `read_unchecked`.
+    let mut named = paths.clone();
+    named.insert("ceiling_read_no_revalidate".to_owned());
+    assert_eq!(allowed("path"), named);
+    let mut modes: BTreeSet<String> = named
         .iter()
         .filter_map(|p| p.strip_prefix("ceiling_").map(str::to_owned))
         .collect();
@@ -1442,7 +1451,7 @@ fn pure_cells_leave_the_copy_alone() {
             Some((w.next()?, w.nth(1)? == "pure"))
         })
         .collect();
-    assert_eq!(class.len(), 51);
+    assert_eq!(class.len(), 53);
     let audited: Vec<&str> = class
         .keys()
         .copied()
@@ -1650,7 +1659,7 @@ fn session_order_is_randomized() {
     let cells = [
         ("ceiling_list_only", 160, 1),
         ("ceiling_list_stat_nodes", 160, 1),
-        ("ceiling_read_no_revalidate", 160, 1),
+        ("ceiling_rev_one_encode", 160, 1),
         ("ceiling_decode_typed", 160, 1),
         ("ceiling_decode_value", 160, 1),
     ];
@@ -2694,7 +2703,7 @@ fn a_tuned_k_or_warmup_above_the_rows_still_runs_the_delete_cells() {
 }
 
 #[test]
-fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k() {
+fn a_looped_ceiling_makes_no_call_and_stays_in_the_dictionarys_k() {
     let home = Home::new();
     let text = std::fs::read_to_string(study_dir().join("dictionary.json")).expect("dictionary");
     let dictionary: serde_json::Value = serde_json::from_str(&text).expect("JSON");
@@ -2708,7 +2717,7 @@ fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k
 
     let ran = small_cell(
         home.path(),
-        "ceiling_read_no_revalidate",
+        "ceiling_reverse_index_incremental",
         "160",
         "1",
         &["--warmup", "1", "--k", "30"],
@@ -2728,7 +2737,7 @@ fn the_no_revalidate_ceiling_counts_only_its_loop_and_stays_in_the_dictionarys_k
         .collect();
     assert!(
         calls.is_empty(),
-        "the revalidating read is left out of the counts, so the loop shows no call: {calls:?}"
+        "the loop reads nothing, so it shows no call: {calls:?}"
     );
 }
 
