@@ -213,6 +213,22 @@
       "change": "n_agreed: n = 16 runs per size for the battery cells, as proposed_n. Eliott, 2026-12-08, verbatim: \"I also confirm that 16 runs per cell is okay.\"",
       "reason": "Gate [n] of the pilot; reported to the pilot leaf by the coordinator, who relayed his words. The first 10 runs collected at n = 10 stand and runs 11 to 16 are added.",
       "effect_on_claim": "None on the lines. The half-width at n = 16 is 0.0049 against a target of 0.005 for b = 0.05 on the worst host."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis_truth (G7 at the real shape), before any inference on real data",
+      "agreed_by": "Eliott",
+      "change": "sq3_bca: the SQ3 one-sided bounds are BCa on clusters (acceleration from a leave-one-cluster-out jackknife) instead of percentile. Medians and slopes keep the percentile bootstrap. Eliott, 2026-12-09, chose \"BCa, then recheck\".",
+      "reason": "R01's pre-specified fallback: BCa if coverage falls below 93%. At the real shape (50 simulations) the percentile SQ3 bounds covered 0.86 to 0.96 per side.",
+      "effect_on_claim": "BCa moves SQ3 coverage by at most 0.03 (bic-msi 0.92/0.94, CI hosts 0.89 to 0.945, 50 simulations). The 1 000-simulation run decides whether the 16-run and 9-cluster cells reach 93%; a cell that does not is reported with its measured coverage."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis_truth (G7 at the real shape), before any inference on real data",
+      "agreed_by": "Eliott",
+      "change": "probes_coverage_stated: the P1 stage shares and the P4 and other 3-run probe cells are reported as exploratory with the coverage G7 measured beside each interval (\"nominal 95%, measured 75%\"), never as 95% intervals. truth --coverage-csv writes that coverage. No extra runs.",
+      "reason": "With 3 runs per lab host the interval of a median takes a few discrete values; no resampling method reaches 93% (P1 shares covered 0.75 on mac and dlb2). Eliott chose \"exploratory, coverage stated\" over more host runs.",
+      "effect_on_claim": "None on SQ1 to SQ3 except SQ3's pooling: the 3-run P4 cells feed no confirmatory bound. P1 and P4 stay exploratory, as planned."
     }
   ]
 }
