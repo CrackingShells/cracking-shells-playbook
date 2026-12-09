@@ -1,0 +1,13 @@
+[package]
+name = "probe-notifications"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Probe P6, deleted once answered: do FSEvents, inotify and ReadDirectoryChangesW report every change?"
+
+# Its own workspace and lock: `notify` must never reach the root Cargo.lock.
+[workspace]
+
+[dependencies]
+notify = "8"
