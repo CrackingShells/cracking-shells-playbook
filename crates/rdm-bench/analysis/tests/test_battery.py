@@ -37,7 +37,7 @@ def run_row(i, **overrides):
         "session_pos": "NA", "warmup": 3, "k": 10, "excluded": 0, "exclusion_reason": "NA", "signature_ok": 1,
         "median_ns": 1e6, "p95_ns": 2e6, "wall_ns": 1e7, "page_faults": 10,
         "reads_completed": "NA", "window_ns": "NA", "reads_per_s": "NA",
-        "origin": "simulated-null",
+        "origin": "simulated-null", "late_reads": "NA", "read_setting": "full", "peak_rss_bytes": "NA",
     }
     row.update(overrides)
     if "files" not in overrides:
@@ -72,9 +72,11 @@ def read_raw_csv(path):
 def test_load_applies_missing_codes():
     ds = load.load_dataset(MANIFEST)
     assert np.isnan(ds.runs["cpu_busy_pct"]).all()  # 'NA' is a declared missing code
-    assert np.isnan(ds.runs["reads_per_s"]).all()
-    assert ds.runs["median_ns"].tolist() == [52000.0]  # a real number is kept as a number
-    assert ds.runs["master_hash"].tolist() == ["0000000000000000"]  # not a missing-coded value
+    latency = ds.runs["path"] == "warm_read_nochange"  # the sample's latency row; its other row is a conc_procs_p4_w0 window
+    assert np.isnan(ds.runs["reads_per_s"][latency]).all()
+    assert ds.runs["reads_per_s"][~latency].tolist() == [900.0] and np.isnan(ds.runs["late_reads"][latency]).all()
+    assert ds.runs["median_ns"][latency].tolist() == [52000.0]  # a real number is kept as a number
+    assert ds.runs["master_hash"].tolist() == ["0000000000000000"] * 2  # not a missing-coded value
     rows = [run_row(0, master_hash="NA", exclusion_reason="NA")]
     assert dataset_of(rows).runs["master_hash"].tolist() == [""]  # a string missing code becomes ""
     with pytest.raises(ValueError, match="cpu_busy_pct"):
