@@ -12,15 +12,15 @@ the oracle's run time.
 
 | Need | Existing thing | Use |
 |:--|:--|:--|
-| An options field with a default | `Options` and `impl Default` (`store.rs:27-50`); every one of the 11 struct-literal callers in `rdm-engine` and `rdm-bench` ends in `..Options::default()` or `..seeded_options(..)`, so a new defaulted field compiles unchanged (checked by reading each) | the setting is a field of `Options` |
+| An options field with a default | `Options` and `impl Default` (`store.rs:62-90`); every one of the 11 struct-literal callers in `rdm-engine` and `rdm-bench` ends in `..Options::default()` or `..seeded_options(..)`, so a new defaulted field compiles unchanged (checked by reading each) | the setting is a field of `Options` |
 | A profile-gated bench hook | `digest_for_bench` (`cache.rs:58-62`, `#[cfg(feature = "profile")]`); its consumer `prepare_digest` in `rdm-bench/src/cells/ceilings.rs` has the matching `cfg(not(feature = "profile"))` stub | `read_unchecked_for_bench` copies this shape; no new gating mechanism |
 | The default-build guard | `check_default_build.py` (G1: dependency checks by `cargo tree`) | unchanged, see section 6 |
 | Oracle parameterisation | none: `tests/cache.rs` has no parameter pattern; the colgrep query for "test once per variant" returned only Python tests and unrelated Rust | a loop over one list inside the existing `#[test]` bodies (section 5) |
-| The one place that revalidates | `Entries::revalidate` (`cache.rs:350`), called from `Store::open` (`store.rs:165`) and `Store::refresh` (`store.rs:182`); `refresh` is called by `CachedCampaign::read` and by the writer under its lock (`write.rs:318, 416, 996`) | the fork point |
+| The one place that revalidates | `Entries::revalidate` (`cache.rs:350`), called from `Store::open` (`store.rs:203`) and `Store::refresh` (`store.rs:220`); `refresh` is called by `CachedCampaign::read` and by the writer under its lock (`write.rs:318, 416, 996`) | the fork point |
 
 ## 2. The one fork point
 
-`Store::refresh` (`store.rs:182`) is the fork: `match self.options.read_path { .. }`, one arm per setting, each arm
+`Store::refresh` (`store.rs:220`) is the fork: `match self.options.read_path { .. }`, one arm per setting, each arm
 calling one method of `Entries`. `Store::open` does not fork: opening is a cold, full read for every setting (it
 calls today's `Entries::revalidate`, which keeps its name and becomes the `Full` arm's method). Everything after the
 fork is shared and untouched: `load_file` (stat, read, digest, decode, `rev`), `Entries::build`, the generation
@@ -46,6 +46,16 @@ graph LR
     E[E: not a slot of this fork, open finding for store_e_snapshot]
 ```
 
+Two requirements on later arms, named now so no later note reports them as a second fork:
+
+- **Setup at open (for B).** `Store::open` stays a cold full read for every setting, but B must arm its watcher
+  before that first walk, or it loses the events between the walk and the watch. That is a setup step at open that
+  reads the setting, not a branch of the read path.
+- **The writer's error path (for B).** `write.rs` (about 414 to 416) calls `entries.forget(path)` for every path the
+  failed plan touched and then `refresh()`. An arm driven by a change set must include the forgotten paths in its set.
+  A's history-by-name arm is unaffected: it still lists and stats the node files, and a forgotten history entry is
+  missing from the table, so the listing walk finds it.
+
 A writer's own refreshes under the lock (`write.rs`) go through the same fork. Each option's note must show its arm
 exact right after the handle's own write (for B: notification latency), by falling back to A or to `Full` inside its
 own arm. That is a requirement on the arm, not a second fork.
@@ -53,7 +63,7 @@ own arm. That is a requirement on the arm, not a second fork.
 ## 3. The setting
 
 `pub enum ReadPath { Full }` in `store.rs` (`// EXHAUSTIVE:` rather than `non_exhaustive`, since the tests and the crate match it), `#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]` with `Full` the
-`#[default]`, and `ReadPath::ALL` (an associated const, `&'static [ReadPath]`) beside it; `Options.read_path: ReadPath`, defaulting to `Full`.
+`#[default]`, and `ReadPath::ALL` (an associated const, `&'static [ReadPath]`) beside it, `ReadPath::name` (an exhaustive `match` giving the CSV and command-line value, `full`) and `ReadPath::from_name` (finds the entry of `ALL` with that name), so `harness_rerun_fixes` takes the setting as a cell factor without inventing a mapping; `Options.read_path: ReadPath`, defaulting to `Full`.
 Later values (names are the later leaves' to choose): A, B over A; E is not a value of this fork (section 2). D (typed decode) is not a read path and is not a value.
 `CachedCampaign` needs no new field: it already owns a `Store`, which owns `Options`.
 
@@ -82,7 +92,7 @@ does not remove it (R07 section 3).
 `Options::default()` at lines 138, 550, 582, and `options_with` in `tests/common/hooked.rs`, which stays untouched
 and gains the setting through `..`) take `p`. The `cold` oracle stays `Full`: it is the reference. The child-process
 role (`child_role`, line 181) returns before the loop, as now. Adding a variant means adding it to the enum and to
-`ALL`. The exhaustive `match` in `Store::refresh` fails to compile for a new variant, and `ALL` sits right under the enum; a variant left out of `ALL` is seen by the planted-variant check, not by a second mechanism.
+`ALL`. The exhaustive `match` in `Store::refresh` and the one in `ReadPath::name` fail to compile for a new variant. **The remaining gap:** membership in `ALL` itself is not enforced by the compiler. A variant left out of `ALL` is never run by the oracle, but the bench cannot parse its name either (`from_name` goes through `ALL`), so it is noticed there, and by the planted-variant check; no macro or derive crate is added.
 
 **The plant** (shown in the leaf report, never committed): a throwaway variant `Stale` whose arm returns `Ok(())`
 without revalidating, added to the enum and to `ALL`. Expected: `cached_read_equals_cold_read` and
