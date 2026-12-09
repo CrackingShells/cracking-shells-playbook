@@ -435,6 +435,14 @@ globs = [
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/study/test_budget.py",
     "crates/rdm-bench/study/check_coverage.py",
+    # Granted at the design review: the runs dictionary gains two variables, so the baseline data
+    # keep a frozen copy of the dictionary they were taken under. Their manifests name it; the
+    # measured files are not touched. The sample is the main manifest's example and follows it.
+    "crates/rdm-bench/study/data/dictionary.v1.json",
+    "crates/rdm-bench/study/data/pilot/manifest.json",
+    "crates/rdm-bench/study/data/real/*/manifest.json",
+    "crates/rdm-bench/study/data/real/ci/*/manifest.json",
+    "crates/rdm-bench/study/data/sample/**",
     "__reports__/rdm_read_path_efficiency/leaves/harness_rerun_fixes/**",
 ]
 
@@ -444,7 +452,6 @@ level = 10
 globs = [
     "crates/rdm-bench/analysis/**",
     "crates/rdm-bench/study/manifest.sim_gain*.json",
-    "crates/rdm-bench/study/data/sim_gain/**",
     "__reports__/rdm_read_path_efficiency/leaves/analysis_gain_lens/**",
 ]
 
