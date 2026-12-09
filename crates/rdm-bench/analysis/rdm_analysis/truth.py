@@ -28,6 +28,7 @@ the pooled count: cells of one group carry independent noise, so the pooled draw
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -338,6 +339,27 @@ def run_truth(sims: int, spread: float, seed: int, *, B: int = 10_000, threshold
     return TruthResult(spread, threshold, reports, robust, failures)
 
 
+COVERAGE_HEADER = ["scenario", "kind", "sq", "host", "side", "nominal", "measured", "mc_error", "covered", "n", "gated", "sims", "spread"]
+NOMINAL = 0.95  # every interval kind is a 95% interval, or a one-sided 95% bound
+
+
+def write_coverage(result: TruthResult, path: str | Path) -> None:
+    """The measured coverage of every group as a CSV, for the findings report to print beside its intervals.
+
+    One row per scenario, interval kind, SQ, host and side. `kind`, `sq` and `host` are the keys of the
+    battery's rows (`CellRow.kind`, `.sq`, `.host`; the stage shares are kind `shares`, sq `P1`), so a
+    reader joins on them and prints "nominal 95%, measured 75%" next to an interval. The robustness case
+    is one simulation and is left out.
+    """
+    with open(path, "w", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(COVERAGE_HEADER)
+        for report in result.scenarios.values():
+            for c in report.coverage:
+                writer.writerow([report.scenario, c.kind, c.sq, c.host, c.side, NOMINAL, f"{c.rate:.4f}", f"{c.mc_error:.4f}",
+                                 c.covered, c.n, int(c.gated), report.sims, result.spread])
+
+
 # ---------------------------------------------------------------------------------------------
 # The report
 # ---------------------------------------------------------------------------------------------
@@ -361,6 +383,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.truth", description=main.__doc__)
     parser.add_argument("--sims", type=int, default=1000, help="simulations per scenario (default 1000)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes over the simulations (default: the CPU count); the result does not depend on it")
+    parser.add_argument("--coverage-csv", type=Path, default=None, help="write the measured coverage of every group here (see write_coverage)")
     parser.add_argument("--seed", type=int, default=20261209)
     parser.add_argument("--B", type=int, default=10_000, help="bootstrap draws per interval (the battery's default)")
     parser.add_argument("--threshold", type=float, default=THRESHOLD)
@@ -375,6 +398,8 @@ def main(argv=None) -> int:
     if result.robustness is not None:
         _print_scenario(result.robustness, sys.stdout)
         print("(robustness: one simulation, reported and not gated)")
+    if args.coverage_csv is not None:
+        write_coverage(result, args.coverage_csv)
     total = time.perf_counter() - started
     done = sum(r.sims for r in result.scenarios.values())
     print(f"\n{done} simulations in {total:.0f} s ({total / max(done, 1):.2f} s each, robustness included)")
