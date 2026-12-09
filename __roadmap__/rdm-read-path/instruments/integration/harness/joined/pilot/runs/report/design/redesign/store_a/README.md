@@ -19,7 +19,7 @@ graph TD
     harness_rerun_fixes[Harness fixes for the rerun]:::done
     analysis_gain_lens[Gain per OS estimator]:::done
     store_b[Option B in the store]:::amendment
-    ceilings_redesign[Ceilings for B and the uncovered stages]:::inprogress
+    ceilings_redesign[Ceilings for B and the uncovered stages]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -34,7 +34,7 @@ graph TD
 | `harness_rerun_fixes.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_gain_lens.md` | 📄 Leaf Task | ✅ Done |
 | `store_b/` | 📁 Directory | 🔵 Amendment |
-| `ceilings_redesign.md` | 📄 Leaf Task | 🔄 In Progress |
+| `ceilings_redesign.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
