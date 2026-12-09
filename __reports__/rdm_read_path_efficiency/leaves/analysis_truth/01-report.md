@@ -1,8 +1,8 @@
 # analysis_truth (G7), part 1: Steps 1 and 2, the repair to the real shape, and the local cost
 
-Status: the known-truth run is built, its four mutants turn it red, and the simulator now has the shape the real data have. **The 50-simulation run at that shape is below 93% on two interval kinds: the P1 stage shares (0.75 on the lab hosts, 0.89 on CI) and the SQ3 bounds (0.85 to 0.95 per bound). Nothing was changed in the battery, its levels or B; the method question goes to Eliott with these numbers.** The 1 000-simulation run happens in CI after the merge.
+Status (after the BCa step below): the known-truth run is built, its four mutants turn it red, and the simulator now has the shape the real data have. **The 50-simulation run at that shape is below 93% on two interval kinds: the P1 stage shares (0.75 on the lab hosts, 0.89 on CI) and the SQ3 bounds (0.85 to 0.95 per bound). Nothing was changed in the battery, its levels or B; the method question goes to Eliott with these numbers.** The 1 000-simulation run happens in CI after the merge.
 
-Commits: `a5ffd63e` test: state what the known-truth run must recover (red: `truth` did not exist); `c6c2b4fd` feat: recover known truth on simulated datasets; `0df0a37b` docs: first report; `202f6e45` fix: simulate the real shape; `1a563fde` feat: `--jobs`.
+Commits (BCa and the coverage CSV come after `c3cc4028`): `a5ffd63e` test: state what the known-truth run must recover (red: `truth` did not exist); `c6c2b4fd` feat: recover known truth on simulated datasets; `0df0a37b` docs: first report; `202f6e45` fix: simulate the real shape; `1a563fde` feat: `--jobs`.
 
 ## The repair (coordinator brief, 2026-12-09)
 
@@ -66,6 +66,29 @@ P1 stage shares, two-sided coverage per host (the lower and the upper side each 
 SQ3 per host, lower and upper bound, `sim_null`: bicmsi 0.920 and 0.920 (50 draws); dlb2 0.890 and 0.890; mac 0.890 and 0.885; macos 0.925 and 0.900; ubuntu 0.945 and 0.860; windows 0.920 and 0.925 (200 draws each, error 0.016 to 0.022). `sim_effect`: bicmsi 0.960 and 0.940; dlb2 0.890 and 0.855; mac 0.910 and 0.865; macos 0.905 and 0.875; ubuntu 0.920 and 0.920; windows 0.910 and 0.935.
 
 The shares miss is not a biased truth (earlier check: mean error under 0.1 interval widths per stage): the percentile cluster bootstrap of a ratio of sums is too narrow, and more so with 3 runs. At the old 10-run shape it covered 0.89 to 0.90; at the real 3 runs it covers 0.75. The one-sided bounds of SQ3 are a median of 3 to 16 (or 9 dispatch) values; a percentile bootstrap of a median of 3 has only 10 distinct resamples (the battery already calls fewer than 3 clusters inconclusive). Per the brief: no BCa, no extra runs, no change of level or B; the numbers are the coordinator's and Eliott's to read.
+
+## BCa for the SQ3 bounds (Eliott, 2026-12-09: "BCa, then recheck")
+
+`battery.throughput_bound` is now BCa on clusters (coordinator-authorised change in `battery.py`, owned by `analysis_battery`): the bias correction is the normal score of the share of bootstrap draws below the median (ties count half), the acceleration is the skewness of the median with each *cluster* left out in turn (`_leave_one_cluster_out_medians`, one vectorised NaN-padded matrix), and the same bootstrap draws are re-read at the adjusted probabilities. One new test, `test_bca_acceleration_leaves_out_whole_clusters`, catches a jackknife over runs instead of clusters. **Medians and slopes keep the percentile method:** they passed (0.93 to 1.00), and BCa for a slope needs a jackknife stratified by size, a second engine, not the same one at no cost; the stage shares are exploratory (below). The load-sensitivity variants of SQ3 call `throughput_bound`, so they are BCa too.
+
+SQ3 coverage per side, 50 simulations, same seed and shape (grid and CI rows of `af7c9618`), percentile -> BCa (`sim_null`; the measured file is `~/.local/share/rdm-read-path/analysis_truth/coverage_bca.csv`):
+
+| host (runs) | lower | upper | two-sided |
+|---|---|---|---|
+| bicmsi (16) | 0.920 -> 0.920 | 0.920 -> 0.940 | 0.840 -> 0.860 |
+| dlb2 (3) | 0.890 -> 0.890 | 0.890 -> 0.890 | 0.780 -> 0.780 |
+| mac (3) | 0.890 -> 0.890 | 0.885 -> 0.885 | 0.775 -> 0.775 |
+| macos (9 clusters) | 0.925 -> 0.930 | 0.900 -> 0.905 | 0.825 -> 0.835 |
+| ubuntu (9 clusters) | 0.945 -> 0.945 | 0.860 -> 0.890 | 0.805 -> 0.835 |
+| windows (9 clusters) | 0.920 -> 0.925 | 0.925 -> 0.925 | 0.845 -> 0.850 |
+
+`sim_effect`: no side changed except by 0.000 (bicmsi 0.960 and 0.940, dlb2 0.890 and 0.855, mac 0.910 and 0.865, macos 0.905 and 0.875, ubuntu 0.920 and 0.920, windows 0.910 and 0.935). Every non-SQ3 group is identical to the percentile run (same seeds, so the comparison is paired). **BCa moves SQ3 by 0 to 0.03 and does not reach 93% where there are 3 runs**: a median of 3 values takes one of three values, so the interval is one of a few discrete sets and no resampling correction can supply the missing coverage (mac and dlb2 SQ3 are such cells: 0.855 to 0.91). The cells with 9 clusters or more are within about 0.03 of 93% on the weaker side and gain most (ubuntu `sim_null` upper 0.860 -> 0.890). The recheck with 1 000 simulations will say whether the 9 and 16 run cells reach 93%; the 3-run SQ3 cells are a design fact (more runs, or exploratory), not a method one.
+
+Cost, before -> after BCa, B = 10 000, one scenario, 24 simulations: `--jobs 1` 3.70 -> 4.62 s per simulation (+25%); `--jobs 12` 0.64 -> 0.86 s; `--sims 50 --jobs 12` 82 s -> 96 s. Extrapolated `--sims 1000`: 2 000 x 4.62 s = 2 h 34 at one job, about 21 to 29 min on 12 jobs, about 40 min on 4 perfectly scaling jobs (not measured on the runner). The jackknife is evaluated inside every `throughput_bound` call, load-sensitivity fits included, which is where the 25% goes.
+
+## P1 and P4 at 3 runs: exploratory, coverage stated (Eliott, 2026-12-09)
+
+No method change. The measured coverage is written by `python -m rdm_analysis.truth --coverage-csv PATH` (`truth.write_coverage`): one row per scenario, interval kind, SQ, host and side with `nominal` (0.95), `measured`, `mc_error`, `covered`, `n`, `gated`, `sims` and `spread`. `kind`, `sq` and `host` are the keys of the battery's own rows (`CellRow.kind`, `.sq`, `.host`; `ShareRow` is kind `shares`, sq `P1`), so the findings script joins on them and prints "nominal 95%, measured 75%" beside a share or an SQ3 interval. The lab hosts' P1 shares (mac 0.750, dlb2 0.756, two-sided, 3 runs) and the CI shares (0.89, 9 clusters) are in `coverage_bca.csv`, unchanged by BCa. The findings script is not built here.
 
 ## Pattern rates (50 simulations, real shape)
 

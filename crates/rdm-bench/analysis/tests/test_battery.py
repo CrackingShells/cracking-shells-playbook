@@ -218,6 +218,15 @@ def test_throughput_bound_of_constant_series():
     assert (three.lo, three.point, three.hi) == (100.0, 200.0, 300.0)
 
 
+def test_bca_acceleration_leaves_out_whole_clusters():
+    """The jackknife behind BCa's acceleration removes a cluster at a time, the unit the bootstrap resamples:
+    a jackknife over runs would return six values here, not three."""
+    values = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    clusters = np.array([0, 0, 1, 1, 2, 2])
+    # without cluster 0: 3 4 5 6 -> 4.5; without 1: 1 2 5 6 -> 3.5; without 2: 1 2 3 4 -> 2.5
+    assert battery._leave_one_cluster_out_medians(values, clusters).tolist() == [4.5, 3.5, 2.5]
+
+
 def test_counts_kernel_matches_gather_kernel():
     values = np.array([1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
     clusters = np.array([0, 0, 1, 2, 2, 2])  # unequal clusters

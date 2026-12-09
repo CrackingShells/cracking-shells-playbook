@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Literal, Mapping, Sequence
 
 import numpy as np
+from scipy.special import ndtr, ndtri
 
 from rdm_analysis import load
 from rdm_analysis.load import Dataset
@@ -170,6 +171,37 @@ def _interval(draws: np.ndarray, lo: float, hi: float) -> tuple[np.ndarray, np.n
     return q[0], q[1]
 
 
+def _bca_interval(draws: np.ndarray, point: float, jackknife: np.ndarray, lo: float, hi: float) -> tuple[float, float]:
+    """BCa bounds at the probabilities `lo` and `hi` from bootstrap `draws` of one statistic.
+
+    `point` is the statistic on the data and `jackknife` its value with each cluster left out in turn
+    (the unit of the bootstrap, so the acceleration is that of the cluster resampling, not of the runs).
+    The bias correction `z0` is the normal score of the share of draws below `point` (ties count half,
+    and the share is kept off 0 and 1 by half a draw); the acceleration `a` is the skewness of the
+    jackknife. With no spread in the jackknife `a` is 0, and with no bias `z0` is 0: the interval is then
+    the percentile one.
+    """
+    b = draws.size
+    below = (np.sum(draws < point) + 0.5 * np.sum(draws == point)) / b
+    z0 = float(ndtri(np.clip(below, 0.5 / b, 1.0 - 0.5 / b)))
+    dev = jackknife.mean() - jackknife
+    spread = float(np.sum(dev**2))
+    a = float(np.sum(dev**3)) / (6.0 * spread**1.5) if spread > 0.0 else 0.0
+    out = []
+    for p in (lo, hi):
+        z = z0 + float(ndtri(p))
+        denom = 1.0 - a * z
+        adjusted = float(ndtr(z0 + z / denom)) if denom > 0.0 else (1.0 if a * z > 0 else 0.0)
+        out.append(float(np.quantile(draws, adjusted)))
+    return out[0], out[1]
+
+
+def _leave_one_cluster_out_medians(vals: np.ndarray, cluster_index: np.ndarray) -> np.ndarray:
+    """The median of the values with each cluster removed in turn: one row of a `(K, n)` NaN-padded matrix per cluster."""
+    clusters = np.unique(cluster_index)
+    return _row_median(np.where(cluster_index[None, :] == clusters[:, None], np.nan, vals[None, :]))
+
+
 def median_ci(
     values: np.ndarray,
     cluster_index: np.ndarray,
@@ -238,11 +270,18 @@ def throughput_bound(
     B: int = 10_000,
     rng: "np.random.Generator | int | Sequence[int]",
 ) -> Estimate:
-    """SQ3: median of the per-run reads/s with its lower (`lo`) and upper (`hi`) one-sided 1-alpha bounds."""
+    """SQ3: median of the per-run reads/s with its lower (`lo`) and upper (`hi`) one-sided 1-alpha bounds, BCa.
+
+    The percentile bounds covered 0.86 to 0.96 per side at the study's shape (G7), so the bounds are BCa on
+    clusters (R01's pre-specified fallback below 93%).
+    """
     vals = np.asarray(values, dtype=np.float64)
     draws = cluster_bootstrap(vals, cluster_index, _median_statistic, B, rng)
-    lo, hi = _interval(draws, alpha, 1 - alpha)
-    return Estimate(float(np.median(vals)), float(lo), float(hi), 1 - 2 * alpha, int(np.unique(cluster_index).size), vals.size)
+    point = float(np.median(vals))
+    ids = np.asarray(cluster_index)
+    jack = _leave_one_cluster_out_medians(vals, ids) if np.unique(ids).size > 1 else np.full(1, point)
+    lo, hi = _bca_interval(draws, point, jack, alpha, 1 - alpha)
+    return Estimate(point, lo, hi, 1 - 2 * alpha, int(np.unique(cluster_index).size), vals.size)
 
 
 def _share_statistic(sums: np.ndarray) -> np.ndarray:
