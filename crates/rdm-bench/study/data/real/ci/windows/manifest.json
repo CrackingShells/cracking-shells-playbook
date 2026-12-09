@@ -1,0 +1,35 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1bbe4f395ce5",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built once per OS by the build job of run 48210806786 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/48210806786, workflow_dispatch with bench on 7ed2c272, harness version 1bbe4f395ce5), runner image windows-latest (ntfs, D: drive), origin real, gate-free (load_avg_1m recorded per row where the OS provides it), --runs 1 per replicate job. Nine replicate jobs r1..r9 on nine VMs, one run of every CI cell each; cluster_id is <run_id>-r<rep>-<build>. Per replicate, two matrices (--run-id <run_id>-r<rep>-on, profile-on build, then -off, profile-off build) whose runs.csv, stages.csv and throughput.csv are concatenated by header, replicate by replicate r1 to r9, in the order on, off, off-rt (the header is identical in every file); no row is dropped or edited. Matrix logs and Defender json per replicate are in logs/ as r<rep>-<name>. The Windows manifest also concatenates the off-rt pass (--run-id off-rt, profile-off build, masters and copies under RUNNER_TEMP, run_location runner_temp, the ci_defender cells only), after each replicate's off pass; defender-ws.json and defender-rt.json (Get-MpComputerStatus before each pass) are kept in logs/. Only runs.csv is a dataset here: CI measures per-OS latency ratios (SQ1/SQ2 cells, the listing ceilings and, on Windows, the second-location pass), never stage shares or concurrency. stages.csv in this folder is raw evidence (the syscall counts of the listing ceilings, no span times since no span-carrying cell runs on CI) and is not analysed; throughput.csv is not kept, as no CI cell writes it.",
+        "dates": {
+          "start": "2026-12-09",
+          "end": "2026-12-09"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+    "at":  "2026-12-09T02:16:16.0205792+00:00",
+    "RealTimeProtectionEnabled":  false,
+    "AntivirusEnabled":  true,
+    "BehaviorMonitorEnabled":  false,
+    "OnAccessProtectionEnabled":  false,
+    "AntivirusSignatureVersion":  "1.465.8.0",
+    "DisableRealtimeMonitoring":  true,
+    "ExclusionPath":  [
+                          "C:\\",
+                          "D:\\"
+                      ],
+    "ExclusionProcess":  null
+}
