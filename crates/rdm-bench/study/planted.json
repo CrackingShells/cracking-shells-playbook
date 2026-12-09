@@ -71,6 +71,9 @@
           "ceiling_list_statx_loop": 1.0,
           "ceiling_list_statx_uring": 1.0,
           "ceiling_decode_value_mimalloc": 1.0,
+          "ceiling_read_unchecked": 0.05,
+          "ceiling_reverse_index_incremental": 0.05,
+          "ceiling_plan_batch": 1.0,
           "control_planted_stat": 1.0,
           "control_closure": 1.0,
           "control_overhead": 1.0
@@ -109,6 +112,9 @@
         "ceiling_list_statx_loop": 2710000.0,
         "ceiling_list_statx_uring": 2710000.0,
         "ceiling_decode_value_mimalloc": 4650000.0,
+        "ceiling_read_unchecked": 0.26,
+        "ceiling_reverse_index_incremental": 5000.0,
+        "ceiling_plan_batch": 930000.0,
         "control_planted_stat": 3500000.0,
         "control_closure": 3500000.0,
         "control_overhead": 3500000.0
@@ -409,6 +415,15 @@
           "cached_campaign.read": 0.049,
           "load_file.decode": 0.931
         },
+        "ceiling_read_unchecked": {
+          "cached_campaign.read": 0.98
+        },
+        "ceiling_reverse_index_incremental": {
+          "ceiling.reverse_index_rebuild": 0.98
+        },
+        "ceiling_plan_batch": {
+          "ceiling.plan_ten_inserts": 0.98
+        },
         "control_planted_stat": {
           "cached_campaign.read": 0.0098,
           "entries.list": 0.0196,
@@ -517,6 +532,9 @@
           "ceiling_list_statx_loop": 1.0,
           "ceiling_list_statx_uring": 1.0,
           "ceiling_decode_value_mimalloc": 1.0,
+          "ceiling_read_unchecked": 0.05,
+          "ceiling_reverse_index_incremental": 0.05,
+          "ceiling_plan_batch": 1.0,
           "control_planted_stat": 1.0,
           "control_closure": 1.0,
           "control_overhead": 1.0
@@ -555,6 +573,9 @@
         "ceiling_list_statx_loop": 2710000.0,
         "ceiling_list_statx_uring": 2710000.0,
         "ceiling_decode_value_mimalloc": 4650000.0,
+        "ceiling_read_unchecked": 0.26,
+        "ceiling_reverse_index_incremental": 5000.0,
+        "ceiling_plan_batch": 930000.0,
         "control_planted_stat": 3500000.0,
         "control_closure": 3500000.0,
         "control_overhead": 3500000.0
@@ -856,6 +877,15 @@
         "ceiling_decode_value_mimalloc": {
           "cached_campaign.read": 0.049,
           "load_file.decode": 0.931
+        },
+        "ceiling_read_unchecked": {
+          "cached_campaign.read": 0.98
+        },
+        "ceiling_reverse_index_incremental": {
+          "ceiling.reverse_index_rebuild": 0.98
+        },
+        "ceiling_plan_batch": {
+          "ceiling.plan_ten_inserts": 0.98
         },
         "control_planted_stat": {
           "cached_campaign.read": 0.0098,
@@ -965,6 +995,9 @@
           "ceiling_list_statx_loop": 1.0,
           "ceiling_list_statx_uring": 1.0,
           "ceiling_decode_value_mimalloc": 1.0,
+          "ceiling_read_unchecked": 0.05,
+          "ceiling_reverse_index_incremental": 0.05,
+          "ceiling_plan_batch": 1.0,
           "control_planted_stat": 1.0,
           "control_closure": 1.0,
           "control_overhead": 1.0
@@ -1003,6 +1036,9 @@
         "ceiling_list_statx_loop": 2710000.0,
         "ceiling_list_statx_uring": 2710000.0,
         "ceiling_decode_value_mimalloc": 4650000.0,
+        "ceiling_read_unchecked": 0.26,
+        "ceiling_reverse_index_incremental": 5000.0,
+        "ceiling_plan_batch": 930000.0,
         "control_planted_stat": 3500000.0,
         "control_closure": 3500000.0,
         "control_overhead": 3500000.0
@@ -1304,6 +1340,15 @@
         "ceiling_decode_value_mimalloc": {
           "cached_campaign.read": 0.049,
           "load_file.decode": 0.931
+        },
+        "ceiling_read_unchecked": {
+          "cached_campaign.read": 0.98
+        },
+        "ceiling_reverse_index_incremental": {
+          "ceiling.reverse_index_rebuild": 0.98
+        },
+        "ceiling_plan_batch": {
+          "ceiling.plan_ten_inserts": 0.98
         },
         "control_planted_stat": {
           "cached_campaign.read": 0.0098,
