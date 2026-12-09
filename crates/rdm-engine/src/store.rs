@@ -22,6 +22,22 @@ use crate::layout::RecordKind;
 use crate::links::ReverseIndex;
 use crate::rev;
 
+/// How a handle makes sure its cached view still equals the files on each read. Chosen when the
+/// handle opens. Temporary: it exists so each candidate read path can be run through the same
+/// oracle, and the pruning step of the redesign deletes it with the paths that lose.
+#[allow(clippy::exhaustive_enums)] // EXHAUSTIVE: matched in `Store::refresh` and by the oracle's list
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadPath {
+    /// Lists the three directories and stats every file (today's path).
+    #[default]
+    Full,
+}
+
+impl ReadPath {
+    /// Every variant, in declaration order: the oracle tests run once per element.
+    pub const ALL: &'static [Self] = &[Self::Full];
+}
+
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the
 /// file system.
 pub struct Options {
@@ -35,6 +51,8 @@ pub struct Options {
     pub rng: Box<dyn IdRng + Send>,
     /// The wall clock, for the instants the store stamps.
     pub clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
+    /// How a read revalidates the cache (see [`ReadPath`]).
+    pub read_path: ReadPath,
 }
 
 impl Default for Options {
@@ -45,6 +63,7 @@ impl Default for Options {
             fs: Arc::new(RealFs),
             rng: Box::new(OsRng),
             clock: Box::new(SystemTime::now),
+            read_path: ReadPath::default(),
         }
     }
 }
@@ -180,7 +199,10 @@ impl Store {
     /// # Errors
     /// As [`Store::open`]: a file that does not decode fails it, naming the file.
     pub(crate) fn refresh(&mut self) -> Result<(), StoreError> {
-        self.entries.revalidate(&*self.options.fs, &self.root)?;
+        // The one place the read path forks: each setting is one arm calling one `Entries` method.
+        match self.options.read_path {
+            ReadPath::Full => self.entries.revalidate(&*self.options.fs, &self.root)?,
+        }
         if self.entries.is_stale() {
             let slug = self.state.campaign.slug().clone();
             self.state = self.entries.build(&slug)?;
