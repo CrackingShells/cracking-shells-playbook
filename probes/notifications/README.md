@@ -14,3 +14,6 @@ The answer is recorded in `__reports__/rdm_read_path_efficiency/leaves/probe_not
 left behind as the pointer to it.
 
 Answered: see `__reports__/rdm_read_path_efficiency/leaves/probe_notifications/01-report.md` (leaf `probe_notifications`); the probe code was deleted.
+
+Rerun for the Linux fix and the Windows overflow (leaf `probe_notifications_linux_fix`): see
+`__reports__/rdm_read_path_efficiency/leaves/probe_notifications_linux_fix/01-report.md`; its code was deleted too.
