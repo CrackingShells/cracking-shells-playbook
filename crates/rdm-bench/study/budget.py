@@ -561,56 +561,41 @@ def read_cells(path):
     by = {h: {r["path"] for r in rows if r["host"] in HOST_ALIASES[h]} for h in HOSTS}
     return rows, by
 
-def ci_cells(rows):
-    """The cell names each CI runner runs, as its rows of the cells file name them."""
-    return {h: {r["path"] for r in rows if r["host"] == h} for h in CI_HOSTS}
+# What CI alone must establish (Eliott, 2026-12-09: "sized as per the tasks"): the lab hosts carry the battery on
+# three OS, so a CI runner adds only (1) the per-OS ratios of the paths whose cost depends on the file system, on
+# comparable runner hardware, and (2) Windows Defender's effect, the same few cells in the workspace and in RUNNER_TEMP.
+# Concurrency, writes, the CPU-bound ceilings, the controls and history 10 at 16k are the hosts'.
+CI_READS = ("single_node_read", "warm_read_nochange")          # the SQ1 slope per OS: three sizes at history 1, and two at history 10 (a slope needs two sizes in each stratum)
+CI_READ_SIZES = ((160, 1), (1600, 1), (16000, 1), (160, 10), (1600, 10))
+CI_COLD = ("cold_open",)                                       # the open of a store, at mid and top size
+CI_COLD_SIZES = ((1600, 1), (16000, 1))
+CI_LISTINGS = ("ceiling_list_only", "ceiling_list_with_meta", "ceiling_list_stat_nodes")   # the listing ceilings that decide option A
+CI_LISTING_SIZES = ((16000, 1),)
+# Windows only: the cells the Defender contrast runs twice (workspace, then RUNNER_TEMP), and the one the contrast adds.
+CI_DEFENDER = ("cold_open", "warm_read_after_change", "single_node_read")
+CI_DEFENDER_SIZES = ((1600, 1), (16000, 1))
+CI_WINDOWS_EXTRA = ("warm_read_after_change",)
 
-# What a CI runner's cells are: the grid as it was before the roles, one shape per family of cell.
-CI_WRITES = tuple(f"write_{k}_{m}" for k in ("create", "replace", "move", "comment", "delete_subtree_10", "batch_10") for m in ("process", "fsync"))
-CI_CONC = tuple(f"conc_{k}_{p}{n}_w{w}" for k, p in (("threads", "t"), ("procs", "p")) for n in (1, 4, 16, 30) for w in (0, 1))
-CI_CEILINGS = ("ceiling_list_only", "ceiling_list_stat_nodes", "ceiling_read_no_revalidate", "ceiling_decode_typed",
-               "ceiling_decode_value", "ceiling_rev_one_encode", "ceiling_rev_two_encodes", "ceiling_digest")
-CI_WIDE = ("ceiling_list_with_meta", "ceiling_stat_by_name", "ceiling_list_bulk_attr", "ceiling_list_statx_loop",
-           "ceiling_list_statx_uring", "ceiling_decode_value_mimalloc")
-CI_CONTROLS = ("control_planted_stat", "control_closure", "control_overhead")
-
-def ci_grid(host, names, runs):
-    """Rows of a CI runner, role ci: one row per cell name it runs and per size, history and build the cell has.
-
-    A name of `names` that no family above places is an error, so a new cell is never dropped silently."""
-    rows, placed = [], set()
+def ci_grid(host, runs):
+    """Rows of a CI runner, role `ci`: the cells above. On Windows the Defender cells have role `ci_defender`: the
+    harness runs them in the workspace and again under RUNNER_TEMP (one row each; the pass is the run location)."""
+    rows = []
     def add(path, n, h, bp):
-        if path in names:
-            placed.add(path)
-            rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role="ci"))
-    def sizes_off(path):
-        for n in SIZES:
-            for h in (1, 10):
-                add(path, n, h, "off")
-    def sizes_on(path, ns=(1600, 16000)):
-        for n in ns:
-            for h in (1, 10):
-                add(path, n, h, "on")
-    for p in PROBE_READ:
-        sizes_off(p)
-        sizes_on(p)
-    sizes_off(BATTERY[2])
-    for p in CI_WRITES:
-        sizes_on(p)
-    for p in CI_CONC:
-        add(p, 16000, 10, "off")
-    for p in CI_CEILINGS:
-        sizes_on(p, (16000,))
-    for p in (CI_WIDE[0], "ceiling_list_stat_nodes", "ceiling_decode_value", *CI_WIDE[1:]):
-        add(p, 1600, 10, "on")
-    for p in CI_WIDE:
-        add(p, 16000, 10, "on")
-    add("control_planted_stat", 1600, 10, "on")
-    add("control_closure", 1600, 10, "on")
-    add("control_overhead", 1600, 10, "on")
-    add("control_overhead", 1600, 10, "off")
-    if names - placed:
-        raise ValueError(f"{host}: cells no CI family places: {sorted(names - placed)}")
+        role = "ci_defender" if host == "windows" and path in CI_DEFENDER and (n, h) in CI_DEFENDER_SIZES and bp == "off" else "ci"
+        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role))
+    for p in CI_READS:
+        for n, h in CI_READ_SIZES:
+            add(p, n, h, "off")
+    for p in CI_COLD:
+        for n, h in CI_COLD_SIZES:
+            add(p, n, h, "off")
+    if host == "windows":
+        for p in CI_WINDOWS_EXTRA:
+            for n, h in CI_DEFENDER_SIZES:
+                add(p, n, h, "off")
+    for p in CI_LISTINGS:
+        for n, h in CI_LISTING_SIZES:
+            add(p, n, h, "on")
     return rows
 
 # The pilot's four matrices per host, as the binary ran them (`--window-s 2`): each one's wall clock in seconds, which the
@@ -724,9 +709,8 @@ def emit_grid(args, fh):
     for name in HOSTS:
         for r in role_grid(name, args):
             w.writerow([r[c] for c in GRID_COLUMNS])
-    ci = ci_cells(args.expected)
     for name in CI_HOSTS:
-        for r in ci_grid(name, ci[name], args.ci_runs):
+        for r in ci_grid(name, args.ci_runs):
             w.writerow([r[c] for c in GRID_COLUMNS])
 
 def emit_cost_table(args, result, fh):
@@ -756,7 +740,7 @@ def build_parser():
     ap.add_argument("--probe-runs", type=int, default=3)
     ap.add_argument("--sq3-runs", type=int, default=0, help="runs of the SQ3 cell; 0 means --battery-runs")
     ap.add_argument("--bicmsi-probe-max", type=int, default=1600, help="largest probe size on bic-msi")
-    ap.add_argument("--ci-runs", type=int, default=10, help="runs of every cell of a CI runner (role ci), until run_ci decides its n")
+    ap.add_argument("--ci-runs", type=int, default=9, help="runs of every cell of a CI runner: nine replicate jobs of one run each")
     ap.add_argument("--conc-runs", type=int, default=0, help="runs of each concurrency cell; 0 means --runs")
     ap.add_argument("--sweep", action="store_true", help="print the totals of the named design variants and exit")
     ap.add_argument("--no-sessions", dest="sessions", action="store_false", help="one process per cell run (the literal brief) instead of one per (master, run index, cell group)")
