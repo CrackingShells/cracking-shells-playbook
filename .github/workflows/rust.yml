@@ -284,7 +284,7 @@ jobs:
     name: truth (G7)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -297,7 +297,7 @@ jobs:
             exit 0
           fi
           set -o pipefail
-          uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth --sims 1000 --jobs 4 2>&1 | tee "$RUNNER_TEMP/truth-out/truth.txt"
+          uv run --project crates/rdm-bench/analysis python -m rdm_analysis.truth --sims 1000 --jobs 4 --coverage-csv "$RUNNER_TEMP/truth-out/coverage.csv" 2>&1 | tee "$RUNNER_TEMP/truth-out/truth.txt"
       - name: Upload the G7 output
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

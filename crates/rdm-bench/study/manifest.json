@@ -229,6 +229,30 @@
       "change": "probes_coverage_stated: the P1 stage shares and the P4 and other 3-run probe cells are reported as exploratory with the coverage G7 measured beside each interval (\"nominal 95%, measured 75%\"), never as 95% intervals. truth --coverage-csv writes that coverage. No extra runs.",
       "reason": "With 3 runs per lab host the interval of a median takes a few discrete values; no resampling method reaches 93% (P1 shares covered 0.75 on mac and dlb2). Eliott chose \"exploratory, coverage stated\" over more host runs.",
       "effect_on_claim": "None on SQ1 to SQ3 except SQ3's pooling: the 3-run P4 cells feed no confirmatory bound. P1 and P4 stay exploratory, as planned."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "run_ci, before any CI dispatch",
+      "agreed_by": "coordinator, on Eliott's ruling (\"we have been designing too expensive experiments ... you need to choose accordingly\")",
+      "change": "ci_resize: the CI leg runs only what the lab hosts cannot give. Per OS: single_node_read and warm_read_nochange at 160/1600/16000 x1 and 160/1600 x10, cold_open 1600/16000 x1, ceiling_list_only/with_meta/stat_nodes 16000 x1 (on build), Windows warm_read_after_change 1600/16000 x1; Windows Defender contrast (role ci_defender, workspace and RUNNER_TEMP) on cold_open, warm_read_after_change, single_node_read at 1600/16000 x1. One dispatch of 9 replicate jobs per OS, one run per cell each (runs 9, cluster = replicate). Dropped from CI: concurrency, writes and fsync, CPU-bound ceilings, controls, 16000 x10, the uring and mimalloc builds. Supersedes ci_16k_cell.",
+      "reason": "The copied lab matrix projected about 603 min for Windows against GitHub's 360-min cap. The plan: quiet baselines on three hosts; GitHub runners add per-OS ratios and the Defender effect. A 3-4 vCPU runner measures its core count, not the store, under concurrency; a VM's fsync says nothing about a disk; CPU-bound ceilings do not depend on the OS. Priced at <= 30 min per replicate job (19.5 projected on Windows at bic-msi speed), about 260 runner-minutes.",
+      "effect_on_claim": "None on SQ1 to SQ3, which rest on the lab hosts. CI gives per-OS ratios at three sizes (two at history 10) and the Defender contrast; no CI slope over five sizes and no CI throughput."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "run_ci, before any CI dispatch",
+      "agreed_by": "coordinator",
+      "change": "ci_harness_version: the CI grid is embedded in the harness binary (include_str of cells_expected.csv), so the CI leg runs harness version 1bbe4f395ce5; the lab hosts keep a719dac9a040 (their rows are byte-identical). The frozen-harness check now also diffs cells_expected.csv.",
+      "reason": "Without it CI runs would carry the lab binary's sha while running another grid. A change versions runs and never invalidates untouched platforms (feaa1af).",
+      "effect_on_claim": "CI rows are read under their own harness_sha, never pooled across versions."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis_truth (G7), before any inference on real data",
+      "agreed_by": "coordinator, applying the plan and Eliott's probes_coverage_stated",
+      "change": "g7_gate_scope: G7's 93% gate covers the confirmatory battery only: medians and one-sided slope bounds of the lab hosts' battery cells, and SQ3 on each lab host's battery cell (conc_procs_p30_w0, 16000 x10, 16 runs) alone, no longer pooled with the 3-run P4 cells. P1 shares, 3-run probe cells, CI rows, two-sided slope/SQ3 rows and the robustness case are reported with their coverage, not gated. A group fails when coverage + 2 x Monte Carlo error < 0.93; below 0.93 within that it is MARGINAL and reported.",
+      "reason": "Verifier finding F1: the gate still gated groups declared exploratory, so G7 could never exit 0. Gating about 100 groups on the point rate alone would also fail by Monte Carlo noise (F9).",
+      "effect_on_claim": "The battery's intervals are gated where the claim rests; every other interval carries its measured coverage in the findings report."
     }
   ]
 }
