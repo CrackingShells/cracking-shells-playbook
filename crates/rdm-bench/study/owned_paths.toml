@@ -401,6 +401,11 @@ globs = [
     "crates/rdm-engine/src/**",
     "crates/rdm-engine/tests/**",
     "__design__/rdm/store.md",
+    # Granted at the design review: the bench's counting Fs must forward the new listing-with-metadata
+    # method, or the Windows form is never timed, and the warm read's expected calls depend on the read
+    # setting. Both were harness_rerun_fixes's files, done at a1a5ab64.
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/src/cells/read.rs",
     "__reports__/rdm_read_path_efficiency/leaves/store_a_check/**",
 ]
 
@@ -430,7 +435,6 @@ kind = "leaf"
 level = 10
 globs = [
     "crates/rdm-bench/src/cells/concurrency.rs",
-    "crates/rdm-bench/src/cells/read.rs",
     "crates/rdm-bench/src/cells/write.rs",
     "crates/rdm-bench/src/cells/controls.rs",
     "crates/rdm-bench/src/main.rs",
