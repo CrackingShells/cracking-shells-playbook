@@ -506,7 +506,7 @@ impl Entries {
     }
 
     /// The `Notify` read setting's revalidation: the files the OS reported changed are read again,
-    /// and nothing else is looked at. Any gap in the report (`watch.rs`) runs A's check
+    /// and nothing else is looked at. Any gap in the report (`watch/mod.rs`) runs A's check
     /// ([`Entries::revalidate_nodes`]) instead. The git stamp is read on every read: with a healthy
     /// watcher a move runs A's walk once, and a move together with a gap sets `verify_pending`, so
     /// A's check verifies the history in full.

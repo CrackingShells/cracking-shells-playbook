@@ -301,6 +301,10 @@ test seen red with the stop removed, the Windows 1 KiB-buffer overflow, and an o
 4. **A stamp move with a healthy watcher:** A's walk (4.2), not `verify_all`. This departs from the narrowed I10 of
    2026-12-09 ("history files verified at the next git operation"): with B, history files are fully verified at a git
    operation only when a loss gap was raised since the last read, and at `read_verified()`.
+5. **Writes on macOS (Eliott, 2026-12-10):** "even at a latency cost, I think it's better to guarantee mutation correctness."
+   Under `Notify` on macOS the revalidation a write runs under the lock is A's check (`check_nodes`), not a drain of the
+   watcher, so replay by `op_id` and `expected_tree_rev` see every change another process made. Reads keep B's path; Linux
+   and Windows are unchanged, their events being queued with the operation.
 
 So the backends are: macOS `notify` (callback, `Shared` as in section 2); Linux and Windows our own, read at the read by the
 reader that owns them (no thread, no mutex). The Cargo change is ae5bf792 on feat (`notify` on macOS only, `rustix` on Linux,

@@ -416,7 +416,7 @@ entry for the files the write touches (they are read from disk). The Unix case i
 **The `notify` read setting: ask the OS what changed.** The scan above is what a read costs under the default setting.
 Under `notify` (option B of the read-path redesign, `Options.read_path`, temporary) a handle arms a watcher when it opens, on
 the campaign root and the three record directories, and a read re-reads only the files the OS named. A read the OS had
-nothing to say about makes no listing and no `stat` of a record: it reads the two git-stamp files and the watcher's state.
+nothing to say about makes no listing and no `stat` of a record: it stats only the two git-stamp files and asks the watcher.
 A file-event service can lose events, so every way it can is a *gap*, and a gap runs the `check_nodes` check (A) instead,
 which is exact: an overflow of the OS's queue or buffer, more than 2 048 distinct names between two reads, a failure of
 the watcher or a watched directory going, a record directory appearing, going or being renamed (the new directory was not
@@ -435,8 +435,9 @@ closes it.
   first change after a 208 000-file working copy was made was not delivered within 100 ms. A read made inside the delay
   does not see the change. By Eliott's ruling (2026-12-10), **on macOS I10 for changes made outside the handle holds up to
   the FSEvents delivery window; `read_verified` is exact, and so are the writes through the handle**: a write updates its own
-  entries, and a recovery it ran makes its next read run A's check. A write's checks (replay, `expected_tree_rev`) judge
-  another process's change only once it has been delivered; the node files a write touches are read from the disk as always.
+  entries, and a recovery it ran makes its next read run A's check. Under `notify` on macOS a write checks as A does
+  (`check_nodes`) instead of draining the watcher, so its replay by `op_id` and its `expected_tree_rev` see every change
+  another process made: writes are exact, at A's cost. Reads keep the watcher's path.
 - *The git stamp and the history guard.* The stamp is read on every read. A stamp move with a healthy watcher runs A's walk
   once (the node files by listing, the history by name), not the full verification: a rewrite of a history file under its
   name is an event, so the watcher hears it. **This departs from the narrowed promise of `check_nodes`** (history files
