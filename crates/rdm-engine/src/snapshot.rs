@@ -66,6 +66,8 @@ const LAYOUT: u32 = 1;
 const SLOT_LEN: u64 = 16 * 1024;
 const SLOTS: [u64; 2] = [4096, 4096 + SLOT_LEN];
 const DIRTY_AT: u64 = 16;
+/// Where the fingerprint of the hash that built the snapshot is, in the header.
+const FINGERPRINT_AT: u64 = 24;
 const ROOT_LEN: u64 = SLOTS[1] + SLOT_LEN;
 
 const META_LEN: usize = 256;
@@ -631,6 +633,10 @@ pub fn preads_on_this_thread() -> u64 {
     PREADS.with(std::cell::Cell::get)
 }
 
+fn fingerprint() -> u64 {
+    digest(b"rdm snapshot hash probe")
+}
+
 fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
     #[cfg(feature = "test-support")]
     PREADS.with(|c| c.set(c.get() + 1));
@@ -756,6 +762,11 @@ impl Snap {
             return Err(Fault::Invalid("another layout"));
         }
         let dirty = r.u64().unwrap_or(0);
+        // Digests are in the records: a snapshot built by a hash that is not this one's is as
+        // unusable as one of another layout, and is rebuilt the same way.
+        if r.u64() != Some(fingerprint()) {
+            return Err(Fault::Invalid("another hash"));
+        }
         let mut best: Option<Root> = None;
         for (i, at) in SLOTS.iter().enumerate() {
             let Some(raw) = b.get(small(*at)..small(*at + SLOT_LEN)) else {
@@ -1491,6 +1502,11 @@ impl<'a> Txn<'a> {
         }
         let generation = self.base.as_ref().map_or(1, |b| b.generation + 1);
         let slot = self.base.as_ref().map_or(0, |b| (b.slot + 1) % 2);
+        write_at(
+            &self.snap.file,
+            &fingerprint().to_le_bytes(),
+            FINGERPRINT_AT,
+        )?;
         let bytes = encode_slot(generation, big(self.table.len()), self.stamps, &tables);
         write_at(
             &self.snap.file,
@@ -2627,6 +2643,17 @@ pub fn swept_ms_of(root: &Path) -> io::Result<u64> {
     Live::open(root)
         .map(|live| live.meta.swept_ms)
         .map_err(|_| io::Error::other("no readable snapshot"))
+}
+
+/// Overwrites the hash fingerprint of the snapshot with one a build with another hash would have
+/// written. For the guard that such a snapshot is rebuilt, not read.
+///
+/// # Errors
+/// `Io` if the snapshot cannot be written.
+#[cfg(feature = "test-support")]
+pub fn plant_foreign_hash(root: &Path) -> io::Result<()> {
+    let snap = Snap::open(root)?;
+    write_at(&snap.file, &(!fingerprint()).to_le_bytes(), FINGERPRINT_AT)
 }
 
 /// A torn write of the page that holds the bundle of node `id`, as a writer that died half-way

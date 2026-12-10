@@ -343,7 +343,5 @@ never measured filled; whether the oracle ran on three OS (it ran here only; CI 
   re-checks each page once; `follow_root` reads two generations of 8 bytes. A call in `differs` and in the unlocked sweep
   runs against the generation held (`attempt_here`) and reads the root only if a page disagrees. A warm `rev` at 2 000
   nodes: 41 positional reads before, 26 after. Not built: a page cache in the reader (memory per reader).
-- **Finding 6 (held).** SHA-256 is 1.27 to 1.6 times slower than the current hash on this Mac (2 650 MB/s against 3 400 to
-  4 200 MB/s, section 13's probe in `01-report.md`, section 7). Under the coordinator's rule the swap of `cache::digest` waits
-  for a ruling; `LAYOUT` stays 1.
+- **Finding 6 (ruled).** `cache::digest` stays `DefaultHasher`. The header holds a fingerprint of it; a mismatch is read as another layout and the snapshot is rebuilt. Figures and reasons are in `01-report.md`, section 7.
 - **Finding 10.** Kept, documented as instrumentation.

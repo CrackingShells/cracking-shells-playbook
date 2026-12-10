@@ -12,7 +12,9 @@ use common::campaign::*;
 use common::hooked::{At, observing, options_with};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::lock::WriterLock;
-use rdm_engine::snapshot::{SnapshotReader, plant_torn_page, preads_on_this_thread, swept_ms_of};
+use rdm_engine::snapshot::{
+    SnapshotReader, plant_foreign_hash, plant_torn_page, preads_on_this_thread, swept_ms_of,
+};
 use rdm_engine::store::{Options, ReadPath};
 use rdm_schema::ops::CommentOp;
 
@@ -322,4 +324,30 @@ fn a_warm_call_makes_few_positional_reads() {
     reader.rev(&nid(1000)).unwrap();
     let made = preads_on_this_thread() - before;
     assert!(made <= 32, "a warm rev made {made} positional reads");
+}
+
+/// Bug caught (finding 6, ruled): the digests in the snapshot come from a hash Rust does not keep
+/// stable between releases, so a snapshot built by another toolchain holds digests this one never
+/// produces. It carries a fingerprint of its hash; a reader whose own differs rebuilds it, once, and
+/// answers correctly; the next reader finds a snapshot it can use.
+#[test]
+fn a_snapshot_built_with_another_hash_is_rebuilt_once() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    published(&disk);
+    let built = swept_ms_of(&disk.root).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    plant_foreign_hash(&disk.root).unwrap();
+
+    let mut first = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    assert!(!first.is_fallback(), "the rebuilt snapshot is read");
+    let got = first.tree_rev().unwrap();
+    assert!(!got.stale);
+    assert_eq!(got.value, cold_tree_rev(&disk));
+    let rebuilt = swept_ms_of(&disk.root).unwrap();
+    assert!(rebuilt > built, "the foreign snapshot was rebuilt");
+
+    let second = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    assert!(!second.is_fallback());
+    assert_eq!(swept_ms_of(&disk.root).unwrap(), rebuilt, "rebuilt once");
 }
