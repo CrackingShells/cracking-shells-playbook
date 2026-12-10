@@ -1,0 +1,204 @@
+# store_e_snapshot: design note (option E, the shared snapshot reader)
+
+**What this means for the next step.** E can be built with no daemon, no new dependency and no `unsafe`, if the readers use positional reads (`read_at`, `seek_read`) instead of a mapping. The comparison probe of section 7 shows the positional reader holding the 300 reads/s line on all three hosts with at least 88 times the line of margin (bic-msi: 26 326 saturated reads/s against 300), and using the same memory as the mapped one once the page cache is counted. E buys memory, not speed: a read from the snapshot is slower than B's no-change read (1.3 us on dlb2, 1.7 us on the Mac, measured in the B leaf; a positional snapshot lookup is 33 us on dlb2 and about 260 us on the loaded Mac). Three things need a ruling before code, in this order of weight:
+
+1. **What E promises about freshness (section 5).** With no daemon, the snapshot is refreshed only by a process that holds the write lock. A change made by a program that is not a store writer (a hand edit, `git checkout`, a synchroniser) is not in the snapshot until some writer publishes. To keep the I10 oracle (a cached read equals a cold read) true for the E variant, the reader arms B's watcher (four watches, no heap store) and falls back to B's own path while the snapshot is behind. That fallback holds a full heap store in the reader, for as long as it lasts. The memory gain is therefore real only while no external change is outstanding. On macOS the watcher is about 12 ms late (Eliott's ruling of 2026-12-10, correctness over latency, made B's writer check A first); a reader has no such check to run, so E on macOS is exact only up to that delay unless the reader falls back on a git-stamp move alone. I need a ruling on this.
+2. **A writer still holds the whole store (section 8).** The one that publishes is a process with a full `CachedCampaign` (about 1 GB at 16 000 x 10x), because it must run B's check and know what changed. E removes the heap store from the processes that only read. If most of 30 agents also write, they each still hold 1 GB.
+3. **The read API is not `&Store` (section 3, the second fork).** Calls become per node and return owned values.
+
+## 1. Eliott's decisions, as given (2026-12-10)
+
+1. E is built, because it cuts memory: 30 agent processes share one copy of the store instead of each holding their own.
+2. The one writer is whichever process already holds the store's write lock. It publishes the changed pages after its own write. No daemon or background service on any host. Section 6 says what happens when that writer dies mid-publish and how a reader that finds no valid snapshot falls back (to B's path).
+3. Unsafe code: whether E can avoid it is decided by measurement of two read mechanisms (mapped with atomic copies, and positional); section 7. If the positional read holds the line on every host it is the default choice.
+4. Several writers are not built (section 9 lists what is global in today's write path).
+
+## 2. What exists and is reused (colgrep hits, scoped to this worktree)
+
+| Need | Existing thing | Use |
+|:--|:--|:--|
+| The writer lock | `WriterLock::acquire` (`lock.rs:67-127`), `Store::lock` (`write.rs:133`); one advisory lock on `.rdm/lock`, released by the kernel when the process dies | the publisher is whoever holds it, so the lock is the single-writer rule of the snapshot too; nothing new |
+| Where a write ends | `run` in `write.rs`: lock (306), recovery, `refresh_for_write` (316), apply, `write_through`, then the guard drops | the publish step goes after `write_through`, before the guard drops |
+| What changed | B's reported set and A's check (`Entries::revalidate_notified`, `cache.rs:513`; `Entries::reread`, `cache.rs:593`); the plan's `effects` for the writer's own files | the changed-name set the publisher turns into changed bundles; no new change detection |
+| The watcher | `watch/` (`mod.rs`, `linux.rs`, `macos.rs`, `windows.rs`): the root plus the three record directories, drained into a `Reported` | the reader's dirty signal (section 5); reused as it is |
+| Cold full read for the build | `Store::open`, `CachedCampaign::read` | the first publish, and a republish after a dead publisher, build from the publisher's own heap store |
+| The fork | `ReadPath`, `ReadPath::ALL`, `Store::refresh` | one new value for the publisher side (section 3) |
+| Snapshot layout, writer, reader, memory counter | the probe's code (`7194d0f7`, deleted in `6aa078ff`): `layout.rs`, `build.rs`, `writer.rs`, `reader.rs`, `mem.rs` | the comparison probe under `probes/snapshot_read/` is that code with one mechanism switch; the product's snapshot module is written from it |
+| Torn-read oracle | the probe's checksum trailer per bundle, and its mutant (stamp check off, grace 0) | the leaf's torn-read guard (a planted torn write, seen red with the stamp check removed) |
+| `unsafe` precedent | `watch/windows.rs` (each block with its `SAFETY` note) | only if the mapped mechanism is chosen |
+
+Not found, so new: a snapshot file, its page layout, its reader type, a publish step in the write path.
+
+## 3. The slot E fills: the read seam's second fork
+
+`store_read_setting` fixed one fork, `Store::refresh`, for options that decide which files `load_file` is asked about, and left E out because E changes what a read returns. Its open point is that E's reader needs a read that does not go through `Store::refresh` at all (no heap `Store`). That is the second fork, and this leaf claims exactly one:
+
+- **Publisher side, inside the first fork.** `ReadPath::Snapshot` is B's arm (`revalidate_notified`) and then, in `run`, one call `publish(&changed)` under the lock. A handle opened with it is a full handle; its reads are B's reads.
+- **Reader side, a new type.** `SnapshotReader` (new module `snapshot.rs`): `open(root) -> SnapshotReader`, all calls `&self`, no `&mut`, no mutex, `Send + Sync`. It never builds a `Store`. The calls are per node or per query and return owned values: `node(id)`, `rev(id)`, `children(id)`, `amendments_of(id)`, `comments_of(id)`, `subtree_rev(id)`, `tree_rev()`, `diagnostics()`. The whole-campaign views (`campaign()`, `ops()`, `reverse()` as maps) are not offered: a call that materialises a full `Campaign` brings back the 1 GB E exists to remove.
+- **Fallback inside the reader.** When no valid snapshot is available the reader opens a `CachedCampaign` with `ReadPath::Notify` and answers the same calls from it (section 6.4). The fork is therefore one `match` in `SnapshotReader`, on "snapshot valid and clean" or "fallback", not a new option in the first fork.
+
+`ReadPath::Snapshot` is deleted with the rest of the setting in the prune leaf; `SnapshotReader` stays if E is kept.
+
+```mermaid
+graph LR
+    W[write under the lock] --> C[B's check: what changed]
+    C --> P[publish changed pages, root last]
+    P --> F[(snapshot file)]
+    R[SnapshotReader: read at, or mapped] --> F
+    R -->|dirty, invalid, stale| B[fallback: CachedCampaign, ReadPath::Notify]
+```
+
+## 4. Data layout and the hot path
+
+The layout of the probe, with the changes the product needs marked.
+
+- **One file** `.rdm/snapshot` next to `.rdm/lock`, page unit 64 KiB on every OS. Page 0 is the header: magic, layout version (the version chain of responsibility: a reader that does not know the version falls back), page count, two root slots. A root slot is `{generation, table page, table stamp, check}`; the check word is new (a hash of the first three), so a slot torn by a partial 8 to 24 byte write is rejected and the older slot is used. Live root = the valid slot with the larger generation, written last.
+- **Index pages** (sorted 48-byte entries: 32-byte id, logical page, offset, length), static in the probe, **copy-on-write in the product** (a node created or deleted rewrites index pages; about one more 64 KiB page per 1 000 entries, measured nowhere yet).
+- **Page table** (logical page -> physical page and stamp), copied on every update.
+- **Heap pages** with 13 records per node bundled: node bytes, `rev`, its amendments, its comments, and, new in the product, the node's `subtree_rev` and its child ids (the reverse index entry). A write therefore rewrites the bundle of every node whose subtree_rev changes, which is the node and its ancestors, and the parent's child list on create, move and delete. The cost is the depth of the tree in pages per write; the probe measured two pages per update, so this is **unmeasured** and the leaf's step 3 measures it with the real write path.
+- **Header fields** `tree_rev`, `published_at` (when the publisher's check began), `source_stamp` (the git stamp it saw), `state` (clean, or the generation being published).
+- **Diagnostics** as a blob on its own pages, republished when the publisher's diagnostics change.
+- **Not in the snapshot:** the op index (only writers use it, and they hold a heap store), the history guard state.
+- **Bundles are bytes**, as in the probe: a reader that wants a `Node` runs the store's own decode on the copy (33 / 66 / 131 us p50 on Mac / dlb2 / Windows in the probe, against 2 to 5 us for the bytes).
+
+**Hot path of one read, 16 000 nodes x 10x history (measured, section 7).** One root read, a binary search over the index (14 probes, 48 bytes each), the table entry with its stamp before and after, the bundle copy with its stamp before and after, the checksum. Mapped: 14 atomic word loads for the search and about 800 relaxed word loads for the 6.4 KB copy; no system call. Positional: about 24 small `read_at` calls (one for the root, 14 for the search, the rest for table, stamps and bundle). No mutex in either: every shared word is read atomically or copied into the reader's own buffer. A reader that wants the cost of the 14 search calls gone can keep the static index in its own memory (768 KB, 23 MB for 30 readers) keyed by the index stamp; that is a lever, **not measured**.
+
+## 5. Freshness: who tells the snapshot something changed
+
+The publisher learns what changed from B's check, which it runs anyway under the lock (`refresh_for_write`, A first on macOS). So after every store write the snapshot equals the files, including external changes made before it. What the publisher cannot see is a change made while no one holds the lock.
+
+- **The reader's check.** It stats the two git-stamp files (as B does) and compares with `source_stamp`, and it drains its own light watcher (the existing `watch` module, four watches, no records held). A moved stamp, any event, or any gap (overflow, error, directory event, not armed) marks the reader **dirty**.
+- **A dirty reader answers from the fallback** (a `CachedCampaign` with B) until the snapshot's `published_at` is later than the instant the dirty mark was set. The next writer to hold the lock publishes, so in a fleet where agents write, the dirty windows are short.
+- **Cost of this rule.** A full heap store in a reader during a dirty window, and the cold open to build it (32 s on the Mac, 4 s on dlb2, minutes on Windows at 16 000 x 10x), unless a fallback handle is kept warm, which would defeat E. **Open for the coordinator:** a reader that is dirty and has no fallback yet can instead answer from the old snapshot and say so (a `stale: true` flag in the reply), which keeps memory low and weakens I10 to "as of the last publish, flagged". I recommend the flag for the first version and the oracle run on the fallback path, but this is a promise about correctness, so it is not mine to decide.
+- On macOS the watcher lags about 12 ms. The reader cannot run A's check (that is the heap store). E on macOS is exact only up to that lag, or it falls back on every git-stamp move. Same open ruling.
+
+## 6. The writer, its death, and the readers with no valid snapshot
+
+**6.1 Who.** Whichever process holds `.rdm/lock` in `run`. It publishes after `write_through` and before the guard releases the lock: it takes the changed names (B's set, plus the plan's own effects), builds the changed bundles from its heap store, writes them into free pages, writes the new page table and index pages, and writes the root last (probe protocol; the probe's update copies two pages, 5 to 440 us). A write is acknowledged after the publish (S14 is not weakened: a cold reader sees the files either way).
+
+**6.2 Protocol that makes the death safe.** Copy-on-write: no page a live root names is overwritten. A new page gets its stamp first and then its bytes; the root is written last, so the old root stays valid up to that write. Freed pages are reused only after the grace period (2 s in the probe; no reader table, so a dead reader pins nothing).
+
+**6.3 The writer dies mid-publish.**
+- *Before the root write.* The old root is still the live one. The new pages are unreferenced. Nothing a reader can reach has changed.
+- *During the root write.* The slot carries a check word, so a partial slot is rejected and the previous slot is used. The generation is written last.
+- *After the files were written and before the publish finished.* The files are on disk, the snapshot lacks them. The kernel releases the lock (`lock_survives_holder_kill`). The header's `state` was set to "publishing generation g" before the first page was written; the next process that takes the lock sees `state != clean`, does not trust a delta, and republishes in full from its own heap store (encode 0.2 to 1.5 s, write 0.1 to 0.5 s at 16 000 x 10x in the probe, across the three hosts; the cold open is already paid by a full handle). Readers meanwhile read the old root (consistent, behind the files), and are dirty by the section 5 rule, since the dead writer's files raised events.
+- *Free pages after a death.* The next writer recomputes the free list from the live root (a scan of the page headers, milliseconds) and takes the largest stamp it finds as its counter.
+
+**6.4 A reader that finds no valid snapshot.** No file, wrong magic or layout version, both root slots invalid, a table or heap page whose stamp never matches after the bounded retries (1 000 in the probe), a checksum that fails after the retries, `state` unclean for longer than a grace period with no root progress, or dirty (section 5). It falls back to `CachedCampaign` with `ReadPath::Notify`, B's path, which is exact on its own. The counters of the fallback (how often, how long) are kept for the report. The first process that ever writes creates the file.
+
+## 7. The comparison: mapped copy or positional read
+
+Same snapshot file (built once on the Mac, shipped to the other hosts, 16 000 nodes, 208 000 records of the 16 000 x 10x master, 173 MB with 1 024 spare pages), same 30 reader processes, same writer at 100 updates/s, one process per reader, 20 s a run, runs shuffled, no idle-machine gate (the `load1` column records what else was running; on the Mac and dlb2 it includes the 30 readers themselves).
+
+- **Mapped** (`memmap2`, a new dependency): every shared word and every copied byte is an atomic load or store (relaxed for content, acquire and release for stamps and the root), so the copy of a page a writer may be rewriting is defined behaviour, not a plain `&[u8]` over memory another process writes. One `unsafe` block remains, the cast of the mapping's address to `&AtomicU64`, with its `SAFETY` note. A stalled reader that meets a reused page is caught by the stamp read after the copy.
+- **Positional** (`FileExt::read_at` on Unix, `seek_read` on Windows): one small read per word or per bundle into the reader's own buffer, stamps read before and after, same protocol. No `unsafe`, no dependency. The page cache holds one copy for all readers. **A finding on the brief's wording:** "stamps at both ends of the page" is not by itself enough. A single read of a page copies in address order, so a head stamp and a tail stamp can both be old while the middle is new if the writer overwrites in the same order. What carries the proof is the order: the writer stamps a page before it writes its bytes, and the reader reads the stamp again after its read (a separate call), so any overlap with the rewrite is seen. The probe uses that order and its planted mutant (stamp check off, grace 0) confirms the check is what detects it.
+
+Cases per mechanism: saturated lookup, saturated lookup with the node decoded, readers paced to exactly 300 reads/s in all (10 each), the stress run (grace 0, readers suspended 100 ms mid-read, stamp check on) and the planted torn write (the same without the check). Memory counted four ways: private bytes summed over the 30 readers, resident set summed over the 30 readers (a mapped page counts once per process, so this over-counts the mapping by design), the file's pages in the page cache (Linux and macOS: `mincore`; Windows: the file's size, an upper bound), and the total with shared pages once (Linux: `Pss` summed, plus the cache for the positional readers; macOS: private plus the cache; Windows: private plus the shared working set of the most-sharing reader for the mapping, private plus the file size for the positional). Mapped and positional totals are therefore comparable on Linux and macOS and only bounded on Windows.
+
+
+#### Mac (M3 Pro, 12 cores, 16 KiB pages, APFS)
+
+| case | mechanism | runs | reads/s (mean; range) | retries | torn | failed | read p50 / p99 us | private MB | RSS sum MB | page cache MB | total once MB | load1 |
+|:--|:--|--:|:--|--:|--:|--:|:--|--:|--:|--:|--:|--:|
+| lookup_gate | map | 3 | 3533069 (3004104 to 3886489) | 1 | 0 | 0 | 4.1 / 8.2 | 49 | 4839 | 173 | 221 | 3.6 to 34.7 |
+| lookup_gate | pos | 3 | 50789 (47385 to 56683) | 0 | 0 | 0 | 262.1 / 4194.3 | 46 | 191 | 173 | 218 | 13.7 to 50.6 |
+| decode_gate | map | 1 | 350785 (350785) | 1 | 0 | 0 | 32.8 / 262.1 | 60 | 4787 | 173 | 233 | 29.6 to 29.6 |
+| decode_gate | pos | 1 | 52575 (52575) | 0 | 0 | 0 | 262.1 / 4194.3 | 57 | 216 | 173 | 230 | 33.7 to 33.7 |
+| lookup_paced300 | map | 1 | 300 (300) | 0 | 0 | 0 | 32.8 / 131.1 | 48 | 348 | 173 | 221 | 34.3 to 34.3 |
+| lookup_paced300 | pos | 1 | 300 (300) | 0 | 0 | 0 | 65.5 / 262.1 | 46 | 192 | 173 | 219 | 36.6 to 36.6 |
+| stress_g0_check | map | 1 | 3413230 (3413230) | 302 | 0 | 0 | 4.1 / 8.2 | 49 | 4871 | 173 | 221 | 25.8 to 25.8 |
+| stress_g0_check | pos | 1 | 46339 (46339) | 35 | 0 | 0 | 262.1 / 4194.3 | 46 | 191 | 173 | 218 | 23.7 to 23.7 |
+| mutant_g0_nocheck | map | 1 | 3404054 (3404054) | 0 | 262 | 0 | 4.1 / 8.2 | 49 | 4871 | 173 | 221 | 33.5 to 33.5 |
+| mutant_g0_nocheck | pos | 1 | 67546 (67546) | 0 | 28 | 0 | 131.1 / 4194.3 | 46 | 192 | 173 | 219 | 38.0 to 38.0 |
+
+#### dlb2 (Linux, 28 cores, 4 KiB pages, ext4)
+
+| case | mechanism | runs | reads/s (mean; range) | retries | torn | failed | read p50 / p99 us | private MB | RSS sum MB | page cache MB | total once MB | load1 |
+|:--|:--|--:|:--|--:|--:|--:|:--|--:|--:|--:|--:|--:|
+| lookup_gate | map | 3 | 8460831 (8447681 to 8483779) | 0 | 0 | 0 | 4.1 / 8.2 | 5 | 5246 | 173 | 174 | 1.8 to 24.5 |
+| lookup_gate | pos | 3 | 1314892 (1312784 to 1318026) | 0 | 0 | 0 | 32.8 / 65.5 | 5 | 84 | 173 | 180 | 12.9 to 26.2 |
+| decode_gate | map | 1 | 463573 (463573) | 0 | 0 | 0 | 65.5 / 131.1 | 7 | 5278 | 173 | 177 | 20.3 to 20.3 |
+| decode_gate | pos | 1 | 379492 (379492) | 0 | 0 | 0 | 131.1 / 131.1 | 7 | 105 | 173 | 183 | 19.8 to 19.8 |
+| lookup_paced300 | map | 1 | 300 (300) | 0 | 0 | 0 | 65.5 / 262.1 | 5 | 555 | 173 | 86 | 24.8 to 24.8 |
+| lookup_paced300 | pos | 1 | 300 (300) | 0 | 0 | 0 | 65.5 / 262.1 | 5 | 84 | 173 | 180 | 9.8 to 9.8 |
+| stress_g0_check | map | 1 | 7588492 (7588492) | 447 | 0 | 0 | 4.1 / 8.2 | 5 | 5249 | 173 | 174 | 7.0 to 7.0 |
+| stress_g0_check | pos | 1 | 1142482 (1142482) | 1654 | 0 | 0 | 16.4 / 32.8 | 5 | 85 | 173 | 180 | 17.8 to 17.8 |
+| mutant_g0_nocheck | map | 1 | 7909448 (7909448) | 0 | 360 | 0 | 4.1 / 8.2 | 5 | 5248 | 173 | 175 | 17.7 to 17.7 |
+| mutant_g0_nocheck | pos | 1 | 1211991 (1211991) | 0 | 1730 | 0 | 16.4 / 32.8 | 5 | 85 | 173 | 180 | 23.1 to 23.1 |
+
+#### bic-msi (Windows 11, 20 logical cores, NTFS, CrowdStrike on)
+
+| case | mechanism | runs | reads/s (mean; range) | retries | torn | failed | read p50 / p99 us | private MB | RSS sum MB | page cache MB | total once MB | load1 |
+|:--|:--|--:|:--|--:|--:|--:|:--|--:|--:|--:|--:|--:|
+| lookup_gate | map | 3 | 1862258 (1829384 to 1890880) | 1 | 0 | 0 | 4.1 / 16.4 | 38 | 4742 | 173 | 191 | nan to nan |
+| lookup_gate | pos | 3 | 26326 (25260 to 27164) | 0 | 0 | 0 | 1048.6 / 8388.6 | 28 | 135 | 173 | 201 | nan to nan |
+| decode_gate | map | 1 | 95726 (95726) | 0 | 0 | 0 | 131.1 / 8388.6 | 42 | 4164 | 173 | 185 | nan to nan |
+| decode_gate | pos | 1 | 23827 (23827) | 0 | 0 | 0 | 1048.6 / 8388.6 | 31 | 148 | 173 | 204 | nan to nan |
+| lookup_paced300 | map | 1 | 300 (300) | 0 | 0 | 0 | 131.1 / 1048.6 | 38 | 206 | 173 | 40 | nan to nan |
+| lookup_paced300 | pos | 1 | 300 (300) | 0 | 0 | 0 | 4194.3 / 8388.6 | 28 | 135 | 173 | 201 | nan to nan |
+| stress_g0_check | map | 1 | 1724848 (1724848) | 141 | 0 | 0 | 4.1 / 16.4 | 38 | 4753 | 173 | 192 | nan to nan |
+| stress_g0_check | pos | 1 | 25032 (25032) | 0 | 0 | 0 | 1048.6 / 8388.6 | 28 | 135 | 173 | 201 | nan to nan |
+| mutant_g0_nocheck | map | 1 | 1640278 (1640278) | 0 | 81 | 0 | 8.2 / 16.4 | 38 | 4753 | 173 | 192 | nan to nan |
+| mutant_g0_nocheck | pos | 1 | 30503 (30503) | 0 | 0 | 0 | 1048.6 / 8388.6 | 28 | 135 | 173 | 201 | nan to nan |
+
+Rows: `data/mac.tsv`, `data/dlb2.tsv`, `data/bicmsi.tsv` (reads/s are totals over the 30 readers; percentiles are the upper edge of a log2 bucket; the lookup_gate rows are 3 runs, the others 1, as the brief asks for one run per mechanism per host; a `nan` load is Windows, which has no load average).
+
+#### The planted torn write and the stress run, rerun with a 1.5 s reader stall
+
+The first matrix stalled a reader 100 ms mid-read. On bic-msi the positional writer only reached about 800 updates/s, so it never reused the page a stalled reader held and the planted torn write (stamp check off, grace 0) went **undetected** (0 torn): a weak stress, not a safe reader. The stress and mutant cases were rerun on all three hosts with a 1.5 s stall (`SNAP_STALL_MS=1500`, a probe-only knob); rows in `data/*_stall.tsv`.
+
+| host | mechanism | stamp check on (grace 0): torn / retries | stamp check off (planted torn write): torn | writer updates/s (check off) |
+|:--|:--|:--|--:|--:|
+| Mac | map | 0 / 253 | 255 | 53137 |
+| Mac | pos | 0 / 140 | 100 | 10537 |
+| dlb2 | map | 0 / 272 | 293 | 22587 |
+| dlb2 | pos | 0 / 363 | 363 | 26790 |
+| bic-msi | map | 0 / 184 | 103 | 6818 |
+| bic-msi | pos | 0 / 14 | 31 | 1167 |
+
+
+### Findings of the comparison
+
+- **Both mechanisms are safe under the protocol, and the check is what protects them.** With the stamp check on, no torn read was delivered in either mechanism on any host (stress, grace 0); with it off, both delivered torn reads on every host after the stall was lengthened. The bundle checksum, independent of the stamps, is the oracle.
+- **Both ends of a page are not enough (the brief's wording).** See section 7: the proof is "stamp before the bytes, stamp read again after the read", not two stamps in one read.
+- **The per-process resident set over-counts a mapping.** 4.7 to 5.2 GB summed over 30 mapped readers is the same 173 MB counted 30 times; it is shown so that nobody reads it as the cost. The honest totals are the last column. Mapped and positional are within 4 to 10 MB of each other on Linux and macOS (positional: private pages plus the page cache). The Windows positional total is private plus the whole file, an upper bound, and the Windows mapped total is a lower bound, so the 10 MB gap there means nothing.
+- **Cost per read.** Per read the mapped lookup is 4 us at p50 on all three hosts and the positional one 33 us on dlb2 (about 24 calls), 262 us on the loaded Mac and about 1 ms on Windows with 30 readers saturating (about 4 ms for a reader that wakes from a 100 ms sleep, the paced case). At the 300 reads/s line the gap is irrelevant (30 readers need 10 reads/s each). A read that decodes the node costs about the same in both mechanisms on dlb2 (379 k against 464 k reads/s) and 4 to 7 times more positional on the Mac and Windows.
+- **Not measured here:** the page cache of the Windows positional readers (file size is an upper bound), more than one run of the non-gate cases per host, growth, and a positional reader that keeps the static index in its own memory.
+- **Deviations from the probe of `snapshot_probe`.** Its code (`7194d0f7`) with: a `Mode` switch behind one `Snap` type; the mapped copies through atomic word loads and stores instead of `copy_nonoverlapping` (the writer too); the page copy in the writer through a buffer; the growth and several no-gate cases removed; the memory sample extended with the resident set and the page cache. The snapshot file was built once on the Mac (29 s through the store) and shipped by `scp` to dlb2 and bic-msi, so all three hosts read the same bytes. The probe was never committed and is deleted.
+
+
+## 8. Memory, honestly
+
+- A **reader** on the snapshot holds a buffer and counters: 5 to 49 MB across 30 processes (private, section 7), against 29.8 GB for 30 handles in the baseline (about 1 GB each). The file's pages sit once in the page cache, 173 MB here (it grows with the campaign, about 105 MB of bundles at 16 000 x 10x).
+- A **writer** is a full handle: about 1 GB. So is a **fallback reader** while it lasts. E's saving is the processes that read and never write, and the stretches in which nothing external changed.
+- The snapshot file on disk is about 105 MB of bundles, a 0.8 MB index and spare pages for the grace period: a page freed by an update cannot be reused for the grace (2 s), so the spare pool must cover 2 pages x rate x grace, about 77 MiB at 300 updates/s (probe report, section 3).
+
+## 9. Not built
+
+- A daemon, a background service, a reader table, a lock held by readers.
+- Several writers (section 9).
+- `Campaign` materialised in a reader, the op index in the snapshot, a typed zero-copy layout (rkyv or similar).
+- Replacing or deleting the snapshot file while readers hold it on Windows (the probe only grew it, and only mapped), and growing it under positional readers (a growth costs nothing for them, since nothing is mapped; the mapped growth cost 27 ms a remap on Windows in the probe).
+- Any change to the files of the campaign: the snapshot is derived data and can be deleted at any time; a reader then falls back.
+
+### Several writers (not built; feeds `architecture_v1`)
+
+Eliott asked whether writers could lock per unit (page) and write in parallel. Today's write path has these global things, each of which would have to be split first: **the write lock** is one advisory lock per campaign (`.rdm/lock`), and the write algorithm's steps 3 to 6 (read from disk, check, apply, update the cache) run inside it; **`tree_rev`** is one value over every node's rev, so any two writes conflict on it, and `expected_tree_rev` is judged under the lock; **the reverse index** (parent to children) and the **order keys** of siblings are shared by writes under the same parent, and an order-key rebalance rewrites siblings; **the op-id replay** reads the op index under the lock, and the index maps an op id to records anywhere in the campaign; **history** (amendments, comments, the git stamp's relation to them) is appended per node but ordered and verified campaign-wide. A per-page lock needs, at least: a lock per node or subtree in place of the campaign lock, a commutative or per-subtree `tree_rev`, a reverse index and order keys with per-parent ownership, an op index that is itself concurrent or partitioned, and a rule for the history's order. The snapshot would also need a free-page list and a stamp counter inside the file, since the probe's writer rebuilds both from the live root when it starts.
+
+## 10. Cost of E's own build and the gates this note answers
+
+- Build of the first snapshot: encode 0.2 to 1.5 s and write 0.1 to 0.5 s from a handle that is already open (probe, three hosts). Cold open is not E's cost.
+- Gates of the leaf (spec): the I10 oracle for the E variant on three OS (depends on the ruling of section 5), the torn-read guard seen red, reads/s with 30 readers on the real store per host, the hot path without a mutex (section 4), the verdict against R08 section 3.
+
+## 11. What I recommend, and what I need
+
+**Recommendation: positional reads (`read_at`, `seek_read`).** It holds the 300 reads/s line on every host with the least margin of 88 times (bic-msi, 26 326 saturated reads/s against 300; the Mac 169 times, dlb2 4 400 times), it uses the same memory as the mapping once the page cache is counted (about 180 to 220 MB for 30 readers at 16 000 x 10x against 29.8 GB for 30 handles), it detects a planted torn write on every host, and it needs **no `unsafe` and no new dependency**, which the brief makes the default when it holds. The mapped read is 6 to 70 times faster per lookup and I would take it only if a later measurement shows reads that must beat the positional cost, which no gate asks for. If it is taken, the price is `memmap2`, one `unsafe` block with its `SAFETY` note, and 27 ms per remap on Windows when the file grows.
+
+Needs from the coordinator or Eliott before code, with my default in brackets:
+1. The freshness rule of section 5 [reader dirty on watcher event or git-stamp move; fall back to B; offer the flagged stale answer as the first version].
+2. Whether a writer holding 1 GB is acceptable for E's memory claim (section 8) [yes; say it in the report].
+3. The macOS 12 ms lag for a reader [accept and state it].
+4. The read API of section 3 (per node, owned values) [yes].
+5. Step 2 may touch `crates/rdm-engine/src/` (new `snapshot.rs`, a publish call in `write.rs`, `ReadPath::Snapshot`), `Cargo.toml` is not touched if the positional reader is chosen.
+
+I am stopping here, as the brief says, and will write no engine code before the go.
