@@ -429,12 +429,14 @@ closes it.
   change has it, and a cached read equals a cold read at that moment (I10) with no delivery window. Linux reads inotify
   without blocking; Windows reads each outstanding `ReadDirectoryChangesW` with a no-wait completion check, and a
   zero-length completion or `ERROR_NOTIFY_ENUM_DIR` is an overflow. Neither has a thread or a lock.
-- *macOS delivers about 11 ms late.* FSEvents hands a change to the watcher's thread about 11 ms after it (measured:
-  median 11.2 ms, maximum 11.5 ms on one run), so a read made inside that window does not see it. By Eliott's ruling
-  (2026-12-10), **on macOS I10 for changes made outside the handle holds up to the FSEvents delivery window, about 11 ms;
-  `read_verified` is exact, and so are the writes through the handle**: a write updates its own entries, and a recovery it
-  ran makes its next read run A's check. A write's checks (replay, `expected_tree_rev`) judge another process's change
-  only once it has been delivered; the node files a write touches are read from the disk as always.
+- *macOS delivers late, by an amount nobody controls.* FSEvents hands a change to the watcher's thread after a delay of
+  its own. Measured through the engine on a quiet machine it is about 21 ms (median 20.9 to 21.6 ms, maximum 25.5 ms, three
+  runs of 300 changes each); a probe of `notify` alone had measured about 11 ms. It is longer when `fseventsd` is behind: the
+  first change after a 208 000-file working copy was made was not delivered within 100 ms. A read made inside the delay
+  does not see the change. By Eliott's ruling (2026-12-10), **on macOS I10 for changes made outside the handle holds up to
+  the FSEvents delivery window; `read_verified` is exact, and so are the writes through the handle**: a write updates its own
+  entries, and a recovery it ran makes its next read run A's check. A write's checks (replay, `expected_tree_rev`) judge
+  another process's change only once it has been delivered; the node files a write touches are read from the disk as always.
 - *The git stamp and the history guard.* The stamp is read on every read. A stamp move with a healthy watcher runs A's walk
   once (the node files by listing, the history by name), not the full verification: a rewrite of a history file under its
   name is an event, so the watcher hears it. **This departs from the narrowed promise of `check_nodes`** (history files
