@@ -1,0 +1,15 @@
+22:19:35 readers=30 rss_kb=160260 pss_kb=28735 snapshot_bytes=159684736 load=3.07, 4.97, 4.92
+22:19:42 readers=30 rss_kb=160260 pss_kb=28731 snapshot_bytes=159684736 load=5.23, 5.39, 5.05
+22:19:48 readers=30 rss_kb=160260 pss_kb=28715 snapshot_bytes=159684736 load=7.21, 5.79, 5.19
+22:19:56 readers=30 rss_kb=160260 pss_kb=28735 snapshot_bytes=159684736 load=10.80, 6.61, 5.46
+22:20:02 readers=30 rss_kb=160260 pss_kb=28735 snapshot_bytes=159684736 load=12.41, 7.01, 5.60
+22:20:15 readers=30 rss_kb=159400 pss_kb=28623 snapshot_bytes=159684736 load=14.33, 7.70, 5.84
+22:20:23 readers=30 rss_kb=159400 pss_kb=28578 snapshot_bytes=159684736 load=15.59, 8.07, 5.97
+22:20:30 readers=30 rss_kb=159400 pss_kb=28623 snapshot_bytes=159684736 load=17.89, 8.81, 6.24
+22:20:37 readers=30 rss_kb=159400 pss_kb=28623 snapshot_bytes=159684736 load=18.86, 9.16, 6.36
+22:20:43 readers=30 rss_kb=159400 pss_kb=28623 snapshot_bytes=159684736 load=20.72, 9.88, 6.63
+22:20:56 readers=30 rss_kb=160908 pss_kb=28741 snapshot_bytes=159684736 load=20.01, 10.07, 6.72
+22:21:03 readers=30 rss_kb=160908 pss_kb=28694 snapshot_bytes=159684736 load=20.81, 10.40, 6.85
+22:21:10 readers=30 rss_kb=160908 pss_kb=28741 snapshot_bytes=159684736 load=22.39, 11.08, 7.11
+22:21:17 readers=30 rss_kb=160908 pss_kb=28741 snapshot_bytes=159684736 load=23.08, 11.41, 7.24
+22:21:24 readers=30 rss_kb=160908 pss_kb=28741 snapshot_bytes=159684736 load=24.22, 12.04, 7.49

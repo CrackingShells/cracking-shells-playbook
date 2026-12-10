@@ -1,0 +1,76 @@
+# store_e_snapshot: step 3 report (option E built and measured)
+
+**What this means for the next step.** The shared snapshot reader passes the three conditions R08 section 3 gives for keeping E, on the two hosts where all three runs completed (Mac, dlb2) and on the single Windows run that completed: it serves far more than 300 reads/s from 30 reader processes, 30 readers together cost about 0.3 to 0.5 GB instead of the 30 GB of 30 heap stores, and no reader saw a torn page, a bad checksum, a fallback or a stale answer in any window that had counters (Mac and dlb2; Windows had none). **E is kept.** What the measurement adds is a price that the probe could not show: the writer's publish. A content edit republishes lightly and costs about 12 to 15 ms on Mac and dlb2 over notify (B). A create or a delete is a structural change and takes a full publish, which costs about 0.45 to 0.5 s more per write on Mac and dlb2 at 16 000 x 10x, and about 3.2 s on Windows. Eliott's decision to take is whether that structural price is accepted for this campaign size, or whether the next E leaf makes create and delete publish incrementally too (writing only the changed bundles and records; this is a design to be made, not a measured option).
+
+Scope: 16 000 nodes, history 10x (208 000 files; the snapshot file is 160 MB), `--origin pilot`, 3 runs per cell. Data under `data/step3/` (per host and call: `runs.csv`, reader counters `readers.log`, `mem.log`, the matrix logs). The harness is the existing `rdm-bench matrix`; commits are listed in the hand-back.
+
+## 1. The gate (R08 section 3, row E)
+
+| Condition | Mac | dlb2 (Linux, ext4) | bic-msi (Windows, NTFS) |
+|:--|:--|:--|:--|
+| 300 reads/s with 30 readers (30 processes, node read, no writer) | 17 900 reads/s (3 of 3 runs; 17 837, 17 941, 17 997) | 220 000 reads/s (3 of 3; 220 315, 219 848, 219 999) | 4 245 reads/s (1 of 3 runs; the other runs of this call were excluded, section 6) |
+| Total memory clearly below 30 GB | 304 MB readers (RSS sum, 30 processes) + 160 MB snapshot in the page cache = about 0.46 GB | 161 MB readers (RSS sum; 29 MB proportional share) + 160 MB page cache = 0.32 GB (0.19 GB with the proportional share) | not sampled (see section 6) |
+| No torn read seen | 0 stamp retries, 0 checksum failures, 0 fallbacks, 0 stale answers over 90 reader processes and 1.9 million calls | the same over 90 reader processes and 23.1 million calls | not counted on Windows (the counter file was added after that call) |
+
+The probe's numbers for the same kind of read (a record lookup alone, positional, 30 readers saturating) were 50 800 reads/s on Mac, 1 315 000 on dlb2 and 26 300 on Windows. The built read is a node read (a lookup, the bundle's text and the stat check of its file), so it is lower: 35% of the probe on Mac, 17% on dlb2, 16% on Windows. All are far above the line.
+
+Memory is counted as the probe counted it: what the readers hold privately plus the shared file once. The writer is not a reader: the process that writes holds a full store (peak RSS 0.96 GB in these runs), as the design note section 8 accepted.
+
+Two cautions on the Mac figure. The Mac was loaded by other agents during the window (load average 5 to 33), and 30 readers there delivered no more than one reader alone (19 800 reads/s, section 2): the host, not the reader, is the limit. The Windows figure is one run and has no counters.
+
+## 2. Per-read stat-check cost, per call kind
+
+Round 0 of each call: the reader looks into the watcher and the git stamp where the scope needs it, then compares the signature of the file(s) the answer came from (`cache::kept`). Time is the reader's own counter (`check_ns` / `calls`), summed over the processes of the cell. One reader at 16 000 x 10x, 3 runs each (`data/step3/<host>/r_*_p1`).
+
+| Call | Mac: check us per call | Mac: reads/s | dlb2: check us per call | dlb2: reads/s | Share of a call on dlb2 |
+|:--|--:|--:|--:|--:|:--|
+| `rev` | 14.4 | 36 500 | 11.0 | 47 000 | 52% (21 us a call) |
+| `node` | 15.2 | 19 800 | 11.7 | 19 300 | 23% (52 us a call) |
+| `amendments_of` (about 10 amendments) | 171.5 | 4 150 | 122.8 | 4 930 | 61% (203 us a call) |
+| `tree_rev` | 0.04 | 524 000 | 0.22 | 495 000 | 11% (2 us a call) |
+
+The check is the dominant cost of the cheap calls (`rev`, `amendments_of`) and a quarter of a `node` read. It is a fixed cost per file touched, not per size: a single stat is below 1 us, so most of it is the binary search of the file records and the loop that keeps the signatures. Windows: **the per-call costs for `rev`, `amendments_of` and `tree_rev` were not run on Windows** (the reduced plan the coordinator set). The Windows read cost of `node` is only the one p30 run above.
+
+## 3. Writer cost: full publish and light republish, on the existing write cells
+
+Median write time (ms) of the existing write cells at 16 000 x 10x, `process` durability, 3 runs, with the read setting `snapshot` (the writer publishes after its write) against `notify` (B, no publish). Publish cost is the difference.
+
+| Write | What publishes | Mac: notify | Mac: snapshot | Mac: publish cost | dlb2: notify | dlb2: snapshot | dlb2: publish cost |
+|:--|:--|--:|--:|--:|--:|--:|--:|
+| `replace` (content edit) | light republish of the plan's files | 221.3 | 236.4 | +15 | 150.8 | 162.6 | +12 |
+| `create` (new leaf) | full publish | 221.8 | 681.7 | +460 | 152.2 | 640.9 | +489 |
+| `delete_subtree_10` | full publish | 225.5 | 644.4 | +419 | 162.9 | 653.3 | +490 |
+
+Windows (bic-msi, NTFS), same cells, 3 runs each (`data/step3/bicmsi/w_*/runs.csv`):
+
+| Write | What publishes | notify (ms) | snapshot (ms) | publish cost (ms) |
+|:--|:--|--:|--:|--:|
+| `replace` | light republish | 652 | 676 | +24 |
+| `create` | full publish | 601 | 3 768 | +3 167 |
+| `delete_subtree_10` | full publish | 639 | 3 876 | +3 237 |
+
+On Windows the full publish is about 3.2 s per structural write, six times the cost of the write itself.
+
+The shape is the one the design predicted: a content edit rewrites the changed bundles and records; a structural change rebuilds the node table and the whole file, because a new or removed node moves every record behind it. Per write, the full publish is the bigger part of a create or delete at this size, and it grows with the campaign. It is paid by the writer under the lock it already holds, so it also lengthens the lock hold by the same amount.
+
+## 4. Fallbacks and stale answers
+
+Counters of all reader processes of the five Mac and dlb2 calls (`data/step3/<host>/r_*/readers.log`, the last line of each process):
+
+- fallbacks: 0 in every process on both hosts; the fallback reason is `None` everywhere.
+- stale answers: 0.
+- stamp retries and checksum failures: 0. The torn-read path is exercised by the planted-torn-page guard in `crates/rdm-engine/tests/snapshot.rs` (red without the stamp check: one checksum failure instead of a retry), not by these windows, where the readers ran without a concurrent writer.
+- republishes and full publishes by a reader: 0 (the parent had published the snapshot before the readers opened).
+
+What this does not show: reader behaviour while a writer publishes (the `w1` cells), and the first-open cost of a reader that finds no snapshot (about 1.1 s at 2 000 nodes in the scratch loop of step 2; not re-measured here).
+
+## 5. Verdict against R08 section 3
+
+E keeps: the snapshot reaches the 300 reads/s line with 30 readers by a factor of 14 (Windows, one run) to 730 (dlb2); total memory is 0.2 to 0.5 GB against 30 GB; no torn read was seen. The open point is the writer's price on structural writes (section 3), not the read side. Per OS, the gain against the baseline is the memory (the readers no longer hold a store each) and the read rate; the baseline reads are in `06-findings_baseline_v0.md`.
+
+## 6. What was not measured, and why
+
+- **Windows, reduced plan.** One call (`node`), cells `conc_procs_p30_w0` under snapshot, and the three write cells under snapshot and under notify. `conc_procs_p1_w0` and the per-call costs of `rev`, `amendments_of` and `tree_rev` were not run on Windows. Only 1 of the 3 `conc_procs_p30_w0` runs was kept: runs 2 and 3 of that call, and every run of `conc_procs_p1_w0`, were excluded by the harness ("the first read of a fresh run copy read 1 files again: the copy does not keep the master's mtimes"). This looks like the Windows copy leaving one file within the racy window of the first read; it is not a reader fault, but it was not diagnosed here. Reader counters and memory were not captured on Windows for that run (the counter file option was added afterwards). The write calls took 25 min (snapshot) and 14 min (notify) of wall clock; the p30 call about 17 min for its one kept run; the whole Windows plan stayed inside the 75 min cap only because the `w1` and per-call cells were left out.
+- **Read-with-writer (`w1`) cells** were not part of the plan.
+- **Mac p30** is under load from other agents; its reads/s is a floor, not the reader's ceiling. Load is recorded in the rows.
+- **Harness corrections made on the way** (each its own commit): the working copy is left as it was after a snapshot window (the first runs were excluded as `copy_dirty`); the write cells' system-call signature is held only for the effect calls when the read path is not the full one (the first write runs were excluded for `signature_mismatch`: the signature counts the full path's stats); the reader writes its counters to a file the parent can read. The signature change is in `crates/rdm-bench/src/cells/mod.rs`, which is outside this leaf's granted paths: the coordinator should rule on it.

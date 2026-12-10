@@ -1,0 +1,48 @@
+== w_snapshot_create 21:54:41  21:54:41 up 36 days,  2:43,  3 users,  load average: 0.46, 2.30, 3.82
+projected 14s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_create_process 16000x10: 3 runs, 13s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.43
+projected 14s against actual 25s (wall clock, ratio 1.81)
+  write: projected 13.3 s, actual 22.4 s
+   exit 0 21:55:07
+== w_snapshot_replace 21:55:07  21:55:07 up 36 days,  2:43,  3 users,  load average: 0.65, 2.19, 3.75
+projected 14s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_replace_process 16000x10: 3 runs, 13s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.41
+projected 14s against actual 21s (wall clock, ratio 1.49)
+  write: projected 13.3 s, actual 18.0 s
+   exit 0 21:55:29
+== w_snapshot_delete 21:55:29  21:55:29 up 36 days,  2:44,  3 users,  load average: 0.84, 2.11, 3.68
+projected 22s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 21s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.42
+projected 22s against actual 41s (wall clock, ratio 1.85)
+  write: projected 21.5 s, actual 38.1 s
+   exit 0 21:56:11
+== w_notify_create 21:56:11  21:56:11 up 36 days,  2:44,  3 users,  load average: 0.92, 1.97, 3.56
+projected 14s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.8 us a file, copy 0.0 us a file)
+  write_create_process 16000x10: 3 runs, 13s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.43
+projected 14s against actual 19s (wall clock, ratio 1.36)
+  write: projected 13.3 s, actual 16.3 s
+   exit 0 21:56:31
+== w_notify_replace 21:56:31  21:56:31 up 36 days,  2:45,  3 users,  load average: 1.02, 1.92, 3.51
+projected 14s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_replace_process 16000x10: 3 runs, 13s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.41
+projected 14s against actual 19s (wall clock, ratio 1.37)
+  write: projected 13.3 s, actual 16.3 s
+   exit 0 21:56:51
+== w_notify_delete 21:56:51  21:56:51 up 36 days,  2:45,  3 users,  load average: 1.01, 1.86, 3.46
+projected 22s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 21s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.46
+projected 22s against actual 36s (wall clock, ratio 1.65)
+  write: projected 21.5 s, actual 33.6 s
+   exit 0 21:57:28
