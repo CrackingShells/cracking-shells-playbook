@@ -620,31 +620,12 @@ fn from_text<T: Stored>(file: &str, text: &str) -> Result<T, Fault> {
 // ---------------------------------------------------------------------------------------------
 // The file
 
-// Positional reads this thread made of a snapshot file, for the guard on the cost of a call.
-#[cfg(feature = "test-support")]
-thread_local! {
-    static PREADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// How many positional reads of a snapshot file the calling thread has made.
-#[cfg(feature = "test-support")]
-#[must_use]
-pub fn preads_on_this_thread() -> u64 {
-    PREADS.with(std::cell::Cell::get)
-}
-
 fn fingerprint() -> u64 {
     digest(b"rdm snapshot hash probe")
 }
 
-fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
-    #[cfg(feature = "test-support")]
-    PREADS.with(|c| c.set(c.get() + 1));
-    os_read_at(f, buf, off)
-}
-
 #[cfg(unix)]
-fn os_read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
+fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(f, buf, off)
 }
 
@@ -654,7 +635,7 @@ fn write_at(f: &File, buf: &[u8], off: u64) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn os_read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
+fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
     let mut done = 0;
     while done < buf.len() {
         let n = std::os::windows::fs::FileExt::seek_read(
@@ -2709,18 +2690,6 @@ impl SnapshotReader {
 struct Looked {
     files: BTreeSet<(RecordKind, String)>,
     sweep: bool,
-}
-
-/// When the snapshot was last swept, in ms since the epoch, as it records it. For the guard that
-/// it is the time the sweep began.
-///
-/// # Errors
-/// `Io` if the snapshot cannot be read.
-#[cfg(feature = "test-support")]
-pub fn swept_ms_of(root: &Path) -> io::Result<u64> {
-    Live::open(root)
-        .map(|live| live.meta.swept_ms)
-        .map_err(|_| io::Error::other("no readable snapshot"))
 }
 
 /// Overwrites the hash fingerprint of the snapshot with one a build with another hash would have
