@@ -323,3 +323,27 @@ writers fail `Locked` meanwhile; `children`/`subtree_rev` are O(all nodes) per c
 never measured filled; whether the oracle ran on three OS (it ran here only; CI runs it on merge).
 
 **Footprint.** Cargo in the background on the shared target dir, by recorded PID; no benchmark; no scratch kept.
+
+## 14. Fix round 1: what the coordinator changed and what the build did differently
+
+- **Finding 2, no lock in the clean case (coordinator's change).** A sweep (after a gap, a moved git stamp, a failed
+  republish, or the opening of a reader) compares the directories with the snapshot **without the lock**: listing, stat,
+  `kept`, and bytes only for a moved signature. Nothing different: the reader records the sweep's start and the git stamp it
+  saw in its own memory (`SnapshotReader.swept`), publishes nothing and answers exact. Something different: it takes the
+  lock, looks at those files again under it, and republishes them as before. *Race, in two lines:* a writer part-way through
+  a change shows up as a difference (the file is already replaced and the snapshot not yet brought up to it), and a
+  difference is always looked at again under the lock, where no writer runs; a change that lands after the sweep began is a
+  new event for the watcher, and the sweep only ever claims "equal as of when it began".
+- **Finding 3.** The republish keeps its lock through the full build, so one process builds. A waiter that gets the lock
+  next finds the files equal (`Outcome::Nothing`: nothing written, no commit, no new generation).
+- **Finding 7.** Not a list of keys but a pattern naming every field of `Leaf`, `Directory` and `Step` with no `..`: a new
+  field does not compile until it is placed in the shape or marked `_` with its reason. No test row: the compiler is the
+  guard.
+- **Finding 8.** `Image::read_into` into a stack buffer; `Live::run` defers the stamp check of a query to its end and
+  re-checks each page once; `follow_root` reads two generations of 8 bytes. A call in `differs` and in the unlocked sweep
+  runs against the generation held (`attempt_here`) and reads the root only if a page disagrees. A warm `rev` at 2 000
+  nodes: 41 positional reads before, 26 after. Not built: a page cache in the reader (memory per reader).
+- **Finding 6 (held).** SHA-256 is 1.27 to 1.6 times slower than the current hash on this Mac (2 650 MB/s against 3 400 to
+  4 200 MB/s, section 13's probe in `01-report.md`, section 7). Under the coordinator's rule the swap of `cache::digest` waits
+  for a ruling; `LAYOUT` stays 1.
+- **Finding 10.** Kept, documented as instrumentation.
