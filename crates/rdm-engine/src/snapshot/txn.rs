@@ -342,6 +342,7 @@ impl<'a> Txn<'a> {
         add: &[NodeRec],
         remove: &BTreeSet<String>,
     ) -> Result<bool, Fault> {
+        crate::span!(crate::span::IO, "snapshot.splice_nodes");
         let n = self.meta.nodes_n;
         let after = (n + big(add.len())).saturating_sub(big(remove.len()));
         if after > self.meta.nodes_cap {

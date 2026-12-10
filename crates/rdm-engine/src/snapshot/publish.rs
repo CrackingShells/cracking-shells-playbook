@@ -204,7 +204,10 @@ fn refresh_files(
         .filter(|(kind, name)| kind.is_record_file(name))
         .map(|(kind, name)| (*kind, name.as_str()))
         .collect();
-    let locs = find_files(txn, &wanted)?;
+    let locs = {
+        crate::span!(crate::span::IO, "snapshot.find_files");
+        find_files(txn, &wanted)?
+    };
     for ((kind, name), loc) in wanted.iter().zip(locs) {
         let (kind, name) = (*kind, *name);
         // Nodes come first in the set, and comments and amendments look their node up.
@@ -332,6 +335,7 @@ fn refresh_files(
         _ => None,
     };
     if cross_file.is_some() || !edit.drop.is_empty() || !edit.add.is_empty() {
+        crate::span!(crate::span::COMPUTE, "snapshot.diagnostics_edit");
         let mut list = read_diagnostics(txn)?;
         let before = list.clone();
         if let Some(campaign) = cross_file {
@@ -346,6 +350,7 @@ fn refresh_files(
         }
     }
     if revs_changed {
+        crate::span!(crate::span::COMPUTE, "snapshot.tree_rev");
         let mut revs: BTreeMap<NodeId, Rev> = BTreeMap::new();
         scan_nodes(txn, |r| {
             let id = NodeId::parse(&r.id).map_err(|_| Fault::Invalid("a node id is garbled"))?;
