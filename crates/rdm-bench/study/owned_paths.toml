@@ -541,6 +541,16 @@ globs = [
     "__reports__/rdm_read_path_efficiency/leaves/store_d_typed_decode/**",
 ]
 
+[owner.store_e_incremental_publish]
+kind = "leaf"
+level = 13
+globs = [
+    # Amendment A7 (Eliott, 2026-12-11): the writer patches the shared snapshot in place on a structural write.
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__reports__/rdm_read_path_efficiency/leaves/store_e_incremental_publish/**",
+]
+
 [owner.rerun_mac]
 kind = "leaf"
 level = 14

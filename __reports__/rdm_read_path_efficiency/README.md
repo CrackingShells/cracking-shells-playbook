@@ -74,6 +74,14 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
   files becomes every change a real actor makes, seen at the next git operation or diagnostics call; node files
   keep the full promise.
 
+## Rulings (Eliott, 2026-12-11)
+
+- **Readers run as one long-lived process per agent:** a new reader pays one unlocked sweep on its first tree call
+  (about 0.6 s on the Mac at 16 000 x 10x), so the price is paid once per agent, not per command.
+- **A structural write under E is patched in place (amendment A7):** a create or delete rebuilds the snapshot today,
+  +3.2 s per write on Windows and +0.45 to 0.5 s on Mac and Linux; leaf `store_e_incremental_publish`
+  (`leaves/store_e_snapshot/02-incremental_publish_estimate.md`).
+
 ## Status
 
 Open. M1 merges with this as a limit of its implementation (Eliott, 2026-11-26). After the test-helper fix
