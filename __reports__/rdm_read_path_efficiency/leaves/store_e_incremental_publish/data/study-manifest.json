@@ -1,0 +1,124 @@
+{
+  "contract_version": 1,
+  "study": "store_e_incremental_publish: in-place snapshot publish, write cost and node-read rerun",
+  "research_questions": [
+    "What does a structural write (create, delete_subtree_10) cost under the in-place snapshot publish at 16 000 nodes x 10x history, against notify and against the full rebuild of option E, on Mac, Linux and Windows?",
+    "Do node reads still meet the 30-reader gate after the change?"
+  ],
+  "statistical_questions": [
+    "Per host and cell, the difference of the median write time (3 runs) of setting snapshot minus notify, reported as a point difference with the run range (three runs per cell: no test, an estimate)."
+  ],
+  "protocol_version": "store_e_incremental_publish step 3, harness commit 549332d8 (profile spans) on 0b5d03db",
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.tsv",
+      "format": "tsv",
+      "origin": "pilot",
+      "unit": "host",
+      "dictionary": {
+        "variables": [
+          {
+            "name": "host",
+            "type": "string",
+            "role": "id",
+            "description": "Host: mac, dlb2 (Linux ext4) or bicmsi (Windows NTFS).",
+            "allowed_values": [
+              "mac",
+              "dlb2",
+              "bicmsi"
+            ]
+          },
+          {
+            "name": "cell",
+            "type": "string",
+            "role": "id",
+            "description": "Matrix cell name.",
+            "allowed_values": [
+              "write_create_process",
+              "write_delete_subtree_10_process",
+              "conc_procs_p1_w0",
+              "conc_procs_p30_w0"
+            ]
+          },
+          {
+            "name": "setting",
+            "type": "string",
+            "role": "id",
+            "description": "Read setting the cell ran under: notify, snapshot.",
+            "allowed_values": [
+              "notify",
+              "snapshot"
+            ]
+          },
+          {
+            "name": "run",
+            "type": "integer",
+            "role": "id",
+            "description": "Run index within the cell (0 to 2).",
+            "units": "unitless"
+          },
+          {
+            "name": "median_ms",
+            "type": "number",
+            "role": "outcome",
+            "description": "Median write time of a run; NA for read cells.",
+            "units": "ms",
+            "missing_codes": [
+              "NA"
+            ]
+          },
+          {
+            "name": "reads_per_s",
+            "type": "number",
+            "role": "outcome",
+            "description": "Reads per second of a read-cell run; NA for write cells.",
+            "units": "reads per second",
+            "missing_codes": [
+              "NA"
+            ]
+          },
+          {
+            "name": "load_avg_1m",
+            "type": "number",
+            "role": "covariate",
+            "description": "1-minute load average at the run (NA on Windows; its load is in matrix logs).",
+            "units": "unitless",
+            "missing_codes": [
+              "NA"
+            ]
+          },
+          {
+            "name": "peak_rss_bytes",
+            "type": "number",
+            "role": "covariate",
+            "description": "Peak resident size of the cell process (reader process for read cells).",
+            "units": "bytes",
+            "missing_codes": [
+              "NA"
+            ]
+          },
+          {
+            "name": "excluded",
+            "type": "integer",
+            "role": "covariate",
+            "description": "1 when the harness excluded the run.",
+            "units": "unitless",
+            "missing_codes": [
+              "NA"
+            ]
+          }
+        ]
+      },
+      "provenance": {
+        "instrument": "rdm-bench matrix, release build (profile build for write cells), RDM_BENCH_SHA store_e_incr_0b5d03db",
+        "dates": {
+          "start": "2026-12-11",
+          "end": "2026-12-11"
+        },
+        "code_commit": "549332d8"
+      }
+    }
+  ],
+  "evolution_log": []
+}

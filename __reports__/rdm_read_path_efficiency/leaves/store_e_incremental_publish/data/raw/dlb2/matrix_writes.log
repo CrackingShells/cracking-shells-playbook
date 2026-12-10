@@ -1,0 +1,36 @@
+== w_snapshot_delete 02:04:58  02:04:58 up 36 days,  6:53,  3 users,  load average: 0.93, 0.48, 0.26
+rdm-bench: master of 16000 nodes, history 10
+projected 22s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 21s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.43
+projected 22s against actual 33s (wall clock, ratio 1.50)
+  write: projected 21.5 s, actual 30.2 s
+  exit 0 02:05:32
+== w_notify_create 02:05:32  02:05:32 up 36 days,  6:54,  3 users,  load average: 0.96, 0.54, 0.29
+rdm-bench: master of 16000 nodes, history 10
+projected 14s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_create_process 16000x10: 3 runs, 13s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.44
+projected 14s against actual 17s (wall clock, ratio 1.21)
+  write: projected 13.3 s, actual 14.0 s
+  exit 0 02:05:50
+== w_notify_delete 02:05:50  02:05:50 up 36 days,  6:54,  3 users,  load average: 0.97, 0.56, 0.30
+rdm-bench: master of 16000 nodes, history 10
+projected 22s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 21s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.41
+projected 22s against actual 34s (wall clock, ratio 1.54)
+  write: projected 21.5 s, actual 31.2 s
+  exit 0 02:06:25
+== w_snapshot_create 02:06:25  02:06:25 up 36 days,  6:55,  3 users,  load average: 0.99, 0.61, 0.32
+rdm-bench: master of 16000 nodes, history 10
+projected 14s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.7 us a file, copy 0.0 us a file)
+  write_create_process 16000x10: 3 runs, 13s
+jobs=3 sessions=3 host=dlb2 build_profile=on failures=0 checkpoints=1 checkpoint_s=0.43
+projected 14s against actual 19s (wall clock, ratio 1.34)
+  write: projected 13.3 s, actual 15.8 s
+  exit 0 02:06:45

@@ -1,0 +1,32 @@
+ÿþ== w_notify_create 2026-12-11T02:51:14 load=2
+rdm-bench: master of 16000 nodes, history 10
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 1 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.9 us a file, copy 0.0 us a file)
+  1 cells have no row in the table and are not in the figure
+jobs=3 sessions=3 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=0.98
+projected 1s against actual 11m (wall clock, ratio 573.24)
+  exit 0 2026-12-11T03:05:33
+== w_snapshot_delete 2026-12-11T03:05:33 load=6
+rdm-bench: master of 16000 nodes, history 10
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 1 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 3.8 us a file, copy 0.0 us a file)
+  1 cells have no row in the table and are not in the figure
+jobs=3 sessions=3 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=1.13
+projected 1s against actual 11m (wall clock, ratio 886.28)
+  exit 0 2026-12-11T03:19:49
+== w_notify_delete 2026-12-11T03:19:49 load=1
+rdm-bench: master of 16000 nodes, history 10
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 1 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 4.4 us a file, copy 0.0 us a file)
+  1 cells have no row in the table and are not in the figure
+jobs=3 sessions=3 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=0.83
+projected 1s against actual 11m (wall clock, ratio 752.01)
+  exit 0 2026-12-11T03:33:52
+== w_snapshot_create 2026-12-11T03:33:52 load=7
+rdm-bench: master of 16000 nodes, history 10
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 1 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 4.6 us a file, copy 0.0 us a file)
+  1 cells have no row in the table and are not in the figure
+jobs=3 sessions=3 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=0.87
+projected 1s against actual 11m (wall clock, ratio 727.77)
+  exit 0 2026-12-11T03:47:59

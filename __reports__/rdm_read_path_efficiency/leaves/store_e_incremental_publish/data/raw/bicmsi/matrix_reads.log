@@ -1,0 +1,17 @@
+ÿþ== r_node_p1 2026-12-11T03:48:58 load=2
+rdm-bench: master of 16000 nodes, history 10
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 1 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.5 us a file, copy 0.0 us a file)
+  1 cells have no row in the table and are not in the figure
+jobs=3 sessions=3 host=bicmsi build_profile=off failures=0 checkpoints=1 checkpoint_s=1.00
+projected 1s against actual 13m (wall clock, ratio 705.92)
+  exit 0 2026-12-11T04:04:59
+== r_node_p30 2026-12-11T04:04:59 load=3
+rdm-bench: master of 16000 nodes, history 10
+projected 1h00 (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 3.9 us a file, copy 0.0 us a file)
+  conc_procs_p30_w0 16000x10: 3 runs, 1h00
+jobs=3 sessions=3 host=bicmsi build_profile=off failures=0 checkpoints=1 checkpoint_s=0.98
+projected 1h00 against actual 13m (wall clock, ratio 0.22)
+  concurrency: projected 3610.3 s, actual 782.6 s
+  exit 0 2026-12-11T04:20:58
