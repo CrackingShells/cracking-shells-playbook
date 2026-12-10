@@ -16,7 +16,7 @@ E is built or blocked, and the profile after A and B names D or not
 ```mermaid
 graph TD
     store_e_snapshot[Snapshot reader]:::amendment
-    p1_rerun_after_ab[Stage profile after A and B]:::amendment
+    p1_rerun_after_ab[Stage profile after A and B]:::done
     d[Option D]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -29,7 +29,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `store_e_snapshot.md` | 📄 Leaf Task | 🔵 Amendment |
-| `p1_rerun_after_ab.md` | 📄 Leaf Task | 🔵 Amendment |
+| `p1_rerun_after_ab.md` | 📄 Leaf Task | ✅ Done |
 | `d/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
