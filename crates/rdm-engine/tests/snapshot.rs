@@ -8,6 +8,7 @@ use common::campaign::*;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::snapshot::{SnapshotReader, plant_torn_page};
 use rdm_engine::store::{Options, ReadPath};
+use rdm_schema::ops::CommentOp;
 
 fn writer_options() -> Options {
     Options {
@@ -73,4 +74,34 @@ fn an_edit_the_watcher_did_not_report_is_seen_by_a_single_node_read() {
         1,
         "one light republish took the edit"
     );
+}
+
+/// Bug caught: a history call that checks the signatures of the files it knows and so cannot see a
+/// file it does not know. A comment another process wrote, which the OS reported to nobody (the
+/// reader's watcher is refused), is in the first `comments_of` after it, and the call is not
+/// flagged stale: with no report to go by, the reader looks at the directory.
+#[test]
+fn a_comment_the_watcher_did_not_report_is_seen_by_a_history_call() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    reader.refuse_watch();
+    assert_eq!(reader.comments_of(&nid(3)).unwrap().value, Some(vec![]));
+
+    let mut other = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    other
+        .comment(req(
+            None,
+            None,
+            CommentOp {
+                node_id: nid(3),
+                text: vec!["new".into()],
+            },
+        ))
+        .unwrap();
+
+    let got = reader.comments_of(&nid(3)).unwrap();
+    assert!(!got.stale);
+    assert_eq!(got.value.map(|c| c.len()), Some(1), "the new comment file");
+    assert_eq!(reader.amendments_of(&nid(3)).unwrap().value, Some(vec![]));
 }

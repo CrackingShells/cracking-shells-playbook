@@ -562,7 +562,10 @@ from it and lets the store go.
   2. *The per-read check.* A call about one node stats each file its answer was made from and compares the signature with
      the snapshot's; a signature that moved is settled by the file's digest. It needs neither the watcher nor a publish,
      so a hand edit the OS did not report, or a `git checkout` that moved nothing the watcher saw, is seen by the first
-     read of that node. It does not see a *new* comment or amendment file the watcher missed: nothing names it.
+     read of that node. A *new* comment or amendment file is named by no known file, so `amendments_of` and
+     `comments_of` also look into a gap, an unarmed watcher or a moved git stamp as a call about the tree does (next
+     item): exact, at the price of the sweep. A directory's modification time was not used: it is not read here on APFS,
+     ext4 or NTFS, and an event the OS dropped without a gap is trusted as `notify` trusts it.
   3. *Unknown changes.* A call about the tree, after a gap in what the OS reported or a moved git stamp (the stamp the
      snapshot was last swept at against the stamp now), takes the lock; there the reader lists the three directories,
      compares each file's signature with the snapshot's (the sweep) and republishes what differs. Other readers wait on the
@@ -633,7 +636,7 @@ rulings from "the server keeps no state between calls" to the cache rule of this
 | S24 | An unknown key survives in place and produces an `unknown_key` diagnostic, and a warm read reports the same diagnostics as a cold open | Reads, Cache | `unknown_keys_survive_in_place_at_every_level` (survival) and `cached_read_equals_cold_read` (equal diagnostics) |
 | S25 | A file newer than the binary, at any part of `0.X.Y`, is refused with `NewerFormat` | Reads | Not tested here: `codec_and_versions` owns the version refusal and its guard; the store only carries it |
 | S26 | A page torn by a writer that died is stopped by its stamp, whatever its bytes | Snapshot | `a_torn_page_is_stopped_by_its_stamp` |
-| S27 | An edit the OS did not report is seen by the first read of that node, from the signature of its file | Snapshot | `an_edit_the_watcher_did_not_report_is_seen_by_a_single_node_read`; the reader equals a cold open after every change in `cached_read_equals_cold_read`, run under `snapshot` |
+| S27 | An edit the OS did not report is seen by the first read of that node, from the signature of its file | Snapshot | `an_edit_the_watcher_did_not_report_is_seen_by_a_single_node_read`, `a_comment_the_watcher_did_not_report_is_seen_by_a_history_call`; the reader equals a cold open after every change in `cached_read_equals_cold_read`, run under `snapshot` |
 
 ## Probe answers
 

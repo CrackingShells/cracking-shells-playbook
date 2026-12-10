@@ -1828,6 +1828,10 @@ pub struct Answer<T> {
 enum Scope {
     /// The files the answer was made from, checked by their signatures.
     Files,
+    /// [`Scope::Files`], and a history file the answer lacks may exist: only a listing shows a new
+    /// comment or amendment file, so a gap, an unarmed watcher or a moved git stamp is looked into
+    /// as for the tree.
+    History,
     /// The whole tree: a git operation or a gap in what the OS reported is looked into.
     Tree,
 }
@@ -2001,7 +2005,7 @@ impl SnapshotReader {
         id: &NodeId,
     ) -> Result<Answer<Option<Vec<Amendment>>>, StoreError> {
         self.ask(
-            Scope::Files,
+            Scope::History,
             |l| l.history::<Amendment>(id, RecordKind::Amendment, |b| b.amendments),
             |s| {
                 s.campaign().get(id).map(|_| {
@@ -2021,7 +2025,7 @@ impl SnapshotReader {
     /// As [`SnapshotReader::node`].
     pub fn comments_of(&mut self, id: &NodeId) -> Result<Answer<Option<Vec<Comment>>>, StoreError> {
         self.ask(
-            Scope::Files,
+            Scope::History,
             |l| l.history::<Comment>(id, RecordKind::Comment, |b| b.comments),
             |s| {
                 s.campaign().get(id).map(|_| {
@@ -2217,7 +2221,7 @@ impl SnapshotReader {
                 files.insert((kind, name));
             }
         }
-        if scope == Scope::Tree {
+        if scope != Scope::Files {
             let (swept, held) = {
                 let live = self.live()?;
                 (live.meta.swept_ms, live.meta.git)

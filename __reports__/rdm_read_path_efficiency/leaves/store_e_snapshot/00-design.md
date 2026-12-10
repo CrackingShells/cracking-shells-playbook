@@ -280,4 +280,9 @@ Snapshot. Each change, with its reason.
   `notifies`, `Options.snapshot_grace`), `gitstamp.rs`, `layout.rs`. In `crates/rdm-bench`, which this leaf does not own and
   which a new `ReadPath` breaks: `cells/read.rs` (three matches name the new variant beside `notify`) and
   `study/dictionary.json` (the allowed values of `read_setting`, held equal to `ReadPath::ALL` by a test).
+- **A history call looks into gaps (fix after step 2).** `amendments_of` and `comments_of` cannot see a new file by the
+  signature of a file they know. Like a call about the tree they now take the lock and sweep after a gap, an unarmed
+  watcher or a moved git stamp, and answer `stale: true` only past the lock wait. A directory signature was considered and
+  not built; it was not checked on the three file systems. What stays trusted is a healthy watcher that drops an event
+  without raising a gap, as for `notify`.
 
