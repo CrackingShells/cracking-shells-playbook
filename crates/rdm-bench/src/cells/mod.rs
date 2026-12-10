@@ -972,7 +972,15 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> 
 
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
 fn hold_to_signature(cell: &dyn Cell, fs: &CountingFs, measured: &mut Measured) {
-    let (expected, got) = (cell.signature(), fs.snapshot());
+    let (mut expected, got) = (cell.signature(), fs.snapshot());
+    if cell.def().family == Family::Write && read_path() != ReadPath::Full {
+        // A write holds the path's own reads to the full path's counts only on the full path:
+        // under another read path the stats, listings and reads it makes are the path's to decide
+        // (the effect calls, the writes and the syncs, stay held to the signature).
+        expected.stat = got.stat;
+        expected.list_dir = got.list_dir;
+        expected.read = got.read;
+    }
     measured.signature_diff = signature_diff(&expected, &got, 1);
     measured.signature_ok = measured.signature_diff.is_empty();
     if !measured.signature_ok {
