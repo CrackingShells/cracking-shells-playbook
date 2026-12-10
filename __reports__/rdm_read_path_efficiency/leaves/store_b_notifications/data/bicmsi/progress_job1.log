@@ -1,0 +1,38 @@
+2026-12-10T14:08:30 builds done 1 min
+2026-12-10T14:10:13 masters copied 3 min
+2026-12-10T14:11:45 k clone ready 4 min
+2026-12-10T14:15:49 k reread done 8 min
+2026-12-10T14:19:21 k burst done 12 min
+2026-12-10T14:22:57 k check done 16 min
+2026-12-10T14:31:16 call warm_read_nochange 160 1 notify 
+2026-12-10T14:31:22   exit 0 24 min
+2026-12-10T14:31:22 call warm_read_nochange 1600 1 notify 
+2026-12-10T14:31:29   exit 0 24 min
+2026-12-10T14:31:29 call warm_read_after_change 1600 10 check_nodes 
+2026-12-10T14:32:32   exit 0 25 min
+2026-12-10T14:32:32 call warm_read_nochange 1600 10 notify 
+2026-12-10T14:33:15   exit 0 26 min
+2026-12-10T14:33:15 call warm_read_after_change 1600 10 notify 
+2026-12-10T14:33:59   exit 0 27 min
+2026-12-10T14:33:59 call tree_rev 160 10 notify 
+2026-12-10T14:34:05   exit 0 27 min
+2026-12-10T14:34:05 call warm_read_nochange 160 10 notify 
+2026-12-10T14:34:11   exit 0 27 min
+2026-12-10T14:34:11 call tree_rev 1600 10 check_nodes 
+2026-12-10T14:34:50   exit 0 28 min
+2026-12-10T14:34:50 call tree_rev 1600 10 notify 
+2026-12-10T14:35:25   exit 0 28 min
+2026-12-10T14:35:25 call warm_read_after_change 160 10 notify 
+2026-12-10T14:35:31   exit 0 28 min
+2026-12-10T14:35:31 call warm_read_nochange 1600 10 check_nodes 
+2026-12-10T14:36:10   exit 0 29 min
+2026-12-10T14:36:11 call warm_read_nochange 16000 10 notify _stamp
+2026-12-10T14:52:40   exit 0 45 min
+2026-12-10T14:52:40 call warm_read_nochange 16000 10 check_nodes _stamp
+2026-12-10T15:06:09   exit 0 59 min
+2026-12-10T15:06:09 session 1 notify start 59 min
+2026-12-10T15:06:11 session 1 check_nodes start 59 min
+2026-12-10T15:06:13 session 2 notify start 59 min
+2026-12-10T15:06:16 session 2 check_nodes start 59 min
+2026-12-10T15:06:18 session 3 notify start 59 min
+2026-12-10T15:06:20 session 3 check_nodes start 59 min

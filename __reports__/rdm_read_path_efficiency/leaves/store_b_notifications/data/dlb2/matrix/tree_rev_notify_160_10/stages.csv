@@ -1,0 +1,10 @@
+run_id,kind,stage,track,file,line,hits,inclusive_ns,exclusive_ns,min_ns,max_ns,bytes,mb_per_s
+run-00000-00,span,cached.read,0,crates/rdm-engine/src/cache.rs,888,10,1929,1929,182,231,NA,NA
+run-00000-00,span,rev.tree_rev,2,crates/rdm-engine/src/rev.rs,46,10,291716,291716,28990,29327,NA,NA
+run-00000-00,unattributed,unattributed,NA,NA,NA,0,922,NA,NA,NA,NA,NA
+run-00001-00,span,cached.read,0,crates/rdm-engine/src/cache.rs,888,10,2020,2020,181,229,NA,NA
+run-00001-00,span,rev.tree_rev,2,crates/rdm-engine/src/rev.rs,46,10,291007,291007,29015,29234,NA,NA
+run-00001-00,unattributed,unattributed,NA,NA,NA,0,1003,NA,NA,NA,NA,NA
+run-00002-00,span,cached.read,0,crates/rdm-engine/src/cache.rs,888,10,2157,2157,193,269,NA,NA
+run-00002-00,span,rev.tree_rev,2,crates/rdm-engine/src/rev.rs,46,10,296582,296582,29009,34377,NA,NA
+run-00002-00,unattributed,unattributed,NA,NA,NA,0,941,NA,NA,NA,NA,NA

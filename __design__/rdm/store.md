@@ -413,9 +413,39 @@ the server restarts; the same limit holds for git's index. Nothing is written fr
 entry for the files the write touches (they are read from disk). The Unix case is part of
 `cached_read_equals_cold_read`; the Windows case is not tested.
 
-**`notify` is not adopted in M1.** File-event services (inotify, FSEvents, `ReadDirectoryChangesW`)
-coalesce, overflow and miss events, so they can only be an accelerator beside the scan; the scan costs
-under a millisecond at the expected size, so there is nothing to accelerate.
+**The `notify` read setting: ask the OS what changed.** The scan above is what a read costs under the default setting.
+Under `notify` (option B of the read-path redesign, `Options.read_path`, temporary) a handle arms a watcher when it opens, on
+the campaign root and the three record directories, and a read re-reads only the files the OS named. A read the OS had
+nothing to say about makes no listing and no `stat` of a record: it stats only the two git-stamp files and asks the watcher.
+A file-event service can lose events, so every way it can is a *gap*, and a gap runs the `check_nodes` check (A) instead,
+which is exact: an overflow of the OS's queue or buffer, more than 2 048 distinct names between two reads, a failure of
+the watcher or a watched directory going, a record directory appearing, going or being renamed (the new directory was not
+watched, so it is listed), and a watcher that is not armed (a handle that cannot arm is as exact as `check_nodes`, and
+tries to arm again at each read). A gap is cleared before its check runs, and a check that fails leaves the next read to
+run it again, so a file that does not decode keeps failing the read. The handle owns the watcher: dropping the handle
+closes it.
+
+- *Linux and Windows read the events at the read.* The kernel queues an event with the operation, so a read made after a
+  change has it, and a cached read equals a cold read at that moment (I10) with no delivery window. Linux reads inotify
+  without blocking; Windows reads each outstanding `ReadDirectoryChangesW` with a no-wait completion check, and a
+  zero-length completion or `ERROR_NOTIFY_ENUM_DIR` is an overflow. Neither has a thread or a lock.
+- *macOS delivers late, by an amount nobody controls.* FSEvents hands a change to the watcher's thread after a delay of
+  its own. Measured through the engine (a handle on a 160-node campaign, three runs of 300 in-place rewrites) it is
+  12.2 ms at the median and 12.5 ms at the maximum (`data/mac/probe/window.txt` of the leaf `store_b_notifications`), the
+  11 ms a probe of `notify` alone had measured. It is longer when `fseventsd` is behind: the
+  first change after a 208 000-file working copy was made was not delivered within 100 ms (seen within 1 s,
+  `data/mac/probe/late.txt`). A read made inside the delay
+  does not see the change. By Eliott's ruling (2026-12-10), **on macOS I10 for changes made outside the handle holds up to
+  the FSEvents delivery window; `read_verified` is exact, and so are the writes through the handle**: a write updates its own
+  entries, and a recovery it ran makes its next read run A's check. Under `notify` on macOS a write checks as A does
+  (`check_nodes`) instead of draining the watcher, so its replay by `op_id` and its `expected_tree_rev` see every change
+  another process made: writes are exact, at A's cost. Reads keep the watcher's path.
+- *The git stamp and the history guard.* The stamp is read on every read. A stamp move with a healthy watcher runs A's walk
+  once (the node files by listing, the history by name), not the full verification: a rewrite of a history file under its
+  name is an event, so the watcher hears it. **This departs from the narrowed promise of `check_nodes`** (history files
+  verified at the next git operation): under `notify`, history files are verified in full at a git operation only when a
+  gap was raised since the last read, and at `read_verified`. A rewrite whose event the OS lost without raising any gap is
+  seen at `read_verified` only.
 
 **Write-through.** Step 6 of the write algorithm updates the entries from what was written, after the
 files have been published and before the lock is released:

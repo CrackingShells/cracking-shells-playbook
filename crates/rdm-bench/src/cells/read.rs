@@ -304,7 +304,16 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     }
     // The harness's own write: it registers with the journal, as every change to the copy does.
     warm.fs.touch(&change.file);
-    std::fs::write(&change.file, bytes)
+    std::fs::write(&change.file, bytes)?;
+    // FSEvents delivers the change to a `notify` handle late (`store.md`, §Cache): about 11 to 22 ms on a
+    // quiet machine, and longer than 100 ms for the first change after a 208 000-file working copy was
+    // made (measured, `01-report.md`), when fseventsd is still behind. The timed read would find nothing
+    // to read, so the window is waited out here, outside the timing, with room to spare. Linux and
+    // Windows read the events at the read and wait for nothing.
+    if cfg!(target_os = "macos") && super::read_path() == ReadPath::Notify {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Ok(())
 }
 
 fn warm_read(_: &PathDef, state: &mut State) -> io::Result<()> {
@@ -381,7 +390,9 @@ pub(super) const TREE_REV: Action = Action {
 /// is statted, nothing is read (`Entries::revalidate` runs `sync_kind` once per directory). Under
 /// `check_nodes` the three are listed and only the node files are checked: a stat each, except on
 /// Windows, where the node listing carries the metadata (one `list_dir` and no `stat`, see
-/// `CountingFs::list_dir_stat`). The setting is the run's (`super::read_path`).
+/// `CountingFs::list_dir_stat`). Under `notify` a read with no event makes no `Fs` call: the git
+/// stamp is read with `std::fs`, and the OS has said nothing changed. The setting is the run's
+/// (`super::read_path`).
 pub(super) fn warm_calls(shape: &Shape) -> Calls {
     match super::read_path() {
         ReadPath::Full => Calls {
@@ -394,6 +405,7 @@ pub(super) fn warm_calls(shape: &Shape) -> Calls {
             stat: if cfg!(windows) { 0 } else { shape.nodes },
             ..Calls::default()
         },
+        ReadPath::Notify => Calls::default(),
     }
 }
 
@@ -412,8 +424,11 @@ pub(super) fn cold_calls(shape: &Shape) -> Calls {
 pub(super) fn changed_calls(shape: &Shape) -> Calls {
     let warm = warm_calls(shape);
     // Under `check_nodes` the changed file, which the listing reported changed, is confirmed by one
-    // more `stat` before it is read.
-    let confirm = u64::from(super::read_path() == ReadPath::CheckNodes);
+    // more `stat` before it is read. Under `notify` the file the OS named is statted once and read.
+    let confirm = u64::from(matches!(
+        super::read_path(),
+        ReadPath::CheckNodes | ReadPath::Notify
+    ));
     Calls {
         read: 1,
         stat: warm.stat + confirm,

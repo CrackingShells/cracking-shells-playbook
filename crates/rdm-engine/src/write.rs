@@ -308,6 +308,9 @@ impl Store {
         let began = std::time::SystemTime::now();
         self.ignore_scratch()?;
         let report = self.recover_locked()?;
+        if !report.redone.is_empty() {
+            self.entries.changed_unreported();
+        }
         self.last_recovered = Some(report);
         // 3. Revalidate the cache against the files now, after the lock and the recovery, so the
         // replay and stale checks never see a state older than the lock. A recovery that changed
@@ -315,7 +318,7 @@ impl Store {
         // now and so a racy entry.
         {
             crate::span!(crate::span::CALL, "run.refresh");
-            self.refresh()?;
+            self.refresh_for_write()?;
         }
 
         // 3.1 Replay.
@@ -993,6 +996,9 @@ impl Store {
         let _lock = self.lock()?;
         self.ignore_scratch()?;
         let report = self.recover_locked()?;
+        if !report.redone.is_empty() {
+            self.entries.changed_unreported();
+        }
         self.refresh()?;
         self.last_recovered = Some(report.clone());
         Ok(report)

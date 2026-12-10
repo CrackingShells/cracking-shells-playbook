@@ -36,6 +36,12 @@ pub enum ReadPath {
     /// trusted by its name, and verified in full when a git operation is seen and by
     /// [`crate::cache::CachedCampaign::read_verified`] (`store.md`, §Cache).
     CheckNodes,
+    /// Asks the OS which files changed and reads only those, with [`ReadPath::CheckNodes`]'s check
+    /// as the fallback on any gap in what the OS reported (overflow, a burst, a record directory
+    /// appearing, an error, a watcher that is not armed). A change made outside the handle is seen
+    /// at the next read, except on macOS, where FSEvents delivers it tens of milliseconds after the change,
+    /// longer behind a bulk change (`store.md`, §Cache).
+    Notify,
 }
 
 impl ReadPath {
@@ -44,7 +50,7 @@ impl ReadPath {
     /// The compiler does not check that a variant is listed here: `name` and `Store::refresh` must
     /// handle every variant, but `ALL` is a plain list. A variant left out is never run by the
     /// oracle and never parsed by [`ReadPath::from_name`].
-    pub const ALL: &'static [Self] = &[Self::Full, Self::CheckNodes];
+    pub const ALL: &'static [Self] = &[Self::Full, Self::CheckNodes, Self::Notify];
 
     /// The name the bench writes in its CSV and takes on its command line. Exhaustive, so a new
     /// variant has to be named.
@@ -53,6 +59,7 @@ impl ReadPath {
         match self {
             Self::Full => "full",
             Self::CheckNodes => "check_nodes",
+            Self::Notify => "notify",
         }
     }
 
@@ -208,8 +215,11 @@ impl Store {
         let mut entries = Entries::default();
         // The git stamp is taken before the first walk, so an operation between the walk and the
         // first read is seen.
-        if options.read_path == ReadPath::CheckNodes {
+        if options.read_path != ReadPath::Full {
             entries.watch_git(&root);
+        }
+        if options.read_path == ReadPath::Notify {
+            entries.arm_watch(&root);
         }
         entries.revalidate(&*options.fs, &root)?;
         let state = entries.build(slug)?;
@@ -235,8 +245,26 @@ impl Store {
             ReadPath::CheckNodes => self
                 .entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?,
+            ReadPath::Notify => self
+                .entries
+                .revalidate_notified(&*self.options.fs, &self.root)?,
         }
         self.rebuild_if_stale()
+    }
+
+    /// The revalidation a write runs under the lock. Under `Notify` on macOS, where FSEvents delivers
+    /// late, it is A's check, so the replay and stale checks see every change another process made;
+    /// elsewhere it is [`Store::refresh`], which is already exact.
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
+        if cfg!(target_os = "macos") && self.options.read_path == ReadPath::Notify {
+            self.entries
+                .revalidate_nodes(&*self.options.fs, &self.root)?;
+            return self.rebuild_if_stale();
+        }
+        self.refresh()
     }
 
     /// [`Store::refresh`] with every file verified, whatever the read setting (`read_verified`).

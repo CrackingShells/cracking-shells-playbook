@@ -16,6 +16,8 @@ pub enum At {
     Read,
     /// Before a hard link is made, with the path of the new name.
     Link,
+    /// Before a directory is listed, with its path.
+    List,
 }
 
 type Before = Box<dyn Fn(At, &Path) + Send + Sync>;
@@ -137,6 +139,12 @@ pub fn counting_history_reads(reads: Arc<AtomicUsize>) -> Arc<Hooked> {
     )
 }
 
+/// A file system that calls `seen` before each access it hooks (a stat, a read, a listing, a link)
+/// and changes nothing: a test counts what a read does through it.
+pub fn observing(seen: impl Fn(At, &Path) + Send + Sync + 'static) -> Arc<Hooked> {
+    Hooked::new(Box::new(seen), Box::new(|_, s| s))
+}
+
 /// A file system that removes `path` once, at the next `at` of it after the returned flag is set:
 /// a `git checkout` or an editor's rename-save acting after the listing named the file.
 pub fn vanish_at(at: At, path: &Path) -> (Arc<Hooked>, Arc<AtomicBool>) {
@@ -184,6 +192,7 @@ impl Fs for Hooked {
         RealFs.read(p)
     }
     fn list_dir(&self, p: &Path) -> std::io::Result<Vec<String>> {
+        (self.before)(At::List, p);
         RealFs.list_dir(p)
     }
     fn stat(&self, p: &Path) -> std::io::Result<FileStat> {

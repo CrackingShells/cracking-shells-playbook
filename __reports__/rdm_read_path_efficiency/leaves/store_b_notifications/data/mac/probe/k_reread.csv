@@ -1,0 +1,30 @@
+load_before 13:24  up  5:03, 1 user, load averages: 5.37 4.77 6.79
+warm_ms 0.0000 leaves 15199
+reread,1,0,1152.815
+reread,16,0,1163.157
+reread,128,0,1145.736
+reread,512,0,1156.599
+reread,1024,0,1162.697
+reread,2048,0,1257.880
+reread,4096,0,1365.435
+reread,8192,0,1626.360
+reread,15199,0,2115.127
+reread,1,1,1139.209
+reread,16,1,1138.181
+reread,128,1,1156.518
+reread,512,1,1159.312
+reread,1024,1,1200.746
+reread,2048,1,1252.496
+reread,4096,1,1372.047
+reread,8192,1,1625.783
+reread,15199,1,2111.690
+reread,1,2,1141.729
+reread,16,2,1159.339
+reread,128,2,1164.760
+reread,512,2,1186.789
+reread,1024,2,1208.602
+reread,2048,2,1261.093
+reread,4096,2,1373.426
+reread,8192,2,1630.577
+reread,15199,2,2099.772
+load_after 13:26  up  5:05, 1 user, load averages: 4.21 4.42 6.46
