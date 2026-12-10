@@ -970,16 +970,27 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> 
         .join("; ")
 }
 
+/// A write holds the path's own reads to the full path's counts as a ceiling, not as an equality:
+/// under another read path the stats, listings and reads it makes are the path's to decide, but
+/// not to make more of than the full path does, so a notified write that fell back to a sweep still
+/// fails. The effect calls, the writes and the syncs stay held to the signature.
+fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
+    for (want, made) in [
+        (&mut expected.stat, got.stat),
+        (&mut expected.list_dir, got.list_dir),
+        (&mut expected.read, got.read),
+    ] {
+        if made.calls <= want.calls {
+            *want = made;
+        }
+    }
+}
+
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
 fn hold_to_signature(cell: &dyn Cell, fs: &CountingFs, measured: &mut Measured) {
     let (mut expected, got) = (cell.signature(), fs.snapshot());
     if cell.def().family == Family::Write && read_path() != ReadPath::Full {
-        // A write holds the path's own reads to the full path's counts only on the full path:
-        // under another read path the stats, listings and reads it makes are the path's to decide
-        // (the effect calls, the writes and the syncs, stay held to the signature).
-        expected.stat = got.stat;
-        expected.list_dir = got.list_dir;
-        expected.read = got.read;
+        ceiling_for_reads(&mut expected, &got);
     }
     measured.signature_diff = signature_diff(&expected, &got, 1);
     measured.signature_ok = measured.signature_diff.is_empty();
@@ -1199,6 +1210,37 @@ mod tests {
 
     fn secs(s: f64) -> Duration {
         Duration::from_secs_f64(s)
+    }
+
+    /// Bug caught (finding 9): a write under a read path other than the full one was not held to
+    /// anything for its stats, listings and reads, so a fall back to a full sweep passed.
+    #[test]
+    fn a_write_off_the_full_path_may_read_less_but_not_more() {
+        let calls = |n| MethodCount {
+            calls: n,
+            ..MethodCount::default()
+        };
+        let signature = SyscallCounts {
+            stat: calls(10),
+            list_dir: calls(3),
+            read: calls(4),
+            ..SyscallCounts::default()
+        };
+        let fewer = SyscallCounts {
+            stat: calls(2),
+            list_dir: calls(0),
+            read: calls(4),
+            ..SyscallCounts::default()
+        };
+        let more = SyscallCounts {
+            stat: calls(11),
+            ..fewer
+        };
+        for (got, ok) in [(fewer, true), (more, false)] {
+            let mut expected = signature;
+            ceiling_for_reads(&mut expected, &got);
+            assert_eq!(signature_diff(&expected, &got, 1).is_empty(), ok);
+        }
     }
 
     #[test]
