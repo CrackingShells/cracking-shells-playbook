@@ -15,7 +15,7 @@ A is built and read against its gate, and the harness, the gain estimator and B'
 ## Status
 ```mermaid
 graph TD
-    store_a_check[Option A in the store]:::inprogress
+    store_a_check[Option A in the store]:::done
     harness_rerun_fixes[Harness fixes for the rerun]:::done
     analysis_gain_lens[Gain per OS estimator]:::done
     store_b[Option B in the store]:::amendment
@@ -30,7 +30,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `store_a_check.md` | 📄 Leaf Task | 🔄 In Progress |
+| `store_a_check.md` | 📄 Leaf Task | ✅ Done |
 | `harness_rerun_fixes.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_gain_lens.md` | 📄 Leaf Task | ✅ Done |
 | `store_b/` | 📁 Directory | 🔵 Amendment |
