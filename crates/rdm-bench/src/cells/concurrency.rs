@@ -649,16 +649,28 @@ impl Reading {
         Ok(())
     }
 
-    /// What a snapshot reader did, on standard error (the parent does not read it): the call, the
-    /// counters of `ReaderStats`, and the fallback's reason if there was one.
+    /// What a snapshot reader did: the call, the counters of `ReaderStats`, and the fallback's
+    /// reason if there was one. One line, appended to the file `RDM_BENCH_READER_LOG` names (the
+    /// parent does not read a reader's standard error), else written to standard error.
     fn report(&self) {
         if let Self::Snapshot { reader, call, .. } = self {
-            eprintln!(
-                "snapshot_reader pid={} call={call} {:?} fallback={:?}",
+            let line = format!(
+                "snapshot_reader pid={} call={call} {:?} fallback={:?}\n",
                 std::process::id(),
                 reader.stats(),
                 reader.fallback_reason()
             );
+            match std::env::var_os("RDM_BENCH_READER_LOG") {
+                Some(path) => {
+                    use std::io::Write as _;
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                None => eprint!("{line}"),
+            }
         }
     }
 }
