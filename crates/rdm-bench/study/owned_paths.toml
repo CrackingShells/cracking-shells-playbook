@@ -508,6 +508,9 @@ globs = [
     "crates/rdm-engine/tests/**",
     "__design__/rdm/store.md",
     "__reports__/rdm_read_path_efficiency/leaves/store_e_snapshot/**",
+    # Eliott, 2026-12-10: compare a mapped read with a positional read (no unsafe, no new
+    # dependency) before choosing; the comparison probe lives here and is deleted after.
+    "probes/snapshot_read/**",
 ]
 
 [owner.p1_rerun_after_ab]
