@@ -512,7 +512,7 @@ fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn write_at(f: &File, buf: &[u8], off: u64) -> io::Result<()> {
+pub(super) fn write_at(f: &File, buf: &[u8], off: u64) -> io::Result<()> {
     let mut done = 0;
     while done < buf.len() {
         done += std::os::windows::fs::FileExt::seek_write(

@@ -37,6 +37,7 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ("cache.rs", "cached.delete_subtree", "CALL"),
     ("cache.rs", "cached.comment", "CALL"),
     ("cache.rs", "cached.batch", "CALL"),
+    ("cache.rs", "cached.publish_snapshot", "CALL"),
     // The revalidation of the entries.
     ("cache.rs", "entries.revalidate", "CALL"),
     ("cache.rs", "sync_kind", "IO"),
@@ -69,6 +70,7 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ("write.rs", "run.apply_plan", "IO"),
     ("write.rs", "apply_plan.intent", "IO"),
     ("write.rs", "apply_plan.publish", "IO"),
+    ("write.rs", "run.publish_snapshot", "IO"),
     ("write.rs", "run.write_through", "COMPUTE"),
     ("write.rs", "run.tree_rev", "COMPUTE"),
     ("lock.rs", "lock.acquire", "IO"),
