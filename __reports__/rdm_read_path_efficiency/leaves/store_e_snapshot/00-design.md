@@ -236,3 +236,48 @@ Eliott asked whether writers could lock per unit (page) and write in parallel. T
 5. Step 2 scope: `snapshot.rs`, the publish call in `write.rs`, `ReadPath::Snapshot`.
 
 **Open, for Eliott: the freshness rule (section 5).** Memory is a first-class cost and he has ruled correctness over latency on writes; (c) is the option that is both exact and low in memory, at the price of a larger build and of readers taking the lock. No engine code is written before his ruling.
+
+## 12. What the build changed (step 2, 2026-12-10)
+
+The brief of the build wins over this note where they differ; the code is `snapshot.rs`, the contract is `store.md` section
+Snapshot. Each change, with its reason.
+
+- **The freshness ruling is built as four tiers** (named files; the per-read signature check; a sweep after a gap or a moved
+  git stamp; a full publish for a structural change), as the brief states them. The bound of tier 3 is the handle's
+  `lock_timeout` (5 s, the wait of a writer): a reader that cannot take the lock inside it answers from the snapshot as it
+  was, with `stale: true`. It should be reached only on Windows, where the sweep takes 6 to 43 s.
+- **`SnapshotReader` takes `&mut self`**, not `&self` (section 3). The watcher drain needs `&mut`, and a reader is one per
+  thread or process; a shared one sits behind its caller's mutex. The hot path itself takes no mutex.
+- **Replies are `Answer { value, stale }`**, and a call about one node returns `None` for a node that is not there.
+  `amendments_of(id)` is the amendments with a change naming `id`, `comments_of(id)` the comments with `node_id == id`, both
+  by id. `referrers` is not offered: nothing needs it yet, and it is the one call that would make `targets_of` necessary, so
+  `replace_record` is not split.
+- **Layout, simpler than section 4.** One logical byte space over a table of pages (no separate index pages): the node
+  records (sorted by id, 96 bytes: parent, order key, `rev`, where the bundle is) are the skeleton and the index in one;
+  the file records (96 bytes: signature, racy flag, digest) are the stat section, sorted, with room for 4 096 files added
+  since the last full publish; the bundles are in a heap with a quarter of slack each. A bundle that outgrows its room is
+  appended and the old room counts as garbage; a heap a quarter of which is garbage asks for a full publish. Diagnostics are
+  one list. The table's pages are listed in the root slot (up to 1 021 table pages, 1 TB).
+- **The writer's step is the light republish itself.** After `write_through` it runs the same function a reader runs on named
+  files, on the files the plan wrote, instead of encoding the changed bundles from its heap store. One code path, no second
+  encoder. A change of shape goes to the full publish from its own store. The writer does not carry B's view of external
+  changes into the snapshot (section 5, first sentence): the readers' tiers 1 to 3 do.
+- **Light republish is exact for diagnostics by a stated rule.** A node file whose id, parent, name, order, references and
+  kind are unchanged cannot change the cross-file diagnostics; it replaces the file's `unknown_key` warnings and its
+  `mark_target` diagnostics, computed from the node and the amendments in its bundle (`mark_diagnostics_of`, `removed_items`:
+  the store's own function, split in two). Anything else is a full publish. The note's "diagnostics from the skeleton"
+  refactor is not built.
+- **Free pages.** No free list on disk. A process keeps the pages it replaced for the grace period (`Options.snapshot_grace`,
+  2 s); a process new to the file leaves unreferenced pages alone until the snapshot is older than the grace.
+- **The first snapshot.** A reader that finds none builds a store, publishes, and drops the store; a handle under `snapshot`
+  publishes on its first write, or on `publish_snapshot`.
+- **Checksum.** The bundle checksum and the file digest are the cache's `digest` (SipHash with fixed keys), reused. It is
+  stable within one toolchain; two builds that disagree republish each other's records and never answer wrongly.
+- **Not built:** a reader that notices the file was deleted and recreated (it keeps its open file until reopened), the
+  referrers, the mapped read.
+- **Files touched outside `snapshot.rs` and `write.rs`:** `cache.rs` (`kept`, the one signature comparison, now used by
+  `load_file`, the listing check and the snapshot; `listed_files`; `each_file`; `git_seen`), `store.rs` (`ReadPath::Snapshot`,
+  `notifies`, `Options.snapshot_grace`), `gitstamp.rs`, `layout.rs`. In `crates/rdm-bench`, which this leaf does not own and
+  which a new `ReadPath` breaks: `cells/read.rs` (three matches name the new variant beside `notify`) and
+  `study/dictionary.json` (the allowed values of `read_setting`, held equal to `ReadPath::ALL` by a test).
+

@@ -14,6 +14,7 @@ const TMP_DIR: &str = "tmp";
 const INTENT_DIR: &str = "intent";
 const LOCK_FILE: &str = "lock";
 const HOLDER_FILE: &str = "holder.json";
+const SNAPSHOT_FILE: &str = "snapshot";
 const GITIGNORE_FILE: &str = ".gitignore";
 const RECORD_EXT: &str = ".json";
 const NODES_DIR: &str = "nodes";
@@ -45,6 +46,12 @@ pub(crate) fn intent_dir(root: &Path) -> PathBuf {
 /// `.rdm/lock`: the empty file the writer lock is taken on.
 pub(crate) fn lock_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(LOCK_FILE)
+}
+
+/// `.rdm/snapshot`: the shared snapshot of the campaign (`snapshot.rs`), derived data that can be
+/// deleted at any time.
+pub(crate) fn snapshot_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(SNAPSHOT_FILE)
 }
 
 /// `.rdm/holder.json`: the informational record of who holds the lock.

@@ -40,10 +40,16 @@ pub(crate) const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 /// Whether a file with this modification time, read at `read_at`, could still be changed again
 /// within the same timestamp tick. A modification time in the future is also racy.
-fn is_racy(mtime: SystemTime, read_at: SystemTime) -> bool {
+pub(crate) fn is_racy(mtime: SystemTime, read_at: SystemTime) -> bool {
     read_at
         .duration_since(mtime)
         .map_or(true, |age| age < RACY_WINDOW)
+}
+
+/// Whether a file whose signature was recorded as `recorded` (and `racy` then) is unchanged now that
+/// it is statted as `now`: the one comparison every read path makes, so a racy entry is never kept.
+pub(crate) fn kept(recorded: &FileStat, racy: bool, now: &FileStat) -> bool {
+    !racy && recorded == now
 }
 
 /// A deterministic fingerprint of a file's bytes, to tell a re-read that found nothing new from
@@ -175,6 +181,21 @@ fn listed_with_stat(
     }
 }
 
+/// The files a loader reads in the directory of `record`, sorted, each with the signature the
+/// listing reports: what the snapshot's sweep compares with the signatures it holds.
+pub(crate) fn listed_files(
+    fs: &dyn Fs,
+    root: &Path,
+    record: RecordKind,
+) -> Result<(Vec<String>, Vec<FileStat>), StoreError> {
+    let keep: fn(&str) -> bool = match record {
+        RecordKind::Node => NodeId::is_valid,
+        RecordKind::Comment => CommentId::is_valid,
+        RecordKind::Amendment => AmendmentId::is_valid,
+    };
+    listed_with_stat(fs, root, record, keep)
+}
+
 /// How one directory's files are judged on a revalidation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Check {
@@ -253,8 +274,7 @@ fn load_file<T: Stored, A>(
     };
     if !force
         && let Some(e) = prev
-        && e.stat == stat
-        && !e.racy
+        && kept(&e.stat, e.racy, &stat)
     {
         return Ok(Loaded::Kept);
     }
@@ -364,7 +384,9 @@ fn sync_kind<T: Stored, A>(
                 Check::Stat => false,
                 Check::Name => true,
                 Check::Listing => table.rows.get(i).is_some_and(|(_, e)| {
-                    !e.racy && listed_stats.get(at).is_some_and(|l| *l == e.stat)
+                    listed_stats
+                        .get(at)
+                        .is_some_and(|l| kept(&e.stat, e.racy, l))
                 }),
             };
         if trusted {
@@ -492,6 +514,12 @@ impl Entries {
         self.revalidate(fs, root)?;
         self.verify_pending = false;
         Ok(())
+    }
+
+    /// The git stamp as last seen, before the files it guards were read; `[None, None]` when the
+    /// campaign is in no repository.
+    pub(crate) fn git_seen(&self) -> [Option<FileStat>; 2] {
+        self.git.as_ref().map_or([None, None], GitStamp::seen)
     }
 
     /// Arms the git stamp of the campaign at `root`, before the first walk.
@@ -624,6 +652,25 @@ impl Entries {
             self.generation += 1;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Calls `f` for each file of `record`, in name order, with its signature, whether it is racy
+    /// and the digest of its bytes: what the snapshot keeps to tell later that a file changed.
+    pub(crate) fn each_file(
+        &self,
+        record: RecordKind,
+        mut f: impl FnMut(&str, &FileStat, bool, u64),
+    ) {
+        fn walk<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u64)) {
+            for (name, e) in &t.rows {
+                f(name, &e.stat, e.racy, e.digest);
+            }
+        }
+        match record {
+            RecordKind::Node => walk(&self.nodes, &mut f),
+            RecordKind::Comment => walk(&self.comments, &mut f),
+            RecordKind::Amendment => walk(&self.amendments, &mut f),
+        }
     }
 
     /// Whether the derived views lag the entries.
@@ -936,6 +983,16 @@ impl CachedCampaign {
     #[must_use]
     pub fn watching(&self) -> bool {
         self.store.entries.watch.as_ref().is_some_and(Watch::armed)
+    }
+
+    /// Publishes the whole campaign to the shared snapshot `.rdm/snapshot` under the writer lock,
+    /// after reading it again, whatever the read setting of this handle.
+    ///
+    /// # Errors
+    /// `Locked`, `Io`, and as [`CachedCampaign::read`].
+    pub fn publish_snapshot(&mut self) -> Result<(), StoreError> {
+        crate::span!(crate::span::CALL, "cached.publish_snapshot");
+        self.store.publish_snapshot()
     }
 
     /// What the last recovery did.

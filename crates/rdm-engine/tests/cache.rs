@@ -21,6 +21,7 @@ use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::decode;
 use rdm_engine::fs::{Effect, RecordingFs};
 use rdm_engine::rev::rev;
+use rdm_engine::snapshot::{Answer, SnapshotReader};
 use rdm_engine::store::{Options, ReadPath, Store};
 use rdm_schema::ids::*;
 use rdm_schema::ops::{
@@ -144,6 +145,93 @@ fn assert_same_as_files(row: &str, warm: &Store, root: &Path) {
     assert_eq!(reported, warnings, "{row}: file warnings against the files");
 }
 
+thread_local! {
+    /// The readers of the snapshot, one per campaign directory, kept across the rows of a test so
+    /// that each row is a change made while a reader was open.
+    static READERS: std::cell::RefCell<BTreeMap<std::path::PathBuf, SnapshotReader>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// An answer of the reader that is not flagged as lagging the files.
+fn exact<T>(row: &str, a: Answer<T>) -> T {
+    assert!(!a.stale, "{row}: stale");
+    a.value
+}
+
+/// The snapshot's reader against the fresh open of the same directory, call by call: what a reader
+/// of the shared snapshot answers is what a cold open would, and never flagged stale.
+fn assert_reader_same_as_cold(row: &str, root: &Path) {
+    let mut cold = cold(root);
+    let cold = cold.read().unwrap();
+    READERS.with_borrow_mut(|readers| {
+        let reader = readers.entry(root.to_path_buf()).or_insert_with(|| {
+            SnapshotReader::open(root, &name("demo"), Options::default()).unwrap()
+        });
+        let row = &format!("{row}: reader");
+        assert_eq!(
+            exact(row, reader.tree_rev().unwrap()),
+            cold.tree_rev(),
+            "{row}: tree_rev"
+        );
+        assert_eq!(
+            exact(row, reader.diagnostics().unwrap()),
+            cold.diagnostics(),
+            "{row}: diagnostics"
+        );
+        for node in cold.campaign().nodes() {
+            let id = node.id();
+            assert_eq!(
+                exact(row, reader.node(id).unwrap()).as_ref(),
+                Some(node),
+                "{row}: node"
+            );
+            assert_eq!(
+                exact(row, reader.rev(id).unwrap()).as_ref(),
+                cold.rev(id),
+                "{row}: rev"
+            );
+            assert_eq!(
+                exact(row, reader.children(id).unwrap()),
+                cold.campaign().children(id),
+                "{row}: children"
+            );
+            assert_eq!(
+                exact(row, reader.subtree_rev(id).unwrap()),
+                cold.subtree_rev(id),
+                "{row}: subtree_rev"
+            );
+            let amendments: Vec<Amendment> = cold
+                .amendments()
+                .values()
+                .filter(|a| a.changes.iter().any(|c| &c.node_id == id))
+                .cloned()
+                .collect();
+            assert_eq!(
+                exact(row, reader.amendments_of(id).unwrap()),
+                Some(amendments),
+                "{row}: amendments_of"
+            );
+            let comments: Vec<Comment> = cold
+                .comments()
+                .values()
+                .filter(|c| &c.node_id == id)
+                .cloned()
+                .collect();
+            assert_eq!(
+                exact(row, reader.comments_of(id).unwrap()),
+                Some(comments),
+                "{row}: comments_of"
+            );
+        }
+        assert!(!reader.is_fallback(), "{row}: the reader holds a store");
+        assert_eq!(
+            reader.stats().fallbacks,
+            0,
+            "{row}: answered from a store of its own"
+        );
+    });
+}
+
 fn read_same(p: ReadPath, row: &str, cache: &mut CachedCampaign, root: &Path) {
     // Every row changes the files from outside the handle, or by a write whose events come back.
     after_delivery(p);
@@ -153,6 +241,9 @@ fn read_same(p: ReadPath, row: &str, cache: &mut CachedCampaign, root: &Path) {
         .unwrap_or_else(|e| panic!("{row}: the read failed: {e:?}"));
     assert_same_as_cold(row, warm, root);
     assert_same_as_files(row, warm, root);
+    if p == ReadPath::Snapshot {
+        assert_reader_same_as_cold(row, root);
+    }
 }
 
 fn opened(disk: &Disk, p: ReadPath) -> CachedCampaign {
@@ -921,7 +1012,7 @@ fn a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_a
                 CachedCampaign::open(&disk.root, &name("demo"), on(p, options_with(fs))).unwrap();
             // `Notify` reads only what the OS names: the file is rewritten, so its read is the one
             // that races the delete. For the other settings it is a read the revalidation makes anyway.
-            if p == ReadPath::Notify {
+            if p.notifies() {
                 rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
             }
             armed.store(true, Ordering::SeqCst);
@@ -962,7 +1053,7 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
         let file = disk.path(&file(4));
         rewrite_in_place(&file, "a goal", "b goal");
         // `Notify` is told of the edit by the OS, whatever the signature says: nothing hides it.
-        if p != ReadPath::Notify {
+        if !p.notifies() {
             assert_eq!(
                 leaf_in(cache.read().unwrap(), 4).goal,
                 "a goal",

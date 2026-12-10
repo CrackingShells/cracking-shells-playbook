@@ -524,7 +524,8 @@
       "allowed_values": [
         "full",
         "check_nodes",
-        "notify"
+        "notify",
+        "snapshot"
       ]
     },
     {
