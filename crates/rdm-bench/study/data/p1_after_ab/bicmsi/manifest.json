@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678516afd31f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary built on the host from feat 678516af with --features profile (profile on), custom grid of the six P1 cells (cold_open, warm_read_nochange, warm_read_after_change, single_node_read, diagnostics, tree_rev) at 16000x10 (the host's grid has no 16000 P1 row), --runs 3 --read-setting notify --accept-projection (the cost table has no price for these cells) --origin real --filesystem ntfs --av-state off, host bicmsi (Windows 11, NTFS, i7-12700H, Defender real-time protection off, CrowdStrike Falcon active and IT-managed, untouched). Run id p1bic; masters from the host's shared bench home. Gate-free: cpu_busy_pct is the load covariate (no load average on Windows).",
+        "dates": {
+          "start": "2026-12-10",
+          "end": "2026-12-10"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678516afd31f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary built on the host from feat 678516af with --features profile (profile on), custom grid of the six P1 cells (cold_open, warm_read_nochange, warm_read_after_change, single_node_read, diagnostics, tree_rev) at 16000x10 (the host's grid has no 16000 P1 row), --runs 3 --read-setting notify --accept-projection (the cost table has no price for these cells) --origin real --filesystem ntfs --av-state off, host bicmsi (Windows 11, NTFS, i7-12700H, Defender real-time protection off, CrowdStrike Falcon active and IT-managed, untouched). Run id p1bic; masters from the host's shared bench home. Gate-free: cpu_busy_pct is the load covariate (no load average on Windows).",
+        "dates": {
+          "start": "2026-12-10",
+          "end": "2026-12-10"
+        }
+      }
+    }
+  ]
+}
