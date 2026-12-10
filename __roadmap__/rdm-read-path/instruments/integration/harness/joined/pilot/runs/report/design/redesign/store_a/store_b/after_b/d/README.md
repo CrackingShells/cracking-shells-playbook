@@ -15,7 +15,7 @@ D is built and kept, or blocked with its numbers
 ## Status
 ```mermaid
 graph TD
-    store_d_typed_decode[Typed decode]:::amendment
+    store_d_typed_decode[Typed decode]:::done
     rerun[Battery per mix]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `store_d_typed_decode.md` | 📄 Leaf Task | 🔵 Amendment |
+| `store_d_typed_decode.md` | 📄 Leaf Task | ✅ Done |
 | `rerun/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
