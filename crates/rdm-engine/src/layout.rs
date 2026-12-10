@@ -9,6 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
+use rdm_schema::error::{Rule, StoreError};
+use rdm_schema::ids::{AmendmentId, CommentId, NodeId};
+
 const RDM_DIR: &str = ".rdm";
 const TMP_DIR: &str = "tmp";
 const INTENT_DIR: &str = "intent";
@@ -97,6 +100,19 @@ pub(crate) fn record_path(root: &Path, logical: &str) -> PathBuf {
     path
 }
 
+/// The refusal of a record whose file is not named after the id it holds: the same for the cache
+/// and the snapshot. `file` is the logical name; `stem` the name's id and `held` the id inside.
+pub(crate) fn check_stem(file: &str, stem: &str, held: &str) -> Result<(), StoreError> {
+    if stem == held {
+        return Ok(());
+    }
+    Err(StoreError::invalid(
+        file,
+        Rule::FileIdMismatch,
+        format!("the file is named {stem} and holds the id {held}"),
+    ))
+}
+
 /// The three kinds of record a campaign directory holds. Owns the name of the directory of each
 /// and the `.json` suffix of its files, so no other module spells either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,6 +152,16 @@ impl RecordKind {
     /// The id a file name of this directory is named after, if it is `<something>.json`.
     pub(crate) fn id_of_file(file_name: &str) -> Option<&str> {
         file_name.strip_suffix(RECORD_EXT)
+    }
+
+    /// Whether `file_name` is a file a loader reads in this directory: `<id>.json`, with an id of
+    /// this kind. The one place the id syntax of each kind is chosen.
+    pub(crate) fn is_record_file(self, file_name: &str) -> bool {
+        RecordKind::id_of_file(file_name).is_some_and(|id| match self {
+            RecordKind::Node => NodeId::is_valid(id),
+            RecordKind::Comment => CommentId::is_valid(id),
+            RecordKind::Amendment => AmendmentId::is_valid(id),
+        })
     }
 
     /// The logical name of a file of this directory: `<dir>/<file name>`.

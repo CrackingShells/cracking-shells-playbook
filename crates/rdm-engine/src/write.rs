@@ -181,7 +181,7 @@ impl Store {
     /// first snapshot of a campaign, and the one a reader that found none or a stale shape asks for.
     pub(crate) fn publish_snapshot(&mut self) -> Result<(), StoreError> {
         let _lock = self.lock()?;
-        self.publish_snapshot_held(crate::snapshot::unix_ms(SystemTime::now()))
+        self.publish_snapshot_held(crate::clock::unix_ms(SystemTime::now()))
     }
 
     /// [`Store::publish_snapshot`] by a process that holds the lock already. `at_ms` is when the

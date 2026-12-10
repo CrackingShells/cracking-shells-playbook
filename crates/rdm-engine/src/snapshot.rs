@@ -42,7 +42,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdm_schema::campaign::Diagnostic;
 use rdm_schema::error::{Rule, StoreError};
-use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, Rev, SubtreeRev, TreeRev};
+use rdm_schema::ids::{Name, NodeId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::{Amendment, Comment, Directory, Leaf, Node, Reference, Step};
 use rdm_schema::validate::check_node;
 use serde_json::Value;
@@ -51,7 +51,8 @@ use crate::cache::{CachedCampaign, digest, is_racy, kept, listed_files};
 use crate::codec::{Stored, decode, encode, json_value};
 use crate::fs::{Durability, FileStat, Fs};
 use crate::gitstamp::GitStamp;
-use crate::layout::{self, RecordKind};
+use crate::clock::unix_ms;
+use crate::layout::{self, RecordKind, check_stem};
 use crate::lock::WriterLock;
 use crate::rev;
 use crate::store::{Options, ReadPath, Store, io_error, mark_diagnostics_of, removed_items};
@@ -95,10 +96,6 @@ fn big(n: usize) -> u64 {
 
 fn small(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
-}
-
-pub(crate) fn unix_ms(t: SystemTime) -> u64 {
-    u64::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// A cursor over bytes: every read is checked, so a short or garbled record is `None`.
@@ -1711,14 +1708,6 @@ struct Swept {
     git: [Option<FileStat>; 2],
 }
 
-fn valid_name(kind: RecordKind, name: &str) -> bool {
-    RecordKind::id_of_file(name).is_some_and(|id| match kind {
-        RecordKind::Node => NodeId::is_valid(id),
-        RecordKind::Comment => CommentId::is_valid(id),
-        RecordKind::Amendment => AmendmentId::is_valid(id),
-    })
-}
-
 /// The diagnostics a changed record file takes over from the old ones.
 struct DiagEdit {
     /// `(file, rule)` pairs whose diagnostics are dropped before the new ones are added.
@@ -1753,7 +1742,7 @@ fn refresh_files(
     };
     let mut revs_changed = false;
     for (kind, name) in files {
-        if !valid_name(*kind, name) {
+        if !kind.is_record_file(name) {
             continue;
         }
         let logical = kind.logical_of_file(name);
@@ -1860,19 +1849,6 @@ fn refresh_files(
         return Ok(Outcome::NeedFull);
     }
     Ok(Outcome::Done)
-}
-
-/// The refusals of the store for a record: the file's name is its id, and a node obeys its own
-/// rules.
-fn check_stem(logical: &str, stem: &str, id: &str) -> Result<(), Fault> {
-    if stem == id {
-        return Ok(());
-    }
-    Err(Fault::Store(StoreError::invalid(
-        logical,
-        Rule::FileIdMismatch,
-        format!("the file is named {stem} and holds the id {id}"),
-    )))
 }
 
 /// `Some(true)` when the node's `rev` changed, `None` when only a full publish can take the change.
@@ -2717,6 +2693,7 @@ impl SnapshotReader {
 
     /// A store is built, the whole snapshot published from it, and the store dropped, all under
     /// the lock the caller holds: the processes that need the same publish wait for this one.
+    // `_held` is a witness: the caller holds the writer lock, and the signature says it must.
     fn publish_in_full(&mut self, _held: &WriterLock, began: u64) -> Result<bool, Fault> {
         let mut store =
             CachedCampaign::open(&self.root, &self.slug, Self::store_options(&self.cfg))?;
