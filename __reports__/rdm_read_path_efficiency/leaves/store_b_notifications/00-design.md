@@ -288,3 +288,21 @@ test seen red with the stop removed, the Windows 1 KiB-buffer overflow, and an o
    Windows take the pull form and stay exact.
 4. **A stamp move with a healthy watcher:** a cheap walk (section 4.2, my choice, 119 to 488 ms) or A's full verification
    (0.6 s to 43 s per move)?
+
+## Decisions (Eliott, 2026-12-10, "Approve all four", on the coordinator's recommendations)
+
+1. **Linux:** option (a), the Directory gap of section 5, and the events are read at the read (the pull form of 4.6, through
+   `rustix::fs::inotify`), so Linux has no delivery window. If the oracle sees one miss on Linux, B ships off there (A).
+2. **Windows:** candidate 2, `ReadDirectoryChangesW` through `windows-sys`, in the pull form (no thread), with the overflow
+   seen as the Overflow gap.
+3. **Freshness on macOS:** the ruling. On macOS, I10 for changes made outside the handle holds up to the FSEvents delivery
+   window (about 11 ms, 4.7); `read_verified()` stays exact, and writes through the handle are exact. Step 3 measures the
+   window per run on the Mac and reports it; step 2 states the bound in `__design__/rdm/store.md` §Cache.
+4. **A stamp move with a healthy watcher:** A's walk (4.2), not `verify_all`. This departs from the narrowed I10 of
+   2026-12-09 ("history files verified at the next git operation"): with B, history files are fully verified at a git
+   operation only when a loss gap was raised since the last read, and at `read_verified()`.
+
+So the backends are: macOS `notify` (callback, `Shared` as in section 2); Linux and Windows our own, read at the read by the
+reader that owns them (no thread, no mutex). The Cargo change is ae5bf792 on feat (`notify` on macOS only, `rustix` on Linux,
+`windows-sys` on Windows).
+
