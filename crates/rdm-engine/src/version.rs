@@ -5,8 +5,8 @@
 //! layer reads the files of its own version into the current types, so the rest of the code knows
 //! one model. There is one encoder, in [`crate::codec`], and no layer writes.
 //!
-//! Reading order, for every file: the stamp `schema_version` is read by the pre-pass of
-//! [`crate::codec`] before anything else of it is looked at ([`read_version`]); a file newer than the binary,
+//! Reading order, for every file: the stamp `schema_version` is read from the parsed value
+//! before anything else of it is looked at ([`read_version`]); a file newer than the binary,
 //! whichever part of the triple is higher, is refused ([`layer_of`]); an older one goes to the
 //! newest layer whose line it has reached, or is `unknown_format`.
 
@@ -14,8 +14,9 @@ use rdm_schema::campaign::Decoded;
 use rdm_schema::error::{Behaviour, NotInVersion, Rule, StoreError};
 use rdm_schema::stored::{Amendment, Comment, Node};
 use rdm_schema::{FORMAT_VERSION, Version, is_newer, parse_version, version_string};
+use serde_json::Value;
 
-use crate::codec::{Field, Head, Raw, current_amendment, current_comment, current_node};
+use crate::codec::{current_amendment, current_comment, current_node};
 
 /// The root of the chain: every behaviour is `NotInVersion`.
 pub struct Nothing;
@@ -34,11 +35,7 @@ pub trait FormatLayer: Sync {
     fn base(&self) -> &dyn FormatLayer;
 
     /// Reads a node file.
-    fn decode_node(
-        &self,
-        file: &str,
-        raw: &Raw<'_>,
-    ) -> Behaviour<Result<Decoded<Node>, StoreError>> {
+    fn decode_node(&self, file: &str, raw: Value) -> Behaviour<Result<Decoded<Node>, StoreError>> {
         self.base().decode_node(file, raw)
     }
 
@@ -46,7 +43,7 @@ pub trait FormatLayer: Sync {
     fn decode_comment(
         &self,
         file: &str,
-        raw: &Raw<'_>,
+        raw: Value,
     ) -> Behaviour<Result<Decoded<Comment>, StoreError>> {
         self.base().decode_comment(file, raw)
     }
@@ -55,7 +52,7 @@ pub trait FormatLayer: Sync {
     fn decode_amendment(
         &self,
         file: &str,
-        raw: &Raw<'_>,
+        raw: Value,
     ) -> Behaviour<Result<Decoded<Amendment>, StoreError>> {
         self.base().decode_amendment(file, raw)
     }
@@ -74,22 +71,18 @@ impl FormatLayer for Nothing {
         self
     }
 
-    fn decode_node(&self, _: &str, _: &Raw<'_>) -> Behaviour<Result<Decoded<Node>, StoreError>> {
+    fn decode_node(&self, _: &str, _: Value) -> Behaviour<Result<Decoded<Node>, StoreError>> {
         not_in_version("decode_node")
     }
 
-    fn decode_comment(
-        &self,
-        _: &str,
-        _: &Raw<'_>,
-    ) -> Behaviour<Result<Decoded<Comment>, StoreError>> {
+    fn decode_comment(&self, _: &str, _: Value) -> Behaviour<Result<Decoded<Comment>, StoreError>> {
         not_in_version("decode_comment")
     }
 
     fn decode_amendment(
         &self,
         _: &str,
-        _: &Raw<'_>,
+        _: Value,
     ) -> Behaviour<Result<Decoded<Amendment>, StoreError>> {
         not_in_version("decode_amendment")
     }
@@ -107,18 +100,14 @@ impl FormatLayer for V0_1 {
         &Nothing
     }
 
-    fn decode_node(
-        &self,
-        file: &str,
-        raw: &Raw<'_>,
-    ) -> Behaviour<Result<Decoded<Node>, StoreError>> {
+    fn decode_node(&self, file: &str, raw: Value) -> Behaviour<Result<Decoded<Node>, StoreError>> {
         Ok(current_node(file, raw))
     }
 
     fn decode_comment(
         &self,
         file: &str,
-        raw: &Raw<'_>,
+        raw: Value,
     ) -> Behaviour<Result<Decoded<Comment>, StoreError>> {
         Ok(current_comment(file, raw))
     }
@@ -126,7 +115,7 @@ impl FormatLayer for V0_1 {
     fn decode_amendment(
         &self,
         file: &str,
-        raw: &Raw<'_>,
+        raw: Value,
     ) -> Behaviour<Result<Decoded<Amendment>, StoreError>> {
         Ok(current_amendment(file, raw))
     }
@@ -151,17 +140,17 @@ pub fn layer_for(found: Version) -> Option<&'static dyn FormatLayer> {
 /// # Errors
 /// `Invalid` with the rule `schema_version` when the stamp is missing, not a string, or not
 /// `N.N.N`.
-pub fn read_version(file: &str, head: &Head<'_>) -> Result<Version, StoreError> {
+pub fn read_version(file: &str, raw: &Value) -> Result<Version, StoreError> {
     let invalid = |detail: &str| StoreError::invalid(file, Rule::SchemaVersion, detail);
-    match &head.version {
-        Field::Absent => Err(invalid("`schema_version` is missing")),
-        Field::Text(s) => parse_version(s)
+    match raw.get("schema_version") {
+        None => Err(invalid("`schema_version` is missing")),
+        Some(Value::String(s)) => parse_version(s)
             .ok_or_else(|| invalid(&format!("`schema_version` {s:?} is not of the form N.N.N"))),
-        Field::Other => Err(invalid("`schema_version` is not a string")),
+        Some(_) => Err(invalid("`schema_version` is not a string")),
     }
 }
 
-/// The version a pre-passed file carries and the layer that reads it, chosen from its stamp alone.
+/// The version a parsed file carries and the layer that reads it, chosen from its stamp alone.
 ///
 /// # Errors
 /// `Invalid` with the rule `schema_version` (see [`read_version`]); `NewerFormat` when the file
@@ -169,9 +158,9 @@ pub fn read_version(file: &str, head: &Head<'_>) -> Result<Version, StoreError> 
 /// `Invalid` with the rule `unknown_format` when it is older than the first layer.
 pub fn layer_of(
     file: &str,
-    head: &Head<'_>,
+    raw: &Value,
 ) -> Result<(Version, &'static dyn FormatLayer), StoreError> {
-    let found = read_version(file, head)?;
+    let found = read_version(file, raw)?;
     if is_newer(found, FORMAT_VERSION) {
         return Err(StoreError::NewerFormat {
             found,
