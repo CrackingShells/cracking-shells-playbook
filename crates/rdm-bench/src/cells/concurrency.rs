@@ -431,6 +431,10 @@ impl ReaderPool {
         for mut reader in self.readers.drain(..) {
             let _ = reader.child.wait();
         }
+        // The snapshot the readers shared is scratch of the window: the copy goes back as it was.
+        if super::read_path() == ReadPath::Snapshot && !self.dir.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(self.dir.join(".rdm"));
+        }
     }
 }
 
@@ -493,7 +497,10 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     }
     let mut writer_handle = window.handle.take();
     // The readers find the snapshot already there: thirty that found none would each build a store.
-    if snapshot && let Some(handle) = writer_handle.as_mut() {
+    if snapshot
+        && !window.dir.join(".rdm").join("snapshot").exists()
+        && let Some(handle) = writer_handle.as_mut()
+    {
         handle.publish_snapshot().map_err(store_error)?;
     }
     if !def.writer {
