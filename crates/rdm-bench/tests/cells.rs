@@ -1128,8 +1128,11 @@ fn the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own
         assert_eq!(row["excluded"], "0", "a solo cell is measured: {row:?}");
         assert_eq!(row["session_pos"], "0", "alone in its session: {row:?}");
     }
-    // The delay is planted, not only the cell kept apart: the planted cell's stat stage exceeds its
-    // base, the same warm read, by the calls times the delay (less 5%).
+    // The delay is planted, not only the cell kept apart. It is spun inside the timed section, so
+    // every planted stat lasts at least the delay and the stage holds the calls times the delay
+    // whatever the runner's load. It is not compared with the warm read's stage: preemption inflates
+    // an unplanted stat but is absorbed by a spin, so that difference fell short on loaded runners.
+    // The warm read pins the count instead: the delay changes how long the calls take, not how many.
     let stages = read_csv(&out.join("stages.csv"));
     let stat_of = |path: &str| {
         let id = &run_of(path)["run_id"];
@@ -1141,13 +1144,16 @@ fn the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own
         (num("hits"), num("inclusive_ns"))
     };
     let (hits, planted_ns) = stat_of("control_planted_stat");
-    let (_, base_ns) = stat_of("warm_read_nochange");
+    let (base_hits, _) = stat_of("warm_read_nochange");
+    assert_eq!(
+        hits, base_hits,
+        "the planted control makes the warm read's stats"
+    );
     // `PLANTED_STAT_US` of `cells/controls.rs`: 50 µs.
-    let owed_ns = hits * 50_000.0 * 0.95;
+    let owed_ns = hits * 50_000.0;
     assert!(
-        planted_ns - base_ns >= owed_ns,
-        "the planted stat stage grew by {} ns over {hits} stats; {owed_ns} ns are owed",
-        planted_ns - base_ns
+        planted_ns >= owed_ns,
+        "the planted stat stage took {planted_ns} ns over {hits} stats; {owed_ns} ns are owed"
     );
 }
 
