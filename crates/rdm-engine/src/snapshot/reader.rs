@@ -615,6 +615,7 @@ impl SnapshotReader {
             Err(e) => return Err(Fault::Store(io_error(&kind.logical_of_file(name), &e))),
         };
         let known = self.live()?.attempt_here(&|l| find_file(l, kind, name))?;
+        let known = known.filter(|l| !l.rec.gone);
         let (stat, loc) = match (stat, known) {
             (None, None) => return Ok(false),
             (Some(stat), Some(loc)) => (stat, loc),
@@ -656,7 +657,7 @@ impl SnapshotReader {
                 return Err(Fault::Invalid("the snapshot is read only"));
             }
             let done = Txn::open(&live.snap, &mut live.pool, grace)
-                .and_then(|txn| commit_outcome(txn, &*fs, &root, files, swept));
+                .and_then(|txn| commit_outcome(txn, &*fs, &root, files, swept, Source::Reader));
             live.generation = 0;
             done
         };

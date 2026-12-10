@@ -21,7 +21,7 @@ use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::decode;
 use rdm_engine::fs::{Effect, RecordingFs};
 use rdm_engine::rev::rev;
-use rdm_engine::snapshot::{Answer, SnapshotReader};
+use rdm_engine::snapshot::{Answer, SnapshotReader, publishes};
 use rdm_engine::store::{Options, ReadPath, Store};
 use rdm_schema::ids::*;
 use rdm_schema::ops::{
@@ -279,6 +279,22 @@ fn read_same(p: ReadPath, row: &str, cache: &mut CachedCampaign, root: &Path) {
     if p == ReadPath::Snapshot {
         assert_reader_same_as_cold(row, root);
     }
+}
+
+/// Under the snapshot setting a structural write is patched into the snapshot, not rebuilt. The
+/// answers are the same either way, so the oracle cannot see it: the handle's counters do. `seen`
+/// is what they held before the write; `full` is how many full publishes it may have made.
+fn in_place(p: ReadPath, row: &str, cache: &mut CachedCampaign, seen: &mut (u64, u64), full: u64) {
+    if p != ReadPath::Snapshot {
+        return;
+    }
+    let now = publishes(cache.read().unwrap());
+    assert_eq!(
+        now,
+        (seen.0 + 1 - full, seen.1 + full),
+        "{row}: (in place, in full) publishes"
+    );
+    *seen = now;
 }
 
 fn opened(disk: &Disk, p: ReadPath) -> CachedCampaign {
@@ -626,6 +642,11 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         let op = edit_goal(cache.read().unwrap(), 3, "edited");
         cache.replace(req(Some("e"), Some("w-2"), op)).unwrap();
         read_same(p, "a content edit with an op_id", &mut cache, &root);
+        let mut seen = if p == ReadPath::Snapshot {
+            publishes(cache.read().unwrap())
+        } else {
+            (0, 0)
+        };
 
         // A node that points at another: the reverse index must learn the link.
         let mut linked = leaf_n(21, "linked", 2, "t");
@@ -644,6 +665,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
             ))
             .unwrap();
         read_same(p, "a node created with a link", &mut cache, &root);
+        in_place(p, "a node created with a link", &mut cache, &mut seen, 0);
         assert!(
             !cache
                 .read()
@@ -663,10 +685,12 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         };
         cache.move_node(req(Some("m"), None, mv)).unwrap();
         read_same(p, "a node moved", &mut cache, &root);
+        in_place(p, "a node moved", &mut cache, &mut seen, 0);
 
         let del = delete_of(cache.read().unwrap(), 21);
         cache.delete_subtree(req(Some("d"), None, del)).unwrap();
         read_same(p, "a node deleted", &mut cache, &root);
+        in_place(p, "a node deleted", &mut cache, &mut seen, 0);
         assert!(
             cache
                 .read()
@@ -697,6 +721,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         };
         cache.replace(req(None, Some("w-hist"), op)).unwrap();
         read_same(p, "a status move with an op_id", &mut cache, &root);
+        in_place(p, "a status move with an op_id", &mut cache, &mut seen, 0);
         assert!(
             cache
                 .read()
@@ -726,6 +751,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
             ))
             .unwrap();
         read_same(p, "a batch", &mut cache, &root);
+        in_place(p, "a batch", &mut cache, &mut seen, 0);
 
         // An unknown key the store keeps (I12) is still reported after the store rewrote the file.
         let file = disk.path(&format!("nodes/{}.json", nid(3)));
@@ -746,6 +772,13 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
             &mut cache,
             &root,
         );
+        in_place(
+            p,
+            "a node rewritten without its unknown key",
+            &mut cache,
+            &mut seen,
+            0,
+        );
         assert!(
             cache
                 .read()
@@ -763,11 +796,178 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         };
         cache.replace(req(Some("e3"), None, op)).unwrap();
         read_same(p, "a node rewritten with an unknown key", &mut cache, &root);
+        in_place(
+            p,
+            "a node rewritten with an unknown key",
+            &mut cache,
+            &mut seen,
+            0,
+        );
 
         // The node that holds a history `op_id` goes: the op index must forget it.
         let del = delete_of(cache.read().unwrap(), 4);
         cache.delete_subtree(req(Some("d4"), None, del)).unwrap();
         read_same(p, "a node with a history op_id deleted", &mut cache, &root);
+        in_place(
+            p,
+            "a node with a history op_id deleted",
+            &mut cache,
+            &mut seen,
+            0,
+        );
+
+        // A create sorts into the node records anywhere: before every id, after every id.
+        for (n, row) in [
+            (0, "a node created before every id"),
+            (900, "a node created after every id"),
+        ] {
+            let node = leaf_n(n, &format!("edge-{n}"), 2, "w");
+            let op = CreateOp {
+                node,
+                position: None,
+            };
+            cache.create(req(Some("edge"), None, op)).unwrap();
+            read_same(p, row, &mut cache, &root);
+            in_place(p, row, &mut cache, &mut seen, 0);
+        }
+
+        // A rename, and a reorder, change one record and shift nothing.
+        for (relocate, row) in [
+            (
+                RelocateOp {
+                    id: nid(22),
+                    expected_rev: cache.read().unwrap().rev(&nid(22)).cloned(),
+                    parent_id: None,
+                    name: Some(name("renamed")),
+                    position: None,
+                },
+                "a node renamed",
+            ),
+            (
+                RelocateOp {
+                    id: nid(22),
+                    expected_rev: None,
+                    parent_id: None,
+                    name: None,
+                    position: Some(Position::First),
+                },
+                "a node reordered",
+            ),
+        ] {
+            let relocate = RelocateOp {
+                expected_rev: cache.read().unwrap().rev(&nid(22)).cloned(),
+                ..relocate
+            };
+            cache.move_node(req(Some("rel"), None, relocate)).unwrap();
+            read_same(p, row, &mut cache, &root);
+            in_place(p, row, &mut cache, &mut seen, 0);
+        }
+
+        // A subtree of several nodes goes, and one of its ids comes back: the record of its file
+        // is marked gone and then used again, and the history that names the id is still its own.
+        for (node, row) in [
+            (dir_n(40, "tree", Some(1), "m"), "a directory created"),
+            (leaf_n(41, "one", 40, "a"), "a leaf created in it"),
+            (leaf_n(42, "two", 40, "b"), "another leaf created in it"),
+        ] {
+            let op = CreateOp {
+                node,
+                position: None,
+            };
+            cache.create(req(Some("sub"), None, op)).unwrap();
+            read_same(p, row, &mut cache, &root);
+            in_place(p, row, &mut cache, &mut seen, 0);
+        }
+        let del = delete_of(cache.read().unwrap(), 40);
+        cache.delete_subtree(req(Some("d40"), None, del)).unwrap();
+        read_same(p, "a subtree of three nodes deleted", &mut cache, &root);
+        in_place(
+            p,
+            "a subtree of three nodes deleted",
+            &mut cache,
+            &mut seen,
+            0,
+        );
+        let again = CreateOp {
+            node: leaf_n(41, "again", 2, "z"),
+            position: None,
+        };
+        cache.create(req(Some("again"), None, again)).unwrap();
+        read_same(p, "a deleted id created again", &mut cache, &root);
+        in_place(p, "a deleted id created again", &mut cache, &mut seen, 0);
+
+        // The node a link points at goes: the diagnostics that name the dangling link are the
+        // writer's own, from its campaign, and the snapshot must hold them.
+        let mut pointing = leaf_n(43, "pointing", 2, "y");
+        if let Node::Leaf(l) = &mut pointing {
+            l.references[0].target = None;
+            l.references[0].node_id = Some(nid(41));
+        }
+        let op = CreateOp {
+            node: pointing,
+            position: None,
+        };
+        cache.create(req(Some("point"), None, op)).unwrap();
+        read_same(p, "a node that points at another", &mut cache, &root);
+        in_place(p, "a node that points at another", &mut cache, &mut seen, 0);
+        let del = delete_of(cache.read().unwrap(), 41);
+        cache.delete_subtree(req(Some("d41"), None, del)).unwrap();
+        read_same(p, "the node a link points at deleted", &mut cache, &root);
+        in_place(
+            p,
+            "the node a link points at deleted",
+            &mut cache,
+            &mut seen,
+            0,
+        );
+
+        // A node that holds an unknown key goes, and its warning with it.
+        let del = delete_of(cache.read().unwrap(), 3);
+        cache.delete_subtree(req(Some("d3"), None, del)).unwrap();
+        read_same(p, "a node with an unknown key deleted", &mut cache, &root);
+        in_place(
+            p,
+            "a node with an unknown key deleted",
+            &mut cache,
+            &mut seen,
+            0,
+        );
+
+        // The room behind the node records runs out: the create that does not fit publishes in
+        // full, once, and the next ones fit again.
+        let disk = sound();
+        let room = Options {
+            snapshot_slack: 2,
+            ..Options::default()
+        };
+        let mut cache = CachedCampaign::open(&disk.root, &name("demo"), on(p, room)).unwrap();
+        if p == ReadPath::Snapshot {
+            // The handle builds the snapshot, so that its room is the one set.
+            cache.publish_snapshot().unwrap();
+        }
+        read_same(p, "opened with room for two", &mut cache, &disk.root);
+        cache
+            .comment(req(None, None, comment_on(3, "builds the snapshot")))
+            .unwrap();
+        let mut seen = if p == ReadPath::Snapshot {
+            publishes(cache.read().unwrap())
+        } else {
+            (0, 0)
+        };
+        for (n, row, full) in [
+            (30, "the first of two created", 0),
+            (31, "the second of two created", 0),
+            (32, "a third, past the room", 1),
+            (33, "one after the full publish", 0),
+        ] {
+            let op = CreateOp {
+                node: leaf_n(n, &format!("room-{n}"), 2, "x"),
+                position: None,
+            };
+            cache.create(req(Some("room"), None, op)).unwrap();
+            read_same(p, row, &mut cache, &disk.root);
+            in_place(p, row, &mut cache, &mut seen, full);
+        }
     }
 }
 

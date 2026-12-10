@@ -13,6 +13,14 @@ use super::*;
 pub(crate) struct Pool {
     born: Instant,
     retired: Vec<(u64, Instant)>,
+    /// Pages this process replaced more than the grace ago, which no root names: written again
+    /// before any other page, so a stream of writes closer together than the grace (which is never
+    /// quiet) does not grow the file.
+    reusable: Vec<u64>,
+    /// Writes of this handle published in place, and in full: for the guard that a structural write
+    /// is not rebuilt.
+    pub(super) light: u64,
+    pub(super) full: u64,
 }
 
 impl Default for Pool {
@@ -20,6 +28,9 @@ impl Default for Pool {
         Self {
             born: Instant::now(),
             retired: Vec::new(),
+            reusable: Vec::new(),
+            light: 0,
+            full: 0,
         }
     }
 }
@@ -85,17 +96,23 @@ impl<'a> Txn<'a> {
         if let Some(b) = &base {
             taken.extend(b.tables.iter().map(|s| s.phys));
         }
-        pool.retired.retain(|(_, t)| t.elapsed() < grace);
+        let (aged, lately): (Vec<_>, Vec<_>) = std::mem::take(&mut pool.retired)
+            .into_iter()
+            .partition(|(_, t)| t.elapsed() >= grace);
+        pool.retired = lately;
+        pool.reusable.extend(aged.into_iter().map(|(p, _)| p));
         let recent: BTreeSet<u64> = pool.retired.iter().map(|(p, _)| *p).collect();
         let published_ago = unix_ms(SystemTime::now()).saturating_sub(meta.published_ms);
         let quiet = pool.born.elapsed() >= grace && u128::from(published_ago) >= grace.as_millis();
-        let free = if quiet {
-            (1..total)
-                .filter(|p| !taken.contains(p) && !recent.contains(p))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // A page this process retired is named by no root; `taken` still guards a page another
+        // writer has taken since.
+        let mut free: BTreeSet<u64> = std::mem::take(&mut pool.reusable)
+            .into_iter()
+            .filter(|p| *p < total && !taken.contains(p))
+            .collect();
+        if quiet {
+            free.extend((1..total).filter(|p| !taken.contains(p) && !recent.contains(p)));
+        }
         Ok(Self {
             snap,
             pool,
@@ -108,7 +125,7 @@ impl<'a> Txn<'a> {
             table,
             meta,
             pending: BTreeMap::new(),
-            free,
+            free: free.into_iter().collect(),
             next_phys: total.max(1),
             replaced: Vec::new(),
             flagged: false,
@@ -277,6 +294,7 @@ impl<'a> Txn<'a> {
         self.pool
             .retired
             .extend(self.replaced.iter().map(|p| (*p, now)));
+        self.pool.reusable.append(&mut self.free);
         Ok(())
     }
 
@@ -314,6 +332,60 @@ impl<'a> Txn<'a> {
             u32::try_from(bytes.len()).map_err(|_| Fault::Invalid("a bundle is too large"))?;
         let at = self.meta.nodes_off + idx * big(NODE_REC);
         self.write(at, &rec.encode())
+    }
+
+    /// Adds the records `add` to the sorted node records and removes those named in `remove`, in
+    /// one read and one write of the tail from the lowest index touched. Returns `false`, having
+    /// written nothing, when the result would not fit the room set aside after the records.
+    pub(super) fn splice_nodes(
+        &mut self,
+        add: &[NodeRec],
+        remove: &BTreeSet<String>,
+    ) -> Result<bool, Fault> {
+        let n = self.meta.nodes_n;
+        let after = (n + big(add.len())).saturating_sub(big(remove.len()));
+        if after > self.meta.nodes_cap {
+            return Ok(false);
+        }
+        if add.is_empty() && remove.is_empty() {
+            return Ok(true);
+        }
+        let mut first = n;
+        for id in remove {
+            if let Some((i, _)) = find_node(self, id)? {
+                first = first.min(i);
+            }
+        }
+        let mut adds: Vec<(&str, Vec<u8>)> = Vec::with_capacity(add.len());
+        for rec in add {
+            match search_node(self, &rec.id)? {
+                Err(i) => first = first.min(i),
+                Ok(_) => return Err(Fault::Invalid("a node record is held twice")),
+            }
+            adds.push((rec.id.as_str(), rec.encode()));
+        }
+        adds.sort();
+        let tail = self.read(
+            self.meta.nodes_off + first * big(NODE_REC),
+            small(n - first) * NODE_REC,
+        )?;
+        let mut out = Vec::with_capacity(small(after - first) * NODE_REC);
+        let mut adds = adds.into_iter().peekable();
+        for raw in tail.chunks(NODE_REC) {
+            let id = raw_node_id(raw);
+            while let Some((_, bytes)) = adds.next_if(|(k, _)| k.as_bytes() < id) {
+                out.extend_from_slice(&bytes);
+            }
+            if !std::str::from_utf8(id).is_ok_and(|s| remove.contains(s)) {
+                out.extend_from_slice(raw);
+            }
+        }
+        for (_, bytes) in adds {
+            out.extend_from_slice(&bytes);
+        }
+        self.write(self.meta.nodes_off + first * big(NODE_REC), &out)?;
+        self.meta.nodes_n = after;
+        Ok(true)
     }
 
     pub(super) fn put_diagnostics(&mut self, list: &[Diagnostic]) -> Result<(), Fault> {

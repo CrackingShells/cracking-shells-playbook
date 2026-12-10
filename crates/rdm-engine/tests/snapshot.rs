@@ -15,7 +15,7 @@ use rdm_engine::cache::CachedCampaign;
 use rdm_engine::lock::WriterLock;
 use rdm_engine::snapshot::{SnapshotReader, plant_foreign_hash, plant_torn_page};
 use rdm_engine::store::{Options, ReadPath};
-use rdm_schema::ops::CommentOp;
+use rdm_schema::ops::{CommentOp, CreateOp};
 
 fn writer_options() -> Options {
     Options {
@@ -53,6 +53,40 @@ fn a_torn_page_is_stopped_by_its_stamp() {
         "no torn bytes reached a checksum: {stats:?}"
     );
     assert!(reader.is_fallback(), "the reader gave the torn snapshot up");
+}
+
+/// Bug caught: a stream of writes closer together than the grace never has a quiet gap, so no page
+/// that a newer generation replaced is ever written again and the snapshot grows by every page a
+/// write replaced, for as long as the stream lasts (a create replaces a dozen at 16 000 nodes).
+/// Pages this process replaced more than the grace ago are written again: once the grace has
+/// passed, the file stops growing, though no write is ever 40 ms apart from the last.
+#[test]
+fn a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound() {
+    let disk = Disk::with(&base());
+    let options = Options {
+        snapshot_grace: Duration::from_millis(40),
+        ..writer_options()
+    };
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    writer.publish_snapshot().unwrap();
+    let length = || std::fs::metadata(disk.path(".rdm/snapshot")).unwrap().len();
+    let mut create = |n: u32| {
+        let node = leaf_n(100 + n, &format!("steady-{n}"), 2, "x");
+        let op = CreateOp {
+            node,
+            position: None,
+        };
+        writer.create(req(Some("steady"), None, op)).unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+    };
+    (0..15).for_each(&mut create);
+    let settled = length();
+    (15..30).for_each(&mut create);
+    assert!(
+        length() <= settled + 4 * 64 * 1024,
+        "the snapshot grew from {settled} to {} bytes over 15 more writes",
+        length()
+    );
 }
 
 /// Bug caught: a read that relies on the watcher, or on a publish, to learn of a change. Edits the

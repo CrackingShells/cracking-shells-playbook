@@ -100,6 +100,9 @@ pub struct Options {
     /// written again: a reader that was slow to read it must find its stamp changed, not new bytes
     /// under the old one (`store.md`, §Snapshot). Zero is for the torn-read guard.
     pub snapshot_grace: Duration,
+    /// How many nodes a campaign can gain, after its snapshot was last published in full, before
+    /// the next create publishes in full again: the room left behind the node records.
+    pub snapshot_slack: u64,
 }
 
 impl Default for Options {
@@ -112,6 +115,7 @@ impl Default for Options {
             clock: Box::new(SystemTime::now),
             read_path: ReadPath::default(),
             snapshot_grace: Duration::from_secs(2),
+            snapshot_slack: 1024,
         }
     }
 }
