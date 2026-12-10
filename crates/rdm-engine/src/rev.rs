@@ -3,10 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::codec::{json_text, json_value};
+use crate::codec::encode;
 use rdm_schema::ids::{NodeId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::Node;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 fn hex16(hash: impl AsRef<[u8]>) -> String {
@@ -27,16 +26,28 @@ fn lines<'a>(domain: &str, entries: impl Iterator<Item = (&'a NodeId, &'a Rev)>)
 
 /// The `rev` of a node: the hash of the canonical encoding of the node as decoded, with
 /// `schema_version` left out. Formatting of the file, and the stamp, do not count.
+///
+/// The node is encoded once. `schema_version` is the first field of both node types and the
+/// canonical text puts each field on its own line, so the text without the key is the text
+/// without its second line, and the hash is fed the two pieces around it.
 #[must_use]
 pub fn rev(node: &Node) -> Rev {
-    let mut value = json_value(node);
-    if let Value::Object(map) = &mut value {
-        // `remove` would swap the last key into the first slot under `preserve_order`.
-        map.shift_remove("schema_version");
-    }
-    let mut text = json_text(&value);
-    text.push('\n');
-    Rev::new(hex16(Sha256::digest(text.as_bytes())))
+    let text = encode(node);
+    let (open, rest) = text
+        .split_once('\n')
+        .expect("a canonical node text has lines");
+    let (_stamp, after) = rest
+        .split_once('\n')
+        .expect("a canonical node text has a stamp line");
+    debug_assert!(
+        _stamp.starts_with("  \"schema_version\":"),
+        "the stamp is the first field"
+    );
+    let mut hash = Sha256::new();
+    hash.update(open.as_bytes());
+    hash.update(b"\n");
+    hash.update(after.as_bytes());
+    Rev::new(hex16(hash.finalize()))
 }
 
 /// The `tree_rev`: the hash of `rdm-tree\n` and one line `<id> <rev>\n` per node in ascending
