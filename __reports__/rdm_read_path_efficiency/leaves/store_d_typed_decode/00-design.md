@@ -1,6 +1,6 @@
 # store_d_typed_decode: design note (typed decode and one `rev` encode)
 
-**What this means for the next step.** Decode (turning a file's text into the in-memory record) can be made 2.2x to 2.5x cheaper on the Mac by measurement, and about 5x cheaper on Windows by an allocation-count estimate; on Linux, the one path that triggered this leaf, the estimate is 1.7x to 2.4x, so the 2x gate is **not safe there** and a one-minute probe run on dlb2 before the go would settle it (section 5). The change sits below the read seam of `store_read_setting`: it fills no slot, adds no switch, and serves every read setting. It touches `codec.rs`, `rev.rs` and, which the spec does not name, `version.rs` (section 6). The stored format stays byte-for-byte the same. Figures marked *measured* come from a throwaway probe on the Mac (section 7), *from P1* from `leaves/p1_rerun_after_ab/01-report.md` and its `stages.csv`, *estimate* from a stated model.
+**What this means for the next step.** The coordinator's conditional go asked for the probe on dlb2 and bic-msi first (section 8). Measured on the 16 000 x 10x masters, the pre-pass plus typed pass costs 2.18x less than today's decode on Linux before the scan fix (2.1x projected with it), 2.9x less on Windows, and 2.2x to 2.5x on the Mac, so the 2x gate is projected as cleared on all three, **on Linux by a thin margin** (0.68 s against a 0.718 s limit). The change sits below the read seam of `store_read_setting`: it fills no slot, adds no switch, and serves every read setting. It touches `codec.rs`, `rev.rs` and `version.rs` (approved as the third file, section 6). The stored format stays byte-for-byte the same. The Windows model of the first version of this note (5.5x, from allocation counts) was wrong; the measurement replaces it.
 
 ## 1. Where the cost is, today
 
@@ -52,10 +52,10 @@ Hot loop and cost at 16 000 x 10x (208 000 decodes, 16 000 revs), decode stage =
 | Host | Today (from P1) | Design D, estimate | Gain | Gate (2x) | Typed-pass ceiling (no head, no scan) |
 |:--|--:|--:|--:|:--|--:|
 | Mac | 1.195 s median | 0.50 s (0.48 to 0.54) | 2.2x to 2.5x | cleared by about 12 % | 0.27 s |
-| Linux (dlb2) | 1.436 s | **0.60 to 0.84 s** | **1.7x to 2.4x** | **at risk**: needs 0.718 s or less | 0.44 s (the dlb2 ceiling ratio, 6.17 against 20.2 ms per 1 000) |
-| Windows (bic-msi) | 12.3 s median | about 2.2 s (2 to 3 s) | 4x to 6x | cleared | not measured |
+| Linux (dlb2) | 1.436 s | **0.68 s** (probe, section 8) | **2.1x** (2.0 to 2.2) | cleared by 5 %, thin: needs 0.718 s or less | 0.44 s (the dlb2 ceiling ratio, 6.17 against 20.2 ms per 1 000) |
+| Windows (bic-msi) | 12.3 s median | about 4.4 s (probe, section 8) | 2.7x to 2.9x | cleared | not measured |
 
-How the estimates come: Mac, the probe (2.25 us pre-pass plus typed, about 0.1 us for the scan, against 5.34 us). Linux, two bounds: the Mac ratio (2.3x) gives 0.60 s; the ceilings leaf found typed decode only 3.3x cheaper than the `Value` route on dlb2 against 4.5x on the Mac, and scaling the new path's cost by that gap gives 0.84 s. I do not know which holds, and Linux is the path that made the rule trigger, so it decides the leaf. Windows, an allocation-count model: today 123 allocations per file, the design about 19 (3.9 for the pre-pass sized down to 1, 17.9 for the typed pass), measured with a counting allocator; the Windows heap is at least 90 % of today's cost there (mimalloc decodes the same records 12.8 against 126.9 ms per 1 000, `leaves/run_bicmsi/01-report.md`, follow-up), so the cost falls roughly with the allocation count, about 58 to about 10 us per file.
+How the estimates come: Mac, the probe (2.25 us pre-pass plus typed, about 0.1 us for the scan, against 5.34 us). Linux, two bounds: the Mac ratio (2.3x) gives 0.60 s; the ceilings leaf found typed decode only 3.3x cheaper than the `Value` route on dlb2 against 4.5x on the Mac, and scaling the new path's cost by that gap gives 0.84 s. I do not know which holds, and Linux is the path that made the rule trigger, so it decides the leaf. Windows (superseded by section 8, kept for the record): an allocation-count model: today 123 allocations per file, the design about 19 (3.9 for the pre-pass sized down to 1, 17.9 for the typed pass), measured with a counting allocator; the Windows heap is at least 90 % of today's cost there (mimalloc decodes the same records 12.8 against 126.9 ms per 1 000, `leaves/run_bicmsi/01-report.md`, follow-up), so the cost falls roughly with the allocation count, about 58 to about 10 us per file.
 
 In wall-clock of the cold open: Linux 0.6 to 0.84 s of 4.16 s saved (14 to 20 %, against the 24 % the typed ceiling alone would give); Mac about 0.7 s of 25.4 s (2.7 %); Windows about 10 s of 207 s (4.9 %). The `rev` change adds, on Linux, 0.17 s (4.1 % of the cold open, 0.247 to about 0.075 s by the measured ratio of 3.3x), Mac 0.08 s, Windows 0.1 to 0.2 s. The gate names the decode stage only; `load_file.rev` is reported beside it, and the gain is taken.
 
@@ -69,31 +69,49 @@ In wall-clock of the cold open: Linux 0.6 to 0.84 s of 4.16 s saved (14 to 20 %,
 
 ## 5. Windows, beside the allocator finding
 
-On Windows the decode cost is the system heap (mimalloc, 10x faster, `run_bicmsi` follow-up), and D cuts allocations 6x, so most of D's Windows gain is the allocator's gain by another route. They overlap and do not add:
+On Windows the decode cost is largely the system heap (mimalloc decodes 10x faster, `run_bicmsi` follow-up), and D cuts allocations 6x, so part of D's Windows gain is the allocator's gain by another route, and they overlap rather than add. The first version of this note modelled D at 5.5x from the allocation count; the bic-msi probe measured 2.9x (38.4 to 13.05 us per file), because the typed pass still costs 10.7 us there for 17.9 allocations, so the model's 90 % allocator share did not hold for this record mix. Rewritten with the measurement:
 
 | Windows decode stage, 16 000 x 10x | Estimate |
 |:--|--:|
-| today, system allocator | 12.3 s |
-| D alone | about 2.2 s |
+| today, system allocator (P1 median) | 12.3 s |
+| D alone (2.7x to 2.9x) | about 4.4 s |
 | mimalloc alone (the follow-up's 10x, measured at 1 600 x 10x only) | about 1.2 s |
-| both | about 0.5 s |
+| both | not estimated: the two overlap on the 17.9 allocations that remain |
 
-**Yes, D's gain on Windows would be largely masked by the allocator**: measured on today's binary D shows 4x to 6x on the stage and about 10 s off the cold open (4.9 %); on top of the allocator swap it would add about 0.7 s (0.3 % of the cold open). So the 2x gate on Windows can be passed on allocation count alone, which says little about parse speed, and the Windows number must be read with that. No allocator change is proposed here; the Windows cold open is also 65.7 % file read and 25.4 % stat, which D does not touch.
-
-**The Linux risk and the one cheap fix.** The probe is one file and two numbers per host. Running it once on dlb2 (about a minute, a release build of one small crate against the 1 600 x 10x master that host already holds) turns the Linux estimate into a measurement before any engine code exists. I did not run it (the brief says no host runs for the note); the probe source is kept at `~/.local/share/rdm-read-path/store_d_typed_decode/probe/`.
+**D's gain on Windows is partly masked by the allocator**, and cannot be separated from it without a mimalloc build of the probe, which I did not run: measured on today's binary D takes about 7.9 s off the stage and the cold open (3.8 % of 207 s); the part of that an allocator swap would also deliver is not known. The 2x gate on Windows is passed on a system allocator, so it says something about allocation count as well as parse speed. No allocator change is proposed here; the Windows cold open is also 65.7 % file read and 25.4 % stat, which D does not touch.
 
 ## 6. The slot in the read seam, the files, and the guards
 
 - **Slot.** None. The seam of `store_read_setting` forks in `Store::refresh` on which files `load_file` is asked about; D is `load_file`'s step below that fork (`decode::<T>`, `aux_of`), the same for `Full`, A and B, as that note's section 3 says ("D is not a read path and is not a value"). `Entry`, `decode::<T>(file, bytes)`, `rev(&Node)` and `Stored` keep their signatures.
 - **Files.** `crates/rdm-engine/src/codec.rs` and `rev.rs` as the spec says, **and `version.rs`**: `FormatLayer::decode_node`, `decode_comment`, `decode_amendment`, `layer_of` and `read_version` take the parsed `Value` today, and a typed decode cannot go through a `Value`. They take `&Raw` instead. No caller outside `codec.rs` and `version.rs` uses them (checked by search). **A finding against the spec**, which lists two deliverables; I take the third as in scope unless you say otherwise. **E's files** (`cache.rs`, `store.rs`, the snapshot) are not touched by this design, and `rdm-schema`, `Cargo.toml` and `Cargo.lock` are not touched either (no new dependency).
 - **Guards, unchanged and extended by nothing.** The codec guards (`tests/codec.rs`: canonical round trip, non-canonical input, unknown keys at every level, the decode-encode identity proptest, newer file refused before parsing, refused files with the duplicate-key pointers) run through the new decode as they are. The jq-hex oracle (`tests/store.rs`, `rev_tracks_value_not_formatting` and the tree and subtree hex) runs through the new `rev`. The schema drift test (`rdm-schema/tests/schemas.rs`) is untouched because no type changes. The cached-equals-cold oracle runs once per read setting as before. A new test is added only if a mutant of the pre-pass survives the existing ones (for example, a pre-pass that stops checking duplicates inside an array of objects), and then as a row of the refused-files table, not a new function. The probe also asserted, on the 20 800 master files, that the typed decode equals today's decode (`PartialEq`).
-- **Change of text, for your decision.** Errors from the typed pass come from `from_slice`, which appends ` at line L column C` to serde's message; today's come from `from_value`, which does not. The rule and file are the same, the duplicate-key detail is unchanged (the pointer comes from the pre-pass), and the tests assert rule and file, so none go red. I would accept the suffix (it names where the fault is); stripping it is a string edit I would rather not own. Say if you want it stripped.
+- **Change of text, decided.** Errors from the typed pass come from `from_slice`, which appends ` at line L column C` to serde's message; today's come from `from_value`, which does not. The rule and file are the same, the duplicate-key detail is unchanged (the pointer comes from the pre-pass), and the tests assert rule and file, so none go red. Decided by the coordinator: keep the suffix, since it tells the agent reading the error where the fault is.
 
 ## 7. The probe, and what is not built
 
-The probe (`~/.local/share/rdm-read-path/store_d_typed_decode/probe/`, source only; its target and scratch are deleted) links `rdm-engine` and `rdm-schema` by path and times, over the master's files, `decode::<T>` as it is, a typed pass alone, the pre-pass alone, pre-pass plus typed, a head-only variant, a `Value` parse plus `from_value`, `rev` today and one-encode `rev`, with a counting allocator. Mac M3 Pro, load not controlled (other agents building), best of 5: today 5.34 us and 123 allocations per file; typed pass 1.50 us and 17.9; pre-pass 0.68 us and 3.9; pre-pass plus typed 2.25 us; head only 0.36 us; `Value` parse plus `from_value` 2.79 us; `rev` 6.55 against 1.98 us.
+The throwaway probe (deleted) linked `rdm-engine` and `rdm-schema` by path and times, over the master's files, `decode::<T>` as it is, a typed pass alone, the pre-pass alone, pre-pass plus typed, a head-only variant, a `Value` parse plus `from_value`, `rev` today and one-encode `rev`, with a counting allocator. Mac M3 Pro, load not controlled (other agents building), best of 5: today 5.34 us and 123 allocations per file; typed pass 1.50 us and 17.9; pre-pass 0.68 us and 3.9; pre-pass plus typed 2.25 us; head only 0.36 us; `Value` parse plus `from_value` 2.79 us; `rev` 6.55 against 1.98 us.
 
 Not built:
-- A head-only variant (D-2) that replaces the pre-pass with the 0.36 us head: 1.90 us in all against 2.25 us, 0.35 us per file cheaper (about 7 % of today's decode, 15 % of the new stage). It needs the duplicate-key refusal moved to where a `Value` is built: `some_value`, `snapshot_keys` and the `Extra` flatten in `rdm-schema/src/stored.rs`, a schema crate change across every consumer, and the error pointer then needs the pre-pass anyway on the failure path. It is the option if the dlb2 probe shows Linux under 2x; I would ask you before touching the schema crate.
+- A head-only variant (D-2) that replaces the pre-pass with the 0.36 us head: 1.90 us in all against 2.25 us, 0.35 us per file cheaper (about 7 % of today's decode, 15 % of the new stage). It needs the duplicate-key refusal moved to where a `Value` is built: `some_value`, `snapshot_keys` and the `Extra` flatten in `rdm-schema/src/stored.rs`, a schema crate change across every consumer, and the error pointer then needs the pre-pass anyway on the failure path. It is the fallback if the leaf's own measurement shows Linux under 2x; the schema crate is the coordinator's decision.
 - The writer's single encode and its three `write.rs` edits (section 4); lazy `rev` at load (it would live in `cache.rs`, E's file); an allocator change; parallel decode on the cold open; zero-copy types; any new bench cell or timing loop (the gate is measured with the P1 cells, 3 runs per host, as the spec says); any change to the `ceiling_decode_typed` cell.
 - If the Linux decode stage gains under 2x, the change is deleted and the leaf blocked with its numbers, as the spec says.
+
+## 8. The probe on the two remote hosts (coordinator's condition before any code)
+
+Same throwaway probe (deleted after this run; a release build against a git archive of this branch's `crates`), one run per host, over the 16 000 x 10x master read-only (16 000 nodes, 32 000 comments, 160 000 amendments, 100.5 MB), host scratch `~/rdm-redesign/store_d_typed_decode/` on dlb2 and `%USERPROFILE%\rdm-redesign\store_d_typed_decode\` on bic-msi, one job per host, after option E's runs there had finished. dlb2 load 0.03 to 1.2 before the run, 5 repeats, best of; bic-msi 3 repeats, best of, CPU not recorded. Per file, today's `decode::<T>` against the new path:
+
+| Per file | Mac (1 600 x 10x, 20 800 files) | dlb2 (Linux) | bic-msi (Windows) |
+|:--|--:|--:|--:|
+| today, `decode` | 5.34 us | **6.44 us** | **38.41 us** |
+| typed pass alone | 1.50 | 1.96 | 10.68 |
+| pre-pass alone | 0.68 | 0.90 | 3.98 |
+| pre-pass plus typed pass | 2.25 | **2.96** | **13.05** |
+| head only plus typed pass (the rejected variant D-2) | 1.90 | 2.42 | 13.07 |
+| `Value` parse plus `from_value` | 2.79 | 3.60 | 21.20 |
+| ratio today / (pre-pass plus typed) | 2.37x | **2.18x** | **2.94x** |
+| `rev` today, per node | 6.55 | 13.52 | 42.88 |
+| `rev` one encode, per node | 1.98 | 7.13 | 9.94 |
+
+Allocations per file are the same on every host (123 today, 17.85 typed, 3.92 pre-pass). dlb2's 6.44 us matches the stage's 6.9 us per file in P1, so the probe stands for the stage.
+
+**Projected stage gain.** The scan fix is not in the probe; I assume it adds 0.1 us to the new path (an unmeasured assumption, which the leaf's own measurement settles). Decode stage, 208 000 files: Linux 6.44 / (2.96 + 0.1) = 2.1x, 1.436 s to about 0.68 s, against a limit of 0.718 s; Windows 38.41 / (13.05 + 0.1) = 2.9x, 12.3 s to about 4.2 s; Mac 2.2x to 2.5x. `load_file.rev` (reported beside the stage, not gated): Linux 1.9x (0.247 s to about 0.13 s; sha256 is most of it, 5 us per node), Mac 3.3x, Windows 4.3x. All three clear 2x; Linux has the least margin, and D-2 (not built) would add 0.54 us per file there (2.42 against 2.96).
