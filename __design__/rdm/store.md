@@ -430,9 +430,11 @@ closes it.
   without blocking; Windows reads each outstanding `ReadDirectoryChangesW` with a no-wait completion check, and a
   zero-length completion or `ERROR_NOTIFY_ENUM_DIR` is an overflow. Neither has a thread or a lock.
 - *macOS delivers late, by an amount nobody controls.* FSEvents hands a change to the watcher's thread after a delay of
-  its own. Measured through the engine on a quiet machine it is about 21 ms (median 20.9 to 21.6 ms, maximum 25.5 ms, three
-  runs of 300 changes each); a probe of `notify` alone had measured about 11 ms. It is longer when `fseventsd` is behind: the
-  first change after a 208 000-file working copy was made was not delivered within 100 ms. A read made inside the delay
+  its own. Measured through the engine (a handle on a 160-node campaign, three runs of 300 in-place rewrites) it is
+  12.2 ms at the median and 12.5 ms at the maximum (`data/mac/probe/window.txt` of the leaf `store_b_notifications`), the
+  11 ms a probe of `notify` alone had measured. It is longer when `fseventsd` is behind: the
+  first change after a 208 000-file working copy was made was not delivered within 100 ms (seen within 1 s,
+  `data/mac/probe/late.txt`). A read made inside the delay
   does not see the change. By Eliott's ruling (2026-12-10), **on macOS I10 for changes made outside the handle holds up to
   the FSEvents delivery window; `read_verified` is exact, and so are the writes through the handle**: a write updates its own
   entries, and a recovery it ran makes its next read run A's check. Under `notify` on macOS a write checks as A does
