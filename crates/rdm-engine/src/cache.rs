@@ -995,6 +995,11 @@ impl CachedCampaign {
         self.store.publish_snapshot()
     }
 
+    /// [`CachedCampaign::publish_snapshot`] for a process that holds the writer lock already.
+    pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
+        self.store.publish_snapshot_held(at_ms)
+    }
+
     /// What the last recovery did.
     #[must_use]
     pub fn last_recovered(&self) -> Option<&Recovered> {

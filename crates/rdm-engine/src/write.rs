@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::time::SystemTime;
 
 use rdm_schema::campaign::Campaign;
 use rdm_schema::diff::{diff, is_state};
@@ -180,8 +181,14 @@ impl Store {
     /// first snapshot of a campaign, and the one a reader that found none or a stale shape asks for.
     pub(crate) fn publish_snapshot(&mut self) -> Result<(), StoreError> {
         let _lock = self.lock()?;
+        self.publish_snapshot_held(crate::snapshot::unix_ms(SystemTime::now()))
+    }
+
+    /// [`Store::publish_snapshot`] by a process that holds the lock already. `at_ms` is when the
+    /// store began to be brought up to the files, which the snapshot records as its sweep.
+    pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
         self.refresh_for_write()?;
-        crate::snapshot::publish_full(self)
+        crate::snapshot::publish_full(self, at_ms)
     }
 
     /// Makes sure `.rdm/.gitignore` holds `*`, so the repository needs no entry of its own.

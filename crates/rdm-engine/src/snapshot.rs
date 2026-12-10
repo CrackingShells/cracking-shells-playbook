@@ -43,7 +43,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rdm_schema::campaign::Diagnostic;
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, Rev, SubtreeRev, TreeRev};
-use rdm_schema::stored::{Amendment, Comment, Node};
+use rdm_schema::stored::{Amendment, Comment, Directory, Leaf, Node, Reference, Step};
 use rdm_schema::validate::check_node;
 use serde_json::Value;
 
@@ -52,6 +52,7 @@ use crate::codec::{Stored, decode, encode, json_value};
 use crate::fs::{Durability, FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{self, RecordKind};
+use crate::lock::WriterLock;
 use crate::rev;
 use crate::store::{Options, ReadPath, Store, io_error, mark_diagnostics_of, removed_items};
 use crate::watch::Watch;
@@ -91,7 +92,7 @@ fn small(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-fn unix_ms(t: SystemTime) -> u64 {
+pub(crate) fn unix_ms(t: SystemTime) -> u64 {
     u64::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -213,8 +214,9 @@ pub struct ReaderStats {
     pub full_publishes: u64,
     /// Answers given from the snapshot as it was, after the wait for a republish ran out.
     pub stale_answers: u64,
-    /// Calls answered from the snapshot, and the time they spent after the lookup in checking the
-    /// answer against the files, the watcher and the git stamp, in ns.
+    /// Instrumentation for the bench, not part of any answer: calls answered from the snapshot, and
+    /// the time they spent after the lookup in checking the answer against the files, the watcher
+    /// and the git stamp, in ns. It costs two clock reads a call.
     pub calls: u64,
     pub check_ns: u64,
 }
@@ -508,23 +510,87 @@ fn insert_sorted(list: &mut Vec<(String, String)>, id: String, text: String) {
 
 /// What a node's answers depend on among the rules the campaign checks across files: the fields
 /// the cross-file diagnostics read. A change that leaves it alone cannot change them.
+///
+/// Every field of the three stored types is named in a pattern with no `..`, so one added to
+/// `Leaf`, `Directory` or `Step` does not compile until it is placed here: read by a cross-file rule
+/// (it is in the shape), or not (`_`, with the reason). A field left out of the shape that a rule
+/// reads would make a light republish answer from stale diagnostics.
 fn shape(node: &Node) -> Value {
-    let v = json_value(node);
-    let mut out = serde_json::Map::new();
-    for key in ["id", "parent_id", "name", "order", "references"] {
-        if let Some(x) = v.get(key) {
-            out.insert(key.to_owned(), x.clone());
+    match node {
+        Node::Directory(Directory {
+            schema_version: _,
+            id,
+            kind,
+            name,
+            parent_id,
+            order,
+            // Read by the node's own checks, which `refresh_node` runs again on the new file.
+            title: _,
+            context: _,
+            references,
+            goal: _,
+            preconditions: _,
+            success_gates: _,
+            gotchas: _,
+            notes: _,
+            // Their `mark_target` diagnostics are recomputed from the node and its amendments.
+            marks: _,
+            // Unknown keys: only `unknown_key` warnings, which the decode recomputes.
+            extra: _,
+        }) => json_value(&("directory", id, kind, name, parent_id, order, references)),
+        Node::Leaf(Leaf {
+            schema_version: _,
+            id,
+            kind,
+            name,
+            parent_id,
+            order,
+            title: _,
+            status: _,
+            status_reason: _,
+            goal: _,
+            preconditions: _,
+            success_gates: _,
+            references,
+            steps,
+            progress: _,
+            history: _,
+            marks: _,
+            extra: _,
+        }) => {
+            let step_references: Vec<&Vec<Reference>> = steps
+                .iter()
+                .map(|step| {
+                    let Step {
+                        id: _,
+                        title: _,
+                        goal: _,
+                        implementation_logic: _,
+                        deliverables: _,
+                        references,
+                        checks: _,
+                        commit: _,
+                        requires: _,
+                        done: _,
+                        commit_sha: _,
+                        done_at: _,
+                        extra: _,
+                    } = step;
+                    references
+                })
+                .collect();
+            json_value(&(
+                "leaf",
+                id,
+                kind,
+                name,
+                parent_id,
+                order,
+                references,
+                step_references,
+            ))
         }
     }
-    if let Some(steps) = v.get("steps").and_then(Value::as_array) {
-        let refs = steps.iter().filter_map(|s| s.get("references").cloned());
-        out.insert("steps".to_owned(), Value::Array(refs.collect()));
-    }
-    out.insert(
-        "directory".to_owned(),
-        Value::Bool(matches!(node, Node::Directory(_))),
-    );
-    Value::Object(out)
 }
 
 fn node_rec(node: &Node, rev: &Rev) -> NodeRec {
@@ -552,8 +618,27 @@ fn from_text<T: Stored>(file: &str, text: &str) -> Result<T, Fault> {
 // ---------------------------------------------------------------------------------------------
 // The file
 
-#[cfg(unix)]
+// Positional reads this thread made of a snapshot file, for the guard on the cost of a call.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PREADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many positional reads of a snapshot file the calling thread has made.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn preads_on_this_thread() -> u64 {
+    PREADS.with(std::cell::Cell::get)
+}
+
 fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
+    #[cfg(feature = "test-support")]
+    PREADS.with(|c| c.set(c.get() + 1));
+    os_read_at(f, buf, off)
+}
+
+#[cfg(unix)]
+fn os_read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(f, buf, off)
 }
 
@@ -563,7 +648,7 @@ fn write_at(f: &File, buf: &[u8], off: u64) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
+fn os_read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
     let mut done = 0;
     while done < buf.len() {
         let n = std::os::windows::fs::FileExt::seek_read(
@@ -688,8 +773,66 @@ impl Snap {
         best.ok_or(Fault::Invalid("no valid root"))
     }
 
-    /// Copies `len` bytes at logical address `addr` of the image the table describes. Each page's
-    /// stamp is read after its bytes and must be the one the table promised.
+    /// The newest generation either root slot names, from the first 8 bytes of each: a reader that
+    /// holds that generation needs nothing else of the root.
+    fn peek_generation(&self) -> io::Result<u64> {
+        let mut newest = 0;
+        for at in SLOTS {
+            let mut b = [0u8; 8];
+            read_at(&self.file, &mut b, at)?;
+            newest = newest.max(u64::from_le_bytes(b));
+        }
+        Ok(newest)
+    }
+
+    /// Copies `out.len()` bytes at logical address `addr` of the image the table describes. Each
+    /// page's stamp must still be the one the table promised once its bytes are copied: checked
+    /// here, or, with `defer`, by the caller after the last copy (the page is listed in `defer`).
+    fn read_logical_into(
+        &self,
+        table: &[Slot],
+        addr: u64,
+        out: &mut [u8],
+        stats: &mut ReaderStats,
+        mut defer: Option<&mut Vec<Slot>>,
+    ) -> Result<(), Fault> {
+        let (mut at, mut done) = (addr, 0);
+        while done < out.len() {
+            let inpage = at % CAP;
+            let take = (out.len() - done).min(small(CAP - inpage));
+            let slot = *table
+                .get(small(at / CAP))
+                .filter(|s| s.phys != 0)
+                .ok_or(Fault::Invalid("an address no page holds"))?;
+            let dst = out
+                .get_mut(done..done + take)
+                .ok_or(Fault::Invalid("a read past its buffer"))?;
+            read_at(&self.file, dst, slot.phys * PAGE + HEAD + inpage)?;
+            match defer.as_deref_mut() {
+                Some(list) => {
+                    if !list.contains(&slot) {
+                        list.push(slot);
+                    }
+                }
+                None => self.check_stamp(slot, stats)?,
+            }
+            at += big(take);
+            done += take;
+        }
+        Ok(())
+    }
+
+    /// The page still holds the stamp the table promised, or the read that copied it is torn.
+    fn check_stamp(&self, slot: Slot, stats: &mut ReaderStats) -> Result<(), Fault> {
+        let mut stamp = [0u8; 8];
+        read_at(&self.file, &mut stamp, slot.phys * PAGE)?;
+        if u64::from_le_bytes(stamp) != slot.stamp {
+            stats.stamp_retries += 1;
+            return Err(Fault::Torn);
+        }
+        Ok(())
+    }
+
     fn read_logical(
         &self,
         table: &[Slot],
@@ -697,27 +840,8 @@ impl Snap {
         len: usize,
         stats: &mut ReaderStats,
     ) -> Result<Vec<u8>, Fault> {
-        let mut out = Vec::with_capacity(len);
-        let (mut at, mut left) = (addr, len);
-        while left > 0 {
-            let inpage = at % CAP;
-            let take = left.min(small(CAP - inpage));
-            let slot = table
-                .get(small(at / CAP))
-                .filter(|s| s.phys != 0)
-                .ok_or(Fault::Invalid("an address no page holds"))?;
-            let mut chunk = vec![0u8; take];
-            read_at(&self.file, &mut chunk, slot.phys * PAGE + HEAD + inpage)?;
-            let mut stamp = [0u8; 8];
-            read_at(&self.file, &mut stamp, slot.phys * PAGE)?;
-            if u64::from_le_bytes(stamp) != slot.stamp {
-                stats.stamp_retries += 1;
-                return Err(Fault::Torn);
-            }
-            out.extend_from_slice(&chunk);
-            at += big(take);
-            left -= take;
-        }
+        let mut out = vec![0u8; len];
+        self.read_logical_into(table, addr, &mut out, stats, None)?;
         Ok(out)
     }
 
@@ -778,12 +902,19 @@ fn encode_slot(generation: u64, n_logical: u64, stamps: u64, tables: &[Slot]) ->
 
 trait Image {
     fn meta(&self) -> &Meta;
-    fn read(&mut self, addr: u64, len: usize) -> Result<Vec<u8>, Fault>;
+    fn read_into(&mut self, addr: u64, out: &mut [u8]) -> Result<(), Fault>;
+
+    fn read(&mut self, addr: u64, len: usize) -> Result<Vec<u8>, Fault> {
+        let mut out = vec![0u8; len];
+        self.read_into(addr, &mut out)?;
+        Ok(out)
+    }
 }
 
 fn node_at(img: &mut impl Image, i: u64) -> Result<NodeRec, Fault> {
-    let at = img.meta().nodes_off + i * big(NODE_REC);
-    NodeRec::decode(&img.read(at, NODE_REC)?).ok_or(Fault::Invalid("a node record is cut short"))
+    let mut raw = [0u8; NODE_REC];
+    img.read_into(img.meta().nodes_off + i * big(NODE_REC), &mut raw)?;
+    NodeRec::decode(&raw).ok_or(Fault::Invalid("a node record is cut short"))
 }
 
 fn find_node(img: &mut impl Image, id: &str) -> Result<Option<(u64, NodeRec)>, Fault> {
@@ -831,7 +962,9 @@ struct FileLoc {
 }
 
 fn file_at(img: &mut impl Image, addr: u64) -> Result<FileRec, Fault> {
-    FileRec::decode(&img.read(addr, FILE_REC)?).ok_or(Fault::Invalid("a file record is cut short"))
+    let mut raw = [0u8; FILE_REC];
+    img.read_into(addr, &mut raw)?;
+    FileRec::decode(&raw).ok_or(Fault::Invalid("a file record is cut short"))
 }
 
 fn find_file(img: &mut impl Image, kind: RecordKind, name: &str) -> Result<Option<FileLoc>, Fault> {
@@ -882,6 +1015,11 @@ struct Live {
     meta: Meta,
     stats: ReaderStats,
     pool: Pool,
+    /// Inside [`Live::run`]: the stamp of a page is checked once, after the last copy of the
+    /// query, not after each.
+    deferred: bool,
+    /// The pages the query copied from, whose stamps are still to be checked.
+    touched: Vec<Slot>,
 }
 
 impl Image for Live {
@@ -889,9 +1027,14 @@ impl Image for Live {
         &self.meta
     }
 
-    fn read(&mut self, addr: u64, len: usize) -> Result<Vec<u8>, Fault> {
+    fn read_into(&mut self, addr: u64, out: &mut [u8]) -> Result<(), Fault> {
+        let defer = if self.deferred {
+            Some(&mut self.touched)
+        } else {
+            None
+        };
         self.snap
-            .read_logical(&self.table, addr, len, &mut self.stats)
+            .read_logical_into(&self.table, addr, out, &mut self.stats, defer)
     }
 }
 
@@ -904,6 +1047,8 @@ impl Live {
             meta: Meta::default(),
             stats: ReaderStats::default(),
             pool: Pool::default(),
+            deferred: false,
+            touched: Vec::new(),
         };
         live.follow_root()?;
         Ok(live)
@@ -911,6 +1056,9 @@ impl Live {
 
     /// Reads the root, and the table and meta again if a newer generation was published.
     fn follow_root(&mut self) -> Result<(), Fault> {
+        if self.generation != 0 && self.snap.peek_generation()? == self.generation {
+            return Ok(());
+        }
         let root = self.snap.read_root()?;
         if root.generation == self.generation {
             return Ok(());
@@ -927,8 +1075,31 @@ impl Live {
     /// Runs `q` against the newest generation, starting over from the root when a page or a bundle
     /// disagrees with the table, up to [`RETRIES`] times.
     fn attempt<T>(&mut self, q: &impl Fn(&mut Self) -> Result<T, Fault>) -> Result<T, Fault> {
+        self.run(q, true)
+    }
+
+    /// [`Live::attempt`] against the generation already held: the root is read only if the query
+    /// finds the pages changed.
+    fn attempt_here<T>(&mut self, q: &impl Fn(&mut Self) -> Result<T, Fault>) -> Result<T, Fault> {
+        self.run(q, false)
+    }
+
+    fn run<T>(
+        &mut self,
+        q: &impl Fn(&mut Self) -> Result<T, Fault>,
+        mut follow: bool,
+    ) -> Result<T, Fault> {
         for _ in 0..RETRIES {
-            let step = self.follow_root().and_then(|()| q(self));
+            let step = if follow { self.follow_root() } else { Ok(()) };
+            follow = true;
+            let step = step.and_then(|()| {
+                self.deferred = true;
+                let answer = q(self);
+                self.deferred = false;
+                // Whatever `q` made of the bytes counts only if no page was rewritten meanwhile.
+                self.verify()?;
+                answer
+            });
             match step {
                 Err(Fault::Torn) => self.generation = 0,
                 Err(Fault::Sum) => {
@@ -939,6 +1110,18 @@ impl Live {
             }
         }
         Err(Fault::Invalid("the snapshot kept changing under a read"))
+    }
+
+    /// Checks the stamp of each page the query copied from. A stamp that is still the promised one
+    /// shows that no rewrite of the page had begun before it was read, so every copy was whole.
+    fn verify(&mut self) -> Result<(), Fault> {
+        let mut pages = std::mem::take(&mut self.touched);
+        let checked = pages
+            .iter()
+            .try_for_each(|slot| self.snap.check_stamp(*slot, &mut self.stats));
+        pages.clear();
+        self.touched = pages;
+        checked
     }
 
     fn bundle(&mut self, id: &NodeId) -> Result<Option<(NodeRec, Bundle)>, Fault> {
@@ -1092,6 +1275,8 @@ struct Txn<'a> {
     stamps: u64,
     replaced: Vec<u64>,
     flagged: bool,
+    /// Calls of [`Txn::write`]: none means nothing of the snapshot was changed.
+    writes: u64,
 }
 
 impl Image for Txn<'_> {
@@ -1099,22 +1284,28 @@ impl Image for Txn<'_> {
         &self.meta
     }
 
-    fn read(&mut self, addr: u64, len: usize) -> Result<Vec<u8>, Fault> {
-        let mut out = Vec::with_capacity(len);
-        let (mut at, mut left) = (addr, len);
-        while left > 0 {
+    fn read_into(&mut self, addr: u64, out: &mut [u8]) -> Result<(), Fault> {
+        let (mut at, mut done) = (addr, 0);
+        while done < out.len() {
             let inpage = small(at % CAP);
-            let take = left.min(small(CAP) - inpage);
+            let take = (out.len() - done).min(small(CAP) - inpage);
+            let dst = out
+                .get_mut(done..done + take)
+                .ok_or(Fault::Invalid("a read past its buffer"))?;
             if let Some(page) = self.pending.get(&(at / CAP)) {
-                out.extend_from_slice(page.get(inpage..inpage + take).unwrap_or_default());
+                let src = page
+                    .get(inpage..inpage + take)
+                    .ok_or(Fault::Invalid("a pending page is cut short"))?;
+                dst.copy_from_slice(src);
             } else {
                 let mut stats = ReaderStats::default();
-                out.extend(self.snap.read_logical(&self.table, at, take, &mut stats)?);
+                self.snap
+                    .read_logical_into(&self.table, at, dst, &mut stats, None)?;
             }
             at += big(take);
-            left -= take;
+            done += take;
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -1155,6 +1346,7 @@ impl<'a> Txn<'a> {
             next_phys: total.max(1),
             replaced: Vec::new(),
             flagged: false,
+            writes: 0,
         })
     }
 
@@ -1246,6 +1438,7 @@ impl<'a> Txn<'a> {
 
     /// Writes `bytes` at logical address `addr`.
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), Fault> {
+        self.writes += 1;
         let (mut at, mut rest) = (addr, bytes);
         while !rest.is_empty() {
             let (lp, inpage) = (at / CAP, small(at % CAP));
@@ -1358,16 +1551,17 @@ impl<'a> Txn<'a> {
 
 /// Writes the whole snapshot from a store that equals the files: the first one of a campaign, a
 /// republish after a change of shape, and a reader's choice when it found none. The caller holds
-/// the lock.
+/// the lock. `at_ms` is when the store began to be brought up to the files: the snapshot says it was
+/// swept then, not when it was finished.
 ///
 /// # Errors
 /// `Io` when the snapshot file cannot be written.
-pub(crate) fn publish_full(store: &mut Store) -> Result<(), StoreError> {
+pub(crate) fn publish_full(store: &mut Store, at_ms: u64) -> Result<(), StoreError> {
     let git = store.entries.git_seen();
     let grace = store.options.snapshot_grace;
     let snap = Snap::create(&store.root).map_err(|e| io_error(".rdm/snapshot", &e))?;
     let mut pool = std::mem::take(&mut store.pool);
-    let done = write_full(&snap, &mut pool, grace, store, git);
+    let done = write_full(&snap, &mut pool, grace, store, git, at_ms);
     store.pool = pool;
     done.map_err(|f| match f {
         Fault::Store(e) => e,
@@ -1384,6 +1578,7 @@ fn write_full(
     grace: Duration,
     store: &Store,
     git: [Option<FileStat>; 2],
+    at_ms: u64,
 ) -> Result<(), Fault> {
     let mut txn = Txn::rebuild(snap, pool, grace)?;
     let state = &store.state;
@@ -1467,9 +1662,8 @@ fn write_full(
     txn.put_diagnostics(&store.diagnostics())?;
     let tree = store.tree_rev();
     txn.meta.tree_rev = tree.to_string();
-    let now = unix_ms(SystemTime::now());
-    txn.meta.published_ms = now;
-    txn.meta.swept_ms = now;
+    txn.meta.published_ms = unix_ms(SystemTime::now());
+    txn.meta.swept_ms = at_ms;
     txn.meta.git = git;
     txn.commit()
 }
@@ -1479,13 +1673,18 @@ fn write_full(
 
 enum Outcome {
     Done,
+    /// The files are as the snapshot holds them: nothing was written and nothing is published.
+    Nothing,
     /// The change is of a shape only a store can publish: a node created, deleted, moved or
     /// renamed, a record file replaced or removed, or a snapshot that needs compacting.
     NeedFull,
 }
 
-/// What a sweep learned about the repository, to record: the git stamp it saw before it began.
+/// What a sweep learned about the repository, to record: when it began and the git stamp it saw
+/// before it began, so a change made during it is not taken for one it saw.
+#[derive(Clone, Copy)]
 struct Swept {
+    at_ms: u64,
     git: [Option<FileStat>; 2],
 }
 
@@ -1502,6 +1701,20 @@ struct DiagEdit {
     /// `(file, rule)` pairs whose diagnostics are dropped before the new ones are added.
     drop: Vec<(String, Rule)>,
     add: Vec<Diagnostic>,
+}
+
+/// [`refresh_files`], and the commit of what it wrote.
+fn commit_outcome(
+    mut txn: Txn,
+    fs: &dyn Fs,
+    root: &Path,
+    files: &BTreeSet<(RecordKind, String)>,
+    swept: Option<Swept>,
+) -> Result<Outcome, Fault> {
+    match refresh_files(&mut txn, fs, root, files, swept)? {
+        Outcome::Done => txn.commit().map(|()| Outcome::Done),
+        other => Ok(other),
+    }
 }
 
 fn refresh_files(
@@ -1592,6 +1805,9 @@ fn refresh_files(
             }
         }
     }
+    if txn.writes == 0 {
+        return Ok(Outcome::Nothing);
+    }
     if !edit.drop.is_empty() || !edit.add.is_empty() {
         let mut list = read_diagnostics(txn)?;
         let before = list.clone();
@@ -1614,7 +1830,7 @@ fn refresh_files(
     let now = unix_ms(SystemTime::now());
     txn.meta.published_ms = now;
     if let Some(s) = swept {
-        txn.meta.swept_ms = now;
+        txn.meta.swept_ms = s.at_ms;
         txn.meta.git = s.git;
     }
     if txn.meta.garbage * 4 > txn.meta.heap_end {
@@ -1739,10 +1955,14 @@ fn refresh_amendment(
     Ok(Some(false))
 }
 
-/// The files that differ from the snapshot: the directories listed and each file's signature
+/// The files that differ from the snapshot, with no lock: the directories listed and each file's signature
 /// compared with the one the snapshot holds, by the comparison every read path makes. A file that
 /// is listed and not held, or held and not listed, differs.
-fn sweep(txn: &mut Txn, fs: &dyn Fs, root: &Path) -> Result<BTreeSet<(RecordKind, String)>, Fault> {
+fn sweep(
+    img: &mut impl Image,
+    fs: &dyn Fs,
+    root: &Path,
+) -> Result<BTreeSet<(RecordKind, String)>, Fault> {
     let mut listing: BTreeMap<(u8, String), (RecordKind, FileStat)> = BTreeMap::new();
     for kind in [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment] {
         let (names, stats) = listed_files(fs, root, kind)?;
@@ -1758,15 +1978,15 @@ fn sweep(txn: &mut Txn, fs: &dyn Fs, root: &Path) -> Result<BTreeSet<(RecordKind
         }
     };
     let (base, n, extra, extra_n) = (
-        txn.meta.files_off,
-        txn.meta.files_n,
-        txn.meta.extra_off,
-        txn.meta.extra_n,
+        img.meta().files_off,
+        img.meta().files_n,
+        img.meta().extra_off,
+        img.meta().extra_n,
     );
     let mut i = 0;
     while i < n {
         let k = CHUNK.min(n - i);
-        for b in txn
+        for b in img
             .read(base + i * big(FILE_REC), small(k) * FILE_REC)?
             .chunks(FILE_REC)
         {
@@ -1775,7 +1995,7 @@ fn sweep(txn: &mut Txn, fs: &dyn Fs, root: &Path) -> Result<BTreeSet<(RecordKind
         i += k;
     }
     if extra_n > 0 {
-        for b in txn.read(extra, small(extra_n) * FILE_REC)?.chunks(FILE_REC) {
+        for b in img.read(extra, small(extra_n) * FILE_REC)?.chunks(FILE_REC) {
             check(FileRec::decode(b).ok_or(Fault::Invalid("a file record is cut short"))?);
         }
     }
@@ -1799,21 +2019,17 @@ pub(crate) fn publish_written(
     store: &mut Store,
     files: &BTreeSet<(RecordKind, String)>,
 ) -> Result<(), StoreError> {
+    let at_ms = unix_ms(SystemTime::now());
     let grace = store.options.snapshot_grace;
     let snap = Snap::create(&store.root).map_err(|e| io_error(".rdm/snapshot", &e))?;
     let mut pool = std::mem::take(&mut store.pool);
-    let outcome = Txn::open(&snap, &mut pool, grace).and_then(|mut txn| {
-        let out = refresh_files(&mut txn, &crate::fs::RealFs, &store.root, files, None)?;
-        match out {
-            Outcome::Done => txn.commit().map(|()| Outcome::Done),
-            Outcome::NeedFull => Ok(Outcome::NeedFull),
-        }
-    });
+    let outcome = Txn::open(&snap, &mut pool, grace)
+        .and_then(|txn| commit_outcome(txn, &crate::fs::RealFs, &store.root, files, None));
     store.pool = pool;
     match outcome {
-        Ok(Outcome::Done) => Ok(()),
+        Ok(Outcome::Done | Outcome::Nothing) => Ok(()),
         Err(Fault::Store(e)) => Err(e),
-        Ok(Outcome::NeedFull) | Err(_) => publish_full(store),
+        Ok(Outcome::NeedFull) | Err(_) => publish_full(store, at_ms),
     }
 }
 
@@ -1871,9 +2087,13 @@ pub struct SnapshotReader {
     mode: Mode,
     git: Option<GitStamp>,
     watch: Watch,
-    /// Since when changes may have been missed: set by a gap or a moved git stamp, cleared once the
-    /// snapshot was swept after it.
+    /// Since when changes may have been missed: set by a gap, a moved git stamp, a republish that
+    /// could not be made, or the opening of the reader (the time before its watcher was armed);
+    /// cleared once every file was checked against the snapshot after it.
     unknown_since: Option<u64>,
+    /// The last time this reader found the files equal to the snapshot, with no lock, and what it
+    /// is known about the git stamp then. The snapshot is not changed by it.
+    swept: Option<Swept>,
     stats: ReaderStats,
     /// Why the snapshot was last given up for a store of the reader's own.
     why: Option<&'static str>,
@@ -1899,6 +2119,7 @@ impl SnapshotReader {
         };
         // The watcher and the stamp are armed before the snapshot is read, so a change in between is
         // seen twice and never zero times.
+        let armed = unix_ms(SystemTime::now());
         let watch = Watch::arm(&root);
         let git = GitStamp::find(&root);
         let mode = match Live::open(&root) {
@@ -1916,7 +2137,10 @@ impl SnapshotReader {
             cfg,
             git,
             watch,
-            unknown_since: None,
+            // The snapshot may predate this reader: what changed since it was swept, before the
+            // watcher was armed, nothing will report.
+            unknown_since: Some(armed),
+            swept: None,
             stats: ReaderStats::default(),
             why: None,
         };
@@ -2182,30 +2406,43 @@ impl SnapshotReader {
         for round in 0..2 {
             let fetched = self.live()?.attempt(snap)?;
             let began = Instant::now();
-            let mut wanted = self.looked_into(scope)?;
+            let mut looked = self.looked_into(scope)?;
             for (kind, name) in &fetched.files {
                 if self.differs(*kind, name)? {
-                    wanted.0.insert((*kind, name.clone()));
+                    looked.files.insert((*kind, name.clone()));
                 }
             }
+            let swept = if looked.sweep {
+                Some(self.sweep_unlocked(&mut looked.files)?)
+            } else {
+                None
+            };
             if round == 0 {
                 self.stats.calls += 1;
                 self.stats.check_ns +=
                     u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
             }
-            if wanted.0.is_empty() && !wanted.1 {
+            if looked.files.is_empty() {
+                self.note_swept(swept);
                 return Ok(Answer {
                     value: fetched.value,
                     stale,
                 });
             }
-            if !self.republish(&wanted.0, wanted.1)? {
+            let done = self.republish(&looked.files, swept);
+            if !matches!(done, Ok(true)) {
+                // What was drained from the watcher is not held for later: the next call about
+                // the tree or the history looks at every file instead.
+                self.unknown_since.get_or_insert(unix_ms(SystemTime::now()));
+            }
+            if !done? {
                 self.stats.stale_answers += 1;
                 return Ok(Answer {
                     value: fetched.value,
                     stale: true,
                 });
             }
+            self.note_swept(swept);
             stale = false;
             if round == 1 {
                 return Ok(Answer {
@@ -2217,11 +2454,16 @@ impl SnapshotReader {
         Err(Fault::Invalid("unreachable"))
     }
 
+    /// Records a sweep that every file was brought up to, so the next call does not make it again.
+    fn note_swept(&mut self, swept: Option<Swept>) {
+        let newer = |s: &Swept| self.swept.is_none_or(|old| old.at_ms < s.at_ms);
+        if let Some(s) = swept.filter(newer) {
+            self.swept = Some(s);
+        }
+    }
+
     /// What the OS and the git stamp say: files to look at, and whether every file must be checked.
-    fn looked_into(
-        &mut self,
-        scope: Scope,
-    ) -> Result<(BTreeSet<(RecordKind, String)>, bool), Fault> {
+    fn looked_into(&mut self, scope: Scope) -> Result<Looked, Fault> {
         let polled = self.watch.poll(&self.root);
         let now = unix_ms(SystemTime::now());
         if polled.lost {
@@ -2229,67 +2471,110 @@ impl SnapshotReader {
         }
         let mut files = BTreeSet::new();
         for (kind, name) in polled.names {
-            if self.differs(kind, &name)? {
-                files.insert((kind, name));
+            match self.differs(kind, &name) {
+                Ok(true) => {
+                    files.insert((kind, name));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.unknown_since.get_or_insert(now);
+                    return Err(e);
+                }
             }
         }
         if scope != Scope::Files {
-            let (swept, held) = {
+            let (mut swept, mut held) = {
                 let live = self.live()?;
                 (live.meta.swept_ms, live.meta.git)
             };
+            if let Some(own) = self.swept.filter(|o| o.at_ms > swept) {
+                (swept, held) = (own.at_ms, own.git);
+            }
             if self.git.as_ref().is_some_and(|g| g.current() != held) {
                 self.unknown_since.get_or_insert(now);
             }
             if let Some(since) = self.unknown_since {
-                if swept >= since {
+                if swept > since {
                     self.unknown_since = None;
                 } else {
-                    return Ok((files, true));
+                    return Ok(Looked { files, sweep: true });
                 }
             }
         }
-        Ok((files, false))
+        Ok(Looked {
+            files,
+            sweep: false,
+        })
     }
 
-    /// Whether the file's signature, or failing that its bytes, differ from what the snapshot holds.
+    /// Checks every file against the snapshot with no lock, and adds the ones that differ to
+    /// `files`. Returns when it began and the git stamp then.
+    ///
+    /// A writer part-way through a change shows up as a difference, and a difference is looked at
+    /// again under the lock by [`SnapshotReader::republish`], where the writer is not running.
+    fn sweep_unlocked(
+        &mut self,
+        files: &mut BTreeSet<(RecordKind, String)>,
+    ) -> Result<Swept, Fault> {
+        let swept = Swept {
+            at_ms: unix_ms(SystemTime::now()),
+            git: self.git.as_ref().map_or([None, None], GitStamp::current),
+        };
+        let (fs, root) = (Arc::clone(&self.cfg.fs), self.root.clone());
+        let listed = self.live()?.attempt_here(&|l| sweep(l, &*fs, &root))?;
+        for (kind, name) in listed {
+            if self.differs(kind, &name)? {
+                files.insert((kind, name));
+            }
+        }
+        Ok(swept)
+    }
+
+    /// Whether the file's signature, or failing that its bytes, differ from what the snapshot
+    /// holds. A file in neither the snapshot nor the directory is no change. A signature that moved
+    /// with the same bytes is a change only once the file is old enough to be kept: the republish
+    /// that takes it only rewrites the record, which stops every later call reading the file.
     fn differs(&mut self, kind: RecordKind, name: &str) -> Result<bool, Fault> {
         let path = kind.dir_path(&self.root).join(name);
-        let stat = self.cfg.fs.stat(&path);
-        let Some(loc) = find_file(self.live()?, kind, name)? else {
-            return Ok(true);
-        };
-        let stat = match stat {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        let stat = match self.cfg.fs.stat(&path) {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(Fault::Store(io_error(&kind.logical_of_file(name), &e))),
+        };
+        let known = self.live()?.attempt_here(&|l| find_file(l, kind, name))?;
+        let (stat, loc) = match (stat, known) {
+            (None, None) => return Ok(false),
+            (Some(stat), Some(loc)) => (stat, loc),
+            (None, Some(_)) | (Some(_), None) => return Ok(true),
         };
         if kept(&loc.rec.stat, loc.rec.racy, &stat) {
             return Ok(false);
         }
         // A signature that moved is not yet a change: the bytes decide.
         match self.cfg.fs.read(&path) {
-            Ok(bytes) => Ok(digest(&bytes) != loc.rec.digest),
+            Ok(bytes) if digest(&bytes) != loc.rec.digest => Ok(true),
+            Ok(_) => Ok(!is_racy(stat.mtime, SystemTime::now())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(e) => Err(Fault::Store(io_error(&kind.logical_of_file(name), &e))),
         }
     }
 
-    /// Takes the lock and brings the snapshot up to `files`, and to every file if `sweep`; a change
-    /// of shape is published in full from a store built for the purpose. Returns whether it was
+    /// Takes the lock and brings the snapshot up to `files`, which are looked at again under it
+    /// (another process may have done it while this one waited); a change of shape is published in
+    /// full from a store built under the same lock, by this process alone. Returns whether it was
     /// done: `false` when the lock stayed with another process for the wait.
     fn republish(
         &mut self,
         files: &BTreeSet<(RecordKind, String)>,
-        sweep_all: bool,
+        swept: Option<Swept>,
     ) -> Result<bool, Fault> {
         let wait = self.cfg.lock_timeout;
+        let began = unix_ms(SystemTime::now());
         let lock = match take_lock(&self.root, wait, SystemTime::now()) {
             Ok(l) => l,
             Err(StoreError::Locked { .. }) => return Ok(false),
             Err(e) => return Err(Fault::Store(e)),
         };
-        let git = self.git.as_ref().map(GitStamp::current);
         let (root, grace) = (self.root.clone(), self.cfg.grace);
         let fs = Arc::clone(&self.cfg.fs);
         let outcome = {
@@ -2297,48 +2582,51 @@ impl SnapshotReader {
             if !live.snap.writable {
                 return Err(Fault::Invalid("the snapshot is read only"));
             }
-            let done = Txn::open(&live.snap, &mut live.pool, grace).and_then(|mut txn| {
-                let mut all = files.clone();
-                let swept = if sweep_all {
-                    all.extend(sweep(&mut txn, &*fs, &root)?);
-                    Some(Swept {
-                        git: git.unwrap_or([None, None]),
-                    })
-                } else {
-                    None
-                };
-                match refresh_files(&mut txn, &*fs, &root, &all, swept)? {
-                    Outcome::Done => txn.commit().map(|()| Outcome::Done),
-                    Outcome::NeedFull => Ok(Outcome::NeedFull),
-                }
-            });
+            let done = Txn::open(&live.snap, &mut live.pool, grace)
+                .and_then(|txn| commit_outcome(txn, &*fs, &root, files, swept));
             live.generation = 0;
             done
         };
-        drop(lock);
         match outcome {
             Ok(Outcome::Done) => {
                 self.stats.republishes += 1;
                 Ok(true)
             }
+            Ok(Outcome::Nothing) => Ok(true),
             Err(Fault::Store(e)) => Err(Fault::Store(e)),
-            Ok(Outcome::NeedFull) | Err(_) => self.publish_in_full(),
+            Ok(Outcome::NeedFull) | Err(_) => self.publish_in_full(&lock, began),
         }
     }
 
-    /// A store is built, the whole snapshot published from it, and the store dropped.
-    fn publish_in_full(&mut self) -> Result<bool, Fault> {
+    /// A store is built, the whole snapshot published from it, and the store dropped, all under
+    /// the lock the caller holds: the processes that need the same publish wait for this one.
+    fn publish_in_full(&mut self, _held: &WriterLock, began: u64) -> Result<bool, Fault> {
         let mut store =
             CachedCampaign::open(&self.root, &self.slug, Self::store_options(&self.cfg))?;
-        match store.publish_snapshot() {
-            Ok(()) => {}
-            Err(StoreError::Locked { .. }) => return Ok(false),
-            Err(e) => return Err(Fault::Store(e)),
-        }
+        store.publish_snapshot_held(began)?;
         self.stats.full_publishes += 1;
         self.live()?.generation = 0;
         Ok(true)
     }
+}
+
+/// What the OS and the git stamp said: the files to look at, and whether every file must be
+/// checked.
+struct Looked {
+    files: BTreeSet<(RecordKind, String)>,
+    sweep: bool,
+}
+
+/// When the snapshot was last swept, in ms since the epoch, as it records it. For the guard that
+/// it is the time the sweep began.
+///
+/// # Errors
+/// `Io` if the snapshot cannot be read.
+#[cfg(feature = "test-support")]
+pub fn swept_ms_of(root: &Path) -> io::Result<u64> {
+    Live::open(root)
+        .map(|live| live.meta.swept_ms)
+        .map_err(|_| io::Error::other("no readable snapshot"))
 }
 
 /// A torn write of the page that holds the bundle of node `id`, as a writer that died half-way

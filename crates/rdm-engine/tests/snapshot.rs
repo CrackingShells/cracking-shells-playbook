@@ -4,9 +4,15 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
 use common::campaign::*;
+use common::hooked::{At, observing, options_with};
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::snapshot::{SnapshotReader, plant_torn_page};
+use rdm_engine::lock::WriterLock;
+use rdm_engine::snapshot::{SnapshotReader, plant_torn_page, preads_on_this_thread, swept_ms_of};
 use rdm_engine::store::{Options, ReadPath};
 use rdm_schema::ops::CommentOp;
 
@@ -104,4 +110,216 @@ fn a_comment_the_watcher_did_not_report_is_seen_by_a_history_call() {
     assert!(!got.stale);
     assert_eq!(got.value.map(|c| c.len()), Some(1), "the new comment file");
     assert_eq!(reader.amendments_of(&nid(3)).unwrap().value, Some(vec![]));
+}
+
+fn cold_tree_rev(disk: &Disk) -> rdm_schema::ids::TreeRev {
+    let mut cold = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    cold.read().unwrap().tree_rev()
+}
+
+/// A snapshot published over the aged files of `disk`, by a handle that is then dropped.
+fn published(disk: &Disk) {
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    writer.publish_snapshot().unwrap();
+}
+
+/// Bug caught (fix round 1, finding 1): names the watcher reported, drained by a call whose
+/// republish then ran out of lock wait, are lost, and the next call about the tree answers the old
+/// snapshot without a flag. With the lock held by another process the call is stale; once it is
+/// free the next tree call is exact.
+#[test]
+fn a_change_seen_before_a_lock_timeout_is_not_lost() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    let options = Options {
+        lock_timeout: Duration::from_millis(50),
+        ..Options::default()
+    };
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options).unwrap();
+    reader.tree_rev().unwrap();
+
+    rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    std::thread::sleep(Duration::from_millis(300));
+    let lock = WriterLock::acquire(&disk.root, Duration::ZERO, b"test").unwrap();
+    assert!(reader.tree_rev().unwrap().stale, "the lock was not free");
+    drop(lock);
+
+    let got = reader.tree_rev().unwrap();
+    assert!(!got.stale);
+    assert_eq!(got.value, cold_tree_rev(&disk), "the edit is in the answer");
+}
+
+/// Bug caught (finding 2): a reader opened after changes nobody watched trusts a snapshot that
+/// predates it.
+#[test]
+fn a_reader_opened_after_an_unwatched_change_does_not_trust_an_older_snapshot() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    published(&disk);
+    std::thread::sleep(Duration::from_millis(20));
+    rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    std::thread::sleep(Duration::from_millis(20));
+
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    let got = reader.tree_rev().unwrap();
+    assert!(!got.stale);
+    assert_eq!(got.value, cold_tree_rev(&disk));
+}
+
+/// Bug caught (finding 3): a structural change an outside process made is built into a snapshot by
+/// each reader that notices it, a store of its own each. The reads are slowed so that the readers
+/// meet at the lock; exactly one builds and the others find the result.
+#[test]
+fn one_process_builds_after_an_outside_create() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    published(&disk);
+    let (n, builds) = (4, Arc::new(AtomicUsize::new(0)));
+    let (opened, changed) = (Arc::new(Barrier::new(n + 1)), Arc::new(Barrier::new(n + 1)));
+    let want = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (root, builds) = (disk.root.clone(), Arc::clone(&builds));
+                let (opened, changed) = (Arc::clone(&opened), Arc::clone(&changed));
+                scope.spawn(move || {
+                    let slow = observing(|at, _| {
+                        if at == At::Read {
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                    });
+                    let mut reader =
+                        SnapshotReader::open(&root, &name("demo"), options_with(slow)).unwrap();
+                    opened.wait();
+                    changed.wait();
+                    let got = reader.tree_rev().unwrap();
+                    builds.fetch_add(
+                        usize::try_from(reader.stats().full_publishes).unwrap(),
+                        Ordering::SeqCst,
+                    );
+                    got
+                })
+            })
+            .collect();
+        opened.wait();
+        disk.write(&leaf_n(9, "gamma", 2, "x"));
+        std::thread::sleep(Duration::from_millis(300));
+        changed.wait();
+        let want = cold_tree_rev(&disk);
+        for h in handles {
+            let got = h.join().unwrap();
+            assert!(!got.stale);
+            assert_eq!(got.value, want);
+        }
+        want
+    });
+    let _ = want;
+    assert_eq!(builds.load(Ordering::SeqCst), 1, "one build, not one each");
+}
+
+/// Bug caught (finding 4): a record whose signature moved with the bytes unchanged (files that
+/// were racy when published, then aged) is never refreshed, so every later call reads the file
+/// again. The first call may read it; the next ones must not.
+#[test]
+fn a_signature_that_moved_with_the_same_bytes_is_healed() {
+    let disk = Disk::with(&base());
+    published(&disk);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&reads);
+    let counting = observing(move |at, p| {
+        if at == At::Read && p.ends_with(file(3)) {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut reader =
+        SnapshotReader::open(&disk.root, &name("demo"), options_with(counting)).unwrap();
+    reader.refuse_watch();
+    age(&disk.root);
+
+    reader.rev(&nid(3)).unwrap();
+    let after_first = reads.load(Ordering::SeqCst);
+    reader.rev(&nid(3)).unwrap();
+    reader.rev(&nid(3)).unwrap();
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        after_first,
+        "the later calls trust the healed record"
+    );
+}
+
+/// Bug caught (finding 11): a node that is in neither the snapshot nor the files is no change, so
+/// asking for it twice takes no lock and publishes nothing.
+#[test]
+fn a_node_that_does_not_exist_is_no_change() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    assert_eq!(reader.node(&nid(99)).unwrap().value, None);
+    assert_eq!(reader.node(&nid(99)).unwrap().value, None);
+    assert_eq!(reader.stats().republishes, 0);
+}
+
+/// Bug caught (finding 5): the snapshot records a sweep as made when it ended, so a change made
+/// while it ran, after its listing, is taken for one it saw. The listing is slowed; the time the
+/// snapshot records must not be later than the time the listing began.
+#[test]
+fn a_sweep_is_recorded_as_of_its_beginning() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    published(&disk);
+    let listed = Arc::new(AtomicU64::new(0));
+    let seen = Arc::clone(&listed);
+    let slow = observing(move |at, _| {
+        if at == At::List {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            let _ = seen.compare_exchange(
+                0,
+                u64::try_from(now).unwrap(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    });
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options_with(slow)).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    reader.refuse_watch();
+    // Anything the sweep took was published: a change is there to take.
+    let first_listing = listed.load(Ordering::SeqCst);
+    assert_eq!(
+        first_listing, 0,
+        "the reader has not listed since it opened"
+    );
+    reader.tree_rev().unwrap();
+    let swept = swept_ms_of(&disk.root).unwrap();
+    assert!(
+        swept <= listed.load(Ordering::SeqCst),
+        "the sweep is recorded at {swept}, its listing began at {}",
+        listed.load(Ordering::SeqCst)
+    );
+}
+
+/// Bug caught (finding 8): a call that costs a positional read per probe for the stamp and another
+/// for the bytes, and the whole root every time. A warm `rev` over 2 000 nodes finds its record
+/// and the record of its file by two binary searches; it may read each page it touches once more
+/// to check its stamp, not each probe.
+#[test]
+fn a_warm_call_makes_few_positional_reads() {
+    let mut nodes = vec![dir_n(1, "demo", None, "")];
+    for (i, key) in rdm_engine::order::spread(2000).iter().enumerate() {
+        let n = u32::try_from(i).unwrap();
+        nodes.push(leaf_n(2 + n, &format!("leaf{n}"), 1, key));
+    }
+    let disk = Disk::with(&nodes);
+    age(&disk.root);
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    reader.rev(&nid(1000)).unwrap();
+
+    let before = preads_on_this_thread();
+    reader.rev(&nid(1000)).unwrap();
+    let made = preads_on_this_thread() - before;
+    assert!(made <= 32, "a warm rev made {made} positional reads");
 }
