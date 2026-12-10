@@ -92,7 +92,7 @@ pub(crate) fn record_path(root: &Path, logical: &str) -> PathBuf {
 
 /// The three kinds of record a campaign directory holds. Owns the name of the directory of each
 /// and the `.json` suffix of its files, so no other module spells either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RecordKind {
     Node,
     Comment,

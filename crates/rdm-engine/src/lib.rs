@@ -33,4 +33,7 @@ pub mod span;
 mod span_sites;
 pub mod store;
 pub mod version;
+pub(crate) mod watch;
+#[cfg(feature = "test-support")]
+pub use watch::Gap;
 pub mod write;

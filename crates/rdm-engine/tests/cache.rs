@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 
 use common::campaign::*;
 use common::hooked::{At, frozen_stat, options_with, vanish_at};
-use common::{child_role, spawn_child};
+use common::{after_delivery, child_role, spawn_child};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::decode;
 use rdm_engine::fs::{Effect, RecordingFs};
@@ -144,6 +144,8 @@ fn assert_same_as_files(row: &str, warm: &Store, root: &Path) {
 }
 
 fn read_same(p: ReadPath, row: &str, cache: &mut CachedCampaign, root: &Path) {
+    // Every row changes the files from outside the handle, or by a write whose events come back.
+    after_delivery(p);
     let row = &format!("{}: {row}", p.name());
     let warm = cache
         .read()
@@ -691,6 +693,7 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
             "a_replayed_op_id_is_found_after_another_process_wrote_it",
             &disk.root,
         );
+        after_delivery(p);
         let files = names_under(&disk.root);
         let receipt = cache
             .replace(retry)
@@ -844,6 +847,9 @@ fn a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_a
             let (fs, armed) = vanish_at(at, &disk.path(&file(4)));
             let mut cache =
                 CachedCampaign::open(&disk.root, &name("demo"), on(p, options_with(fs))).unwrap();
+            // `Notify` reads only what the OS names: the file is rewritten, so its read is the one
+            // that races the delete. For the other settings it is a read the revalidation makes anyway.
+            rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
             armed.store(true, Ordering::SeqCst);
             read_same(p, "a warm read that raced a delete", &mut cache, &disk.root);
             assert!(cache.read().unwrap().campaign().get(&nid(4)).is_none());
@@ -877,11 +883,14 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
         read_same(p, "opened", &mut cache, &disk.root);
         let file = disk.path(&file(4));
         rewrite_in_place(&file, "a goal", "b goal");
-        assert_eq!(
-            leaf_in(cache.read().unwrap(), 4).goal,
-            "a goal",
-            "the edit is hidden from reads"
-        );
+        // `Notify` is told of the edit by the OS, whatever the signature says: nothing hides it.
+        if p != ReadPath::Notify {
+            assert_eq!(
+                leaf_in(cache.read().unwrap(), 4).goal,
+                "a goal",
+                "the edit is hidden from reads"
+            );
+        }
 
         cache
             .create(req(

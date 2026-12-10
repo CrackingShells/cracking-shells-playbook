@@ -523,7 +523,8 @@
       "description": "The store's read setting the run opened its handles with: the name of a rdm_engine::ReadPath variant (ReadPath::name). Data taken under dictionary v1 (data/dictionary.v1.json) carry no such column, and every run there is full, because only one setting existed. The allowed values are exactly the names in ReadPath::ALL; a test in matrix.rs holds them equal.",
       "allowed_values": [
         "full",
-        "check_nodes"
+        "check_nodes",
+        "notify"
       ]
     },
     {

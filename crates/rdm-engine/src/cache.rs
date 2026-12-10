@@ -30,6 +30,7 @@ use crate::layout::RecordKind;
 use crate::links::ReverseIndex;
 use crate::rev;
 use crate::store::{OpIndex, Options, State, Store, io_error};
+use crate::watch::Watch;
 use crate::write::Recovered;
 
 /// A file whose modification time is not older than this when it was read is read again on every
@@ -125,11 +126,13 @@ pub(crate) struct Entries {
     generation: u64,
     /// The generation the derived views of the store were built from.
     built: u64,
-    /// The git stamp of the `CheckNodes` read setting; `None` for any other setting and when the
+    /// The git stamp of the `CheckNodes` and `Notify` read settings; `None` for `Full` and when the
     /// campaign is in no repository.
     git: Option<GitStamp>,
     /// A git operation was seen and its full verification of the history has not completed.
     verify_pending: bool,
+    /// What the OS reports changed, under the `Notify` read setting; `None` for any other.
+    watch: Option<Watch>,
 }
 
 /// The file names of a directory, sorted, as the file system lists them: a missing directory has
@@ -417,6 +420,41 @@ fn sync_kind<T: Stored, A>(
     Ok(changed)
 }
 
+/// Reads one file of a table from the disk whatever its entry says, and says whether the entry
+/// changed. A file that is gone is dropped; one that does not decode is dropped and fails.
+fn reread_file<T: Stored, A>(
+    fs: &dyn Fs,
+    root: &Path,
+    kind: &Dir<T, A>,
+    table: &mut Table<T, A>,
+    name: &str,
+    read_at: SystemTime,
+) -> Result<bool, StoreError> {
+    if !RecordKind::id_of_file(name).is_some_and(kind.keep) {
+        return Ok(false);
+    }
+    let path = kind.record.dir_path(root).join(name);
+    match load_file(fs, &path, kind, name, table.get(name), read_at, true) {
+        Err(e) => {
+            table.take(name);
+            Err(e)
+        }
+        Ok(Loaded::Gone) => Ok(table.take(name)),
+        Ok(Loaded::Kept) => Ok(false),
+        Ok(Loaded::Same(stat, racy)) => {
+            if let Ok(i) = table.find(name) {
+                table.rows[i].1.stat = stat;
+                table.rows[i].1.racy = racy;
+            }
+            Ok(false)
+        }
+        Ok(Loaded::New(entry)) => {
+            table.put(name.to_owned(), entry);
+            Ok(true)
+        }
+    }
+}
+
 fn node_id_of(n: &Node) -> String {
     n.id().to_string()
 }
@@ -461,6 +499,53 @@ impl Entries {
         self.git = GitStamp::find(root);
     }
 
+    /// Arms the watcher of the `Notify` read setting on the campaign at `root`, before the first
+    /// walk, so a change between arming and the walk is seen twice and never zero times.
+    pub(crate) fn arm_watch(&mut self, root: &Path) {
+        self.watch = Some(Watch::arm(root));
+    }
+
+    /// The `Notify` read setting's revalidation: the files the OS reported changed are read again,
+    /// and nothing else is looked at. Any gap in the report (`watch.rs`) runs A's check
+    /// ([`Entries::revalidate_nodes`]) instead. The git stamp is read on every read: with a healthy
+    /// watcher a move runs A's walk once, and a move together with a gap sets `verify_pending`, so
+    /// A's check verifies the history in full.
+    pub(crate) fn revalidate_notified(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+    ) -> Result<(), StoreError> {
+        let moved = self.git.as_mut().is_some_and(GitStamp::moved);
+        let Some(watch) = self.watch.as_mut() else {
+            self.verify_pending |= moved;
+            return self.revalidate_nodes(fs, root);
+        };
+        let polled = watch.poll(root);
+        let result = if polled.lost {
+            self.verify_pending |= moved;
+            self.revalidate_nodes(fs, root)
+        } else {
+            let reread = if polled.names.is_empty() {
+                Ok(())
+            } else {
+                self.reread(fs, root, &polled.names)
+            };
+            reread.and_then(|()| {
+                if moved {
+                    self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        if result.is_err()
+            && let Some(watch) = self.watch.as_mut()
+        {
+            watch.unsettled();
+        }
+        result
+    }
+
     fn walk(&mut self, fs: &dyn Fs, root: &Path, checks: [Check; 3]) -> Result<(), StoreError> {
         crate::span!(crate::span::CALL, "entries.revalidate");
         // One instant for the whole pass, taken before the first stat.
@@ -496,41 +581,40 @@ impl Entries {
         root: &Path,
         ids: &BTreeSet<NodeId>,
     ) -> Result<(), StoreError> {
+        let files = ids
+            .iter()
+            .map(|id| (RecordKind::Node, RecordKind::Node.file_name(id)))
+            .collect();
+        self.reread(fs, root, &files)
+    }
+
+    /// [`Entries::reread_nodes`] for any files of the three directories, named: the files the OS
+    /// reported changed. A name that is not `<id>.json` of its directory is passed over.
+    pub(crate) fn reread(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+        files: &BTreeSet<(RecordKind, String)>,
+    ) -> Result<(), StoreError> {
         let read_at = SystemTime::now();
-        let mut path = RecordKind::Node.dir_path(root);
         let mut changed = false;
         let mut failed = None;
-        for id in ids {
-            let name = RecordKind::Node.file_name(id);
-            path.push(&name);
-            let loaded = load_file(
-                fs,
-                &path,
-                &NODES,
-                &name,
-                self.nodes.get(&name),
-                read_at,
-                true,
-            );
-            path.pop();
-            match loaded {
+        for (record, name) in files {
+            let step = match record {
+                RecordKind::Node => reread_file(fs, root, &NODES, &mut self.nodes, name, read_at),
+                RecordKind::Comment => {
+                    reread_file(fs, root, &COMMENTS, &mut self.comments, name, read_at)
+                }
+                RecordKind::Amendment => {
+                    reread_file(fs, root, &AMENDMENTS, &mut self.amendments, name, read_at)
+                }
+            };
+            match step {
+                Ok(c) => changed |= c,
                 Err(e) => {
-                    self.nodes.take(&name);
                     changed = true;
                     failed = Some(e);
                     break;
-                }
-                Ok(Loaded::Gone) => changed |= self.nodes.take(&name),
-                Ok(Loaded::Kept) => {}
-                Ok(Loaded::Same(stat, racy)) => {
-                    if let Ok(i) = self.nodes.find(&name) {
-                        self.nodes.rows[i].1.stat = stat;
-                        self.nodes.rows[i].1.racy = racy;
-                    }
-                }
-                Ok(Loaded::New(entry)) => {
-                    self.nodes.put(name, entry);
-                    changed = true;
                 }
             }
         }
@@ -545,16 +629,30 @@ impl Entries {
         self.generation != self.built
     }
 
-    /// Drops the entry of a path, so the next validation reads it.
+    /// Drops the entry of a path, so the next validation reads it. The watcher of the `Notify`
+    /// setting is told of the path as if the OS had reported it, because it reads nothing else.
     pub(crate) fn forget(&mut self, path: &str) {
-        let gone = match RecordKind::from_logical(path) {
-            Some((RecordKind::Node, n)) => self.nodes.take(n),
-            Some((RecordKind::Comment, n)) => self.comments.take(n),
-            Some((RecordKind::Amendment, n)) => self.amendments.take(n),
-            None => false,
+        let Some((record, name)) = RecordKind::from_logical(path) else {
+            return;
         };
+        let gone = match record {
+            RecordKind::Node => self.nodes.take(name),
+            RecordKind::Comment => self.comments.take(name),
+            RecordKind::Amendment => self.amendments.take(name),
+        };
+        if let Some(watch) = self.watch.as_mut() {
+            watch.reported(record, name);
+        }
         if gone {
             self.generation += 1;
+        }
+    }
+
+    /// Files changed that the watcher cannot have been told of yet, by this handle's own doing (a
+    /// recovery that redid a write): the next read runs A's check.
+    pub(crate) fn changed_unreported(&mut self) {
+        if let Some(watch) = self.watch.as_mut() {
+            watch.unsettled();
         }
     }
 
@@ -812,6 +910,30 @@ impl CachedCampaign {
     #[must_use]
     pub fn read_unchecked_for_bench(&self) -> &Store {
         &self.store
+    }
+
+    /// Raises `gap` on the watcher of the `Notify` read setting, as if the OS had reported it.
+    #[cfg(feature = "test-support")]
+    pub fn inject_gap(&mut self, gap: crate::watch::Gap) {
+        if let Some(w) = self.store.entries.watch.as_mut() {
+            w.inject(gap);
+        }
+    }
+
+    /// Drops the watcher of the `Notify` read setting, and makes arming it fail from now on: an
+    /// open that cannot arm.
+    #[cfg(feature = "test-support")]
+    pub fn refuse_watch(&mut self) {
+        if let Some(w) = self.store.entries.watch.as_mut() {
+            w.refuse();
+        }
+    }
+
+    /// Whether the handle holds an armed watcher.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn watching(&self) -> bool {
+        self.store.entries.watch.as_ref().is_some_and(Watch::armed)
     }
 
     /// What the last recovery did.
