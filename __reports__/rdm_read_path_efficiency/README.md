@@ -34,6 +34,13 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
   cells support, 32 evidence against, 1 inconclusive; P1 to P7 exploratory, with stable row ids the architecture
   report cites. Every number regenerates with `crates/rdm-bench/study/regenerate_findings.py --check`.
 
+### Round 09 (2026-12-11)
+
+- [09-notice_tree_rev_per_write_v0.md](09-notice_tree_rev_per_write_v0.md) (latest, deferred): recompute only the
+  revisions a write touches; 3 to 10% of a write today, linear in nodes.
+- [09-notice_derived_views_after_change_v0.md](09-notice_derived_views_after_change_v0.md) (latest, deferred):
+  update the derived views after a change instead of rebuilding them; about 1 s per read after a change today.
+
 ## Rulings (Eliott, 2026-12-04)
 
 - **Option C is dropped:** history is not stored as fewer, larger files, and nothing in the study measures it.
