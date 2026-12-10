@@ -318,7 +318,7 @@ impl Store {
         // now and so a racy entry.
         {
             crate::span!(crate::span::CALL, "run.refresh");
-            self.refresh()?;
+            self.refresh_for_write()?;
         }
 
         // 3.1 Replay.

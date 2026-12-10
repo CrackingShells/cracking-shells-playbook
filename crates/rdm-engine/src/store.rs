@@ -39,8 +39,8 @@ pub enum ReadPath {
     /// Asks the OS which files changed and reads only those, with [`ReadPath::CheckNodes`]'s check
     /// as the fallback on any gap in what the OS reported (overflow, a burst, a record directory
     /// appearing, an error, a watcher that is not armed). A change made outside the handle is seen
-    /// at the next read, except on macOS, where FSEvents delivers it about 11 ms after the change
-    /// (`store.md`, §Cache).
+    /// at the next read, except on macOS, where FSEvents delivers it tens of milliseconds after the change,
+    /// longer behind a bulk change (`store.md`, §Cache).
     Notify,
 }
 
@@ -250,6 +250,21 @@ impl Store {
                 .revalidate_notified(&*self.options.fs, &self.root)?,
         }
         self.rebuild_if_stale()
+    }
+
+    /// The revalidation a write runs under the lock. Under `Notify` on macOS, where FSEvents delivers
+    /// late, it is A's check, so the replay and stale checks see every change another process made;
+    /// elsewhere it is [`Store::refresh`], which is already exact.
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
+        if cfg!(target_os = "macos") && self.options.read_path == ReadPath::Notify {
+            self.entries
+                .revalidate_nodes(&*self.options.fs, &self.root)?;
+            return self.rebuild_if_stale();
+        }
+        self.refresh()
     }
 
     /// [`Store::refresh`] with every file verified, whatever the read setting (`read_verified`).
