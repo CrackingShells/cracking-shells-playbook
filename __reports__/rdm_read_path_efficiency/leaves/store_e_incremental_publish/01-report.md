@@ -19,7 +19,7 @@ Median write time (ms), 3 runs, notify against snapshot (in-place publish). E's 
 | bic-msi (NTFS) | `create` | 653.9 | 761.7 | +108 (noise-bound) | +3 167 | 653.9, 541.0, 841.3 / 818.6, 761.7, 674.7 |
 | bic-msi | `delete_subtree_10` | 599.8 | 896.4 | +297 | +3 237 | 641.1, 599.8, 594.5 / 775.8, 896.4, 902.5 |
 
-The in-place cost is 3 to 7% of a write on Mac and dlb2 and 17 to 49% on Windows, against 180 to 320% (Mac, dlb2) and 480 to 540% (Windows) for E. The Windows spread (notify 541 to 841 ms) is larger than the Mac and dlb2 spreads (under 5%): that host was running other work (CPU load 1 to 7%, section 5) and three runs cannot separate it.
+The in-place cost is 3 to 7% of a write on Mac and dlb2 and 17 to 49% on Windows, against 180 to 320% (Mac, dlb2) and 480 to 540% (Windows) for E. The Windows spread (notify 541 to 841 ms) is larger than the Mac and dlb2 spreads (under 5%): that host was running other work (CPU load 1 to 7%, section 5) and three runs cannot separate it. The Mac `delete_subtree_10` difference is exposed to load: its snapshot runs ran at load 6.2 to 13.1 and its notify runs at 3.1 to 4.7, so +15.4 ms may overstate the cost; dlb2 (flat load, +11.4 ms) is the cleaner figure for a Unix delete.
 
 ### Amortised full publishes (stated separately, not in the table)
 
