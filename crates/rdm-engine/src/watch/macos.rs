@@ -2,15 +2,16 @@
 //! [`Shared::deliver`], so the events cross to the reader through a mutex-guarded [`Reported`] and
 //! one counter; the drain of a read with nothing new is one atomic load.
 //!
-//! FSEvents reports a change about 11 ms after it (`00-design.md`, 4.7), so a read made inside that
-//! window does not see the change: the bound `store.md` states for changes made outside the handle.
+//! FSEvents reports a change tens of milliseconds after it, longer behind a bulk change
+//! (`store.md`, §Cache), so a read made inside that window does not see the change: the bound
+//! `store.md` states for changes made outside the handle.
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use notify::event::{CreateKind, ModifyKind, RemoveKind};
+use notify::event::ModifyKind;
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::{Gap, Place, Reported};
@@ -44,9 +45,11 @@ impl Shared {
     }
 }
 
-/// Files an event under a record directory by name, and a record directory that comes, goes or is
-/// renamed as a [`Gap::Directory`]. Everything else under the root (`.rdm/`, a git directory) is
-/// dropped by its parent.
+/// Files an event under a record directory by name. At root level, a record directory that comes,
+/// goes or is renamed is a [`Gap::Directory`], and so is any event kind but a data or metadata
+/// change, because FSEvents may carry no file or directory flag (`Create(Other)`, `Remove(Other)`).
+/// The root itself removed or renamed is a [`Gap::Error`], as on Linux and Windows. Everything else
+/// under the root (`.rdm/`, a git directory) is dropped by its parent.
 fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path) {
     let Ok(rel) = path.strip_prefix(root) else {
         return;
@@ -55,14 +58,23 @@ fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path)
         Component::Normal(p) => p.to_str(),
         _ => None,
     });
+    let in_place = matches!(
+        kind,
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+    );
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(dir), None, _) => {
+        (None, ..) => {
             if matches!(
                 kind,
-                EventKind::Create(CreateKind::Folder | CreateKind::Any)
-                    | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
-                    | EventKind::Modify(ModifyKind::Name(_))
+                EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
             ) {
+                reported.gap(Gap::Error);
+            } else if !in_place {
+                reported.gap(Gap::Directory);
+            }
+        }
+        (Some(dir), None, _) => {
+            if !in_place {
                 reported.entry(Place::Root, dir, true);
             }
         }

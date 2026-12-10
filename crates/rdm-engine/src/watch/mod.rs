@@ -9,8 +9,8 @@
 //! a read is told ([`Polled`]). The three backends:
 //!
 //! - macOS: `notify` over FSEvents. The stream delivers on its own thread, so the callback fills a
-//!   mutex-guarded [`Reported`] and the drain reads one atomic. FSEvents delivers about 11 ms after
-//!   the change.
+//!   mutex-guarded [`Reported`] and the drain reads one atomic. FSEvents delivers tens of
+//!   milliseconds after the change, longer behind a bulk change (`store.md`, §Cache).
 //! - Linux: `rustix` over inotify, read without blocking at the drain. No thread, no mutex.
 //! - Windows: `ReadDirectoryChangesW`, overlapped, with a no-wait completion check at the drain. No
 //!   thread, no mutex.
@@ -58,7 +58,7 @@ pub(crate) const BURST: usize = 2_048;
 
 /// A reason the names reported may not be the files changed. Each one makes the next read run A's
 /// check.
-#[allow(clippy::exhaustive_enums)] // EXHAUSTIVE: matched in `Gap::bit` and `Gap::rearms`
+#[allow(clippy::exhaustive_enums)] // EXHAUSTIVE: matched in `Gap::bit`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
     /// The OS lost events: an inotify queue overflow, FSEvents `MustScanSubDirs`, a Windows
@@ -81,11 +81,6 @@ impl Gap {
             Self::Error => 4,
             Self::Directory => 8,
         }
-    }
-
-    /// Whether the backend is armed again before the check: the watches may no longer hold.
-    const fn rearms(self) -> bool {
-        matches!(self, Self::Error | Self::Directory)
     }
 }
 
@@ -228,10 +223,11 @@ impl Watch {
         let gaps = mem::take(&mut self.reported.gaps);
         if gaps != 0 {
             lost = true;
-            if [Gap::Error, Gap::Directory]
-                .iter()
-                .any(|g| g.rearms() && gaps & g.bit() != 0)
-            {
+            // The watches may no longer hold after these two: arm again before the check, with the
+            // old handles closed first, because a watched directory that was deleted stays pending
+            // (and cannot be created again) until the last handle on it closes (Windows).
+            if gaps & (Gap::Error.bit() | Gap::Directory.bit()) != 0 {
+                self.backend = None;
                 self.backend = (self.arm)(root).ok();
             }
         }

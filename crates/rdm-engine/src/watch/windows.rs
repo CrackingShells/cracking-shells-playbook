@@ -28,6 +28,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use super::{Gap, Place, Reported};
+use crate::layout::RecordKind;
 
 /// The size of the buffer of each read. The maximum on a network share, and four times the buffer
 /// `notify` uses.
@@ -195,11 +196,14 @@ fn parse(words: &[u32], place: Place, out: &mut Reported) {
                 u16::try_from(half & 0xFFFF).ok()
             })
             .collect();
-        out.entry(
-            place,
-            &String::from_utf16_lossy(&name),
-            place == Place::Root,
-        );
+        let name = String::from_utf16_lossy(&name);
+        // An 8.3 short name (`N_0000~1.JSO`) names a file that may be a record: its events cannot
+        // be told apart by name, so it is a gap, not a drop.
+        if name.contains('~') && RecordKind::id_of_file(&name).is_none() {
+            out.gap(Gap::Overflow);
+        } else {
+            out.entry(place, &name, place == Place::Root);
+        }
         if next == 0 {
             break;
         }

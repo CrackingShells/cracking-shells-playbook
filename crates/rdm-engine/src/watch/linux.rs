@@ -38,22 +38,19 @@ pub(super) struct Backend {
     watches: Vec<(i32, Place)>,
 }
 
-fn errno(e: Errno) -> io::Error {
-    e.into()
-}
-
 impl Backend {
     /// Arms the root and each record directory that exists. A record directory that does not exist
     /// yet is watched when the root reports it.
     pub(super) fn open(root: &Path) -> io::Result<Self> {
-        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(errno)?;
+        let fd =
+            inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).map_err(io::Error::from)?;
         let mut watches = Vec::with_capacity(Place::ALL.len());
         for place in Place::ALL {
             let flags = if place == Place::Root { ROOT } else { RECORDS };
             match inotify::add_watch(&fd, place.path(root), flags) {
                 Ok(wd) => watches.push((wd, place)),
                 Err(Errno::NOENT) if place != Place::Root => {}
-                Err(e) => return Err(errno(e)),
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(Self { fd, watches })
