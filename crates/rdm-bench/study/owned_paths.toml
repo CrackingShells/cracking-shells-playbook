@@ -519,6 +519,9 @@ globs = [
     # (a CachedCampaign would time the 1 GB handle E removes), and the write cells may need the same arm.
     "crates/rdm-bench/src/cells/concurrency.rs",
     "crates/rdm-bench/src/cells/write.rs",
+    # Granted at the step 3 hand-back (72d86f33): a write cell under a read path other than full is held
+    # to its signature's effect calls only, since the stats, listings and reads it makes are that path's.
+    "crates/rdm-bench/src/cells/mod.rs",
 ]
 
 [owner.p1_rerun_after_ab]
