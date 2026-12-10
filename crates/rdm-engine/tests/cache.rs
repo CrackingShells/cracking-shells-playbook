@@ -234,10 +234,21 @@ fn reader_matches(row: &str, reader: &mut SnapshotReader, cold: &Store) {
     }
     // A node that is nowhere: no answer, as the cold open has none, and nothing to publish.
     let absent = nid(99);
-    assert!(cold.campaign().get(&absent).is_none(), "{row}: the id is free");
+    assert!(
+        cold.campaign().get(&absent).is_none(),
+        "{row}: the id is free"
+    );
     let published = reader.stats().republishes;
-    assert_eq!(exact(row, reader.node(&absent).unwrap()), None, "{row}: absent node");
-    assert_eq!(exact(row, reader.rev(&absent).unwrap()), None, "{row}: absent rev");
+    assert_eq!(
+        exact(row, reader.node(&absent).unwrap()),
+        None,
+        "{row}: absent node"
+    );
+    assert_eq!(
+        exact(row, reader.rev(&absent).unwrap()),
+        None,
+        "{row}: absent rev"
+    );
     assert_eq!(
         exact(row, reader.comments_of(&absent).unwrap()),
         None,
