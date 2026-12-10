@@ -354,3 +354,13 @@ never measured filled; whether the oracle ran on three OS (it ran here only; CI 
 - **If it gets no usable snapshot at all** (the wait runs out, the lock cannot be taken, the snapshot cannot be written) it
   answers from a store of its own, exact and a gigabyte at 16 000 x 10x, as before. A reader that gives the snapshot up
   mid-life (`give_up_snapshot`, a persistently torn page) is unchanged and still builds its own.
+
+## 15. Cleanup round (2026-12-11)
+
+- **A3, stamps over an unreadable root.** `Txn::rebuild` over a root that cannot be read started its stamps at 0 and found every page
+  free, so a page could be rewritten with the very stamp an old reader was promised (the transient row saw page 2 keep stamp 2 with
+  other bytes). Fix: with no base root `Txn::new` seeds the stamps with the clock (ms), above any stamp a counter from 0 can have
+  reached; the pool's quiet rule is unchanged.
+- **A1, A2.** A check that errors after the watcher was drained marks the reader unknown (`mark_unknown`, one method for the five
+  places that did it by hand). A reader on a store of its own after it failed to get back to the snapshot is parked with the git
+  stamp, and tries the snapshot again only when the watcher reports, a gap is raised (an unarmed watcher is one) or the stamp moves.

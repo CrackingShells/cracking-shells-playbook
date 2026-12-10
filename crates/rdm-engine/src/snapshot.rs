@@ -1351,7 +1351,11 @@ impl<'a> Txn<'a> {
         Ok(Self {
             snap,
             pool,
-            stamps: base.as_ref().map_or(0, |b| b.stamps),
+            // Over a root that cannot be read the stamps of the old file are unknown: the clock
+            // seeds them, so a new stamp is above any a reader of that file was promised.
+            stamps: base
+                .as_ref()
+                .map_or_else(|| unix_ms(SystemTime::now()), |b| b.stamps),
             base,
             table,
             meta,
@@ -2113,6 +2117,10 @@ pub struct SnapshotReader {
     /// The last time this reader found the files equal to the snapshot, with no lock, and what it
     /// is known about the git stamp then. The snapshot is not changed by it.
     swept: Option<Swept>,
+    /// Set while the reader answers from a store of its own after it failed to get back to the
+    /// snapshot (unwritable, unpublishable, given up): the git stamp then. It tries again only when
+    /// the watcher reports, a gap is raised or the git stamp moves, not on every call.
+    parked: Option<[Option<FileStat>; 2]>,
     stats: ReaderStats,
     /// Why the snapshot was last given up for a store of the reader's own.
     why: Option<&'static str>,
@@ -2156,6 +2164,7 @@ impl SnapshotReader {
             // watcher was armed, nothing will report.
             unknown_since: Some(armed),
             swept: None,
+            parked: None,
             stats: ReaderStats::default(),
             why: None,
         };
@@ -2223,12 +2232,38 @@ impl SnapshotReader {
             return Ok(());
         };
         if Live::open(&self.root).is_err() && store.publish_snapshot().is_err() {
+            self.park();
             return Ok(());
         }
-        if let Ok(live) = Live::open(&self.root) {
-            self.mode = Mode::Snapshot(Box::new(live));
+        match Live::open(&self.root) {
+            Ok(live) => {
+                self.mode = Mode::Snapshot(Box::new(live));
+                self.parked = None;
+            }
+            Err(_) => self.park(),
         }
         Ok(())
+    }
+
+    /// The reader stays on its own store until something changes ([`SnapshotReader::retry_due`]).
+    fn park(&mut self) {
+        self.parked = Some(self.git.as_ref().map_or([None, None], GitStamp::current));
+    }
+
+    /// Whether a parked reader should try the snapshot again: the watcher reported, a gap was
+    /// raised (an unarmed watcher is one), or the git stamp moved. What it drained is not held, so
+    /// it marks itself unknown, as a failed republish does.
+    fn retry_due(&mut self) -> bool {
+        let Some(parked) = self.parked else {
+            return true;
+        };
+        let polled = self.watch.poll(&self.root);
+        let git = self.git.as_ref().map_or([None, None], GitStamp::current);
+        let moved = polled.lost || !polled.names.is_empty() || git != parked;
+        if moved {
+            self.mark_unknown();
+        }
+        moved
     }
 
     /// What this reader did so far.
@@ -2404,7 +2439,7 @@ impl SnapshotReader {
         snap: impl Fn(&mut Live) -> Result<Fetched<T>, Fault>,
         store: impl Fn(&Store) -> T,
     ) -> Result<Answer<T>, StoreError> {
-        if self.is_fallback() {
+        if self.is_fallback() && self.retry_due() {
             self.resume()?;
         }
         if !self.is_fallback() {
@@ -2443,6 +2478,7 @@ impl SnapshotReader {
             &self.slug,
             Self::store_options(&self.cfg),
         )?));
+        self.park();
         Ok(())
     }
 
@@ -2464,16 +2500,13 @@ impl SnapshotReader {
         for round in 0..2 {
             let fetched = self.live()?.attempt(snap)?;
             let began = Instant::now();
-            let mut looked = self.looked_into(scope)?;
-            for (kind, name) in &fetched.files {
-                if self.differs(*kind, name)? {
-                    looked.files.insert((*kind, name.clone()));
+            let (looked, swept) = match self.check(scope, &fetched.files) {
+                Ok(checked) => checked,
+                Err(e) => {
+                    // What was drained from the watcher is lost with the error.
+                    self.mark_unknown();
+                    return Err(e);
                 }
-            }
-            let swept = if looked.sweep {
-                Some(self.sweep_unlocked(&mut looked.files)?)
-            } else {
-                None
             };
             if round == 0 {
                 self.stats.calls += 1;
@@ -2491,7 +2524,7 @@ impl SnapshotReader {
             if !matches!(done, Ok(true)) {
                 // What was drained from the watcher is not held for later: the next call about
                 // the tree or the history looks at every file instead.
-                self.unknown_since.get_or_insert(unix_ms(SystemTime::now()));
+                self.mark_unknown();
             }
             if !done? {
                 self.stats.stale_answers += 1;
@@ -2512,6 +2545,33 @@ impl SnapshotReader {
         Err(Fault::Invalid("unreachable"))
     }
 
+    /// What the call's scope and its own files say differ from the snapshot, and the sweep that
+    /// found some of it, if one was due.
+    fn check(
+        &mut self,
+        scope: Scope,
+        files: &[(RecordKind, String)],
+    ) -> Result<(Looked, Option<Swept>), Fault> {
+        let mut looked = self.looked_into(scope)?;
+        for (kind, name) in files {
+            if self.differs(*kind, name)? {
+                looked.files.insert((*kind, name.clone()));
+            }
+        }
+        let swept = if looked.sweep {
+            Some(self.sweep_unlocked(&mut looked.files)?)
+        } else {
+            None
+        };
+        Ok((looked, swept))
+    }
+
+    /// Changes may have been missed from now on: the next call about the tree or the history
+    /// checks every file.
+    fn mark_unknown(&mut self) {
+        self.unknown_since.get_or_insert(unix_ms(SystemTime::now()));
+    }
+
     /// Records a sweep that every file was brought up to, so the next call does not make it again.
     fn note_swept(&mut self, swept: Option<Swept>) {
         let newer = |s: &Swept| self.swept.is_none_or(|old| old.at_ms < s.at_ms);
@@ -2523,9 +2583,8 @@ impl SnapshotReader {
     /// What the OS and the git stamp say: files to look at, and whether every file must be checked.
     fn looked_into(&mut self, scope: Scope) -> Result<Looked, Fault> {
         let polled = self.watch.poll(&self.root);
-        let now = unix_ms(SystemTime::now());
         if polled.lost {
-            self.unknown_since.get_or_insert(now);
+            self.mark_unknown();
         }
         let mut files = BTreeSet::new();
         for (kind, name) in polled.names {
@@ -2535,7 +2594,7 @@ impl SnapshotReader {
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    self.unknown_since.get_or_insert(now);
+                    self.mark_unknown();
                     return Err(e);
                 }
             }
@@ -2549,7 +2608,7 @@ impl SnapshotReader {
                 (swept, held) = (own.at_ms, own.git);
             }
             if self.git.as_ref().is_some_and(|g| g.current() != held) {
-                self.unknown_since.get_or_insert(now);
+                self.mark_unknown();
             }
             if let Some(since) = self.unknown_since {
                 if swept > since {
