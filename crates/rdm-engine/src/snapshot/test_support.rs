@@ -1,4 +1,5 @@
-//! Plants for the guards: a torn page and a foreign hash, written the way the failure would.
+//! Plants and counters for the guards: a torn page and a foreign hash, written the way the failure
+//! would, and how a handle published.
 
 use super::format::*;
 use super::live::*;
@@ -44,4 +45,12 @@ pub fn plant_torn_page(root: &Path, id: &NodeId) -> io::Result<()> {
         &vec![0xA5; small(CAP / 2)],
         slot.phys * PAGE + HEAD,
     )
+}
+
+/// How many writes this handle published in place and in full, for the guard that a structural
+/// write is patched into the snapshot and not rebuilt (the answers are the same either way).
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn publishes(store: &Store) -> (u64, u64) {
+    (store.pool.light, store.pool.full)
 }

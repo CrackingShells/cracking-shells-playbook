@@ -1,0 +1,55 @@
+== profile write_delete_subtree_10_process 02:25:10  2:25  up 18:04, 1 user, load averages: 5.35 3.87 6.23
+cell=write_delete_subtree_10_process
+family=Write
+durability=process
+threads=1
+processes=1
+concurrent_writer=0
+ceiling_mode=none
+signature_ok=1
+warmup=1
+k=5
+median_ns=232216208
+p95_ns=232728500
+wall_ns=1161376375
+page_faults=87121
+peak_rss_bytes=1306148864
+syscall=create_dir_all calls=20 ns=64045 bytes=0
+syscall=write_new calls=10 ns=1101042 bytes=146298
+syscall=sync_file calls=10 ns=499 bytes=0
+syscall=sync_dir calls=75 ns=1083 bytes=0
+syscall=rename calls=5 ns=339332 bytes=0
+syscall=hard_link calls=5 ns=1006375 bytes=0
+syscall=remove_file calls=60 ns=2334790 bytes=0
+syscall=read calls=65 ns=1267827 bytes=52290
+syscall=list_dir calls=25 ns=496246706 bytes=0
+syscall=stat calls=80215 ns=160172735 bytes=0
+profile_wall_ns=1161381750
+span=0|entries.revalidate|crates/rdm-engine/src/cache.rs|559|5|715216125|7457|142627792|143520625|NA|NA
+span=1|sync_kind|crates/rdm-engine/src/cache.rs|324|15|715208668|715208668|14673750|83589750|NA|NA
+span=0|load_file|crates/rdm-engine/src/cache.rs|250|55|1519296|13886|20541|70250|NA|NA
+span=1|load_file.stat|crates/rdm-engine/src/cache.rs|253|55|371958|371958|4167|19750|NA|NA
+span=1|load_file.read|crates/rdm-engine/src/cache.rs|267|55|1120367|1120367|14958|49791|52280|46.66328087135734
+span=2|load_file.digest|crates/rdm-engine/src/cache.rs|277|55|13085|13085|125|375|52280|3995.4145968666417
+span=0|store.run|crates/rdm-engine/src/write.rs|333|5|1161364583|2270539|231751958|232726292|NA|NA
+span=1|lock.acquire|crates/rdm-engine/src/lock.rs|78|5|882000|882000|172625|180833|NA|NA
+span=0|run.refresh|crates/rdm-engine/src/write.rs|359|5|715216918|793|142628000|143520750|NA|NA
+span=0|run.read_touched|crates/rdm-engine/src/write.rs|371|5|1834666|315370|362875|370208|NA|NA
+span=2|run.clone|crates/rdm-engine/src/write.rs|388|5|73655501|73655501|14561334|14830000|NA|NA
+span=2|run.apply|crates/rdm-engine/src/write.rs|402|5|230109500|230109500|45947541|46113209|NA|NA
+span=2|run.check_whole|crates/rdm-engine/src/write.rs|409|5|1126|1126|84|375|NA|NA
+span=2|run.plan|crates/rdm-engine/src/write.rs|838|5|22079499|21977166|4340750|4487833|NA|NA
+span=2|run.encode|crates/rdm-engine/src/write.rs|903|5|102333|102333|20208|20875|NA|NA
+span=1|run.apply_plan|crates/rdm-engine/src/write.rs|449|5|5078834|6334|976959|1063417|NA|NA
+span=1|apply_plan.intent|NA|NA|10|1444209|1444209|34125|260041|NA|NA
+span=1|apply_plan.publish|crates/rdm-engine/src/write.rs|957|5|3628291|3628291|689875|776125|NA|NA
+span=2|run.write_through|crates/rdm-engine/src/write.rs|462|5|52363959|52363959|10287125|10619125|NA|NA
+span=1|run.publish_snapshot|crates/rdm-engine/src/write.rs|466|5|47103041|4187706|9300041|9511291|NA|NA
+span=2|rev.tree_rev|crates/rdm-engine/src/rev.rs|57|10|21660458|21660458|2109583|2195500|NA|NA
+span=2|run.tree_rev|crates/rdm-engine/src/write.rs|470|5|10769000|500|2109667|2187583|NA|NA
+span=1|snapshot.find_files|crates/rdm-engine/src/snapshot/publish.rs|208|5|819876|819876|156500|170334|NA|NA
+span=1|snapshot.splice_nodes|crates/rdm-engine/src/snapshot/txn.rs|345|5|3730876|3730876|677250|800333|NA|NA
+span=2|snapshot.diagnostics_edit|crates/rdm-engine/src/snapshot/publish.rs|338|5|11958|11958|2042|2875|NA|NA
+span=2|snapshot.tree_rev|crates/rdm-engine/src/snapshot/publish.rs|353|5|38352625|27460667|7601500|7764625|NA|NA
+span=0|cached.delete_subtree|crates/rdm-engine/src/cache.rs|1044|5|1161369749|5166|231753250|232727250|NA|NA
+  exit 0

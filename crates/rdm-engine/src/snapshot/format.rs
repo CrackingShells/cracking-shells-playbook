@@ -97,6 +97,8 @@ pub(super) struct Meta {
     pub(super) git: [Option<FileStat>; 2],
     pub(super) nodes_off: u64,
     pub(super) nodes_n: u64,
+    /// How many node records fit between `nodes_off` and the heap: the room a create uses.
+    pub(super) nodes_cap: u64,
     pub(super) files_off: u64,
     pub(super) files_n: u64,
     pub(super) extra_off: u64,
@@ -133,6 +135,7 @@ impl Meta {
             self.garbage,
             self.diag_off,
             self.diag_len,
+            self.nodes_cap,
         ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
@@ -165,6 +168,7 @@ impl Meta {
             garbage: r.u64()?,
             diag_off: r.u64()?,
             diag_len: r.u64()?,
+            nodes_cap: r.u64()?,
         })
     }
 }
@@ -238,6 +242,9 @@ pub(super) struct FileRec {
     pub(super) name: String,
     pub(super) stat: FileStat,
     pub(super) racy: bool,
+    /// The file was deleted: the record keeps its place in the sorted section, which a binary
+    /// search needs, and means "not held". A full publish drops it.
+    pub(super) gone: bool,
     pub(super) digest: u64,
 }
 
@@ -263,7 +270,7 @@ impl FileRec {
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut o = Vec::with_capacity(FILE_REC);
         o.push(kind_byte(self.kind));
-        o.push(u8::from(self.racy));
+        o.push(u8::from(self.racy) | (u8::from(self.gone) << 1));
         o.push(u8::try_from(self.name.len()).unwrap_or(u8::MAX));
         o.resize(8, 0);
         put_padded(&mut o, &self.name, 32);
@@ -275,7 +282,7 @@ impl FileRec {
     pub(super) fn decode(b: &[u8]) -> Option<Self> {
         let mut r = Rd::new(b);
         let kind = kind_of(r.u8()?)?;
-        let racy = r.u8()? != 0;
+        let flags = r.u8()?;
         let name_len = usize::from(r.u8()?);
         r.take(5)?;
         let name = r.padded(32, name_len)?;
@@ -284,7 +291,8 @@ impl FileRec {
             kind,
             name,
             stat,
-            racy,
+            racy: flags & 1 != 0,
+            gone: flags & 2 != 0,
             digest: r.u64()?,
         })
     }
@@ -778,18 +786,33 @@ fn node_at(img: &mut impl Image, i: u64) -> Result<NodeRec, Fault> {
     NodeRec::decode(&raw).ok_or(Fault::Invalid("a node record is cut short"))
 }
 
-pub(super) fn find_node(img: &mut impl Image, id: &str) -> Result<Option<(u64, NodeRec)>, Fault> {
+/// Where `id` is in the sorted node records: `Ok` with the record, or `Err` with the index it
+/// would be inserted at.
+pub(super) fn search_node(
+    img: &mut impl Image,
+    id: &str,
+) -> Result<Result<(u64, NodeRec), u64>, Fault> {
     let (mut lo, mut hi) = (0, img.meta().nodes_n);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let rec = node_at(img, mid)?;
         match rec.id.as_str().cmp(id) {
-            std::cmp::Ordering::Equal => return Ok(Some((mid, rec))),
+            std::cmp::Ordering::Equal => return Ok(Ok((mid, rec))),
             std::cmp::Ordering::Less => lo = mid + 1,
             std::cmp::Ordering::Greater => hi = mid,
         }
     }
-    Ok(None)
+    Ok(Err(lo))
+}
+
+pub(super) fn find_node(img: &mut impl Image, id: &str) -> Result<Option<(u64, NodeRec)>, Fault> {
+    Ok(search_node(img, id)?.ok())
+}
+
+/// The id in the raw bytes of a node record: what the records are sorted by.
+pub(super) fn raw_node_id(raw: &[u8]) -> &[u8] {
+    let id = raw.get(..16).unwrap_or(raw);
+    id.get(..text_len(id)).unwrap_or(id)
 }
 
 /// Every node record, in id order, a chunk at a time.
@@ -828,40 +851,55 @@ fn file_at(img: &mut impl Image, addr: u64) -> Result<FileRec, Fault> {
     FileRec::decode(&raw).ok_or(Fault::Invalid("a file record is cut short"))
 }
 
+/// The record of one file, held or gone: [`find_files`] for one.
 pub(super) fn find_file(
     img: &mut impl Image,
     kind: RecordKind,
     name: &str,
 ) -> Result<Option<FileLoc>, Fault> {
-    let want = (kind_byte(kind), name);
-    let (mut lo, mut hi) = (0, img.meta().files_n);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let addr = img.meta().files_off + mid * big(FILE_REC);
-        let rec = file_at(img, addr)?;
-        match rec.key().cmp(&want) {
-            std::cmp::Ordering::Equal => {
-                return Ok(Some(FileLoc { addr, rec }));
+    Ok(find_files(img, &[(kind, name)])?.pop().flatten())
+}
+
+/// The record of each file asked for, in the order asked: a binary search of the sorted section
+/// for each, then one read of the extra section, shared by every file the search did not find.
+pub(super) fn find_files(
+    img: &mut impl Image,
+    wants: &[(RecordKind, &str)],
+) -> Result<Vec<Option<FileLoc>>, Fault> {
+    let mut found = Vec::with_capacity(wants.len());
+    for (kind, name) in wants {
+        let want = (kind_byte(*kind), *name);
+        let (mut lo, mut hi) = (0, img.meta().files_n);
+        let mut at = None;
+        while lo < hi && at.is_none() {
+            let mid = lo + (hi - lo) / 2;
+            let addr = img.meta().files_off + mid * big(FILE_REC);
+            let rec = file_at(img, addr)?;
+            match rec.key().cmp(&want) {
+                std::cmp::Ordering::Equal => at = Some(FileLoc { addr, rec }),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
             }
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
         }
+        found.push(at);
     }
     let (off, n) = (img.meta().extra_off, img.meta().extra_n);
-    if n == 0 {
-        return Ok(None);
+    if n == 0 || found.iter().all(Option::is_some) {
+        return Ok(found);
     }
     let raw = img.read(off, small(n) * FILE_REC)?;
     for (i, b) in raw.chunks(FILE_REC).enumerate() {
         let rec = FileRec::decode(b).ok_or(Fault::Invalid("a file record is cut short"))?;
-        if rec.key() == want {
-            return Ok(Some(FileLoc {
-                addr: off + big(i * FILE_REC),
-                rec,
-            }));
+        for (slot, (kind, name)) in found.iter_mut().zip(wants) {
+            if slot.is_none() && rec.key() == (kind_byte(*kind), *name) {
+                *slot = Some(FileLoc {
+                    addr: off + big(i * FILE_REC),
+                    rec: rec.clone(),
+                });
+            }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 pub(super) fn read_diagnostics(img: &mut impl Image) -> Result<Vec<Diagnostic>, Fault> {

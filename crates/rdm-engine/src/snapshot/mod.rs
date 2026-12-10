@@ -43,6 +43,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rdm_schema::campaign::Diagnostic;
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{Name, NodeId, Rev, SubtreeRev, TreeRev};
+use rdm_schema::links::RecordRef;
 use rdm_schema::stored::{Amendment, Comment, Directory, Leaf, Node, Reference, Step};
 use rdm_schema::validate::check_node;
 use serde_json::Value;
@@ -70,14 +71,14 @@ mod txn;
 pub(crate) use publish::{publish_full, publish_written};
 pub use reader::{Answer, SnapshotReader};
 #[cfg(feature = "test-support")]
-pub use test_support::{plant_foreign_hash, plant_torn_page};
+pub use test_support::{plant_foreign_hash, plant_torn_page, publishes};
 pub(crate) use txn::Pool;
 
 const PAGE: u64 = 64 * 1024;
 const HEAD: u64 = 16;
 const CAP: u64 = PAGE - HEAD;
 const MAGIC: &[u8; 8] = b"RDMSNAP\x01";
-const LAYOUT: u32 = 1;
+const LAYOUT: u32 = 2;
 const SLOT_LEN: u64 = 16 * 1024;
 const SLOTS: [u64; 2] = [4096, 4096 + SLOT_LEN];
 const DIRTY_AT: u64 = 16;

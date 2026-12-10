@@ -1,0 +1,16 @@
+rdm-bench: master of 16000 nodes, history 10
+projected 6m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 4.0 us a file, copy 0.0 us a file)
+  conc_procs_p30_w0 16000x10: 3 runs, 6m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=1.59
+projected 6m against actual 3m (wall clock, ratio 0.52)
+  concurrency: projected 392.4 s, actual 200.6 s
+conc_procs_p30_w0 exit 0 02:30:28  2:30  up 18:09, 1 user, load averages: 20.50 10.88 8.39
+rdm-bench: master of 16000 nodes, history 10
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 3.1 us a file, copy 0.0 us a file)
+  conc_procs_p1_w0 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=1.62
+projected 1m against actual 2m (wall clock, ratio 1.84)
+  concurrency: projected 95.8 s, actual 172.3 s
+conc_procs_p1_w0 exit 0 02:33:56  2:33  up 18:12, 1 user, load averages: 2.82 6.51 7.03
