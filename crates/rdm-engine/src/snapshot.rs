@@ -82,6 +82,9 @@ const FLUSH_PAGES: usize = 128;
 /// How often a read starts over from the root after a stamp or a checksum disagreed, before the
 /// reader gives the snapshot up for this call.
 const RETRIES: usize = 64;
+/// How many lock waits an opener that finds no usable snapshot lets pass before it builds a store
+/// of its own: 120 of the default 5 s is ten minutes, past the longest full build measured.
+const OPEN_WAITS: u32 = 120;
 
 // ---------------------------------------------------------------------------------------------
 // Small codec
@@ -2138,13 +2141,9 @@ impl SnapshotReader {
         let armed = unix_ms(SystemTime::now());
         let watch = Watch::arm(&root);
         let git = GitStamp::find(&root);
-        let mode = match Live::open(&root) {
-            Ok(live) => Mode::Snapshot(Box::new(live)),
-            Err(_) => Mode::Fallback(Box::new(CachedCampaign::open(
-                &root,
-                slug,
-                Self::store_options(&cfg),
-            )?)),
+        let (mode, built) = match Live::open(&root) {
+            Ok(live) => (Mode::Snapshot(Box::new(live)), false),
+            Err(_) => Self::obtain(&root, slug, &cfg)?,
         };
         let mut reader = Self {
             slug: slug.clone(),
@@ -2160,8 +2159,51 @@ impl SnapshotReader {
             stats: ReaderStats::default(),
             why: None,
         };
+        reader.stats.full_publishes += u64::from(built);
         reader.resume()?;
         Ok(reader)
+    }
+
+    /// A usable snapshot for an opener that found none (missing, of another layout or hash,
+    /// unreadable): by the lock, so that one process builds it and the others, which hold no store
+    /// while they wait, read what it published. The opener that gets the lock looks again before it
+    /// builds. An opener waits in slices of the lock wait for as long as [`OPEN_WAITS`] of them:
+    /// the lock has no staleness rule (the kernel releases it when its holder dies, so a held lock
+    /// is a live process), and a build takes 4 to 440 s. One that cannot get a usable snapshot at
+    /// all (the wait ran out, the lock cannot be taken, the snapshot cannot be written) answers from
+    /// a store of its own, exact and a gigabyte at 16 000 x 10x. Returns whether this opener built.
+    fn obtain(root: &Path, slug: &Name, cfg: &Config) -> Result<(Mode, bool), StoreError> {
+        let own = |built| -> Result<(Mode, bool), StoreError> {
+            let store = CachedCampaign::open(root, slug, Self::store_options(cfg))?;
+            Ok((Mode::Fallback(Box::new(store)), built))
+        };
+        let give_up = Instant::now() + cfg.lock_timeout * OPEN_WAITS;
+        loop {
+            let began = unix_ms(SystemTime::now());
+            match take_lock(root, cfg.lock_timeout, SystemTime::now()) {
+                Ok(lock) => {
+                    if let Ok(live) = Live::open(root) {
+                        return Ok((Mode::Snapshot(Box::new(live)), false));
+                    }
+                    let mut store = CachedCampaign::open(root, slug, Self::store_options(cfg))?;
+                    let published = store.publish_snapshot_held(began).is_ok();
+                    drop(lock);
+                    return match Live::open(root) {
+                        Ok(live) if published => Ok((Mode::Snapshot(Box::new(live)), true)),
+                        _ => Ok((Mode::Fallback(Box::new(store)), published)),
+                    };
+                }
+                Err(StoreError::Locked { .. }) => {
+                    if let Ok(live) = Live::open(root) {
+                        return Ok((Mode::Snapshot(Box::new(live)), false));
+                    }
+                    if Instant::now() >= give_up {
+                        return own(false);
+                    }
+                }
+                Err(_) => return own(false),
+            }
+        }
     }
 
     fn store_options(cfg: &Config) -> Options {

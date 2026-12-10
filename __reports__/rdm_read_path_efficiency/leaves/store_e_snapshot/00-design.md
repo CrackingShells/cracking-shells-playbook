@@ -345,3 +345,12 @@ never measured filled; whether the oracle ran on three OS (it ran here only; CI 
   nodes: 41 positional reads before, 26 after. Not built: a page cache in the reader (memory per reader).
 - **Finding 6 (ruled).** `cache::digest` stays `DefaultHasher`. The header holds a fingerprint of it; a mismatch is read as another layout and the snapshot is rebuilt. Figures and reasons are in `01-report.md`, section 7.
 - **Finding 10.** Kept, documented as instrumentation.
+- **The open path is one builder too.** An opener that finds the snapshot missing, foreign or of another layout takes the
+  lock, looks again, and builds and publishes only if it is still unusable; the others hold no store and re-read the snapshot
+  when the lock frees (no tier 1 to 4 rule changes: this is before a reader has a snapshot).
+- **How long an opener waits.** The lock has no staleness rule (the kernel releases it when its holder dies, so a held lock is
+  a live process): it waits in slices of `lock_timeout` up to 120 slices (ten minutes at the default), past the longest full
+  build measured (440 s on Windows).
+- **If it gets no usable snapshot at all** (the wait runs out, the lock cannot be taken, the snapshot cannot be written) it
+  answers from a store of its own, exact and a gigabyte at 16 000 x 10x, as before. A reader that gives the snapshot up
+  mid-life (`give_up_snapshot`, a persistently torn page) is unchanged and still builds its own.

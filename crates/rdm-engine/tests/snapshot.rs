@@ -168,54 +168,77 @@ fn a_reader_opened_after_an_unwatched_change_does_not_trust_an_older_snapshot() 
     assert_eq!(got.value, cold_tree_rev(&disk));
 }
 
-/// Bug caught (finding 3): a structural change an outside process made is built into a snapshot by
-/// each reader that notices it, a store of its own each. The reads are slowed so that the readers
-/// meet at the lock; exactly one builds and the others find the result.
+/// Bug caught (finding 3, and the open path): a structural change an outside process made, or a
+/// snapshot of another hash that every reader finds as it opens, is built by each reader that
+/// notices it, a store of its own each. The reads are slowed so that the readers meet at the lock;
+/// exactly one builds and the others find the result, holding no store while they wait.
 #[test]
-fn one_process_builds_after_an_outside_create() {
-    let disk = Disk::with(&base());
-    age(&disk.root);
-    published(&disk);
-    let (n, builds) = (4, Arc::new(AtomicUsize::new(0)));
-    let (opened, changed) = (Arc::new(Barrier::new(n + 1)), Arc::new(Barrier::new(n + 1)));
-    let want = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..n)
-            .map(|_| {
-                let (root, builds) = (disk.root.clone(), Arc::clone(&builds));
-                let (opened, changed) = (Arc::clone(&opened), Arc::clone(&changed));
-                scope.spawn(move || {
-                    let slow = observing(|at, _| {
-                        if at == At::Read {
-                            std::thread::sleep(Duration::from_millis(40));
-                        }
-                    });
-                    let mut reader =
-                        SnapshotReader::open(&root, &name("demo"), options_with(slow)).unwrap();
-                    opened.wait();
-                    changed.wait();
-                    let got = reader.tree_rev().unwrap();
-                    builds.fetch_add(
-                        usize::try_from(reader.stats().full_publishes).unwrap(),
-                        Ordering::SeqCst,
-                    );
-                    got
-                })
-            })
-            .collect();
-        opened.wait();
-        disk.write(&leaf_n(9, "gamma", 2, "x"));
-        std::thread::sleep(Duration::from_millis(300));
-        changed.wait();
-        let want = cold_tree_rev(&disk);
-        for h in handles {
-            let got = h.join().unwrap();
-            assert!(!got.stale);
-            assert_eq!(got.value, want);
+fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
+    for foreign in [false, true] {
+        let disk = Disk::with(&base());
+        age(&disk.root);
+        published(&disk);
+        if foreign {
+            plant_foreign_hash(&disk.root).unwrap();
         }
-        want
-    });
-    let _ = want;
-    assert_eq!(builds.load(Ordering::SeqCst), 1, "one build, not one each");
+        let (n, builds) = (4, Arc::new(AtomicUsize::new(0)));
+        let node_reads = Arc::new(AtomicUsize::new(0));
+        let (opened, changed) = (Arc::new(Barrier::new(n + 1)), Arc::new(Barrier::new(n + 1)));
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..n)
+                .map(|_| {
+                    let (root, builds) = (disk.root.clone(), Arc::clone(&builds));
+                    let (opened, changed) = (Arc::clone(&opened), Arc::clone(&changed));
+                    let reads = Arc::clone(&node_reads);
+                    scope.spawn(move || {
+                        let slow = observing(move |at, p| {
+                            if at == At::Read {
+                                std::thread::sleep(Duration::from_millis(40));
+                                if p.ends_with(file(3)) {
+                                    reads.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                        });
+                        let mut reader =
+                            SnapshotReader::open(&root, &name("demo"), options_with(slow)).unwrap();
+                        opened.wait();
+                        changed.wait();
+                        let got = reader.tree_rev().unwrap();
+                        builds.fetch_add(
+                            usize::try_from(reader.stats().full_publishes).unwrap(),
+                            Ordering::SeqCst,
+                        );
+                        assert!(!reader.is_fallback());
+                        got
+                    })
+                })
+                .collect();
+            opened.wait();
+            if !foreign {
+                disk.write(&leaf_n(9, "gamma", 2, "x"));
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            changed.wait();
+            let want = cold_tree_rev(&disk);
+            for h in handles {
+                let got = h.join().unwrap();
+                assert!(!got.stale);
+                assert_eq!(got.value, want);
+            }
+        });
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "one build, not one each (foreign: {foreign})"
+        );
+        if foreign {
+            assert_eq!(
+                node_reads.load(Ordering::SeqCst),
+                1,
+                "one store read the files, the others held none"
+            );
+        }
+    }
 }
 
 /// Bug caught (finding 4): a record whose signature moved with the bytes unchanged (files that
