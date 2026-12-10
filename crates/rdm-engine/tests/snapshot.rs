@@ -79,12 +79,21 @@ fn a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound() {
         writer.create(req(Some("steady"), None, op)).unwrap();
         std::thread::sleep(Duration::from_millis(3));
     };
-    (0..15).for_each(&mut create);
+    // The first write has no page to reuse, so what it adds is what one write replaces. Once the
+    // stream has settled the file holds the pages of the writes still inside the grace, and how
+    // many those are depends on the host's pace: a Windows write takes 25 ms against 8 ms elsewhere,
+    // and one write more or fewer inside a window moves the file by that many pages (one run in
+    // twenty grew five pages on windows-latest). The bound is two writes' worth of that; without
+    // reuse 15 more writes would add fifteen.
+    let before = length();
+    create(0);
+    let per_write = length() - before;
+    (1..15).for_each(&mut create);
     let settled = length();
     (15..30).for_each(&mut create);
     assert!(
-        length() <= settled + 4 * 64 * 1024,
-        "the snapshot grew from {settled} to {} bytes over 15 more writes",
+        length() <= settled + 2 * per_write,
+        "the snapshot grew from {settled} to {} bytes over 15 more writes, one write replaces {per_write}",
         length()
     );
 }
