@@ -213,6 +213,10 @@ pub struct ReaderStats {
     pub full_publishes: u64,
     /// Answers given from the snapshot as it was, after the wait for a republish ran out.
     pub stale_answers: u64,
+    /// Calls answered from the snapshot, and the time they spent after the lookup in checking the
+    /// answer against the files, the watcher and the git stamp, in ns.
+    pub calls: u64,
+    pub check_ns: u64,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1786,6 +1790,8 @@ fn sweep(txn: &mut Txn, fs: &dyn Fs, root: &Path) -> Result<BTreeSet<(RecordKind
 
 /// The writer's step after a write: the files it wrote are brought into the snapshot, or the whole
 /// snapshot is published when the change is of a shape only a store can publish. The lock is held.
+/// The files are read through `std`, like the git stamp, so the calls a write counts through its `Fs`
+/// stay the campaign's own.
 ///
 /// # Errors
 /// As [`publish_full`].
@@ -1797,7 +1803,7 @@ pub(crate) fn publish_written(
     let snap = Snap::create(&store.root).map_err(|e| io_error(".rdm/snapshot", &e))?;
     let mut pool = std::mem::take(&mut store.pool);
     let outcome = Txn::open(&snap, &mut pool, grace).and_then(|mut txn| {
-        let out = refresh_files(&mut txn, &*store.options.fs, &store.root, files, None)?;
+        let out = refresh_files(&mut txn, &crate::fs::RealFs, &store.root, files, None)?;
         match out {
             Outcome::Done => txn.commit().map(|()| Outcome::Done),
             Outcome::NeedFull => Ok(Outcome::NeedFull),
@@ -2175,11 +2181,17 @@ impl SnapshotReader {
         // changing under it faster than it can follow, and the answer is the newest it could make.
         for round in 0..2 {
             let fetched = self.live()?.attempt(snap)?;
+            let began = Instant::now();
             let mut wanted = self.looked_into(scope)?;
             for (kind, name) in &fetched.files {
                 if self.differs(*kind, name)? {
                     wanted.0.insert((*kind, name.clone()));
                 }
+            }
+            if round == 0 {
+                self.stats.calls += 1;
+                self.stats.check_ns +=
+                    u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
             }
             if wanted.0.is_empty() && !wanted.1 {
                 return Ok(Answer {
