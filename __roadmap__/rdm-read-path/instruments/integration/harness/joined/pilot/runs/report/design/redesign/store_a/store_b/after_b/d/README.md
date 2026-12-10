@@ -19,7 +19,7 @@ D is built and kept, or blocked with its numbers; a structural write under E pat
 graph TD
     store_d_typed_decode[Typed decode]:::done
     rerun[Battery per mix]:::amendment
-    store_e_incremental_publish[In-place snapshot publish]:::amendment
+    store_e_incremental_publish[In-place snapshot publish]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 |:-----|:-----|:-------|
 | `store_d_typed_decode.md` | 📄 Leaf Task | ✅ Done |
 | `rerun/` | 📁 Directory | 🔵 Amendment |
-| `store_e_incremental_publish.md` | 📄 Leaf Task | 🔵 Amendment |
+| `store_e_incremental_publish.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
