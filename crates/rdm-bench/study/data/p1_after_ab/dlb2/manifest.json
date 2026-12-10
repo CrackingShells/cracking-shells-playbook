@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678516afd31f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary built from feat 678516af with --features profile (profile on), custom grid of the six P1 cells (cold_open, warm_read_nochange, warm_read_after_change, single_node_read, diagnostics, tree_rev) at 16000x10, --runs 3 --read-setting notify --origin real --filesystem ext4 --av-state na, host dlb2 (Ubuntu 24.04, ext4, i9-10940X, no antivirus). Run id p1dlb2; masters from the shared bench home ~/rdm-bench-home. Gate-free: load_avg_1m is a covariate.",
+        "dates": {
+          "start": "2026-12-10",
+          "end": "2026-12-10"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678516afd31f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary built from feat 678516af with --features profile (profile on), custom grid of the six P1 cells (cold_open, warm_read_nochange, warm_read_after_change, single_node_read, diagnostics, tree_rev) at 16000x10, --runs 3 --read-setting notify --origin real --filesystem ext4 --av-state na, host dlb2 (Ubuntu 24.04, ext4, i9-10940X, no antivirus). Run id p1dlb2; masters from the shared bench home ~/rdm-bench-home. Gate-free: load_avg_1m is a covariate.",
+        "dates": {
+          "start": "2026-12-10",
+          "end": "2026-12-10"
+        }
+      }
+    }
+  ]
+}
