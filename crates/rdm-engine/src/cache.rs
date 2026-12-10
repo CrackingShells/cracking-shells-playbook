@@ -25,6 +25,7 @@ use rdm_schema::stored::{Amendment, Comment, Node};
 
 use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
+use crate::gitstamp::GitStamp;
 use crate::layout::RecordKind;
 use crate::links::ReverseIndex;
 use crate::rev;
@@ -124,6 +125,21 @@ pub(crate) struct Entries {
     generation: u64,
     /// The generation the derived views of the store were built from.
     built: u64,
+    /// The git stamp of the `CheckNodes` read setting; `None` for any other setting and when the
+    /// campaign is in no repository.
+    git: Option<GitStamp>,
+    /// A git operation was seen and its full verification of the history has not completed.
+    verify_pending: bool,
+}
+
+/// The file names of a directory, sorted, as the file system lists them: a missing directory has
+/// none.
+fn listed_raw(fs: &dyn Fs, root: &Path, record: RecordKind) -> Result<Vec<String>, StoreError> {
+    match fs.list_dir(&record.dir_path(root)) {
+        Ok(names) => Ok(names),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(io_error(record.dir(), &e)),
+    }
 }
 
 /// The file names of a directory that a loader reads: `<id>.json` and no other, sorted.
@@ -133,15 +149,41 @@ fn listed(
     record: RecordKind,
     keep: fn(&str) -> bool,
 ) -> Result<Vec<String>, StoreError> {
+    let mut names = listed_raw(fs, root, record)?;
+    names.retain(|n| RecordKind::id_of_file(n).is_some_and(keep));
+    Ok(names)
+}
+
+/// [`listed`] with the signature the listing reports for each name, in two parallel vectors.
+fn listed_with_stat(
+    fs: &dyn Fs,
+    root: &Path,
+    record: RecordKind,
+    keep: fn(&str) -> bool,
+) -> Result<(Vec<String>, Vec<FileStat>), StoreError> {
     let dir = record.dir();
-    match fs.list_dir(&record.dir_path(root)) {
-        Ok(mut names) => {
-            names.retain(|n| RecordKind::id_of_file(n).is_some_and(keep));
-            Ok(names)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    match fs.list_dir_stat(&record.dir_path(root)) {
+        Ok(rows) => Ok(rows
+            .into_iter()
+            .filter(|(n, _)| RecordKind::id_of_file(n).is_some_and(keep))
+            .unzip()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
         Err(e) => Err(io_error(dir, &e)),
     }
+}
+
+/// How one directory's files are judged on a revalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    /// Every listed file is statted (today's path).
+    Stat,
+    /// The signature comes from the listing; a file whose listed signature equals its entry's and
+    /// whose entry is not racy is kept without a call, any other is confirmed by one stat in
+    /// `load_file` (the listing's metadata can lag a rename-published file).
+    Listing,
+    /// A name already in the table is trusted with no call; a new name is read, a missing one is
+    /// dropped (the history files under the narrowed promise).
+    Name,
 }
 
 /// What a directory of the campaign holds: its kind, which file names it reads, and how a record
@@ -273,15 +315,40 @@ fn sync_kind<T: Stored, A>(
     fs: &dyn Fs,
     root: &Path,
     kind: &Dir<T, A>,
+    check: Check,
     read_at: SystemTime,
     table: &mut Table<T, A>,
 ) -> Result<bool, StoreError> {
     crate::span!(crate::span::IO, "sync_kind");
-    let names = listed(fs, root, kind.record, kind.keep)?;
+    let (names, listed_stats) = match check {
+        Check::Listing => listed_with_stat(fs, root, kind.record, kind.keep)?,
+        Check::Name => {
+            let mut names = listed_raw(fs, root, kind.record)?;
+            // The usual read finds the names it holds: nothing to load, drop or check. A name that is
+            // not the next one held is tested for the id syntax, by the predicate of the filter below,
+            // and a stray one (a `.DS_Store`, another writer's temp file) is passed over, so it costs
+            // one test and does not send the read through the filter and the merge.
+            let mut held = table.rows.iter().map(|(h, _)| h).peekable();
+            let unchanged = names.iter().all(|n| {
+                if held.peek() == Some(&n) {
+                    held.next();
+                    true
+                } else {
+                    !RecordKind::id_of_file(n).is_some_and(kind.keep)
+                }
+            }) && held.peek().is_none();
+            if unchanged {
+                return Ok(false);
+            }
+            names.retain(|n| RecordKind::id_of_file(n).is_some_and(kind.keep));
+            (names, Vec::new())
+        }
+        Check::Stat => (listed(fs, root, kind.record, kind.keep)?, Vec::new()),
+    };
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
     let mut i = 0;
-    for name in &names {
+    for (at, name) in names.iter().enumerate() {
         // Entries sorted before this name are no longer listed.
         let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
         if gone > 0 {
@@ -289,6 +356,18 @@ fn sync_kind<T: Stored, A>(
             changed = true;
         }
         let have = table.rows.get(i).is_some_and(|(n, _)| n == name);
+        let trusted = have
+            && match check {
+                Check::Stat => false,
+                Check::Name => true,
+                Check::Listing => table.rows.get(i).is_some_and(|(_, e)| {
+                    !e.racy && listed_stats.get(at).is_some_and(|l| *l == e.stat)
+                }),
+            };
+        if trusted {
+            i += 1;
+            continue;
+        }
         path.push(name);
         let loaded = load_file(
             fs,
@@ -348,14 +427,57 @@ impl Entries {
     /// On an error the entries that were read stay, the one that failed is dropped, and the
     /// generation is bumped, so the next call starts from the files again.
     pub(crate) fn revalidate(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        self.walk(fs, root, [Check::Stat; 3])
+    }
+
+    /// The `CheckNodes` read setting's revalidation: the node files by listing and signature, the
+    /// history files by name; but when the git stamp moved, or a verification it started has not
+    /// completed, today's full [`Entries::revalidate`] once (the history guard).
+    pub(crate) fn revalidate_nodes(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        if self.git.as_mut().is_some_and(GitStamp::moved) {
+            self.verify_pending = true;
+        }
+        if self.verify_pending {
+            return self.verify_all(fs, root);
+        }
+        self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
+    }
+
+    /// Verifies every file against its signature, as [`Entries::revalidate`] does, whatever the
+    /// read setting, and takes the git stamp first so an operation that lands during the pass is
+    /// seen by the next read. It stays pending until a pass completes.
+    pub(crate) fn verify_all(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        if let Some(git) = self.git.as_mut() {
+            git.moved();
+        }
+        self.verify_pending = true;
+        self.revalidate(fs, root)?;
+        self.verify_pending = false;
+        Ok(())
+    }
+
+    /// Arms the git stamp of the campaign at `root`, before the first walk.
+    pub(crate) fn watch_git(&mut self, root: &Path) {
+        self.git = GitStamp::find(root);
+    }
+
+    fn walk(&mut self, fs: &dyn Fs, root: &Path, checks: [Check; 3]) -> Result<(), StoreError> {
         crate::span!(crate::span::CALL, "entries.revalidate");
         // One instant for the whole pass, taken before the first stat.
         let read_at = SystemTime::now();
         let mut changed = false;
+        let [nodes, comments, amendments] = checks;
         let result = (|| {
-            changed |= sync_kind(fs, root, &NODES, read_at, &mut self.nodes)?;
-            changed |= sync_kind(fs, root, &COMMENTS, read_at, &mut self.comments)?;
-            changed |= sync_kind(fs, root, &AMENDMENTS, read_at, &mut self.amendments)?;
+            changed |= sync_kind(fs, root, &NODES, nodes, read_at, &mut self.nodes)?;
+            changed |= sync_kind(fs, root, &COMMENTS, comments, read_at, &mut self.comments)?;
+            changed |= sync_kind(
+                fs,
+                root,
+                &AMENDMENTS,
+                amendments,
+                read_at,
+                &mut self.amendments,
+            )?;
             Ok(())
         })();
         // A failure part-way may have changed entries before it: count them.
@@ -667,6 +789,18 @@ impl CachedCampaign {
     pub fn read(&mut self) -> Result<&Store, StoreError> {
         crate::span!(crate::span::CALL, "cached.read");
         self.store.refresh()?;
+        Ok(&self.store)
+    }
+
+    /// As [`CachedCampaign::read`], and every file is verified against its signature whatever the
+    /// read setting: under `CheckNodes`, where a read trusts the history files by name until a git
+    /// operation is seen, this is the read that sees a value-changing rewrite of one now.
+    /// `read_verified()?.diagnostics()` is the verified diagnostics.
+    ///
+    /// # Errors
+    /// As [`CachedCampaign::read`].
+    pub fn read_verified(&mut self) -> Result<&Store, StoreError> {
+        self.store.refresh_verified()?;
         Ok(&self.store)
     }
 

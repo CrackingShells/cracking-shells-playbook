@@ -369,7 +369,7 @@ lock is held for milliseconds.
 where identity is the inode on Unix and the creation time on Windows (a replace by rename gives the
 new file a new identity) and ctime is the inode change time on Unix (absent on Windows), the wall-clock instant `read_at` taken before the file was statted, and a
 `racy` flag. The same entry shape serves `nodes/`, `_amendments/` and `_comments/`: append-only files
-are checked like the rest, so every kind of external change is covered by one rule. Derived structures
+are checked like the rest under the default read setting, so every kind of external change is covered by one rule (the `check_nodes` setting narrows this for history files, below). Derived structures
 (paths, depth, the reverse link index, `tree_rev`, the op index and the diagnostics) belong to a generation counter that is bumped when
 any entry changes; they are rebuilt from the entries and never outlive them. Guarded by `reverse_index_equals_brute_force_scan`, whose op sequences also compare every derived view to a rebuild.
 
@@ -437,6 +437,46 @@ also run on a file system without ctime. Its oracle is a loader independent of t
 decoded by the codec and hashed by `rev`. That a write judges the files it touches against the disk,
 even when the signature cannot see an edit, is guarded by
 `a_write_judges_the_files_it_touches_against_the_disk`.
+
+**The `check_nodes` read setting: a narrower promise for history files.** A handle chooses its read setting when it
+opens (`Options.read_path`, temporary, `full` by default). Under `check_nodes` (option A of the read-path redesign) a read
+lists the three directories and checks only the node files; the comment and amendment files, the history, are trusted by
+their names. The promise is narrowed for history files by Eliott's ruling of 2026-12-10 (reports README, "Rulings"):
+option A may trust history files by name and verify them in full at the next git operation or diagnostics call. His reason:
+"`rdm` and the MCP server will be the main point of entry", agents already respect the instruction never to edit the
+leaves by hand, and "if it ever happens, it will be small enough to not matter". The promise for history files becomes
+every change a real actor makes, seen at the next git operation or diagnostics call; node files keep the full promise
+(I10 for nodes is unchanged).
+
+- *Why a name is enough.* The writer only creates history files: step 5 of the write algorithm emits
+  `IntentEffect::Create` for every comment and amendment and `IntentEffect::Put` for nodes alone (`write.rs`, `plan`), so
+  a store, in this process or another, never rewrites a history file under the name it has. A new comment or amendment from
+  another handle is a new name, and the listing finds it exactly, with no deferral (guarded by the second-handle row of
+  `cached_read_equals_cold_read`).
+- *What a real actor can do to a name.* Probe P5 (`leaves/probe_amendment_rewrites`): git rewrites a history record under its
+  name when a line-ending or filter setting converts it (decoded value unchanged: nothing to see), and when a committed or
+  hand edit is carried, reverted or discarded, or a same-name collision is resolved by taking one side (decoded value
+  changed). A delete and recreate with identical bytes changes nothing a reader sees.
+- *The guard.* The handle keeps the signature of `HEAD` and `index` in the git directory of the repository that holds the
+  campaign (found from the campaign root upward; a `.git` file, absolute or relative, is followed; none found: no stamp).
+  A git operation that rewrites files in the working tree writes the index, so a change of that stamp is "a git operation
+  was seen": the read that sees it verifies every history file against its signature once (today's full revalidation) and
+  then resumes. The stamp is taken before the verification, so an operation that lands during it is seen by the next read,
+  and a verification that fails stays pending. `tests/check_nodes.rs` makes each class with real git and holds the read to
+  it.
+  The stamp is located once, at open (a symlinked root is resolved first): a repository created after open, or a store
+  outside any repository, is verified only by `read_verified`.
+- *The diagnostics call.* A caller that wants verified history calls `CachedCampaign::read_verified`, which verifies every
+  file against its signature whatever the read setting. `read_verified()?.diagnostics()` is the "diagnostics call" of
+  Eliott's ruling. `read` followed by `Store::diagnostics` is not verified: it is as stale as `read` is for history.
+- *What stays deferred.* A hand edit of a history file with no git operation is seen at `read_verified` only. A record that
+  does not decode keeps failing the read, naming the file, as today.
+- *Node files by listing, on Windows.* A node file's signature comes from the directory listing, which on Windows carries
+  size and times with no call per file (`Fs::list_dir_stat`; elsewhere its default is a stat per file). A node whose listed
+  signature equals its entry's, and whose entry is not racy, is kept with no call; any other, and every racy entry, is
+  confirmed by one `stat` before it is judged, because the metadata of a directory entry can lag a file published by
+  rename. A lag longer than the racy window is not covered: it is the case the Windows runner and bic-msi measure, and if it
+  is seen the Windows form falls back to a stat per file.
 
 **Persisted form.** Whether a binary cache is built at all is decided by the `hot_cache` leaf from its
 cold-versus-warm measurement. If one is, it lives in `.rdm/cache/` (untracked), carries the crate

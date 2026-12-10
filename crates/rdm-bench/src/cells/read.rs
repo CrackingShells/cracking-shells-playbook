@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
+use rdm_engine::store::ReadPath;
 use rdm_schema::campaign::node_file;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::stored::Node;
@@ -376,13 +377,23 @@ pub(super) const TREE_REV: Action = Action {
     iterate: tree_rev,
 };
 
-/// A warm read with no change: the three record directories are listed, every file is statted,
-/// nothing is read. (`Entries::revalidate` runs `sync_kind` once per directory.)
+/// A warm read with no change. Under `full` the three record directories are listed and every file
+/// is statted, nothing is read (`Entries::revalidate` runs `sync_kind` once per directory). Under
+/// `check_nodes` the three are listed and only the node files are checked: a stat each, except on
+/// Windows, where the node listing carries the metadata (one `list_dir` and no `stat`, see
+/// `CountingFs::list_dir_stat`). The setting is the run's (`super::read_path`).
 pub(super) fn warm_calls(shape: &Shape) -> Calls {
-    Calls {
-        list_dir: 3,
-        stat: shape.files(),
-        ..Calls::default()
+    match super::read_path() {
+        ReadPath::Full => Calls {
+            list_dir: 3,
+            stat: shape.files(),
+            ..Calls::default()
+        },
+        ReadPath::CheckNodes => Calls {
+            list_dir: 3,
+            stat: if cfg!(windows) { 0 } else { shape.nodes },
+            ..Calls::default()
+        },
     }
 }
 
@@ -399,8 +410,13 @@ pub(super) fn cold_calls(shape: &Shape) -> Calls {
 
 /// A warm read that finds one changed file: the warm read, and one read of that file.
 pub(super) fn changed_calls(shape: &Shape) -> Calls {
+    let warm = warm_calls(shape);
+    // Under `check_nodes` the changed file, which the listing reported changed, is confirmed by one
+    // more `stat` before it is read.
+    let confirm = u64::from(super::read_path() == ReadPath::CheckNodes);
     Calls {
         read: 1,
-        ..warm_calls(shape)
+        stat: warm.stat + confirm,
+        ..warm
     }
 }

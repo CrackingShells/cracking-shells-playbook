@@ -31,6 +31,11 @@ pub enum ReadPath {
     /// Lists the three directories and stats every file (today's path).
     #[default]
     Full,
+    /// Lists the three directories and checks only the node files, by the signature their listing
+    /// reports, confirmed by a stat where the listing may lag. A history file already known is
+    /// trusted by its name, and verified in full when a git operation is seen and by
+    /// [`crate::cache::CachedCampaign::read_verified`] (`store.md`, §Cache).
+    CheckNodes,
 }
 
 impl ReadPath {
@@ -39,7 +44,7 @@ impl ReadPath {
     /// The compiler does not check that a variant is listed here: `name` and `Store::refresh` must
     /// handle every variant, but `ALL` is a plain list. A variant left out is never run by the
     /// oracle and never parsed by [`ReadPath::from_name`].
-    pub const ALL: &'static [Self] = &[Self::Full];
+    pub const ALL: &'static [Self] = &[Self::Full, Self::CheckNodes];
 
     /// The name the bench writes in its CSV and takes on its command line. Exhaustive, so a new
     /// variant has to be named.
@@ -47,6 +52,7 @@ impl ReadPath {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Full => "full",
+            Self::CheckNodes => "check_nodes",
         }
     }
 
@@ -200,6 +206,11 @@ impl Store {
         // let the first write create the whole path, and a typo would leave a stray tree.
         options.fs.list_dir(&root).map_err(|e| io_error(".", &e))?;
         let mut entries = Entries::default();
+        // The git stamp is taken before the first walk, so an operation between the walk and the
+        // first read is seen.
+        if options.read_path == ReadPath::CheckNodes {
+            entries.watch_git(&root);
+        }
         entries.revalidate(&*options.fs, &root)?;
         let state = entries.build(slug)?;
         Ok(Self {
@@ -221,7 +232,23 @@ impl Store {
         // The one place the read path forks: each setting is one arm calling one `Entries` method.
         match self.options.read_path {
             ReadPath::Full => self.entries.revalidate(&*self.options.fs, &self.root)?,
+            ReadPath::CheckNodes => self
+                .entries
+                .revalidate_nodes(&*self.options.fs, &self.root)?,
         }
+        self.rebuild_if_stale()
+    }
+
+    /// [`Store::refresh`] with every file verified, whatever the read setting (`read_verified`).
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_verified(&mut self) -> Result<(), StoreError> {
+        self.entries.verify_all(&*self.options.fs, &self.root)?;
+        self.rebuild_if_stale()
+    }
+
+    fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
         if self.entries.is_stale() {
             let slug = self.state.campaign.slug().clone();
             self.state = self.entries.build(&slug)?;
