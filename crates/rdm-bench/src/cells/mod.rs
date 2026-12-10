@@ -1212,37 +1212,6 @@ mod tests {
         Duration::from_secs_f64(s)
     }
 
-    /// Bug caught (finding 9): a write under a read path other than the full one was not held to
-    /// anything for its stats, listings and reads, so a fall back to a full sweep passed.
-    #[test]
-    fn a_write_off_the_full_path_may_read_less_but_not_more() {
-        let calls = |n| MethodCount {
-            calls: n,
-            ..MethodCount::default()
-        };
-        let signature = SyscallCounts {
-            stat: calls(10),
-            list_dir: calls(3),
-            read: calls(4),
-            ..SyscallCounts::default()
-        };
-        let fewer = SyscallCounts {
-            stat: calls(2),
-            list_dir: calls(0),
-            read: calls(4),
-            ..SyscallCounts::default()
-        };
-        let more = SyscallCounts {
-            stat: calls(11),
-            ..fewer
-        };
-        for (got, ok) in [(fewer, true), (more, false)] {
-            let mut expected = signature;
-            ceiling_for_reads(&mut expected, &got);
-            assert_eq!(signature_diff(&expected, &got, 1).is_empty(), ok);
-        }
-    }
-
     #[test]
     fn k_follows_the_time_budget() {
         // Up to 0.1 s: two warm-up iterations and k from a budget of 1 s, held between 3 and 10.

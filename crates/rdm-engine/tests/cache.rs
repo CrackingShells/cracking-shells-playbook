@@ -159,77 +159,101 @@ fn exact<T>(row: &str, a: Answer<T>) -> T {
 }
 
 /// The snapshot's reader against the fresh open of the same directory, call by call: what a reader
-/// of the shared snapshot answers is what a cold open would, and never flagged stale.
+/// of the shared snapshot answers is what a cold open would, and never flagged stale. Held by a
+/// reader opened after the change, which meets a snapshot that may predate it, and by the one that
+/// stayed open across the rows, which was open when the change was made. The new one goes first: the
+/// first reader to look brings the snapshot up to the files, and the second finds it so.
 fn assert_reader_same_as_cold(row: &str, root: &Path) {
     let mut cold = cold(root);
     let cold = cold.read().unwrap();
+    let mut fresh = SnapshotReader::open(root, &name("demo"), Options::default()).unwrap();
+    reader_matches(&format!("{row}: fresh reader"), &mut fresh, cold);
     READERS.with_borrow_mut(|readers| {
         let reader = readers.entry(root.to_path_buf()).or_insert_with(|| {
             SnapshotReader::open(root, &name("demo"), Options::default()).unwrap()
         });
-        let row = &format!("{row}: reader");
-        assert_eq!(
-            exact(row, reader.tree_rev().unwrap()),
-            cold.tree_rev(),
-            "{row}: tree_rev"
-        );
-        assert_eq!(
-            exact(row, reader.diagnostics().unwrap()),
-            cold.diagnostics(),
-            "{row}: diagnostics"
-        );
-        for node in cold.campaign().nodes() {
-            let id = node.id();
-            assert_eq!(
-                exact(row, reader.node(id).unwrap()).as_ref(),
-                Some(node),
-                "{row}: node"
-            );
-            assert_eq!(
-                exact(row, reader.rev(id).unwrap()).as_ref(),
-                cold.rev(id),
-                "{row}: rev"
-            );
-            assert_eq!(
-                exact(row, reader.children(id).unwrap()),
-                cold.campaign().children(id),
-                "{row}: children"
-            );
-            assert_eq!(
-                exact(row, reader.subtree_rev(id).unwrap()),
-                cold.subtree_rev(id),
-                "{row}: subtree_rev"
-            );
-            let amendments: Vec<Amendment> = cold
-                .amendments()
-                .values()
-                .filter(|a| a.changes.iter().any(|c| &c.node_id == id))
-                .cloned()
-                .collect();
-            assert_eq!(
-                exact(row, reader.amendments_of(id).unwrap()),
-                Some(amendments),
-                "{row}: amendments_of"
-            );
-            let comments: Vec<Comment> = cold
-                .comments()
-                .values()
-                .filter(|c| &c.node_id == id)
-                .cloned()
-                .collect();
-            assert_eq!(
-                exact(row, reader.comments_of(id).unwrap()),
-                Some(comments),
-                "{row}: comments_of"
-            );
-        }
-        assert!(!reader.is_fallback(), "{row}: the reader holds a store");
-        assert_eq!(
-            reader.stats().fallbacks,
-            0,
-            "{row}: answered from a store of its own"
-        );
+        reader_matches(&format!("{row}: reader"), reader, cold);
     });
+}
+
+fn reader_matches(row: &str, reader: &mut SnapshotReader, cold: &Store) {
+    assert_eq!(
+        exact(row, reader.tree_rev().unwrap()),
+        cold.tree_rev(),
+        "{row}: tree_rev"
+    );
+    assert_eq!(
+        exact(row, reader.diagnostics().unwrap()),
+        cold.diagnostics(),
+        "{row}: diagnostics"
+    );
+    for node in cold.campaign().nodes() {
+        let id = node.id();
+        assert_eq!(
+            exact(row, reader.node(id).unwrap()).as_ref(),
+            Some(node),
+            "{row}: node"
+        );
+        assert_eq!(
+            exact(row, reader.rev(id).unwrap()).as_ref(),
+            cold.rev(id),
+            "{row}: rev"
+        );
+        assert_eq!(
+            exact(row, reader.children(id).unwrap()),
+            cold.campaign().children(id),
+            "{row}: children"
+        );
+        assert_eq!(
+            exact(row, reader.subtree_rev(id).unwrap()),
+            cold.subtree_rev(id),
+            "{row}: subtree_rev"
+        );
+        let amendments: Vec<Amendment> = cold
+            .amendments()
+            .values()
+            .filter(|a| a.changes.iter().any(|c| &c.node_id == id))
+            .cloned()
+            .collect();
+        assert_eq!(
+            exact(row, reader.amendments_of(id).unwrap()),
+            Some(amendments),
+            "{row}: amendments_of"
+        );
+        let comments: Vec<Comment> = cold
+            .comments()
+            .values()
+            .filter(|c| &c.node_id == id)
+            .cloned()
+            .collect();
+        assert_eq!(
+            exact(row, reader.comments_of(id).unwrap()),
+            Some(comments),
+            "{row}: comments_of"
+        );
+    }
+    // A node that is nowhere: no answer, as the cold open has none, and nothing to publish.
+    let absent = nid(99);
+    assert!(cold.campaign().get(&absent).is_none(), "{row}: the id is free");
+    let published = reader.stats().republishes;
+    assert_eq!(exact(row, reader.node(&absent).unwrap()), None, "{row}: absent node");
+    assert_eq!(exact(row, reader.rev(&absent).unwrap()), None, "{row}: absent rev");
+    assert_eq!(
+        exact(row, reader.comments_of(&absent).unwrap()),
+        None,
+        "{row}: absent comments_of"
+    );
+    assert_eq!(
+        reader.stats().republishes,
+        published,
+        "{row}: an absent id takes no republish"
+    );
+    assert!(!reader.is_fallback(), "{row}: the reader holds a store");
+    assert_eq!(
+        reader.stats().fallbacks,
+        0,
+        "{row}: answered from a store of its own"
+    );
 }
 
 fn read_same(p: ReadPath, row: &str, cache: &mut CachedCampaign, root: &Path) {
