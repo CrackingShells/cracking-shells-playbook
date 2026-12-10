@@ -528,6 +528,12 @@ impl SnapshotReader {
         if let Some(s) = swept.filter(newer) {
             self.swept = Some(s);
         }
+        // A sweep that began after the time since which changes may have been missed has covered
+        // it. Left set, a later `mark_unknown` would keep the older time, and the next call would
+        // take this sweep for one that began after the new gap.
+        if swept.is_some_and(|s| self.unknown_since.is_some_and(|since| s.at_ms > since)) {
+            self.unknown_since = None;
+        }
     }
 
     /// What the OS and the git stamp say: files to look at, and whether every file must be checked.
