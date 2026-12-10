@@ -65,8 +65,8 @@ written, so it costs no file space until a splice reaches it. Default slack 1 02
 **When the slack runs out.** The count is known before any page is written (the new nodes of the plan are decoded first,
 then `nodes_n + adds - removes` is compared with `nodes_cap`). If it does not fit, `refresh_files` returns `NeedFull`, the
 writer publishes in full (which re-opens 1 024 more), and the full publish is counted on the pool (section 6). Cost: one
-full publish per 1 024 net creates (0.45 ms a create on Mac; 3.2 ms on Windows). The decision is taken before the first
-`Txn::write`, so a fall-back never leaves a half-written, dirty transaction behind.
+full publish per 1 024 net creates (0.45 ms a create on Mac; 3.2 ms on Windows). The decision is taken before the splice writes its pages (the
+bundles appended earlier are only staged in memory), so a fall-back leaves nothing committed.
 
 **Create.** A node file that is new to the snapshot: decode it, `check_stem`, build its bundle (the node, plus the comments and
 amendments that already name that id, from `store.reverse().referrers(id)` and the store's maps: empty for a fresh id, needed
@@ -153,7 +153,7 @@ reading the 16 000 node records to recompute `tree_rev` (1.5 MB), writing the ta
 splice: about 12 pages read and written (0.77 MB mean) over the 5 or so a content edit writes; (c) `Store::diagnostics()`
 (unmeasured); (d) one `find_file` per file in the plan, each of which reads the whole extra section when the file is not in the
 sorted one (up to 393 KB): 2 lookups for a create, 11 for `delete_subtree_10`, so up to 4 MB read and decoded for a delete.
-(d) is the one to watch on Windows; it is not optimised here (see section 7) unless step 3 shows it.
+(d) is the one to watch on Windows; the coordinator's ruling (section 10) is that it is built now: the extra section is read at most once per transaction.
 
 **Amortised spikes the median hides.** The cells time one write per run, so they will not show the full publish that comes
 every 1 024 net creates (node slack) or about 2 000 creates (a create adds two file records to the 4 096-slot extra section). The
@@ -218,7 +218,7 @@ Who relies on what, and the guard that sees it:
 - A reader-side structural patch, or diagnostics from the node records (section 1).
 - Option B (overflow node section with tombstones) and option C (a file per bundle or subtree): in the estimate, rejected.
 - Chunked slack that grows in place, or a larger or hashed extra-file index; `EXTRA_CAP` stays 4 096 (a full publish every
-  ~2 000 creates). The one-time read of the extra section per `Txn` (risk (d) above) is built only if step 3 shows it.
+  ~2 000 creates).
 - A free list on disk, a shrinking or truncating of the snapshot, a page cache in the reader, a mapped read.
 - Avoiding the second page read in a page-aligned `Txn::write` of the splice; a splice of only the changed run instead of the
   whole tail (the tail is the sorted array, so it is the run).
@@ -254,3 +254,70 @@ Step 2 (`perf(rdm-engine): publish a structural write in place`): the probes fir
 `Meta.nodes_cap` and `LAYOUT` 2, `splice_nodes`, the gone flag and its three consumers, the writer arm, the `Pool` reuse change,
 the counters, the oracle rows and the two guards; mutations run and recorded; confirms deleted; hygiene run. Step 3: section 8.
 No new dependency; `Cargo.toml` and `Cargo.lock` are not touched; no benchmark and no host is used before the go.
+
+## 10. Rulings of the coordinator, and what was built (step 2)
+
+1. **One read of the extra section per transaction.** `find_file` is now `find_files(img, &[(kind, name)])`
+   (`format.rs`): a binary search of the sorted section for each file asked for, then one read of the extra section shared by
+   every file that search did not find. `find_file` is the one-file call of it (used by `differs`); `refresh_files` asks for
+   every record file of its plan once, up front. The record decoding is the one `FileRec::decode`; nothing is copied. A delete
+   of 10 nodes reads the extra section once (at most 393 KB), not eleven times. Step 3 times it as its own stage.
+2. **Counters.** The light and full publish counters on `Pool` are asserted inside the existing oracle rows
+   (`tests/cache.rs`, `in_place`), not in a test of their own. The oracle gained the rows listed in section 6 (created before and
+   after every id, renamed, reordered, a three-node subtree deleted, a deleted id created again, the room running out through
+   `Options.snapshot_slack`). The one new test function is the file-length bound (`tests/snapshot.rs`); its runtime is in the
+   report.
+3. **Stamps never repeat, and why a slow reader cannot accept a reused page.** The line that guarantees that a stamp is never
+   written twice is the one counter of the file: `put_page` takes `self.stamps += 1` (`txn.rs:192`), the counter is written
+   into the root of every generation (`encode_slot(..., self.stamps, ...)`, `txn.rs:286`) and read back from the live root by
+   the next transaction of any process (`txn.rs:121-123`, `base.stamps`). Two writers cannot hold it at once (the writer lock),
+   a rebuild over a readable root continues it, and a rebuild over an unreadable root seeds it with the clock in ms (the same
+   lines, `map_or_else(.. unix_ms ..)`, the A3 fix of the cleanup round), above any value a counter from 0 could have reached.
+   So a reused page always gets a stamp no reader was ever promised. A reader slower than the grace copies the bytes of a page
+   first and re-reads its stamp afterwards (`check_stamp`, `format.rs:686`, deferred to the end of the query in `Live::run`),
+   while the writer writes the stamp before the bytes (`put_page`): a rewrite that overlapped the copy has already changed the
+   stamp, the promise in the reader's table no longer matches, and the read starts again from the root (`Fault::Torn`).
+4. **Diagnostics: the probe said no to `store.diagnostics()`.** Timed with the existing span on the Mac, release build, one
+   create at 16 000 x 10x (3 creates after 1 warm-up, `write_create_process`, snapshot setting): `store.diagnostics` took 243 ms
+   for 3 calls, **81 ms a call**, and `run.publish_snapshot` 88 ms a write, so the diagnostics were nine tenths of the publish
+   (probe numbers in the report). That is over the 5 ms rule of section 5, so the fallback it names is built: the writer keeps the
+   snapshot's list; on a change of shape it replaces the cross-file diagnostics by those of its campaign
+   (`store.campaign().diagnostics()`, already computed by the write), and the files of the plan replace their own `unknown_key` and
+   `mark_target` entries through the `DiagEdit` the light path already has (a created, patched or deleted node file all go through
+   `file_diagnostics`). The only warnings a decode makes are `unknown_key` (`codec.rs:505`) and the only per-node cross-record ones are
+   `mark_target`; every other rule is cross-file by default, so a rule added later is replaced, never kept stale. The oracle's
+   diagnostics comparison is the guard against drift (rows: a node that points at another deleted; a node with an unknown key
+   deleted).
+5. **As built differs from the text above in one place:** the retired-page reuse keeps the pages in a list of their own
+   (`Pool.reusable`), handed back to it at commit when a transaction did not need them; `taken` still filters out any page a
+   root names.
+
+## 11. Step 2 evidence
+
+**Diagnostics probe (Mac, release, 16 000 x 10x, `write_create_process`, snapshot setting, before the diagnostics change).**
+`store.diagnostics` 243.4 ms over 3 calls (81 ms a call); `run.publish_snapshot` 270.3 ms over 3 writes (88 ms a write); write
+median 302.6 ms. The probe was run once, on the code of section 10 point 4 before the swap; the cost after the swap was not
+re-measured here (the second run was refused by the permission system); step 3 times it.
+
+**Mutations, each run red and then green on the existing rows, then reverted.**
+
+| # | Mutation | Result | Seen by |
+|:--|:--|:--|:--|
+| 1 | splice puts the new records after the tail, unsorted | red | oracle, "a node created before every id": a fresh reader finds no node |
+| 2 | gone mark ignored when looking a file up | red | counters, "a deleted id created again": a full publish where a patch was due |
+| 3 | `nodes_cap` not honoured | survives | the overflowing transaction fails to decode and the writer's fallback publishes in full: the same observable result, no committed damage; the check only saves the work |
+| 4 | patched record keeps its old `rev` | red | oracle, `tree_rev` of a fresh reader |
+| 5 | writer arm falls back to full on a delete | red | counters, "a node deleted"; the oracle stays green |
+| 6 | retired pages reused only on a quiet gap (the old rule) | red | the file-length guard: 4 194 464 to 8 126 624 bytes over 15 writes |
+| 7 | extra section not searched | red | counters, "a third, past the room" |
+| 8 | cross-file diagnostics not taken from the campaign | red | oracle, "the node a link points at deleted" |
+| 9 | a deleted node keeps its file diagnostics | red | oracle, "a node with an unknown key deleted" |
+
+Mutation 3 is a survivor of class "early exit that saves a doomed transaction", not a row.
+
+**The file-length guard** (`a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound`): 0.50 to 0.67 s on this Mac, debug
+build, three runs. The oracle test (`a_write_by_this_process_then_a_read_equals_a_cold_read`) took about 13 s before the rows and
+about 15 s after.
+
+**Cargo check for Windows** (`--target x86_64-pc-windows-msvc`) fails on the base without feat's `write_at` visibility fix and
+passes with it (applied temporarily, reverted, as the coordinator said not to fix it here).
