@@ -516,6 +516,8 @@ impl Entries {
         root: &Path,
     ) -> Result<(), StoreError> {
         let moved = self.git.as_mut().is_some_and(GitStamp::moved);
+        // `watch` is an `Option` (it is `None` under the other read settings) and the lints deny
+        // `expect` and `unreachable!`, so the unarmed case runs A's check.
         let Some(watch) = self.watch.as_mut() else {
             self.verify_pending |= moved;
             return self.revalidate_nodes(fs, root);

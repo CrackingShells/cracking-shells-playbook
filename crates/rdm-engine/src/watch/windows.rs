@@ -197,6 +197,7 @@ fn parse(words: &[u32], place: Place, out: &mut Reported) {
             })
             .collect();
         let name = String::from_utf16_lossy(&name);
+        // No row carries this branch: forcing it needs NTFS to generate a short name for a record file.
         // An 8.3 short name (`N_0000~1.JSO`) names a file that may be a record: its events cannot
         // be told apart by name, so it is a gap, not a drop.
         if name.contains('~') && RecordKind::id_of_file(&name).is_none() {

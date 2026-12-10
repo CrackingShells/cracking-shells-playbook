@@ -132,6 +132,8 @@ impl Backend {
 
 #[cfg(test)]
 mod tests {
+    use notify::event::{CreateKind, RemoveKind};
+
     use super::*;
 
     /// Dropping the backend stops the stream: its thread ends and the closure that holds the shared
@@ -149,5 +151,34 @@ mod tests {
             shared.upgrade().is_none(),
             "the stream's callback still holds the state"
         );
+    }
+
+    /// FSEvents may carry no file or directory flag, and the root itself removed is not a record
+    /// directory going. Seen red with the `(None, ..)` and `(Some(dir), None, _)` arms reverted.
+    #[test]
+    fn classify_raises_the_gap_of_a_flagless_event_at_the_root() {
+        let root = Path::new("/campaign");
+        let rows = [
+            (
+                EventKind::Create(CreateKind::Other),
+                "/campaign/nodes",
+                Gap::Directory,
+            ),
+            (
+                EventKind::Remove(RemoveKind::Other),
+                "/campaign/nodes",
+                Gap::Directory,
+            ),
+            (
+                EventKind::Remove(RemoveKind::Other),
+                "/campaign",
+                Gap::Error,
+            ),
+        ];
+        for (kind, path, gap) in rows {
+            let mut reported = Reported::default();
+            classify(&mut reported, root, &kind, Path::new(path));
+            assert_eq!(reported.gaps, gap.bit(), "{kind:?} at {path}");
+        }
     }
 }
