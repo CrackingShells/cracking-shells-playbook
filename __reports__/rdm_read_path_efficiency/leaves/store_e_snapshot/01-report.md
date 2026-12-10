@@ -74,3 +74,28 @@ E keeps: the snapshot reaches the 300 reads/s line with 30 readers by a factor o
 - **Read-with-writer (`w1`) cells** were not part of the plan.
 - **Mac p30**: load from other agents is recorded in the rows, but it does not account for p30 being below p1 (the three runs show no sensitivity to it); see section 1.
 - **Harness corrections made on the way** (each its own commit): the working copy is left as it was after a snapshot window (the first runs were excluded as `copy_dirty`); the write cells' system-call signature is held only for the effect calls when the read path is not the full one (the first write runs were excluded for `signature_mismatch`: the signature counts the full path's stats); the reader writes its counters to a file the parent can read. The signature change is in `crates/rdm-bench/src/cells/mod.rs`, which is outside this leaf's granted paths: the coordinator should rule on it.
+
+## 7. Fix round 1 (the verifier's findings)
+
+**What this means for the next step.** The freshness contract holds again in the cases the verifier found (rows red before, green after, in `tests/snapshot.rs`). Two decisions are open: the stable digest (finding 6, held for a ruling) and how readers are run, because a new reader process pays one sweep on its first tree call (below).
+
+| # | Finding | Outcome |
+|:--|:--|:--|
+| 1 | silent old answer after a lock timeout | fixed: a failed republish marks the reader unknown, the next tree call sweeps |
+| 2 | reader opened after unwatched changes | fixed: a new reader sweeps once on its first tree or history call, **without the lock**; only differences take it (price below) |
+| 3 | tier 4 not one process | fixed: the republish holds the lock through the full build; 4 racing readers, one build |
+| 4 | racy or moved signature, equal digest, never healed | fixed; the Windows exclusion ("read 1 files again") is this finding on the code path (fresh copy mtimes, records racy, never refreshed); not measured on Windows |
+| 5 | `swept_ms` after the sweep | fixed (red seen by mutation: 148 ms late with a slowed listing) |
+| 6 | `DefaultHasher` checksums | **held**, see below |
+| 7 | `shape()` hand-listed | fixed by an exhaustive pattern over `Leaf`, `Directory`, `Step`: a new field does not compile until placed; no test row, the compiler is the guard |
+| 8 | per-call waste | a warm `rev` at 2 000 nodes makes 26 positional reads, 41 before; the 36 KB root read is gone. Not re-measured on the host; a page cache in the reader remains the next lever |
+| 9 | bench ceiling | fixed: `ceiling_for_reads`, unit row red under mutation |
+| 10 | `calls`/`check_ns` | kept, documented as instrumentation (two clock reads a call) |
+| 11 | absent node id republishes | fixed |
+| 12 | growth under a steady write stream | read, not fixed: free pages are offered only after a 2 s gap since the last publish, so the file grows without bound while writes arrive closer than 2 s apart (a few 64 KiB pages a publish, unmeasured); one 2 s gap makes every unreferenced page reusable; nothing shrinks the file |
+
+**Price of a fresh reader, Mac (this host, loaded, one probe outside the repo, 16 000 x 10x, release build).** A new reader process pays one unlocked sweep on its first tree call: **0.56 to 0.59 s** (three fresh processes: 556, 589, 592 ms; later tree calls 2 us; open 1.4 to 2.3 ms). It took no lock and published nothing (republishes 0). **This price is paid by every new reader process**, so a one-call CLI process pays it on every tree call; node calls pay none. The first-ever open that has to build the snapshot took 33.8 s. On Windows the sweep (derived 6 s, measured per-file stat 43 s) no longer holds the lock, so writers are not locked out by it; the earlier measured runs predate the change and had the sweep under the lock for 6 to 43 s, during which writers failed `Locked`. A full build still holds the lock for the cold-open time (4 s dlb2, 32 s Mac, 200 to 440 s Windows).
+
+**Finding 6, held.** Digest throughput on this Mac, the cache's `DefaultHasher` against SHA-256 (the probe times the same calls `digest_for_bench` times): 600 B files 3 410 against 2 654 MB/s (176 against 226 ns a file); 2 kB 4 228 against 2 677 (473 against 747 ns); 8 kB 4 208 against 2 685; 1 MB 4 220 against 2 697. The digest stage is 1.27 to 1.58 times slower; over 208 000 files of about 600 B that is about 10 ms in a cold open of 32 s. Per the coordinator's rule it is not merged until ruled on; `LAYOUT` stays 1.
+
+**Not measured or known limits.** `children` and `subtree_rev` are O(all nodes) per call and unmeasured; the extra-file area of the snapshot was never measured filled; the Mac p1/p30 rerun after finding 8 is the coordinator's. The oracle (`tests/cache.rs`, reader rows included) ran on this Mac only; CI runs it on three OS at merge.
