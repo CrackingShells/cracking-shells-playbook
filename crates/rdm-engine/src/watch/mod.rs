@@ -55,8 +55,9 @@ impl Backend {
 /// More distinct names than this reported between two reads make a [`Gap::Burst`]: rereading them
 /// would cost about what A's check costs. Kept at 2 048: on the Mac and on dlb2 a reread of k names
 /// is 110 to 220 ms cheaper than A's check at every k from 1 to 15 199 (every leaf of a 16 000 x 10x
-/// campaign), so no k was found where A's check wins there, and Windows, the slowest host, was not
-/// measured (`data/` of the leaf `store_b_notifications`). 2 048 names hold about 200 KB per handle.
+/// campaign), and on Windows (bic-msi) it is cheaper at eight of nine k and level at k = 2 048
+/// (+46 ms on a 10.5 s read, inside the run-to-run spread), so no k was found where A's check wins
+/// on any host (`data/` of the leaf `store_b_notifications`). 2 048 names hold about 200 KB per handle.
 pub(crate) const BURST: usize = 2_048;
 
 /// A reason the names reported may not be the files changed. Each one makes the next read run A's
