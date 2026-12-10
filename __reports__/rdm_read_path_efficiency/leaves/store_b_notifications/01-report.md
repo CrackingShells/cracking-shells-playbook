@@ -22,7 +22,7 @@ from the rows of this round, kept under `data/<host>/`** (`summarize.py` there p
 |:--|:--|
 | 5b7c106a | `feat(rdm-engine): read what the OS reports changed under the B read setting`: `ReadPath::Notify`, the `watch` module with its three backends, `Entries::reread`, `tests/notify.rs`, the oracle by `ALL`, `store.md` section Cache, the bench's warm-read expectation and `notify` in the dictionary |
 | 6ab9144f | `fix(rdm-bench): wait out the FSEvents window in the changed-file cell under notify` |
-| (round 1 closing commits) | `docs(rdm): state the measured macOS delivery window in the cache section`, `docs(reports): measure option B over A`, then the fix round's `c786e2ae`, `703e0cce`, `72e615d7`, `be62ca6f` (head measured here) |
+| (round 1 closing commits) | `docs(rdm): state the measured macOS delivery window in the cache section`, `docs(reports): measure option B over A`, then the fix round's `c786e2ae`, `703e0cce` (decision 5: a write under `notify` on macOS checks as A does, `Store::refresh_for_write`), `72e615d7`, `be62ca6f` (head measured here) |
 | (this round) | `docs(rdm-engine): say why BURST stays at 2 048`, `docs(rdm): correct the macOS delivery window to the measured figures`, `docs(reports): measure option B on the Mac and dlb2, keep the rows` |
 
 ## 1. The shared surface of the three backends, and what was reused
@@ -70,11 +70,9 @@ All runs of this round are from head `be62ca6f` (harness sha `be62ca6ffc1b`).
 last block) was edited locally on the host to delete through `cmd`, run once with `--nocapture`, and restored from the saved copy
 (the host source was deleted afterwards). Output (`data/bicmsi/legacy_rmdir_probe.log`): `PROBE rmdir status: exit code: 0`,
 `PROBE recreate before the next read: Ok(())`, then `test a_new_record_directory_is_listed ... ok`. **The recreate does not fail before
-the next read, and the read after it is as exact as a cold one.** One run, one directory; the watch on the old directory is closed by
-the read that ran before the delete, which is what the fix round did.
-
-history and finds a rewrite the report did not carry; a record directory that appears (by `git checkout` and by a plain `mkdir`)
-is listed; an open that cannot arm runs A's check on every read and stays exact.
+the next read, and the read after it is as exact as a cold one.** One run, one directory; the watch on the old directory is closed only when a
+gap is raised (`Watch::poll` drops the backend and arms it again on an `Error` or `Directory` gap), so what keeps the recreate from
+failing is that arming again, not a close before the delete. Windows CI is the evidence for the recreate row; this probe is one run.
 
 Two oracle rows needed their premise adapted for B, and say so in their comments: the vanishing-file row rewrites the file first
 (B reads only what the OS names, so the read that races the delete has to be one it makes), and the rebalance row skips the
@@ -174,18 +172,18 @@ mode. Medians of the 3 reps, in ms (`data/<host>/probe/k_{reread,burst,check}.cs
 
 | k changed files | Mac `reread` (B) | Mac `burst` (B, fallback to A) | Mac `check` (A) | Mac reread, less A | `dlb2` `reread` | `dlb2` `burst` | `dlb2` `check` | `dlb2` reread, less A |
 |--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| 1 | 1 141.7 | 1 833.3 | 1 338.5 | -197 | 1 432.7 | 1 639.4 | 1 552.4 | -120 |
-| 16 | 1 159.3 | 1 484.6 | 1 353.1 | -194 | 1 427.1 | 1 553.2 | 1 552.9 | -126 |
-| 128 | 1 156.5 | 1 494.4 | 1 344.8 | -188 | 1 433.3 | 1 555.8 | 1 561.8 | -129 |
+| 1 | 1 141.7 | 1 833.3 | 1 315.2 | -173 | 1 432.7 | 1 639.4 | 1 552.4 | -120 |
+| 16 | 1 159.3 | 1 484.6 | 1 350.5 | -191 | 1 427.1 | 1 553.2 | 1 552.9 | -126 |
+| 128 | 1 156.5 | 1 494.4 | 1 345.5 | -189 | 1 433.3 | 1 555.8 | 1 561.8 | -129 |
 | 512 | 1 159.3 | 1 476.5 | 1 374.1 | -215 | 1 434.1 | 1 573.0 | 1 569.9 | -136 |
-| 1 024 | 1 200.7 | 1 443.4 | 1 394.2 | -194 | 1 453.0 | 1 594.6 | 1 597.0 | -144 |
+| 1 024 | 1 200.7 | 1 443.4 | 1 394.2 | -193 | 1 453.0 | 1 594.6 | 1 597.0 | -144 |
 | 2 048 | 1 257.9 | 1 512.3 | 1 452.2 | -194 | 1 494.2 | 1 648.4 | 1 648.5 | -154 |
-| 4 096 | 1 372.0 | 1 707.0 | 1 574.7 | -203 | 1 613.8 | 1 742.3 | 1 737.2 | -124 |
-| 8 192 | 1 626.4 | 1 903.9 | 1 837.3 | -211 | 1 812.6 | 1 926.0 | 1 926.1 | -114 |
-| 15 199 | 2 111.7 | 2 423.7 | 2 330.7 | -219 | 2 104.2 | 2 250.1 | 2 246.6 | -142 |
+| 4 096 | 1 372.0 | 1 707.0 | 1 569.8 | -198 | 1 613.8 | 1 742.3 | 1 737.2 | -124 |
+| 8 192 | 1 626.4 | 1 903.9 | 1 829.2 | -203 | 1 812.6 | 1 926.0 | 1 926.1 | -114 |
+| 15 199 | 2 111.7 | 2 423.7 | 2 314.0 | -202 | 2 104.2 | 2 250.1 | 2 246.6 | -142 |
 
 - **A read after a burst costs A's check plus the rereads' decoding, and equals A's read**: the `burst` column follows the `check`
-  column on both hosts (`dlb2`: within 7 ms of `check` from k = 16, 87 ms above at k = 1; the Mac: 49 to 150 ms above, 495 ms at k = 1, the first fallback
+  column on both hosts (`dlb2`: within 7 ms of `check` from k = 16, 87 ms above at k = 1; the Mac: 49 to 149 ms above, 518 ms at k = 1, the first fallback
   of the run).
 - **On both hosts B's reread never loses to A's check, at any k up to every leaf of the campaign**: it is 110 to 220 ms cheaper
   throughout, because the decode and the rebuild are the same in both and B skips A's listing and stats. There is no break-even
@@ -235,11 +233,13 @@ the first change was not seen at 100 ms and was seen within the next second, in 
    oracle failed under B with a `name_collision`). Now a recovery that redid a write makes the next read run A's check
    (`Entries::changed_unreported`), and `Entries::forget`, which a failed write calls, tells the watcher the path. Neither
    is in the design note; both are inside its rules (a gap runs A's check).
-5. **A write's checks on macOS see another process's change only once it is delivered.** Replay by `op_id` and `expected_tree_rev`
-   over untouched nodes use the revalidation under the lock; under B on macOS that revalidation is as late as a read. The files a write
-   touches are still read from the disk. The oracle's child-process row passes because its child has exited well over 20 ms
-   before the retry. `store.md` says so. If a retry could follow the first write within the delay, a write on macOS under B would
-   write twice instead of replaying: a macOS-only exposure that Eliott's ruling did not mention and I did not close.
+5. **A write's checks on macOS: closed by decision 5 (commit `703e0cce`).** Replay by `op_id` and `expected_tree_rev` over untouched
+   nodes use the revalidation under the lock, which under B on macOS would be as late as a read, so a retry that followed the first
+   write within the delivery delay could have written twice instead of replaying. Eliott ruled (design note, decision 5) mutation
+   correctness over latency: under `notify` on macOS `Store::refresh_for_write` runs A's check (`revalidate_nodes`) in place of the
+   drain; Linux and Windows are unchanged. `store.md` section Cache says so. Guard row: `a_replayed_op_id_is_found_after_another_process_wrote_it`
+   (`tests/cache.rs`, strengthened in `72e615d7`: the retry follows the child's last write inside the FSEvents window). **Seen red** on the
+   Mac with `refresh_for_write` reverted to `refresh()` (the macOS condition made false): the row fails, 3 runs of 3; restored, it passes.
 6. **A failed reread leaves the next read to run A's check** (`Watch::unsettled`), because the names were taken and the entry dropped;
    without it a file that does not decode would be missing from the cache and the read would succeed. Not in the note.
 7. **No bench cell exists for a read after k changed names or after a burst;** section 4 is a scratch probe, as A's stamp
@@ -252,7 +252,7 @@ by the preconditions of this leaf), and its oracle passes on three OS.
 
 | OS | Warm read gain, B over A (inside a git repository) | Oracle | Verdict |
 |:--|:--|:--|:--|
-| macOS | 119 000x (5.0 million x outside one); 737 000x over `full` | green in round 1 and the fix round; not rerun here | **kept** |
+| macOS | 119 000x (5.0 million x outside one); 737 000x over `full` | green in round 1 and the fix round; not rerun here. The macOS write exposure is closed by decision 5 (`703e0cce`), its guard row seen red | **kept** |
 | Linux | 93 000x (693 000x outside one); 491 000x over `full` | `dlb2`: 72 passed, 0 failed, including the `git checkout` into a new record directory | **kept** |
 | Windows | 1 556x (340 us against 528.8 ms, at 16 000 nodes); `full` not run (A's report holds it) | `bic-msi`: 72 passed, 0 failed, 2 ignored once `jq` was installed (first run 71 + 1 red for the missing `jq`); `notify` 4 passed | **kept** |
 
