@@ -205,6 +205,26 @@ fn a_new_record_directory_is_listed() {
     );
     assert!(lists.load(Ordering::SeqCst) > 0, "the directory gap listed");
     assert!(!cache.read().unwrap().amendments().is_empty());
+
+    // Deleted and made again between two reads, the store open on it (a `git checkout` away and
+    // back, or `rm -r` and a restore): the watch on the old directory is closed before the new one
+    // is armed, so on Windows the name is free to be created again.
+    std::fs::remove_dir_all(plain.path("_amendments")).unwrap();
+    std::fs::create_dir(plain.path("_amendments")).unwrap();
+    std::fs::copy(
+        &from,
+        plain.path("_amendments").join(from.file_name().unwrap()),
+    )
+    .unwrap();
+    after_delivery(ReadPath::Notify);
+    lists.store(0, Ordering::SeqCst);
+    same_as_cold(
+        "a record directory deleted and made again",
+        &mut cache,
+        &plain.root,
+    );
+    assert!(lists.load(Ordering::SeqCst) > 0, "the directory gap listed");
+    assert!(cache.watching(), "armed again");
 }
 
 /// A handle whose watcher cannot be armed is as exact as A: every read runs A's check.

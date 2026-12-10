@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use common::campaign::*;
-use common::hooked::{At, frozen_stat, options_with, vanish_at};
-use common::{after_delivery, child_role, spawn_child};
+use common::hooked::{At, frozen_stat, options_with, race_at_link, vanish_at};
+use common::{after_delivery, child_role, say, spawn_child};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::decode;
 use rdm_engine::fs::{Effect, RecordingFs};
@@ -185,6 +186,7 @@ fn child_job(root: &Path) {
     store
         .comment(req(None, Some("child-op-2"), comment_on(4, "child says")))
         .unwrap();
+    say("done");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -354,6 +356,56 @@ fn cached_read_equals_cold_read() {
             &disk.root,
         );
         assert!(cache.read().unwrap().comments().is_empty());
+
+        // Bug caught: a failed write that drops the entry of a node it touched and does not have it
+        // read again. An external writer takes the name of the batch's create, which fails; the
+        // edit of node 4 that came with it leaves node 4's file as it was, so no event names it.
+        let disk = sound();
+        let taken = Disk::new();
+        taken.write(&leaf_n(22, "taken", 2, "u"));
+        let rel = format!("nodes/{}.json", nid(22));
+        let (fs, armed) = race_at_link(
+            false,
+            &disk.path(&rel),
+            &std::fs::read(taken.path(&rel)).unwrap(),
+        );
+        let mut cache =
+            CachedCampaign::open(&disk.root, &name("demo"), on(p, options_with(fs))).unwrap();
+        let ops = vec![
+            Op::Create(CreateOp {
+                node: leaf_n(22, "batch-new", 2, "u"),
+                position: None,
+            }),
+            Op::Replace(edit_goal(cache.read().unwrap(), 4, "batched")),
+        ];
+        armed.store(true, Ordering::SeqCst);
+        let batch = BatchOp {
+            expected_tree_rev: None,
+            ops,
+            dry_run: false,
+        };
+        cache.batch(req(Some("b"), None, batch)).unwrap_err();
+        after_delivery(p);
+        read_same(p, "a batch that failed part-way", &mut cache, &disk.root);
+
+        // Bug caught: a read that fails once and then succeeds on the stale entry, because the
+        // names it was told of were taken by the failed read. A record that does not decode keeps
+        // failing every read until it is mended, as a cold open does.
+        let disk = sound();
+        let mut cache = opened(&disk, p);
+        let file4 = disk.path(&format!("nodes/{}.json", nid(4)));
+        let good = std::fs::read(&file4).unwrap();
+        std::fs::write(&file4, b"{ not json").unwrap();
+        after_delivery(p);
+        for read in ["first", "second"] {
+            assert!(
+                cache.read().is_err(),
+                "the {read} read of a record that does not decode succeeded"
+            );
+        }
+        std::fs::write(&file4, good).unwrap();
+        after_delivery(p);
+        read_same(p, "a record mended", &mut cache, &disk.root);
     }
 }
 
@@ -678,8 +730,13 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
         // Bug caught: the replay check run on the cache as it was before the lock was taken. The
         // child wrote `child-op-1` after the cache last looked, so the retry would find no record,
         // judge its `expected_rev` against a state that has moved, and fail with `Stale` (or write
-        // twice) instead of returning the first outcome with nothing written.
+        // twice) instead of returning the first outcome with nothing written. Under `Notify` on macOS
+        // the retry follows the child inside the FSEvents window, so only a write that checks as A
+        // does finds the record. The history directories exist, so the child's files are new names
+        // in watched directories and raise no directory gap, which would run A's check by itself.
         let disk = sound();
+        std::fs::create_dir_all(disk.path("_comments")).unwrap();
+        std::fs::create_dir_all(disk.path("_amendments")).unwrap();
         let mut cache = opened(&disk, p);
         let retry = {
             let store = cache.read().unwrap();
@@ -689,12 +746,26 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
                 edit_goal(store, 3, "written by the child"),
             )
         };
-        run_child(
+        // The parent goes on when the child says its writes are done, not when the process has
+        // exited, which takes longer than the FSEvents window.
+        let mut child = spawn_child(
             "a_replayed_op_id_is_found_after_another_process_wrote_it",
+            "job",
             &disk.root,
+            &[],
         );
-        after_delivery(p);
+        child.wait_line("done", Duration::from_secs(60));
+        // No wait for the delivery on macOS: the write's check must not depend on it. The comment is
+        // the child's last write, so the retry of it follows inside the FSEvents window, and under
+        // `Notify` only a write that checks as A does finds its record.
         let files = names_under(&disk.root);
+        let receipt = cache
+            .comment(req(None, Some("child-op-2"), comment_on(4, "child says")))
+            .expect("the retry is a replay");
+        assert!(
+            receipt.replayed,
+            "the retry of the comment was written as a first-time request"
+        );
         let receipt = cache
             .replace(retry)
             .expect("the retry is a replay, not a stale write");
@@ -703,6 +774,7 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
             "the retry was written as a first-time request"
         );
         assert_eq!(names_under(&disk.root), files, "a replay writes nothing");
+        child.wait_ok();
     }
 }
 
@@ -849,7 +921,9 @@ fn a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_a
                 CachedCampaign::open(&disk.root, &name("demo"), on(p, options_with(fs))).unwrap();
             // `Notify` reads only what the OS names: the file is rewritten, so its read is the one
             // that races the delete. For the other settings it is a read the revalidation makes anyway.
-            rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+            if p == ReadPath::Notify {
+                rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+            }
             armed.store(true, Ordering::SeqCst);
             read_same(p, "a warm read that raced a delete", &mut cache, &disk.root);
             assert!(cache.read().unwrap().campaign().get(&nid(4)).is_none());
@@ -869,6 +943,10 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
         // Two siblings share an order key (what a merge can leave), and a create after the first
         // finds no room between them, so every sibling is renumbered. The code rewrites the sibling
         // from the disk bytes: the edit survives, with its new key.
+        //
+        // Under `Notify` on Linux and Windows the OS reports the edit and the next read rereads it,
+        // so the row no longer catches "renumbers from the cache entry" there; on macOS only by
+        // racing the delivery.
         let disk = Disk::new();
         let mut nodes = base();
         nodes[3] = leaf_n(4, "beta", 2, "V");

@@ -26,9 +26,9 @@ pub fn soak_cases(default: u32) -> u32 {
 }
 
 /// How long a read waits after a change made outside the handle under the `Notify` read setting on
-/// macOS: FSEvents delivers a change about 11 ms after it (`store.md`, §Cache), so an earlier read
-/// does not see it. Nine times the measured window; Linux and Windows read the events at the read
-/// and wait for nothing.
+/// macOS: FSEvents delivers a change tens of milliseconds after it, longer behind a bulk change
+/// (`store.md`, §Cache), so an earlier read does not see it. A wait well past the usual window;
+/// Linux and Windows read the events at the read and wait for nothing.
 pub fn after_delivery(path: rdm_engine::store::ReadPath) {
     if cfg!(target_os = "macos") && path == rdm_engine::store::ReadPath::Notify {
         std::thread::sleep(Duration::from_millis(100));
