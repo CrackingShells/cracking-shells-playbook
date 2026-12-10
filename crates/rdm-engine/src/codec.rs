@@ -7,6 +7,10 @@
 //! types declare the order, so the codec adds the newline and nothing else, and the guards in
 //! `tests/codec.rs` hold the rest. Reading takes any valid JSON of the record, whatever its
 //! whitespace, line ends, key order or escapes, and keeps what it does not know (I12).
+//!
+//! Reading is two passes over the bytes and builds no JSON tree: a pre-pass ([`Raw::read`]) that
+//! reads the stamp and `kind`, and refuses a key written twice, then one typed pass straight into
+//! the record, so nothing is allocated for a value that is not kept.
 
 use rdm_schema::campaign::{Decoded, Diagnostic};
 use rdm_schema::error::{Behaviour, NotInVersion, Rule, StoreError};
@@ -16,6 +20,7 @@ use rdm_schema::stored::{
     Mark, Node, Progress, Reference, Step,
 };
 use rdm_schema::version_string;
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::Serialize;
@@ -32,7 +37,7 @@ pub trait Stored: Serialize + Sized {
     fn decode_by(
         layer: &dyn FormatLayer,
         file: &str,
-        raw: Value,
+        raw: &Raw<'_>,
     ) -> Behaviour<Result<Decoded<Self>, StoreError>>;
 }
 
@@ -40,7 +45,7 @@ impl Stored for Node {
     fn decode_by(
         layer: &dyn FormatLayer,
         file: &str,
-        raw: Value,
+        raw: &Raw<'_>,
     ) -> Behaviour<Result<Decoded<Self>, StoreError>> {
         layer.decode_node(file, raw)
     }
@@ -50,7 +55,7 @@ impl Stored for Comment {
     fn decode_by(
         layer: &dyn FormatLayer,
         file: &str,
-        raw: Value,
+        raw: &Raw<'_>,
     ) -> Behaviour<Result<Decoded<Self>, StoreError>> {
         layer.decode_comment(file, raw)
     }
@@ -60,7 +65,7 @@ impl Stored for Amendment {
     fn decode_by(
         layer: &dyn FormatLayer,
         file: &str,
-        raw: Value,
+        raw: &Raw<'_>,
     ) -> Behaviour<Result<Decoded<Self>, StoreError>> {
         layer.decode_amendment(file, raw)
     }
@@ -69,12 +74,13 @@ impl Stored for Amendment {
 // The readers of the current format. Crate-private: only a layer of the chain calls them, so no
 // caller can read a file without the version being checked first.
 
-pub(crate) fn current_node(file: &str, raw: Value) -> Result<Decoded<Node>, StoreError> {
-    match raw.get("kind").and_then(Value::as_str) {
-        Some("leaf") => typed::<Leaf>(file, raw).map(|l| scanned(file, l, scan_leaf, Node::Leaf)),
-        Some("campaign" | "directory") => {
-            typed::<Directory>(file, raw).map(|d| scanned(file, d, scan_directory, Node::Directory))
+pub(crate) fn current_node(file: &str, raw: &Raw<'_>) -> Result<Decoded<Node>, StoreError> {
+    match raw.head.kind.text() {
+        Some("leaf") => {
+            typed::<Leaf>(file, raw.bytes).map(|l| scanned(file, l, scan_leaf, Node::Leaf))
         }
+        Some("campaign" | "directory") => typed::<Directory>(file, raw.bytes)
+            .map(|d| scanned(file, d, scan_directory, Node::Directory)),
         _ => Err(StoreError::invalid(
             file,
             Rule::Kind,
@@ -83,12 +89,15 @@ pub(crate) fn current_node(file: &str, raw: Value) -> Result<Decoded<Node>, Stor
     }
 }
 
-pub(crate) fn current_comment(file: &str, raw: Value) -> Result<Decoded<Comment>, StoreError> {
-    typed::<Comment>(file, raw).map(|c| scanned(file, c, scan_comment, |c| c))
+pub(crate) fn current_comment(file: &str, raw: &Raw<'_>) -> Result<Decoded<Comment>, StoreError> {
+    typed::<Comment>(file, raw.bytes).map(|c| scanned(file, c, scan_comment, |c| c))
 }
 
-pub(crate) fn current_amendment(file: &str, raw: Value) -> Result<Decoded<Amendment>, StoreError> {
-    typed::<Amendment>(file, raw).map(|a| scanned(file, a, scan_amendment, |a| a))
+pub(crate) fn current_amendment(
+    file: &str,
+    raw: &Raw<'_>,
+) -> Result<Decoded<Amendment>, StoreError> {
+    typed::<Amendment>(file, raw.bytes).map(|a| scanned(file, a, scan_amendment, |a| a))
 }
 
 /// A stored record as a JSON value. The one policy for turning a record into JSON: it cannot
@@ -119,27 +128,22 @@ pub fn encode<T: Stored>(value: &T) -> String {
 /// Reads a record from the bytes of the file `file` (its path relative to the campaign root, which
 /// every error and diagnostic names).
 ///
-/// The text is parsed once, into a value; the stamp is read from the value and picks the layer
-/// of the chain (`crate::version`) that reads it, so nothing of a newer file is interpreted.
+/// The pre-pass reads the stamp, which picks the layer of the chain (`crate::version`) that reads
+/// the record, so nothing of a newer file is interpreted; the layer then reads it in one typed
+/// pass.
 ///
 /// # Errors
-/// `Invalid` with the rule `parse` when the bytes are not JSON or not an object of the record,
+/// `Invalid` with the rule `parse` when the bytes are not JSON or not an object of the record
+/// (the detail ends with the line and column of the fault, as serde_json writes it),
 /// `schema_version` or `unknown_format` for the stamp, `kind`, `malformed_id` or `name_format`
 /// when that field is the fault, `not_in_version` when the layer lacks the behaviour;
 /// `NewerFormat` when the file is newer than the binary.
 pub fn decode<T: Stored>(file: &str, bytes: &[u8]) -> Result<Decoded<T>, StoreError> {
     // Editors that write a UTF-8 byte order mark (PowerShell 5, older Notepad): one is skipped.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let raw = parse(bytes).map_err(|e| StoreError::invalid(file, Rule::Parse, e.to_string()))?;
-    if !raw.is_object() {
-        return Err(StoreError::invalid(
-            file,
-            Rule::Parse,
-            "the file is not a JSON object",
-        ));
-    }
-    let (found, layer) = layer_of(file, &raw)?;
-    match T::decode_by(layer, file, raw) {
+    let raw = Raw::read(file, bytes)?;
+    let (found, layer) = layer_of(file, &raw.head)?;
+    match T::decode_by(layer, file, &raw) {
         Ok(decoded) => decoded,
         Err(NotInVersion { behaviour }) => Err(StoreError::invalid(
             file,
@@ -149,100 +153,315 @@ pub fn decode<T: Stored>(file: &str, bytes: &[u8]) -> Result<Decoded<T>, StoreEr
     }
 }
 
-/// Parses the text once into a value, refusing a key written twice in one object, at any level:
-/// the later value would win silently, even for a known field, and a clean git merge can leave
-/// two. The error names the key's JSON pointer.
-fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    let value = Unique {
-        pointer: String::new(),
+/// A file's bytes with what the pre-pass found in them: what a layer of the chain reads.
+pub struct Raw<'a> {
+    bytes: &'a [u8],
+    head: Head<'a>,
+}
+
+/// What the pre-pass keeps of the top-level object: the two fields every layer is chosen by.
+#[derive(Debug, Default)]
+pub struct Head<'a> {
+    pub(crate) version: Field<'a>,
+    pub(crate) kind: Field<'a>,
+    object: bool,
+}
+
+/// A top-level field the pre-pass reads: absent, a string (borrowed from the bytes unless it
+/// has escapes), or any other JSON value.
+#[derive(Debug, Default)]
+pub enum Field<'a> {
+    #[default]
+    Absent,
+    Text(Cow<'a, str>),
+    Other,
+}
+
+impl Field<'_> {
+    /// The string the field holds, when it holds one.
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(t) => Some(t),
+            Self::Absent | Self::Other => None,
+        }
     }
-    .deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
 }
 
-/// Builds a [`Value`] like `Value::deserialize` does, and fails on a duplicate key.
-struct Unique {
-    pointer: String,
+impl<'a> Raw<'a> {
+    /// The bytes of the file, without a byte order mark.
+    #[must_use]
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The pre-pass: one streaming pass that builds no tree. It reads the stamp and `kind`,
+    /// and refuses a key written twice in one object, at any level: the later value would win
+    /// silently, even for a known field, and a clean git merge can leave two. The error names
+    /// the key's JSON pointer.
+    fn read(file: &str, bytes: &'a [u8]) -> Result<Self, StoreError> {
+        let mut walk = Walk::default();
+        let mut head = Head::default();
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+        Pre {
+            walk: &mut walk,
+            top: Some(&mut head),
+        }
+        .deserialize(&mut de)
+        .and_then(|()| de.end())
+        .map_err(|e| StoreError::invalid(file, Rule::Parse, e.to_string()))?;
+        if !head.object {
+            return Err(StoreError::invalid(
+                file,
+                Rule::Parse,
+                "the file is not a JSON object",
+            ));
+        }
+        Ok(Self { bytes, head })
+    }
 }
 
-impl<'de> DeserializeSeed<'de> for Unique {
-    type Value = Value;
+/// One step of a JSON pointer: an object key or an array index.
+pub(crate) enum Seg<'a> {
+    Key(Cow<'a, str>),
+    Idx(usize),
+}
 
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+/// The RFC 6901 pointer of `path`, then of `last` when it is given.
+fn pointer(path: &[Seg<'_>], last: Option<&str>) -> String {
+    let mut pointer = String::new();
+    for seg in path {
+        pointer.push('/');
+        match seg {
+            // RFC 6901: `~` is `~0` and `/` is `~1`, in that order.
+            Seg::Key(k) => pointer.push_str(&k.replace('~', "~0").replace('/', "~1")),
+            Seg::Idx(i) => pointer.push_str(&i.to_string()),
+        }
+    }
+    if let Some(key) = last {
+        pointer.push('/');
+        pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
+    }
+    pointer
+}
+
+/// The state of the pre-pass: the keys of every object open now (one stack, each object's keys
+/// from its own base), and the path to the value being read, which is rendered only for an error.
+#[derive(Default)]
+struct Walk<'a> {
+    keys: Vec<Cow<'a, str>>,
+    path: Vec<Seg<'a>>,
+}
+
+/// Reads one value of the pre-pass. `top` is the head, for the top-level object only.
+struct Pre<'w, 'a> {
+    walk: &'w mut Walk<'a>,
+    top: Option<&'w mut Head<'a>>,
+}
+
+impl<'a> DeserializeSeed<'a> for Pre<'_, 'a> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'a>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_any(self)
     }
 }
 
-impl<'de> Visitor<'de> for Unique {
-    type Value = Value;
+impl<'a> Visitor<'a> for Pre<'_, 'a> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("any valid JSON value")
     }
 
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
-        Ok(Value::Bool(v))
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
-        Ok(Value::from(v))
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
-        Ok(Value::from(v))
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
-        Ok(Value::from(v))
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
-        Ok(Value::String(v.to_owned()))
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_string<E>(self, v: String) -> Result<Value, E> {
-        Ok(Value::String(v))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(Unique {
-            pointer: format!("{}/{}", self.pointer, items.len()),
-        })? {
-            items.push(item);
-        }
-        Ok(Value::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut object = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            // RFC 6901: `~` is `~0` and `/` is `~1`, in that order.
-            let pointer = format!(
-                "{}/{}",
-                self.pointer,
-                key.replace('~', "~0").replace('/', "~1")
-            );
-            if object.contains_key(&key) {
-                return Err(A::Error::custom(format!("duplicate key at {pointer}")));
+    fn visit_seq<A: SeqAccess<'a>>(self, mut seq: A) -> Result<(), A::Error> {
+        let walk = self.walk;
+        let mut index = 0;
+        loop {
+            walk.path.push(Seg::Idx(index));
+            let more = seq
+                .next_element_seed(Pre {
+                    walk: &mut *walk,
+                    top: None,
+                })?
+                .is_some();
+            walk.path.pop();
+            if !more {
+                return Ok(());
             }
-            let value = map.next_value_seed(Unique { pointer })?;
-            object.insert(key, value);
+            index += 1;
         }
-        Ok(Value::Object(object))
+    }
+
+    fn visit_map<A: MapAccess<'a>>(self, mut map: A) -> Result<(), A::Error> {
+        let (walk, mut top) = (self.walk, self.top);
+        if let Some(head) = top.as_deref_mut() {
+            head.object = true;
+        }
+        let base = walk.keys.len();
+        while let Some(key) = map.next_key_seed(KeySeed)? {
+            // INDEX: `base` is the length of the stack when this object began; it only grows.
+            if walk.keys[base..].contains(&key) {
+                return Err(A::Error::custom(format!(
+                    "duplicate key at {}",
+                    pointer(&walk.path, Some(&key))
+                )));
+            }
+            walk.path.push(Seg::Key(key.clone()));
+            match (top.as_deref_mut(), &*key) {
+                (Some(head), "schema_version") => map.next_value_seed(Capture {
+                    walk: &mut *walk,
+                    slot: &mut head.version,
+                })?,
+                (Some(head), "kind") => map.next_value_seed(Capture {
+                    walk: &mut *walk,
+                    slot: &mut head.kind,
+                })?,
+                _ => map.next_value_seed(Pre {
+                    walk: &mut *walk,
+                    top: None,
+                })?,
+            }
+            walk.path.pop();
+            walk.keys.push(key);
+        }
+        walk.keys.truncate(base);
+        Ok(())
     }
 }
 
-/// Reads `raw` as a `T`, telling the rules apart by the tag the id and name types put on their
+/// Reads an object key, borrowed from the bytes unless it has escapes.
+struct KeySeed;
+
+impl<'a> DeserializeSeed<'a> for KeySeed {
+    type Value = Cow<'a, str>;
+
+    fn deserialize<D: Deserializer<'a>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'a> Visitor<'a> for KeySeed {
+    type Value = Cow<'a, str>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an object key")
+    }
+
+    fn visit_borrowed_str<E>(self, v: &'a str) -> Result<Self::Value, E> {
+        Ok(Cow::Borrowed(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        // BORROW: an escaped key is copied, the unescaped text is not in the bytes
+        Ok(Cow::Owned(v.to_owned()))
+    }
+}
+
+/// Reads the value of `schema_version` or `kind` into `slot`; a value that is not a string is
+/// still walked, so its duplicate keys are refused first.
+struct Capture<'w, 'a> {
+    walk: &'w mut Walk<'a>,
+    slot: &'w mut Field<'a>,
+}
+
+impl<'a> DeserializeSeed<'a> for Capture<'_, 'a> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'a>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'a> Visitor<'a> for Capture<'_, 'a> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any valid JSON value")
+    }
+
+    fn visit_borrowed_str<E>(self, v: &'a str) -> Result<(), E> {
+        *self.slot = Field::Text(Cow::Borrowed(v));
+        Ok(())
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<(), E> {
+        // BORROW: an escaped string is copied, the unescaped text is not in the bytes
+        *self.slot = Field::Text(Cow::Owned(v.to_owned()));
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        *self.slot = Field::Other;
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        *self.slot = Field::Other;
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        *self.slot = Field::Other;
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        *self.slot = Field::Other;
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        *self.slot = Field::Other;
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'a>>(self, seq: A) -> Result<(), A::Error> {
+        *self.slot = Field::Other;
+        Pre {
+            walk: self.walk,
+            top: None,
+        }
+        .visit_seq(seq)
+    }
+
+    fn visit_map<A: MapAccess<'a>>(self, map: A) -> Result<(), A::Error> {
+        *self.slot = Field::Other;
+        Pre {
+            walk: self.walk,
+            top: None,
+        }
+        .visit_map(map)
+    }
+}
+
+/// Reads `bytes` as a `T`, telling the rules apart by the tag the id and name types put on their
 /// messages (`rdm_schema::ids`): everything else is `parse`.
-fn typed<T: DeserializeOwned>(file: &str, raw: Value) -> Result<T, StoreError> {
-    serde_json::from_value(raw).map_err(|e| {
+fn typed<T: DeserializeOwned>(file: &str, bytes: &[u8]) -> Result<T, StoreError> {
+    serde_json::from_slice(bytes).map_err(|e| {
         let message = e.to_string();
         let (rule, detail) = if let Some(rest) = message.strip_prefix(MALFORMED_ID_TAG) {
             (Rule::MalformedId, rest)
@@ -274,38 +493,35 @@ fn scanned<T, R>(file: &str, value: T, scan: fn(&mut Scan, &T), wrap: fn(T) -> R
 
 struct Scan<'a> {
     file: &'a str,
-    path: Vec<String>,
+    path: Vec<Seg<'static>>,
     found: Vec<Diagnostic>,
 }
 
 impl Scan<'_> {
     fn extra(&mut self, extra: &Extra) {
         for key in extra.keys() {
-            let mut pointer = String::new();
-            for segment in self.path.iter().map(String::as_str).chain([key.as_str()]) {
-                pointer.push('/');
-                // RFC 6901: `~` is `~0` and `/` is `~1`, in that order.
-                pointer.push_str(&segment.replace('~', "~0").replace('/', "~1"));
-            }
             self.found.push(Diagnostic {
                 file: self.file.to_owned(),
                 rule: Rule::UnknownKey,
-                detail: pointer,
+                detail: pointer(&self.path, Some(key)),
             });
         }
     }
 
-    fn field<R>(&mut self, name: &str, inside: impl FnOnce(&mut Self) -> R) -> R {
-        self.path.push(name.to_owned());
+    // The path is a stack of names and indices: a record with no unknown key allocates nothing.
+    fn field<R>(&mut self, name: &'static str, inside: impl FnOnce(&mut Self) -> R) -> R {
+        self.path.push(Seg::Key(Cow::Borrowed(name)));
         let r = inside(self);
         self.path.pop();
         r
     }
 
-    fn each<T>(&mut self, name: &str, items: &[T], one: fn(&mut Self, &T)) {
+    fn each<T>(&mut self, name: &'static str, items: &[T], one: fn(&mut Self, &T)) {
         self.field(name, |s| {
             for (i, item) in items.iter().enumerate() {
-                s.field(&i.to_string(), |s| one(s, item));
+                s.path.push(Seg::Idx(i));
+                one(s, item);
+                s.path.pop();
             }
         });
     }
