@@ -1,0 +1,6 @@
+load 13:32  up  5:11, 1 user, load averages: 3.36 4.05 5.60
+window n=300 missed=0 p50=12.24 p90=12.28 max=12.32 min=1.56
+load 13:32  up  5:11, 1 user, load averages: 3.07 3.97 5.55
+window n=300 missed=0 p50=12.24 p90=12.32 max=12.37 min=0.45
+load 13:32  up  5:11, 1 user, load averages: 2.98 3.94 5.53
+window n=300 missed=0 p50=12.25 p90=12.29 max=12.50 min=0.36

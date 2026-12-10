@@ -1,0 +1,196 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling rand_core v0.10.1
+   Compiling cfg-if v1.0.5
+   Compiling libc v0.2.191
+   Compiling zmij v1.0.23
+   Compiling getrandom v0.4.3
+   Compiling typenum v1.20.1
+   Compiling ref-cast v1.0.27
+   Compiling serde_json v1.0.154
+   Compiling hashbrown v0.17.1
+   Compiling serde v1.0.229
+   Compiling rustix v1.1.6
+   Compiling bitflags v2.13.2
+   Compiling equivalent v1.0.3
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling cpufeatures v0.3.1
+   Compiling autocfg v1.5.1
+   Compiling foldhash v0.2.0
+   Compiling linux-raw-sys v0.12.1
+   Compiling dyn-clone v1.0.20
+   Compiling const-oid v0.10.3
+   Compiling regex-syntax v0.8.11
+   Compiling fastrand v2.5.0
+   Compiling core_detect v1.0.0
+   Compiling unarray v0.1.4
+   Compiling once_cell v1.21.4
+   Compiling rand_xorshift v0.5.0
+   Compiling chacha20 v0.10.2
+   Compiling num-traits v0.2.19
+   Compiling indexmap v2.14.2
+   Compiling syn v3.0.10
+   Compiling hybrid-array v0.4.15
+   Compiling rand v0.10.4
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling proptest v1.12.0
+   Compiling fs4 v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling digest v0.11.3
+   Compiling sha2 v0.11.1
+   Compiling serde_derive_internals v0.30.0
+   Compiling ref-cast-impl v1.0.27
+   Compiling serde_derive v1.0.229
+   Compiling schemars_derive v1.2.3
+   Compiling schemars v1.2.3
+   Compiling rdm-schema v0.1.0 (/home/user1/rdm-redesign/store_b_notifications/src/crates/rdm-schema)
+   Compiling rdm-engine v0.1.0 (/home/user1/rdm-redesign/store_b_notifications/src/crates/rdm-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.62s
+     Running unittests src/lib.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/6256cb1a23b8072e/out/rdm_engine-6256cb1a23b8072e)
+
+running 7 tests
+test clock::tests::known_instants ... ok
+test fs::tests::only_access_denied_and_sharing_violation_count_as_a_held_open_target ... ok
+test span::tests::every_form_compiles_with_the_feature_on_or_off ... ok
+test fs::tests::a_non_retryable_error_is_returned_after_one_call_and_a_retryable_one_can_recover ... ok
+test span::tests::no_span_is_zero_sized ... ok
+test fs::tests::the_retry_makes_ten_attempts_with_the_documented_waits_and_names_path_and_code ... ok
+test watch::linux::tests::a_dropped_backend_closes_its_instance ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cache.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/2d5dfd8d6848b9ed/out/cache-2d5dfd8d6848b9ed)
+
+running 8 tests
+test a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_an_error ... ok
+test an_aged_file_changes_and_the_directory_does_not ... ok
+test a_replayed_op_id_is_found_after_another_process_wrote_it ... ok
+test a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache ... ok
+test write_through_visible_to_cold_reader_on_return ... ok
+test a_write_recovers_an_interrupted_operation_and_the_cache_follows ... ok
+test a_write_by_this_process_then_a_read_equals_a_cold_read ... ok
+test cached_read_equals_cold_read ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+
+     Running tests/check_nodes.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/3abf092f2f63c59d/out/check_nodes-3abf092f2f63c59d)
+
+running 4 tests
+test a_stale_listing_of_a_just_replaced_node_file_is_confirmed_by_a_stat ... ok
+test node_files_replaced_by_rename_are_seen_straight_after ... ok
+test a_worktree_is_found_by_its_git_file_absolute_or_relative ... ok
+test a_history_rewrite_is_seen_by_the_next_git_operation_or_by_read_verified ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.38s
+
+     Running tests/codec.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/a3e95905088869b4/out/codec-a3e95905088869b4)
+
+running 6 tests
+test newer_file_refused_before_parsing ... ok
+test canonical_files_round_trip_byte_for_byte ... ok
+test noncanonical_valid_input_reads_and_reencodes_canonically ... ok
+test unknown_keys_survive_in_place_at_every_level ... ok
+test refused_files_name_their_rule_and_file ... ok
+test decode_encode_is_identity ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests/crash_kill.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/adbe6062a5a79242/out/crash_kill-adbe6062a5a79242)
+
+running 1 test
+test killed_workers_lose_no_acknowledged_write ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.54s
+
+     Running tests/crash_prefix.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/f90f31f032e468d1/out/crash_prefix-f90f31f032e468d1)
+
+running 1 test
+test every_write_prefix_loads_and_recovers_to_pre_or_post ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.71s
+
+     Running tests/fs.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/5df48c394fa2af21/out/fs-5df48c394fa2af21)
+
+running 5 tests
+test atomic_replace_writes_only_under_tmp_and_syncs_before_publishing ... ok
+test replace_while_target_open ... ok
+test reader_sees_old_or_new_never_partial ... ok
+test the_reader_guard_catches_a_replace_that_is_not_atomic ... ok
+test many_readers_never_see_the_name_in_transition ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+
+     Running tests/intent.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/62139563ef913fc5/out/intent-62139563ef913fc5)
+
+running 2 tests
+test begin_refuses_a_name_that_is_not_a_ulid_and_never_overwrites_a_record ... ok
+test pending_reports_newer_and_undecodable_records_oldest_first ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/lock.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/d8066f3be9b3eecb/out/lock-d8066f3be9b3eecb)
+
+running 5 tests
+test lock_survives_holder_kill ... ok
+test a_writer_waits_for_a_holder_that_releases_inside_the_timeout ... ok
+test second_writer_gets_locked_with_holder ... ok
+test garbage_holder_record_does_not_break_locking ... ok
+test a_writer_gives_up_with_busy_at_the_timeout_and_not_before_or_long_after ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+     Running tests/notify.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/8977745dcc1c3f57/out/notify-8977745dcc1c3f57)
+
+running 4 tests
+test an_open_that_cannot_arm_runs_a_check_on_every_read ... ok
+test each_kind_of_gap_runs_a_check_once ... ok
+test a_git_stamp_move_walks_when_the_watcher_is_healthy_and_verifies_when_it_lost_events ... ok
+test a_new_record_directory_is_listed ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/store.rs (/home/user1/rdm-redesign/store_b_notifications/target/debug/build/rdm-engine/adcecf08a96026ba/out/store-adcecf08a96026ba)
+
+running 29 tests
+test open_on_a_path_that_does_not_exist_errors_and_creates_nothing ... ok
+test order_keys::the_table_of_the_document ... ok
+test minting_retries_on_collision ... ok
+test diagnostics_are_sorted_across_their_producers ... ok
+test an_intent_newer_than_this_binary_refuses_recovery_and_every_write ... ok
+test rev_tracks_value_not_formatting ... ok
+test replayed_op_id_writes_nothing ... ok
+test order_keys::order_keys_sort_strictly_between_their_bounds ... ok
+test delete_reports_referrers_and_touches_only_the_subtree ... ok
+test recovery_does_not_overwrite_a_create_whose_destination_holds_other_bytes ... ok
+test failed_batch_writes_nothing ... ok
+test write_order_follows_the_three_rules ... ok
+test recover_redoes_an_interrupted_operation ... ok
+test marks_name_criteria ... ok
+test stale_replace_changes_nothing ... ok
+test a_write_completes_an_interrupted_operation_first_and_keeps_the_report ... ok
+test create_on_a_volume_without_hard_links_publishes_and_still_refuses_a_taken_name ... ok
+test a_garbage_holder_record_gives_locked_with_no_holder_at_the_store ... ok
+test an_op_id_the_records_cannot_answer_is_refused_not_made_up ... ok
+test every_write_stamps_the_current_format_version ... ok
+test move_writes_one_file_and_keeps_ids ... ok
+test an_intent_naming_a_file_outside_the_records_is_removed_not_redone ... ok
+test order_keys::spread_is_ascending_and_short ... ok
+test tree_rev_changes_on_node_ops_not_comments ... ok
+test order_keys::keys_stay_short_under_repeated_inserts ... ok
+test requests_breaking_a_rule_are_refused ... ok
+test open_names_invalid_campaigns ... ok
+test reverse::reverse_index_equals_brute_force_scan ... ok
+test rebalance_keeps_order_and_length ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+
+   Doc-tests rdm_engine
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

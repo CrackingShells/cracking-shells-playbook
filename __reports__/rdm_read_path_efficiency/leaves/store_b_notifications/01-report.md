@@ -1,16 +1,21 @@
 # store_b_notifications: report (option B, ask the OS what changed, option A as the fallback)
 
-**What this means for the next step.** Option B is built and, on the Mac, it does what the design said: a warm read with no
-change costs 1.8 us at 16 000 nodes with 10x history (42 ns outside a git repository), against 200 ms for option A and 1 238 ms for
-today's full check, measured the same day, and it does not move with the size of the campaign (slope 0.00 across the five sizes,
-against the 0.1 line). **It is not kept yet on three OS, because Linux and Windows were not run:** `dlb2` and `bic-msi` answered
-"No route to host" at every attempt from 10:36 to 11:47 JST (bic-msi's ARP entry never resolved), so the Linux and Windows backends
-are compiled and linted for their targets from the Mac but have run no test, and nothing was measured there. The Linux
-and Windows rows of every table below are empty on purpose. Three findings change what the next leaves may assume (section 5): the
-macOS delivery delay is not a constant 11 ms (it is about 21 ms through the engine, and over 100 ms for the first change after a
-large copy), the changed-file cell of the bench could not run under B on the Mac until its untimed step waited the delay out, and
-a recovery run by the handle itself needed a rule of its own. A read after a change is still bound by the rebuild of the derived
-views (1 114 ms on the Mac at 16 000 nodes), so B does not move the line that option E and the rebuild leaves own.
+**What this means for the next step.** Option B is kept on macOS and on Linux, and its Windows verdict waits for a fix round: the
+Windows engine tests were red on `bic-msi`, so nothing was measured there. On the Mac a warm read with no change costs 1.7 us inside
+a git repository (42 ns outside one), against 205.7 ms for option A and 1 274 ms for today's full check, measured the same day, and
+119 000x over A; on `dlb2` (Linux) it costs 1.30 us inside a git repository (175 ns outside one) against 120.7 ms for A and 636 ms
+for the full check, 93 000x over A. It does not move with the size of the campaign (slope 0.00 on both hosts across the five
+sizes, against the 0.1 line). **The Windows red is one engine test, `rev_tracks_value_not_formatting` in `tests/store.rs`, which
+starts `jq` and `bic-msi` has no `jq` ("program not found");** it is a missing tool of the host, not a failure of the watch code (every
+other engine test passes there with `--no-fail-fast`, including the four of `tests/notify.rs` and the eight of `tests/cache.rs`),
+but the brief says a red stops the measuring on that host and a fix round decides, so the Windows backend's measurements (the
+warm read with the stamp, the slopes, the cost of a burst) and `BURST` on Windows are still open. The residual of the last fix round,
+a recreate after a legacy `rmdir /s /q` under an open store, did not fail on `bic-msi` (section 2). A read after a change is still
+bound by the rebuild of the derived views (1 104 ms on the Mac and 1 413 ms on `dlb2` at 16 000 nodes), so B does not move the
+line that option E and the rebuild leaves own.
+
+**Round 1's rows were lost** (its `runs.csv` files were deleted with the scratchpad, as option A's were); **every number below is
+from the rows of this round, kept under `data/<host>/`** (`summarize.py` there prints a table from a host's `runs.csv` files).
 
 ## Delivered
 
@@ -18,7 +23,8 @@ views (1 114 ms on the Mac at 16 000 nodes), so B does not move the line that op
 |:--|:--|
 | 5b7c106a | `feat(rdm-engine): read what the OS reports changed under the B read setting`: `ReadPath::Notify`, the `watch` module with its three backends, `Entries::reread`, `tests/notify.rs`, the oracle by `ALL`, `store.md` section Cache, the bench's warm-read expectation and `notify` in the dictionary |
 | 6ab9144f | `fix(rdm-bench): wait out the FSEvents window in the changed-file cell under notify` |
-| (this report's commit) | `docs(rdm): state the measured macOS delivery window in the cache section`, then `docs(reports): measure option B over A` |
+| (round 1 closing commits) | `docs(rdm): state the measured macOS delivery window in the cache section`, `docs(reports): measure option B over A`, then the fix round's `c786e2ae`, `703e0cce`, `72e615d7`, `be62ca6f` (head measured here) |
+| (this round) | `docs(rdm-engine): say why BURST stays at 2 048`, `docs(rdm): correct the macOS delivery window to the measured figures`, `docs(reports): measure option B on the Mac and dlb2, keep the rows` |
 
 ## 1. The shared surface of the three backends, and what was reused
 
@@ -45,19 +51,36 @@ point (`At::List`) and a constructor `observing`; the bench's `warm_calls`, `cha
 values (held equal to `ReadPath::ALL` by a test in `matrix.rs`). `store.rs` and `write.rs` change by a few lines each: the variant and
 its arm, the arming before the first walk, and one call after a recovery that redid a write.
 
+
 ## 2. Gates
+
+All runs of this round are from head `be62ca6f` (harness sha `be62ca6ffc1b`).
 
 | Gate | Result |
 |:--|:--|
 | [static] Design note with the coordinator's go | done before this leaf (`00-design.md`, Eliott's four decisions, binding) |
-| [run] The I10 oracle passes for B on the three OS, including a `git checkout` burst into new directories on Linux and a provoked overflow on Windows, each seen falling back to A | **Mac only**: `cargo test -p rdm-engine --locked --test cache` 8 passed (B runs by `ReadPath::ALL`; reads after an outside change wait 100 ms on macOS, said in `after_delivery`); `--test notify` 4 passed; the checkout-into-a-new-directory row (`a_new_record_directory_is_listed`) and the one-injected-gap-per-kind row (`each_kind_of_gap_runs_a_check_once`) pass and see the fallback by the listings a read made. Linux, Windows: **not run, hosts unreachable**. The Windows overflow row is written (`watch/windows.rs`, a 1 KiB buffer, 300 files) and compiled for `x86_64-pc-windows-msvc`, not run |
-| [run] Fallback's cost measured: a read after a burst at 16 000 x 10x, per host | **Mac** only, section 4. Linux, Windows: not run |
-| [run] A dropped handle stops its watcher, seen red with the stop removed | Mac: `a_dropped_backend_stops_its_stream` passes; with the backend leaked (`mem::forget`) it fails with "the stream's callback still holds the state". Linux (counts inotify instances in `/proc/self/fd`) and Windows (counts process handles) versions are written, compiled, not run |
-| [run] Exploratory slopes from a 3-run matrix over the five sizes, per host, against 0.1 | **Mac** only, section 3. Linux, Windows: not run |
+| [run] The I10 oracle passes for B on the three OS, including a `git checkout` burst into new directories on Linux and a provoked overflow on Windows, each seen falling back to A | **Linux (`dlb2`): green.** `cargo test -p rdm-engine --locked`: 72 passed, 0 failed (unit 7, `cache` 8, `check_nodes` 4, `codec` 6, `crash_kill` 1, `crash_prefix` 1, `fs` 5, `intent` 2, `lock` 5, `notify` 4, `store` 29; `data/dlb2/tests.log`). **Windows (`bic-msi`): red, one test.** `cargo test -p rdm-engine --locked`: 28 passed, 1 failed in `tests/store.rs`, `rev_tracks_value_not_formatting` (`store.rs:414`, `called Result::unwrap() on an Err value: Error { kind: NotFound, message: "program not found" }`: it starts `jq`, absent on the host; `data/bicmsi/tests_first_run.log`). Cargo stops after the first failing binary, so the same run was repeated with `--no-fail-fast` (`data/bicmsi/tests_no_fail_fast.log`): 71 passed, 1 failed (the same test), 2 ignored (`fs`, the two ignores the repository already carries), unit 8, `cache` 8, `check_nodes` 4, `codec` 6, `crash_kill` 1, `crash_prefix` 1, `fs` 4 + 2 ignored, `intent` 2, `lock` 5, `notify` 4, `store` 28 + 1 failed. The provoked-overflow row of `watch/windows.rs` and the Windows dropped-handle row are in the `notify` run that passed. **Mac:** not rerun in this round (round 1 and the fix round ran it) |
+| [run] Fallback's cost measured: a read after a burst at 16 000 x 10x, per host | Mac and Linux, section 4. Windows: not measured (host red) |
+| [run] A dropped handle stops its watcher, seen red with the stop removed | Mac: seen red in round 1 (`mem::forget` of the backend). Linux and Windows rows pass in the `notify` runs above; not seen red this round |
+| [run] Exploratory slopes from a 3-run matrix over the five sizes, per host, against 0.1 | Mac and Linux, section 3. Windows: not run |
 | [static] Verdict against R08 section 3 | section 6 |
-| [run] `uv run crates/rdm-bench/study/hygiene.py store_b_notifications` | `hygiene ok` |
-| study contract check (`study_contract.py check crates/rdm-bench/study/manifest.json`) | `RESULT=OK` |
-| `cargo test --workspace --locked`, `cargo clippy -p rdm-engine -p rdm-bench --locked --all-targets` | Mac: `cargo test --workspace --locked` exit 0 (every test binary ok, none failed); clippy is clean (0 warnings) for `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` |
+| [run] `uv run crates/rdm-bench/study/hygiene.py store_b_notifications` and the study contract check | `hygiene ok`; `study_contract.py check crates/rdm-bench/study/manifest.json` `RESULT=OK` (run after the data was added) |
+
+**The legacy-delete probe on `bic-msi`** (the residual of the fix round). With a store open under `notify`, a record directory deleted by
+`cmd /c rmdir /s /q <dir>` and created again: the existing recreate row of `tests/notify.rs` (`a_new_record_directory_is_listed`, its
+last block) was edited locally on the host to delete through `cmd`, run once with `--nocapture`, and restored from the saved copy
+(the host source was deleted afterwards). Output (`data/bicmsi/legacy_rmdir_probe.log`): `PROBE rmdir status: exit code: 0`,
+`PROBE recreate before the next read: Ok(())`, then `test a_new_record_directory_is_listed ... ok`. **The recreate does not fail before
+the next read, and the read after it is as exact as a cold one.** One run, one directory; the watch on the old directory is closed by
+the read that ran before the delete, which is what the fix round did.
+
+history and finds a rewrite the report did not carry; a record directory that appears (by `git checkout` and by a plain `mkdir`)
+is listed; an open that cannot arm runs A's check on every read and stays exact.
+
+Two oracle rows needed their premise adapted for B, and say so in their comments: the vanishing-file row rewrites the file first
+(B reads only what the OS names, so the read that races the delete has to be one it makes), and the rebalance row skips the
+"the edit is hidden" assertion (B is told of the edit whatever the signature says; nothing hides it).
+
 
 The rows of `tests/notify.rs` (each a gate's row, no more): a read with nothing reported lists nothing and a reported file is read
 alone; each of overflow, burst, error and directory, raised on the watcher, makes the next read run A's check once and leaves the
@@ -69,94 +92,131 @@ Two oracle rows needed their premise adapted for B, and say so in their comments
 (B reads only what the OS names, so the read that races the delete has to be one it makes), and the rebalance row skips the
 "the edit is hidden" assertion (B is told of the edit whatever the signature says; nothing hides it).
 
-## 3. The warm read and the slopes (Mac, M3 Pro, APFS)
+## 3. The warm read and the slopes (Mac M3 Pro, APFS; `dlb2` Linux, ext4)
 
-16 000 x 10x, medians of 3 runs, one session on 2026-12-10, load average 1.2 to 2.9 (recorded in `runs.csv`, not waited for),
-release builds, `--origin pilot --ignore-builders` as in A's report. Same-day pairs, so the day's speed of the Mac cancels.
-**These tables are copied from `runs.csv` files kept in the scratchpad and deleted with it; none was committed** (as in A's
-report). The command of every row is in section 7.
+16 000 x 10x, medians of 3 runs, one session per host on 2026-12-10, release builds, as in A's report: the Mac with `--origin pilot
+--ignore-builders` (load average 1.8 to 4.4, recorded in the `load_avg_1m` column, not waited for), `dlb2` with `--origin real`
+(load 1.0 to 1.2). `full`, `check_nodes` (A) and `notify` (B) were run in the same session, so every ratio is a same-day pair. The
+cell and its profile are those of round 1 (`warm_read_nochange` profile off; `warm_read_after_change` and `tree_rev` profile on).
+All 38 calls (19 per host) kept all 3 runs, `signature_ok` 1, nothing excluded (`runs.csv`, columns `excluded`, `signature_ok`).
+Every `runs.csv` is `data/<host>/matrix/<cell>_<setting>_<nodes>_<history>[_stamp]/runs.csv`; the figures below are the `median_ns`
+column, from `summarize.py`.
+
+**Mac**
 
 | Cell, 16 000 x 10x | `full` | `check_nodes` (A) | `notify` (B) | B over A | B over `full` |
 |:--|--:|--:|--:|--:|--:|
-| `warm_read_nochange`, outside a git repository (profile off) | 1 237.5 ms (1 237.5, 1 238.3, 1 225.4) | 200.4 ms (197.2, 200.4, 205.3) | 42 ns (42, 42, 42; the clock's tick is 41.7 ns) | 4.8 million x | 29 million x |
-| `warm_read_nochange`, inside a git repository, so the stamp is read (profile off) | not run | 200.9 ms (200.9, 191.9, 208.0) | **1.8 us** (1.7, 1.9, 1.8) | **111 000x** | 690 000x |
-| `warm_read_after_change` (profile on) | not run | 1 328.7 ms (1 334.9, 1 328.7, 1 317.4) | 1 113.7 ms (1 097.2, 1 187.0, 1 113.7) | 1.19x | not run |
-| `tree_rev` (profile on) | not run | 200.7 ms (200.7, 199.1, 209.3) | 2.83 ms (2.78, 2.83, 2.85) | 71x | not run |
+| `warm_read_nochange`, outside a git repository | 1 274.2 ms (1 276.4, 1 271.9, 1 274.2) | 207.6 ms (207.6, 207.5, 209.6) | 42 ns (42, 42, 20; the clock's tick is 41.7 ns) | 5.0 million x | 30.7 million x |
+| `warm_read_nochange`, inside a git repository (the stamp is read) | not run (same as outside) | 205.7 ms (205.7, 196.5, 207.5) | **1.73 us** (1.71, 1.73, 1.79) | **119 000x** | 737 000x (full outside) |
+| `warm_read_after_change` | 2 412.8 ms (2 412.8, 2 390.3, 2 440.8) | 1 329.3 ms (1 315.8, 1 329.3, 1 354.9) | 1 104.5 ms (1 099.3, 1 104.5, 1 113.8) | 1.20x | 2.18x |
+| `tree_rev` | 1 296.4 ms (1 290.1, 1 296.4, 1 428.8) | 205.3 ms (205.7, 205.3, 204.7) | 2.81 ms (2.8, 2.8, 2.8) | 73x | 462x |
 
-- **The design note's derived 6 us for the Mac was an overestimate; the measured stamp cost is 1.8 us.** The note's figures were what
-  this section tests, and the Mac's passes by a wide margin. Linux (derived 2.4 us) and Windows (derived 0.36 ms) are untested.
-- **A today is 200 ms, not the 154 ms of A's report, and `full` is 1 238 ms, not 858 ms:** the Mac was slower today, which is why
-  the pairs are same-day.
-- **`warm_read_after_change` gains little because the rebuild of the derived views is what it costs**, as A's report said: B's
-  own part (the stat, read and decode of one file) is the difference to A, about 215 ms.
-- **`tree_rev` is O(nodes) work on the cached state, not a check.** B removed A's 200 ms check from under it; 2.8 ms is the
-  hash of 16 000 revisions.
+Files: `data/mac/matrix/warm_read_nochange_{full,check_nodes,notify}_16000_10/runs.csv`, `..._{check_nodes,notify}_16000_10_stamp/runs.csv`,
+`warm_read_after_change_{full,check_nodes,notify}_16000_10/runs.csv`, `tree_rev_{full,check_nodes,notify}_16000_10/runs.csv`.
 
-**Slopes**, `log10(median ns)` on `log10(nodes)` over 160, 1 600 and 16 000 nodes at 10x history, 3 runs each, exploratory
+**Linux (`dlb2`)**
+
+| Cell, 16 000 x 10x | `full` | `check_nodes` (A) | `notify` (B) | B over A | B over `full` |
+|:--|--:|--:|--:|--:|--:|
+| `warm_read_nochange`, outside a git repository | 635.8 ms (634.0, 635.8, 638.1) | 121.2 ms (120.9, 121.2, 121.4) | 175 ns (175, 176, 170) | 693 000x | 3.6 million x |
+| `warm_read_nochange`, inside a git repository (the stamp is read) | not run (same as outside) | 120.7 ms (120.7, 120.6, 121.3) | **1.30 us** (1.30, 1.29, 1.32) | **93 000x** | 491 000x (full outside) |
+| `warm_read_after_change` | 2 082.9 ms (2 067.7, 2 138.8, 2 082.9) | 1 533.7 ms (1 533.7, 1 524.9, 1 577.0) | 1 412.9 ms (1 407.5, 1 416.2, 1 412.9) | 1.09x | 1.47x |
+| `tree_rev` | 665.1 ms (676.0, 663.9, 665.1) | 124.7 ms (124.7, 127.0, 124.6) | 2.77 ms (2.8, 2.8, 2.8) | 45x | 240x |
+
+Files: as for the Mac, under `data/dlb2/matrix/`.
+
+- **The design note's derived stamp costs were overestimates on both hosts that ran: measured 1.73 us on the Mac (derived 6 us) and
+  1.30 us on Linux (derived 2.4 us).** The note's figures were what this section tests. Windows (derived 0.36 ms) is untested.
+- **A inside a git repository costs what A costs outside** (205.7 against 207.6 ms on the Mac, 120.7 against 121.2 ms on dlb2): the
+  two stats of the stamp are lost in A's own 120 to 200 ms.
+- **`warm_read_after_change` gains little because the rebuild of the derived views is what it costs**, as A's report said: B's gain over
+  A is the check A runs first (225 ms on the Mac, 121 ms on `dlb2`); what remains is the rebuild, 1 104 ms and 1 413 ms.
+- **`tree_rev` is O(nodes) work on the cached state, not a check.** B removed A's check from under it; 2.8 ms is the hash of
+  16 000 revisions on both hosts.
+
+**Slopes**, `log10(median ns)` on `log10(nodes)` over 160, 1 600 and 16 000 nodes at 10x history, 3 runs each, `notify`, exploratory
 (three points; the battery is the rerun's):
 
-| Cell | 160 | 1 600 | 16 000 | Slope | Against 0.1 |
-|:--|--:|--:|--:|--:|:--|
-| `warm_read_nochange` | 42 ns | 41 ns | 42 ns | 0.00 | below (the floor of the clock; history 1 against 10x at 160 and 1 600 nodes: 42 against 42 ns, 41.5 against 41 ns) |
-| `warm_read_after_change` | 22.2 ms | 118.5 ms | 1 113.7 ms | 0.85 | above: the rebuild is linear in the campaign, and B does not touch it |
-| `tree_rev` | 30.1 us | 289.6 us | 2 832.5 us | 0.99 | above: linear by construction |
+| Cell | Mac 160 / 1 600 / 16 000 | Mac slope | `dlb2` 160 / 1 600 / 16 000 | `dlb2` slope | Against 0.1 |
+|:--|:--|--:|:--|--:|:--|
+| `warm_read_nochange` | 41.0 / 41.0 / 41.5 ns | 0.00 | 172.5 / 171.0 / 175.0 ns | 0.00 | below (flat) |
+| `warm_read_after_change` | 21.7 / 117.8 / 1 104.5 ms | 0.85 | 9.1 / 121.0 / 1 412.9 ms | 1.10 | above: the rebuild is linear in the campaign, and B does not touch it |
+| `tree_rev` | 30.0 us / 292.4 us / 2.81 ms | 0.99 | 29.4 us / 276.9 us / 2.77 ms | 0.99 | above: linear by construction |
 
-The slope that was B's to flatten, the warm read, is flat. The two that are not are the rebuild's and the hash's, and say what
-the next leaves own.
+History 1 against 10x at 160 and 1 600 nodes (`warm_read_nochange`): Mac 41 against 41 ns at both; `dlb2` 271 against 172 ns at 160
+(runs 271, 632, 240: one run of three is a warm-up outlier) and 172 against 171 ns at 1 600. Files: `data/<host>/matrix/*_notify_<nodes>_<history>/runs.csv`.
+
+The slope that was B's to flatten, the warm read, is flat on both hosts. The two that are not are the rebuild's and the hash's, and
+say what the next leaves own.
+
+**Windows (`bic-msi`): not measured.** The engine tests were red there (section 2), so by the brief the host was not measured.
+The cells that remain for it, when a fix round decides: the warm read with the stamp (derived 0.36 ms), the profile-off 16 000 x 10x
+warm read for the three settings through `matrix`, the profile-on `warm_read_after_change` and `tree_rev` through `session` (the
+grid has no `bicmsi` 16 000 profile-on cell, A's report section 1), and the k probe. The estimate I wrote for it before deciding not to run it: about 4 to 5 hours
+(the master copy is about 8 minutes and the first read 199 s at 16 000 nodes in A's runs; a full read about 43 s, so the `full`
+cells there are 9 minutes each).
 
 ## 4. The fallback's cost and the value of `BURST`
 
-**Method.** The bench has no cell for a read after k changed names or after a burst, and the brief says to measure with what exists, so
-this is the one scratch measurement, as A's report did for the stamp: a probe (a scratch crate in the scratchpad, never in the
-worktree, built against a copy of the engine with `BURST` raised to 65 536 and the `test-support` feature on) opens a handle on a
-fresh clone of the 16 000 x 10x master, rewrites k leaf files in place (the goal text grows by a character), waits 150 ms on
-macOS, and times the next `read`, which re-reads or checks and rebuilds. Three modes: `reread` (B, the names re-read), `burst`
-(B with a burst gap raised on the watcher, so A's check runs besides: the real fallback code), and `check` (A, for the same k). Nine k
-from 1 to 15 199 (every leaf the campaign has), 3 reps each, one handle per mode. Medians in ms:
+**Method.** The bench has no cell for a read after k changed names or after a burst, and the brief says to measure with what exists,
+so this is the one scratch measurement, as A's report did for the stamp: a probe (a scratch crate, `~/.local/share/rdm-read-path/
+store_b_notifications/probe/`, never in the worktree, built against a copy of the engine with `BURST` raised to 65 536 and the
+`test-support` feature on) opens a handle on a fresh clone of the 16 000 x 10x master, rewrites k leaf files in place (the goal text
+grows by a character), waits 150 ms on macOS, and times the next `read`, which re-reads or checks and rebuilds. Three modes: `reread`
+(B, the names re-read), `burst` (B with a burst gap raised on the watcher, so A's check runs besides: the real fallback code), and
+`check` (A, for the same k). Nine k from 1 to 15 199 (every leaf the campaign has), 3 reps each, one handle and one fresh clone per
+mode. Medians of the 3 reps, in ms (`data/<host>/probe/k_{reread,burst,check}.csv`, the load before and after in each file):
 
-| k changed files | `reread` (B) | `burst` (B, fallback to A) | `check` (A) | B reread, less A |
-|--:|--:|--:|--:|--:|
-| 1 | 1 138.9 | 1 736.8 (first rep; the other two 1 343) | 1 303.9 | -165 |
-| 16 | 1 154.7 | 1 343.4 | 1 328.7 | -174 |
-| 128 | 1 136.7 | 1 356.8 | 1 333.7 | -197 |
-| 512 | 1 154.5 | 1 357.1 | 1 352.4 | -198 |
-| 1 024 | 1 194.7 | 1 384.4 | 1 376.9 | -182 |
-| 2 048 | 1 253.6 | 1 426.5 | 1 438.8 | -185 |
-| 4 096 | 1 376.6 | 1 556.2 | 1 559.5 | -183 |
-| 8 192 | 1 637.5 | 1 815.2 | 1 819.0 | -182 |
-| 15 199 | 2 121.3 | 2 296.7 | 2 273.5 | -152 |
+| k changed files | Mac `reread` (B) | Mac `burst` (B, fallback to A) | Mac `check` (A) | Mac reread, less A | `dlb2` `reread` | `dlb2` `burst` | `dlb2` `check` | `dlb2` reread, less A |
+|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 1 | 1 141.7 | 1 833.3 | 1 338.5 | -197 | 1 432.7 | 1 639.4 | 1 552.4 | -120 |
+| 16 | 1 159.3 | 1 484.6 | 1 353.1 | -194 | 1 427.1 | 1 553.2 | 1 552.9 | -126 |
+| 128 | 1 156.5 | 1 494.4 | 1 344.8 | -188 | 1 433.3 | 1 555.8 | 1 561.8 | -129 |
+| 512 | 1 159.3 | 1 476.5 | 1 374.1 | -215 | 1 434.1 | 1 573.0 | 1 569.9 | -136 |
+| 1 024 | 1 200.7 | 1 443.4 | 1 394.2 | -194 | 1 453.0 | 1 594.6 | 1 597.0 | -144 |
+| 2 048 | 1 257.9 | 1 512.3 | 1 452.2 | -194 | 1 494.2 | 1 648.4 | 1 648.5 | -154 |
+| 4 096 | 1 372.0 | 1 707.0 | 1 574.7 | -203 | 1 613.8 | 1 742.3 | 1 737.2 | -124 |
+| 8 192 | 1 626.4 | 1 903.9 | 1 837.3 | -211 | 1 812.6 | 1 926.0 | 1 926.1 | -114 |
+| 15 199 | 2 111.7 | 2 423.7 | 2 330.7 | -219 | 2 104.2 | 2 250.1 | 2 246.6 | -142 |
 
-- **A read after a burst on the Mac costs A's check plus the rereads**: 1 556 ms at 4 096 names against 1 377 ms for the same names
-  re-read (the fallback adds about 180 ms, A's own cost), and it equals A's 1 560 ms.
-- **On the Mac B's reread never loses to A's check, up to every leaf of the campaign**: the difference stays at about 150 to 200 ms in
-  B's favour from k = 1 to k = 15 199, because the decode and the rebuild are the same in both and B skips A's listing and stats.
-  So the Mac's break-even is above the number of nodes, and the cost says to raise `BURST` there.
-- **`BURST` stays at 2 048 in this commit.** The Mac alone cannot set a constant that bounds the Windows host, where one `stat` is
-  179 us (the ceilings' measurement) and a reread of 2 700 names costs about what A's check does; that is the one number that could
-  lower it, and the host was unreachable. The memory the constant bounds is the set of names (about 100 bytes each), so a value of
-  16 384 would cost 1.6 MB per handle in the worst case; whether to take it, on the Mac's evidence, is the coordinator's.
-- The warm read after any of these (the second read of each pair) was warm again: 0.0000 to 0.0001 ms in the probe's 10-read
-  average, with no listing.
+- **A read after a burst costs A's check plus the rereads' decoding, and equals A's read**: the `burst` column follows the `check`
+  column on both hosts (`dlb2`: within 7 ms of `check` from k = 16, 87 ms above at k = 1; the Mac: 49 to 150 ms above, 495 ms at k = 1, the first fallback
+  of the run).
+- **On both hosts B's reread never loses to A's check, at any k up to every leaf of the campaign**: it is 110 to 220 ms cheaper
+  throughout, because the decode and the rebuild are the same in both and B skips A's listing and stats. There is no break-even
+  below the size of the campaign.
+- **`BURST` stays at 2 048.** The rule is the lowest k where A's check wins on the slowest host. On the Mac and `dlb2` there is no such
+  k; the slowest host is Windows (one `stat` is 179 us in the ceilings' measurement), where a reread of about 2 700 names was
+  estimated to cost what A's check does, and it was not measured because its tests were red. So 2 048 stays, with this reason in
+  the comment of the constant (`watch/mod.rs`); the Mac and Linux evidence would allow a value up to the campaign's size, at 2 048 names
+  about 200 KB per handle. Whether to raise it before Windows is measured is the coordinator's.
+- The warm read after any of these (the second read of each pair) was warm again: `warm_ms` of the probe's first lines is 0.0000 to
+  0.0002 ms, with no listing (`data/<host>/probe/k_*.csv`, second line).
+
+**The macOS delivery window** (the probe's `window` mode: a change to one leaf of a 160-node campaign through an open handle, the
+read polled until it sees it): three runs of 300 changes each, nothing missed in 900. Median (p50) 12.24, 12.24 and 12.25 ms; p90 12.28,
+12.32 and 12.29 ms; maximum 12.32, 12.37 and 12.50 ms (`data/mac/probe/window.txt`; load average 3.0 to 3.4). **Beside the warm read
+(1.73 us), the change is seen about 12.2 ms after it is made, and never later than 12.5 ms in these 900.** The first change after a
+208 000-file working copy was made is the exception: `late` mode, three fresh clones of the 16 000 x 10x master (`data/mac/probe/late.txt`):
+the first change was not seen at 100 ms and was seen within the next second, in every clone; the next seven changes were seen within 100 ms.
 
 ## 5. Findings
 
-1. **The two Linux and Windows hosts were unreachable, so those backends have not run.** `ssh dlb2` and `ssh bic-msi` fail with
-   "No route to host"; `ping dlb2` times out; `arp -a` shows `10.5.1.171` (bic-msi) incomplete, and both are on the Mac's own
-   `10.5.1.0/24`. I changed nothing and started nothing there. What was done instead: both backends compile and pass clippy with
-   no warnings for their targets (`cargo clippy --target x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, all targets,
-   tests included), and every Linux and Windows test is written. Resuming needs `~/.local/share/rdm-read-path/store_b_notifications/`
-   (the probe source and the run scripts) and the commands of section 7. Until they run, the oracle gate is met on one of three OS.
-   The risk sits in the Windows code (the completion loop, the handle and buffer lifetime, the share mode of the directory handles)
-   and in inotify's `IN_ISDIR` handling of the root: both are what the gate rows are for.
-2. **The macOS delivery delay is not a constant 11 ms.** Through the engine (a handle on a 160-node campaign, 300 in-place
-   rewrites, 3 runs) the delay from the write's return to the read that sees it is a median of 20.9 to 21.6 ms and a maximum of 21.8
-   to 25.5 ms, about twice the probe of the design note (which called `notify` directly); and the first change after a 208 000-file
-   working copy was made (a 16 000 x 10x clone) was **not delivered within 100 ms** (seen within 1 s; the next seven were seen
-   within 100 ms), so right after a bulk change the bound is not 11 ms and I cannot give one. Eliott's ruling (I10 holds up to the
-   delivery window on macOS) stands as written; `store.md` now states the measured figures and says the window is longer behind a
-   bulk change. This is a finding against the decision's number, not a deviation from it, and the choice to keep or tighten the
-   ruling is Eliott's.
-3. **The bench's changed-file cell could not run on the Mac under B**: its timed read follows the harness's own write at once, so the
+1. **The Windows host's engine tests are red on one test that needs a tool the host lacks, so Windows was not measured.** On `bic-msi`
+   `cargo test -p rdm-engine --locked` fails `store::rev_tracks_value_not_formatting` (`store.rs:414`, `jq` not found); every other
+   test of the run passes with `--no-fail-fast` (section 2). I changed no setting and installed nothing. A fix round decides between
+   `jq` on the host (the test's own comment names a native `jq.exe`, so the CI Windows runner has one), the test skipping when `jq` is
+   absent, or measuring Windows with the test known red. Until then the Windows backend has passed its own `notify` and `cache`
+   suites (the provoked-overflow, dropped-handle and recreate rows) but has no measurement: the stamp read (derived 0.36 ms), the
+   slopes, the burst and the value of `BURST` on the slowest host are open.
+2. **The macOS delivery delay measured 12.2 ms this round, not the 21 ms of round 1.** Through the engine (a 160-node campaign, 3 runs
+   of 300 rewrites) the delay from the write's return to the read that sees it is a median of 12.24 to 12.25 ms and a maximum of
+   12.32 to 12.50 ms, nothing missed (`data/mac/probe/window.txt`); round 1's 21 ms cannot be traced (its rows were lost) and is
+   not reproduced, so `store.md` now says 12.2 and 12.5 ms. What was reproduced: **the first change after a 208 000-file working
+   copy was made is not delivered within 100 ms** (seen within 1 s; `data/mac/probe/late.txt`, three fresh clones), so right after a
+   bulk change the bound is not 12 ms and I cannot give one. Eliott's ruling (I10 holds up to the delivery window on macOS) stands as
+   written; keeping or tightening it is his.
+3. **The bench's changed-file cell could not run on the Mac under B without a wait** (round 1, commit 6ab9144f; all nine rows of this round's Mac matrix and of the `dlb2` one were kept): its timed read follows the harness's own write at once, so the
    read found nothing and every row was excluded as a signature mismatch (`read: 1, 0; stat: 1, 0`), and with a 100 ms wait it still failed
    for the first change after the working copy. The untimed arm step now waits 2 s on macOS under `notify` (commit 6ab9144f); with it
    all nine rows kept (3 sizes, 3 runs). The window is measured on its own, section 4's probe and finding 2.
@@ -178,36 +238,41 @@ from 1 to 15 199 (every leaf the campaign has), 3 reps each, one handle per mode
 ## 6. Verdict against R08 section 3
 
 B is kept when its real ceiling is 2x or more on the warm read on every OS and the Linux fix shows zero missing files (both settled
-by the preconditions of this leaf), and its oracle passes on three OS. On the Mac the gain is 111 000x over A and 690 000x over
-the full check at the largest cell, and the oracle passes. **Verdict: kept on macOS; not decided on Linux and Windows**, where the
-oracle, the dropped-handle test, the overflow rows and the measurements are still to run. This is not a block: nothing run has
-failed. By the design's own rule, a Linux oracle miss turns B off there (A runs), and a Windows backend that cannot pass its
-oracle falls back to A with one `cfg`; both are decided by the runs this report lacks.
+by the preconditions of this leaf), and its oracle passes on three OS.
 
-For the next leaves: the warm read is flat and tiny, so the rest of a read is the rebuild (option E and the rebuild leaves), and
-the delivery delay on macOS is what an agent notices first. The snapshot option's readers can rely on `Reported`'s surface
-(`Backend::open`, `drain`, the gap set) if they share one watcher between handles.
+| OS | Warm read gain, B over A (inside a git repository) | Oracle | Verdict |
+|:--|:--|:--|:--|
+| macOS | 119 000x (5.0 million x outside one); 737 000x over `full` | green in round 1 and the fix round; not rerun here | **kept** |
+| Linux | 93 000x (693 000x outside one); 491 000x over `full` | `dlb2`: 72 passed, 0 failed, including the `git checkout` into a new record directory | **kept** |
+| Windows | not measured | `bic-msi`: 71 passed, 1 failed (`jq` missing from the host), `notify` 4 passed | **not decided**: a fix round decides what to do with the red test; by the design's own rule a Windows backend that cannot pass its oracle falls back to A with one `cfg` |
+
+For the next leaves: the warm read is flat and tiny on both hosts that ran, so the rest of a read is the rebuild (option E and the
+rebuild leaves), and the delivery delay on macOS is what an agent notices first. The snapshot option's readers can rely on
+`Reported`'s surface (`Backend::open`, `drain`, the gap set) if they share one watcher between handles.
 
 ## 7. Commands
 
-Hosts: Mac only. `RDM_BENCH_HOME=$HOME/rdm-bench-home`, `RDM_BENCH_SHA` the commit measured (5b7c106a7de4 for the matrix rows
-other than `warm_read_after_change`, 6ab9144feed0 for those), release binaries of `-p rdm-bench` (and `--features profile` for
-`warm_read_after_change` and `tree_rev`), run from the worktree root, one call per cell and size in a seeded shuffled order:
+Per host, `RDM_BENCH_SHA` is `be62ca6ffc1b` (head `be62ca6f`), `RDM_BENCH_RUSTC` the host's `rustc --version`, `RDM_BENCH_HOME` the
+bench home (on `dlb2` a scratch home with the masters copied in; the Mac's `~/rdm-bench-home`), release binaries of `-p rdm-bench`
+(`--features profile` for the profile-on cells), one call per row of `data/table_<host>.tsv` in that seeded shuffled order, by
+`data/run_matrix.sh` (the exact calls, the scratch `git init` for the stamp rows, the log lines with the load):
 
 ```
-rdm-bench matrix --host mac --cell <warm_read_nochange|warm_read_after_change|tree_rev> --nodes <160|1600|16000> --history <1|10> \
-  --runs 3 --read-setting <full|check_nodes|notify> --origin pilot --ignore-builders --filesystem apfs --av-state na \
+rdm-bench matrix --host <mac|dlb2> --cell <warm_read_nochange|warm_read_after_change|tree_rev> --nodes <160|1600|16000> --history <1|10> \
+  --runs 3 --read-setting <full|check_nodes|notify> --origin <pilot --ignore-builders|real> --filesystem <apfs|ext4> --av-state na \
   --out <dir> --accept-projection
 ```
 
-The git-stamp rows: the same call for `warm_read_nochange` 16 000 x 10x with a scratch `git init` (one committed marker file) in
-`RDM_BENCH_HOME`, removed afterwards. The scratch probe and its three modes (`window DIR REPS`, `late DIR`, `k DIR MODE K,K,K REPS`)
-are in `~/.local/share/rdm-read-path/store_b_notifications/probe/`.
+The probe (`window DIR REPS`, `late DIR`, `k DIR MODE K,K,K REPS`) is in `~/.local/share/rdm-read-path/store_b_notifications/probe/`,
+built in a scratch copy of the source with `BURST` raised to 65 536 (`cargo build --release --offline -p b-probe`). Mac: `k` on
+a `cp -cR` clone of the 16 000 x 10x master per mode, `window` 3 x 300 on a 160-node clone, `late` on three clones. Tests: `cargo test -p rdm-engine
+--locked` on `dlb2` and `bic-msi` from a scratch copy of `git archive be62ca6f`, one target under the host scratch.
 
 ## What was deleted and what was left
 
-Deleted: the scratchpad's masters clones (`w160`, `wk`), the probe tree, the matrix outputs, the three release binaries, the
-scratch `.git` in the bench home. Left on purpose: `~/rdm-bench-home/masters/n160-h1-...-gc6c094b823ae1805`,
-`n160-h10-...-gc6c094b823ae1805` and their working copies, which the matrix generated for the two 160-node sizes (the shared
-cache the other leaves use), and the state notes and the probe source under `~/.local/share/rdm-read-path/store_b_notifications/`.
-Nothing was created on dlb2 or bic-msi.
+Deleted this round: on `dlb2` the whole `~/rdm-redesign/store_b_notifications` (3.1 GB: source, target, binaries, the home with the
+copied masters, outputs); on `bic-msi` the whole `%USERPROFILE%\rdm-redesign\store_b_notifications` (source, target) and the `sbn_del.exit`
+marker; on the Mac the scratchpad directory (source tarball, probe tree, binaries, clones, outputs) and the probe's artifacts in the
+shared target. Left on purpose: the state notes and the probe source under `~/.local/share/rdm-read-path/store_b_notifications/`,
+and on the Mac `~/rdm-bench-home` as it was (masters and working copies of the matrix, shared with the other leaves). On `dlb2` the
+shared `~/rdm-bench-home` and `~/gen16k*` were not touched (the masters were copied from it, read only).
