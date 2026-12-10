@@ -492,6 +492,11 @@ globs = [
     "crates/rdm-engine/src/**",
     "crates/rdm-engine/tests/**",
     "__design__/rdm/store.md",
+    # Granted at the design go (Eliott's decisions, 2026-12-10), from store_a_check (done at 485a8238): a new
+    # ReadPath variant must be matched in the warm read's expected calls, and read_setting.allowed_values
+    # must equal ReadPath::ALL.
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/study/dictionary.json",
     "__reports__/rdm_read_path_efficiency/leaves/store_b_notifications/**",
 ]
 
