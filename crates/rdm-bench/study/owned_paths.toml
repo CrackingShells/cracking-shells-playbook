@@ -515,6 +515,10 @@ globs = [
     # must be matched in the warm read's expected calls, and read_setting.allowed_values must equal ReadPath::ALL.
     "crates/rdm-bench/src/cells/read.rs",
     "crates/rdm-bench/study/dictionary.json",
+    # Granted at the step 3 go: the 30-reader cell must open a SnapshotReader under read_setting=snapshot
+    # (a CachedCampaign would time the 1 GB handle E removes), and the write cells may need the same arm.
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/write.rs",
 ]
 
 [owner.p1_rerun_after_ab]
