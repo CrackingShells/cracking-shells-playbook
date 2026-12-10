@@ -511,6 +511,10 @@ globs = [
     # Eliott, 2026-12-10: compare a mapped read with a positional read (no unsafe, no new
     # dependency) before choosing; the comparison probe lives here and is deleted after.
     "probes/snapshot_read/**",
+    # Granted at the build hand-back (c404bfbf), as for the earlier read settings: a new ReadPath variant
+    # must be matched in the warm read's expected calls, and read_setting.allowed_values must equal ReadPath::ALL.
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/study/dictionary.json",
 ]
 
 [owner.p1_rerun_after_ab]
