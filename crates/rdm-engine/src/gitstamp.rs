@@ -55,6 +55,17 @@ impl GitStamp {
         Some(Self { head, index, seen })
     }
 
+    /// The signature of `HEAD` and `index` as last seen, which is taken before the files it
+    /// guards are read.
+    pub(crate) fn seen(&self) -> [Option<FileStat>; 2] {
+        self.seen
+    }
+
+    /// The signature of `HEAD` and `index` now, without moving what was last seen.
+    pub(crate) fn current(&self) -> [Option<FileStat>; 2] {
+        [stat_of(&self.head), stat_of(&self.index)]
+    }
+
     /// Whether `HEAD` or `index` changed since the last call, and the stamp now taken. A file that
     /// appears or disappears is a change.
     pub(crate) fn moved(&mut self) -> bool {

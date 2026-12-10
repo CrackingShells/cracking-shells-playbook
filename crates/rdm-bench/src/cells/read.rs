@@ -310,7 +310,7 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     // made (measured, `01-report.md`), when fseventsd is still behind. The timed read would find nothing
     // to read, so the window is waited out here, outside the timing, with room to spare. Linux and
     // Windows read the events at the read and wait for nothing.
-    if cfg!(target_os = "macos") && super::read_path() == ReadPath::Notify {
+    if cfg!(target_os = "macos") && super::read_path().notifies() {
         std::thread::sleep(Duration::from_secs(2));
     }
     Ok(())
@@ -405,7 +405,7 @@ pub(super) fn warm_calls(shape: &Shape) -> Calls {
             stat: if cfg!(windows) { 0 } else { shape.nodes },
             ..Calls::default()
         },
-        ReadPath::Notify => Calls::default(),
+        ReadPath::Notify | ReadPath::Snapshot => Calls::default(),
     }
 }
 
@@ -427,7 +427,7 @@ pub(super) fn changed_calls(shape: &Shape) -> Calls {
     // more `stat` before it is read. Under `notify` the file the OS named is statted once and read.
     let confirm = u64::from(matches!(
         super::read_path(),
-        ReadPath::CheckNodes | ReadPath::Notify
+        ReadPath::CheckNodes | ReadPath::Notify | ReadPath::Snapshot
     ));
     Calls {
         read: 1,

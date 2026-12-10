@@ -42,6 +42,10 @@ pub enum ReadPath {
     /// at the next read, except on macOS, where FSEvents delivers it tens of milliseconds after the change,
     /// longer behind a bulk change (`store.md`, §Cache).
     Notify,
+    /// [`ReadPath::Notify`]'s reads, and after each write one step more under the lock: the snapshot
+    /// file `.rdm/snapshot` is brought up to the files, so that [`crate::snapshot::SnapshotReader`]s
+    /// in other processes answer from it with no store of their own (`store.md`, §Snapshot).
+    Snapshot,
 }
 
 impl ReadPath {
@@ -50,7 +54,7 @@ impl ReadPath {
     /// The compiler does not check that a variant is listed here: `name` and `Store::refresh` must
     /// handle every variant, but `ALL` is a plain list. A variant left out is never run by the
     /// oracle and never parsed by [`ReadPath::from_name`].
-    pub const ALL: &'static [Self] = &[Self::Full, Self::CheckNodes, Self::Notify];
+    pub const ALL: &'static [Self] = &[Self::Full, Self::CheckNodes, Self::Notify, Self::Snapshot];
 
     /// The name the bench writes in its CSV and takes on its command line. Exhaustive, so a new
     /// variant has to be named.
@@ -60,7 +64,14 @@ impl ReadPath {
             Self::Full => "full",
             Self::CheckNodes => "check_nodes",
             Self::Notify => "notify",
+            Self::Snapshot => "snapshot",
         }
+    }
+
+    /// Whether reads under this setting ask the OS which files changed.
+    #[must_use]
+    pub const fn notifies(self) -> bool {
+        matches!(self, Self::Notify | Self::Snapshot)
     }
 
     /// The variant of [`ReadPath::ALL`] called `name`, if any.
@@ -85,6 +96,10 @@ pub struct Options {
     pub clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
     /// How a read revalidates the cache (see [`ReadPath`]).
     pub read_path: ReadPath,
+    /// How long a page of the snapshot that a newer one replaced is left alone before it is
+    /// written again: a reader that was slow to read it must find its stamp changed, not new bytes
+    /// under the old one (`store.md`, §Snapshot). Zero is for the torn-read guard.
+    pub snapshot_grace: Duration,
 }
 
 impl Default for Options {
@@ -96,6 +111,7 @@ impl Default for Options {
             rng: Box::new(OsRng),
             clock: Box::new(SystemTime::now),
             read_path: ReadPath::default(),
+            snapshot_grace: Duration::from_secs(2),
         }
     }
 }
@@ -181,6 +197,54 @@ impl OpIndex {
     }
 }
 
+/// The `(node id, item id)` pairs that `amendments` removed: a mark may still name one of them.
+pub(crate) fn removed_items<'a>(
+    amendments: impl Iterator<Item = &'a Amendment>,
+) -> BTreeSet<(String, String)> {
+    amendments
+        .flat_map(|a| &a.changes)
+        .filter(|c| c.op == ChangeOp::Remove)
+        .filter_map(|c| {
+            let item = serde_json::to_value(c.item_id.as_ref()?).ok()?;
+            Some((c.node_id.to_string(), item.as_str()?.to_owned()))
+        })
+        .collect()
+}
+
+/// The `mark_target` diagnostics of one node, given what the amendments removed. Depends on the node
+/// and on the amendments that name it, nothing else.
+pub(crate) fn mark_diagnostics_of(
+    node: &Node,
+    removed: &BTreeSet<(String, String)>,
+) -> Vec<Diagnostic> {
+    let value = serde_json::to_value(node).unwrap_or(serde_json::Value::Null);
+    let held: BTreeSet<&str> = ["preconditions", "success_gates"]
+        .iter()
+        .filter_map(|k| value.get(*k).and_then(serde_json::Value::as_array))
+        .flatten()
+        .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
+        .collect();
+    let marks = value.get("marks").and_then(serde_json::Value::as_array);
+    let mut out = Vec::new();
+    for (i, mark) in marks.into_iter().flatten().enumerate() {
+        let target = mark
+            .get("criterion_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !held.contains(target) && !removed.contains(&(node.id().to_string(), target.to_owned()))
+        {
+            out.push(Diagnostic {
+                file: RecordKind::Node.logical(&node.id()),
+                rule: Rule::MarkTarget,
+                detail: format!(
+                    "/marks/{i} names the criterion {target}, which the file does not hold"
+                ),
+            });
+        }
+    }
+    out
+}
+
 /// An open campaign.
 pub struct Store {
     pub(crate) root: PathBuf,
@@ -191,6 +255,8 @@ pub struct Store {
     pub(crate) entries: Entries,
     /// What the last recovery did, kept until the next one.
     pub(crate) last_recovered: Option<crate::write::Recovered>,
+    /// The pages of the snapshot this handle replaced lately, under [`ReadPath::Snapshot`].
+    pub(crate) pool: crate::snapshot::Pool,
 }
 
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
@@ -218,7 +284,7 @@ impl Store {
         if options.read_path != ReadPath::Full {
             entries.watch_git(&root);
         }
-        if options.read_path == ReadPath::Notify {
+        if options.read_path.notifies() {
             entries.arm_watch(&root);
         }
         entries.revalidate(&*options.fs, &root)?;
@@ -230,6 +296,7 @@ impl Store {
             state,
             entries,
             last_recovered: None,
+            pool: crate::snapshot::Pool::default(),
         })
     }
 
@@ -245,7 +312,7 @@ impl Store {
             ReadPath::CheckNodes => self
                 .entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?,
-            ReadPath::Notify => self
+            ReadPath::Notify | ReadPath::Snapshot => self
                 .entries
                 .revalidate_notified(&*self.options.fs, &self.root)?,
         }
@@ -259,7 +326,7 @@ impl Store {
     /// # Errors
     /// As [`Store::refresh`].
     pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
-        if cfg!(target_os = "macos") && self.options.read_path == ReadPath::Notify {
+        if cfg!(target_os = "macos") && self.options.read_path.notifies() {
             self.entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
             return self.rebuild_if_stale();
@@ -313,46 +380,12 @@ impl Store {
     /// One `mark_target` per mark that names a criterion neither in its file nor in an amendment
     /// that removed it: a mark is a declared id link like a reference.
     fn mark_diagnostics(&self) -> Vec<Diagnostic> {
-        let removed: BTreeSet<(String, String)> = self
-            .state
-            .amendments
-            .values()
-            .flat_map(|a| &a.changes)
-            .filter(|c| c.op == ChangeOp::Remove)
-            .filter_map(|c| {
-                let item = serde_json::to_value(c.item_id.as_ref()?).ok()?;
-                Some((c.node_id.to_string(), item.as_str()?.to_owned()))
-            })
-            .collect();
-        let mut out = Vec::new();
-        for node in self.state.campaign.nodes() {
-            let value = serde_json::to_value(node).unwrap_or(serde_json::Value::Null);
-            let held: BTreeSet<&str> = ["preconditions", "success_gates"]
-                .iter()
-                .filter_map(|k| value.get(*k).and_then(serde_json::Value::as_array))
-                .flatten()
-                .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
-                .collect();
-            let marks = value.get("marks").and_then(serde_json::Value::as_array);
-            for (i, mark) in marks.into_iter().flatten().enumerate() {
-                let target = mark
-                    .get("criterion_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                if !held.contains(target)
-                    && !removed.contains(&(node.id().to_string(), target.to_owned()))
-                {
-                    out.push(Diagnostic {
-                        file: RecordKind::Node.logical(&node.id()),
-                        rule: Rule::MarkTarget,
-                        detail: format!(
-                            "/marks/{i} names the criterion {target}, which the file does not hold"
-                        ),
-                    });
-                }
-            }
-        }
-        out
+        let removed = removed_items(self.state.amendments.values());
+        self.state
+            .campaign
+            .nodes()
+            .flat_map(|node| mark_diagnostics_of(node, &removed))
+            .collect()
     }
 
     /// The op index: which records carry each `op_id` (`store.md`, §Cache).

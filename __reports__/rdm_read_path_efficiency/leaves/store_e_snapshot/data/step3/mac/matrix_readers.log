@@ -1,0 +1,40 @@
+== r_node_p30 22:24:27 22:24  up 14:03, 2 users, load averages: 2.68 2.67 4.31
+projected 6m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 2.8 us a file, copy 0.0 us a file)
+  conc_procs_p30_w0 16000x10: 3 runs, 6m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.64
+projected 6m against actual 3m (wall clock, ratio 0.47)
+  concurrency: projected 392.4 s, actual 181.6 s
+   exit 0 22:27:55
+== r_node_p1 22:27:55 22:27  up 14:06, 2 users, load averages: 22.74 11.16 7.47
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 2.8 us a file, copy 0.0 us a file)
+  conc_procs_p1_w0 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.60
+projected 1m against actual 3m (wall clock, ratio 1.91)
+  concurrency: projected 95.8 s, actual 181.3 s
+   exit 0 22:31:23
+== r_rev_p1 22:31:23 22:31  up 14:10, 2 users, load averages: 3.87 7.11 6.50
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.0 us a file, copy 0.0 us a file)
+  conc_procs_p1_w0 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.63
+projected 1m against actual 3m (wall clock, ratio 1.92)
+  concurrency: projected 95.8 s, actual 181.1 s
+   exit 0 22:34:52
+== r_amend_p1 22:34:52 22:34  up 14:13, 2 users, load averages: 2.71 4.91 5.67
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 3.2 us a file, copy 0.0 us a file)
+  conc_procs_p1_w0 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.61
+projected 1m against actual 3m (wall clock, ratio 1.91)
+  concurrency: projected 95.8 s, actual 181.1 s
+   exit 0 22:38:19
+== r_tree_p1 22:38:19 22:38  up 14:17, 2 users, load averages: 2.59 3.78 5.02
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.6 us a file, copy 0.0 us a file)
+  conc_procs_p1_w0 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.61
+projected 1m against actual 3m (wall clock, ratio 1.92)
+  concurrency: projected 95.8 s, actual 181.0 s
+   exit 0 22:41:48

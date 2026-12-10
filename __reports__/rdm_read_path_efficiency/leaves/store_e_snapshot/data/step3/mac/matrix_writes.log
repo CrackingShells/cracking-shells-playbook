@@ -1,0 +1,48 @@
+== w_snapshot_create 22:12:55 22:12  up 13:51, 2 users, load averages: 3.04 3.86 6.49
+projected 32s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 3.1 us a file, copy 0.0 us a file)
+  write_create_process 16000x10: 3 runs, 30s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=2.49
+projected 32s against actual 1m (wall clock, ratio 2.98)
+  write: projected 30.3 s, actual 87.0 s
+   exit 0 22:14:54
+== w_snapshot_replace 22:14:54 22:14  up 13:53, 2 users, load averages: 2.63 3.48 5.99
+projected 31s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 2.8 us a file, copy 0.0 us a file)
+  write_replace_process 16000x10: 3 runs, 30s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.15
+projected 31s against actual 1m (wall clock, ratio 2.78)
+  write: projected 30.3 s, actual 82.4 s
+   exit 0 22:16:45
+== w_snapshot_delete 22:16:45 22:16  up 13:55, 2 users, load averages: 2.66 3.20 5.57
+projected 42s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 2.8 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 40s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=4.13
+projected 42s against actual 1m (wall clock, ratio 2.49)
+  write: projected 40.4 s, actual 95.5 s
+   exit 0 22:18:52
+== w_notify_create 22:18:52 22:18  up 13:57, 2 users, load averages: 3.20 3.27 5.28
+projected 31s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 2.8 us a file, copy 0.0 us a file)
+  write_create_process 16000x10: 3 runs, 30s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.61
+projected 31s against actual 1m (wall clock, ratio 2.61)
+  write: projected 30.3 s, actual 77.5 s
+   exit 0 22:20:38
+== w_notify_replace 22:20:38 22:20  up 13:59, 2 users, load averages: 2.45 2.98 4.92
+projected 31s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 2.8 us a file, copy 0.0 us a file)
+  write_replace_process 16000x10: 3 runs, 30s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.61
+projected 31s against actual 1m (wall clock, ratio 2.59)
+  write: projected 30.3 s, actual 77.3 s
+   exit 0 22:22:22
+== w_notify_delete 22:22:22 22:22  up 14:01, 2 users, load averages: 2.26 2.74 4.60
+projected 42s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 2s (this host: walk 4.0 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 40s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.60
+projected 42s against actual 1m (wall clock, ratio 2.17)
+  write: projected 40.4 s, actual 86.7 s
+   exit 0 22:24:17

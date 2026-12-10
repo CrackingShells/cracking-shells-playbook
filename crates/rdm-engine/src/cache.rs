@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rdm_schema::campaign::{Campaign, Diagnostic};
-use rdm_schema::error::{Rule, StoreError};
+use rdm_schema::error::StoreError;
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, Rev};
 use rdm_schema::ops::{
     BatchOp, CommentOp, Commented, CreateOp, DeleteOp, Deleted, OpResult, Receipt, RelocateOp,
@@ -26,7 +26,7 @@ use rdm_schema::stored::{Amendment, Comment, Node};
 use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
 use crate::gitstamp::GitStamp;
-use crate::layout::RecordKind;
+use crate::layout::{RecordKind, check_stem};
 use crate::links::ReverseIndex;
 use crate::rev;
 use crate::store::{OpIndex, Options, State, Store, io_error};
@@ -40,10 +40,16 @@ pub(crate) const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 /// Whether a file with this modification time, read at `read_at`, could still be changed again
 /// within the same timestamp tick. A modification time in the future is also racy.
-fn is_racy(mtime: SystemTime, read_at: SystemTime) -> bool {
+pub(crate) fn is_racy(mtime: SystemTime, read_at: SystemTime) -> bool {
     read_at
         .duration_since(mtime)
         .map_or(true, |age| age < RACY_WINDOW)
+}
+
+/// Whether a file whose signature was recorded as `recorded` (and `racy` then) is unchanged now that
+/// it is statted as `now`: the one comparison every read path makes, so a racy entry is never kept.
+pub(crate) fn kept(recorded: &FileStat, racy: bool, now: &FileStat) -> bool {
+    !racy && recorded == now
 }
 
 /// A deterministic fingerprint of a file's bytes, to tell a re-read that found nothing new from
@@ -146,14 +152,9 @@ fn listed_raw(fs: &dyn Fs, root: &Path, record: RecordKind) -> Result<Vec<String
 }
 
 /// The file names of a directory that a loader reads: `<id>.json` and no other, sorted.
-fn listed(
-    fs: &dyn Fs,
-    root: &Path,
-    record: RecordKind,
-    keep: fn(&str) -> bool,
-) -> Result<Vec<String>, StoreError> {
+fn listed(fs: &dyn Fs, root: &Path, record: RecordKind) -> Result<Vec<String>, StoreError> {
     let mut names = listed_raw(fs, root, record)?;
-    names.retain(|n| RecordKind::id_of_file(n).is_some_and(keep));
+    names.retain(|n| record.is_record_file(n));
     Ok(names)
 }
 
@@ -162,17 +163,26 @@ fn listed_with_stat(
     fs: &dyn Fs,
     root: &Path,
     record: RecordKind,
-    keep: fn(&str) -> bool,
 ) -> Result<(Vec<String>, Vec<FileStat>), StoreError> {
     let dir = record.dir();
     match fs.list_dir_stat(&record.dir_path(root)) {
         Ok(rows) => Ok(rows
             .into_iter()
-            .filter(|(n, _)| RecordKind::id_of_file(n).is_some_and(keep))
+            .filter(|(n, _)| record.is_record_file(n))
             .unzip()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
         Err(e) => Err(io_error(dir, &e)),
     }
+}
+
+/// The files a loader reads in the directory of `record`, sorted, each with the signature the
+/// listing reports: what the snapshot's sweep compares with the signatures it holds.
+pub(crate) fn listed_files(
+    fs: &dyn Fs,
+    root: &Path,
+    record: RecordKind,
+) -> Result<(Vec<String>, Vec<FileStat>), StoreError> {
+    listed_with_stat(fs, root, record)
 }
 
 /// How one directory's files are judged on a revalidation.
@@ -193,26 +203,22 @@ enum Check {
 /// of it gives its id and what is kept with it.
 struct Dir<T, A> {
     record: RecordKind,
-    keep: fn(&str) -> bool,
     id_of: fn(&T) -> String,
     aux_of: fn(&T) -> A,
 }
 
 const NODES: Dir<Node, Rev> = Dir {
     record: RecordKind::Node,
-    keep: NodeId::is_valid,
     id_of: node_id_of,
     aux_of: rev::rev,
 };
 const COMMENTS: Dir<Comment, ()> = Dir {
     record: RecordKind::Comment,
-    keep: CommentId::is_valid,
     id_of: |c| c.id.to_string(),
     aux_of: |_| (),
 };
 const AMENDMENTS: Dir<Amendment, ()> = Dir {
     record: RecordKind::Amendment,
-    keep: AmendmentId::is_valid,
     id_of: |a| a.id.to_string(),
     aux_of: |_| (),
 };
@@ -253,8 +259,7 @@ fn load_file<T: Stored, A>(
     };
     if !force
         && let Some(e) = prev
-        && e.stat == stat
-        && !e.racy
+        && kept(&e.stat, e.racy, &stat)
     {
         return Ok(Loaded::Kept);
     }
@@ -290,13 +295,7 @@ fn load_file<T: Stored, A>(
     };
     let stem = RecordKind::id_of_file(name).unwrap_or(name);
     let held = (kind.id_of)(&decoded.value);
-    if held != stem {
-        return Err(StoreError::invalid(
-            &file,
-            Rule::FileIdMismatch,
-            format!("the file is named {stem} and holds the id {held}"),
-        ));
-    }
+    check_stem(&file, stem, &held)?;
     let aux = {
         crate::span!(crate::span::COMPUTE, "load_file.rev");
         (kind.aux_of)(&decoded.value)
@@ -324,7 +323,7 @@ fn sync_kind<T: Stored, A>(
 ) -> Result<bool, StoreError> {
     crate::span!(crate::span::IO, "sync_kind");
     let (names, listed_stats) = match check {
-        Check::Listing => listed_with_stat(fs, root, kind.record, kind.keep)?,
+        Check::Listing => listed_with_stat(fs, root, kind.record)?,
         Check::Name => {
             let mut names = listed_raw(fs, root, kind.record)?;
             // The usual read finds the names it holds: nothing to load, drop or check. A name that is
@@ -337,16 +336,16 @@ fn sync_kind<T: Stored, A>(
                     held.next();
                     true
                 } else {
-                    !RecordKind::id_of_file(n).is_some_and(kind.keep)
+                    !kind.record.is_record_file(n)
                 }
             }) && held.peek().is_none();
             if unchanged {
                 return Ok(false);
             }
-            names.retain(|n| RecordKind::id_of_file(n).is_some_and(kind.keep));
+            names.retain(|n| kind.record.is_record_file(n));
             (names, Vec::new())
         }
-        Check::Stat => (listed(fs, root, kind.record, kind.keep)?, Vec::new()),
+        Check::Stat => (listed(fs, root, kind.record)?, Vec::new()),
     };
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
@@ -364,7 +363,9 @@ fn sync_kind<T: Stored, A>(
                 Check::Stat => false,
                 Check::Name => true,
                 Check::Listing => table.rows.get(i).is_some_and(|(_, e)| {
-                    !e.racy && listed_stats.get(at).is_some_and(|l| *l == e.stat)
+                    listed_stats
+                        .get(at)
+                        .is_some_and(|l| kept(&e.stat, e.racy, l))
                 }),
             };
         if trusted {
@@ -430,7 +431,7 @@ fn reread_file<T: Stored, A>(
     name: &str,
     read_at: SystemTime,
 ) -> Result<bool, StoreError> {
-    if !RecordKind::id_of_file(name).is_some_and(kind.keep) {
+    if !kind.record.is_record_file(name) {
         return Ok(false);
     }
     let path = kind.record.dir_path(root).join(name);
@@ -492,6 +493,12 @@ impl Entries {
         self.revalidate(fs, root)?;
         self.verify_pending = false;
         Ok(())
+    }
+
+    /// The git stamp as last seen, before the files it guards were read; `[None, None]` when the
+    /// campaign is in no repository.
+    pub(crate) fn git_seen(&self) -> [Option<FileStat>; 2] {
+        self.git.as_ref().map_or([None, None], GitStamp::seen)
     }
 
     /// Arms the git stamp of the campaign at `root`, before the first walk.
@@ -624,6 +631,25 @@ impl Entries {
             self.generation += 1;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Calls `f` for each file of `record`, in name order, with its signature, whether it is racy
+    /// and the digest of its bytes: what the snapshot keeps to tell later that a file changed.
+    pub(crate) fn each_file(
+        &self,
+        record: RecordKind,
+        mut f: impl FnMut(&str, &FileStat, bool, u64),
+    ) {
+        fn walk<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u64)) {
+            for (name, e) in &t.rows {
+                f(name, &e.stat, e.racy, e.digest);
+            }
+        }
+        match record {
+            RecordKind::Node => walk(&self.nodes, &mut f),
+            RecordKind::Comment => walk(&self.comments, &mut f),
+            RecordKind::Amendment => walk(&self.amendments, &mut f),
+        }
     }
 
     /// Whether the derived views lag the entries.
@@ -936,6 +962,21 @@ impl CachedCampaign {
     #[must_use]
     pub fn watching(&self) -> bool {
         self.store.entries.watch.as_ref().is_some_and(Watch::armed)
+    }
+
+    /// Publishes the whole campaign to the shared snapshot `.rdm/snapshot` under the writer lock,
+    /// after reading it again, whatever the read setting of this handle.
+    ///
+    /// # Errors
+    /// `Locked`, `Io`, and as [`CachedCampaign::read`].
+    pub fn publish_snapshot(&mut self) -> Result<(), StoreError> {
+        crate::span!(crate::span::CALL, "cached.publish_snapshot");
+        self.store.publish_snapshot()
+    }
+
+    /// [`CachedCampaign::publish_snapshot`] for a process that holds the writer lock already.
+    pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
+        self.store.publish_snapshot_held(at_ms)
     }
 
     /// What the last recovery did.

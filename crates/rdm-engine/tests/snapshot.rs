@@ -1,0 +1,211 @@
+//! Guards of the shared snapshot that the oracle of `cache.rs` cannot hold. That oracle runs the
+//! snapshot's reader, one kept open and one opened after each change, against a cold open; these
+//! rows hold what it does not see: a page torn by a writer that died, changes the OS did not report,
+//! a lock the reader could not get, and one process building the snapshot for all.
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
+use common::campaign::*;
+use common::hooked::{At, observing, options_with};
+use rdm_engine::cache::CachedCampaign;
+use rdm_engine::lock::WriterLock;
+use rdm_engine::snapshot::{SnapshotReader, plant_foreign_hash, plant_torn_page};
+use rdm_engine::store::{Options, ReadPath};
+use rdm_schema::ops::CommentOp;
+
+fn writer_options() -> Options {
+    Options {
+        read_path: ReadPath::Snapshot,
+        ..Options::default()
+    }
+}
+
+/// Bug caught: a reader that trusts the bytes of a page without the stamp the table promised. A
+/// writer that died after it stamped a page and before it finished its bytes leaves a page whose
+/// stamp is new and whose first half is garbage; no root names that stamp. The reader must see the
+/// stamp disagree, start again, and then give the snapshot up for a store of its own, with the right
+/// answer. The bundle checksum would also reject the bytes, so the guard reads the counters: it is
+/// the stamp that stopped the read, and no garbled bundle reached its checksum.
+#[test]
+fn a_torn_page_is_stopped_by_its_stamp() {
+    let disk = Disk::with(&base());
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    writer.publish_snapshot().unwrap();
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    assert!(!reader.is_fallback(), "the reader found the snapshot");
+    let want = reader.node(&nid(3)).unwrap().value;
+
+    plant_torn_page(&disk.root, &nid(3)).unwrap();
+    let got = reader.node(&nid(3)).unwrap();
+
+    assert_eq!(got.value, want, "the answer is the node as it is on disk");
+    let stats = reader.stats();
+    assert!(
+        stats.stamp_retries > 0,
+        "the stamp check saw the torn page: {stats:?}"
+    );
+    assert_eq!(
+        stats.checksum_failures, 0,
+        "no torn bytes reached a checksum: {stats:?}"
+    );
+    assert!(reader.is_fallback(), "the reader gave the torn snapshot up");
+}
+
+/// Bug caught: a read that relies on the watcher, or on a publish, to learn of a change. Edits the
+/// OS reported to nobody (the reader's watcher is refused) and that no writer published: a hand edit
+/// is seen by the first read of that node from the signature of its file (one light republish takes
+/// it), and a comment another process wrote is in the first `comments_of` after it, not flagged
+/// stale, because with no report to go by the reader looks at the directory.
+#[test]
+fn an_edit_and_a_comment_the_watcher_did_not_report_are_seen() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    reader.refuse_watch();
+    let before = reader.rev(&nid(3)).unwrap().value;
+    assert_eq!(reader.comments_of(&nid(3)).unwrap().value, Some(vec![]));
+
+    rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    let node = reader.node(&nid(3)).unwrap();
+    assert!(!node.stale);
+    let Some(rdm_schema::stored::Node::Leaf(leaf)) = node.value else {
+        panic!("node 3 is a leaf");
+    };
+    assert_eq!(leaf.goal, "an edited goal");
+    assert_ne!(reader.rev(&nid(3)).unwrap().value, before);
+    assert!(!reader.is_fallback());
+    assert_eq!(
+        reader.stats().republishes,
+        1,
+        "one light republish took the edit"
+    );
+
+    let mut other = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    other
+        .comment(req(
+            None,
+            None,
+            CommentOp {
+                node_id: nid(3),
+                text: vec!["new".into()],
+            },
+        ))
+        .unwrap();
+    let got = reader.comments_of(&nid(3)).unwrap();
+    assert!(!got.stale);
+    assert_eq!(got.value.map(|c| c.len()), Some(1), "the new comment file");
+}
+
+fn cold_tree_rev(disk: &Disk) -> rdm_schema::ids::TreeRev {
+    let mut cold = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    cold.read().unwrap().tree_rev()
+}
+
+/// A snapshot published over the aged files of `disk`, by a handle that is then dropped.
+fn published(disk: &Disk) {
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    writer.publish_snapshot().unwrap();
+}
+
+/// Bug caught (fix round 1, finding 1): names the watcher reported, drained by a call whose
+/// republish then ran out of lock wait, are lost, and the next call about the tree answers the old
+/// snapshot without a flag. With the lock held by another process the call is stale; once it is
+/// free the next tree call is exact.
+#[test]
+fn a_change_seen_before_a_lock_timeout_is_not_lost() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    let options = Options {
+        lock_timeout: Duration::from_millis(50),
+        ..Options::default()
+    };
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options).unwrap();
+    reader.tree_rev().unwrap();
+
+    rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    std::thread::sleep(Duration::from_millis(300));
+    let lock = WriterLock::acquire(&disk.root, Duration::ZERO, b"test").unwrap();
+    assert!(reader.tree_rev().unwrap().stale, "the lock was not free");
+    drop(lock);
+
+    let got = reader.tree_rev().unwrap();
+    assert!(!got.stale);
+    assert_eq!(got.value, cold_tree_rev(&disk), "the edit is in the answer");
+}
+
+/// Bug caught (finding 3, and the open path): a structural change an outside process made, or a
+/// snapshot of another hash that every reader finds as it opens, is built by each reader that
+/// notices it, a store of its own each. The reads are slowed so that the readers meet at the lock;
+/// exactly one builds and the others find the result, holding no store while they wait.
+#[test]
+fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
+    for foreign in [false, true] {
+        let disk = Disk::with(&base());
+        age(&disk.root);
+        published(&disk);
+        if foreign {
+            plant_foreign_hash(&disk.root).unwrap();
+        }
+        let (n, builds) = (4, Arc::new(AtomicUsize::new(0)));
+        let node_reads = Arc::new(AtomicUsize::new(0));
+        let (opened, changed) = (Arc::new(Barrier::new(n + 1)), Arc::new(Barrier::new(n + 1)));
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..n)
+                .map(|_| {
+                    let (root, builds) = (disk.root.clone(), Arc::clone(&builds));
+                    let (opened, changed) = (Arc::clone(&opened), Arc::clone(&changed));
+                    let reads = Arc::clone(&node_reads);
+                    scope.spawn(move || {
+                        let slow = observing(move |at, p| {
+                            if at == At::Read {
+                                std::thread::sleep(Duration::from_millis(40));
+                                if p.ends_with(file(3)) {
+                                    reads.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                        });
+                        let mut reader =
+                            SnapshotReader::open(&root, &name("demo"), options_with(slow)).unwrap();
+                        opened.wait();
+                        changed.wait();
+                        let got = reader.tree_rev().unwrap();
+                        builds.fetch_add(
+                            usize::try_from(reader.stats().full_publishes).unwrap(),
+                            Ordering::SeqCst,
+                        );
+                        assert!(!reader.is_fallback());
+                        got
+                    })
+                })
+                .collect();
+            opened.wait();
+            if !foreign {
+                disk.write(&leaf_n(9, "gamma", 2, "x"));
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            changed.wait();
+            let want = cold_tree_rev(&disk);
+            for h in handles {
+                let got = h.join().unwrap();
+                assert!(!got.stale);
+                assert_eq!(got.value, want);
+            }
+        });
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "one build, not one each (foreign: {foreign})"
+        );
+        if foreign {
+            assert_eq!(
+                node_reads.load(Ordering::SeqCst),
+                1,
+                "one store read the files, the others held none"
+            );
+        }
+    }
+}

@@ -1,0 +1,3 @@
+snapshot_reader pid=348173 call=node ReaderStats { stamp_retries: 0, checksum_failures: 0, fallbacks: 0, republishes: 0, full_publishes: 0, stale_answers: 0, calls: 671506, check_ns: 7957158175 } fallback=None
+snapshot_reader pid=348404 call=node ReaderStats { stamp_retries: 0, checksum_failures: 0, fallbacks: 0, republishes: 0, full_publishes: 0, stale_answers: 0, calls: 675246, check_ns: 7886969112 } fallback=None
+snapshot_reader pid=348568 call=node ReaderStats { stamp_retries: 0, checksum_failures: 0, fallbacks: 0, republishes: 0, full_publishes: 0, stale_answers: 0, calls: 677355, check_ns: 7924351125 } fallback=None

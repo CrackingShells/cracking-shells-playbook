@@ -30,7 +30,7 @@ pub fn soak_cases(default: u32) -> u32 {
 /// (`store.md`, §Cache), so an earlier read does not see it. A wait well past the usual window;
 /// Linux and Windows read the events at the read and wait for nothing.
 pub fn after_delivery(path: rdm_engine::store::ReadPath) {
-    if cfg!(target_os = "macos") && path == rdm_engine::store::ReadPath::Notify {
+    if cfg!(target_os = "macos") && path.notifies() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }

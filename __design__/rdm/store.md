@@ -164,7 +164,7 @@ the table gains one row per kind that gets an id).
 
 ## Reads
 
-Readers take no lock and write nothing (I11).
+Readers take no lock and write nothing (I11), with one exception that only a `SnapshotReader` makes: it takes the lock to bring `.rdm/snapshot` up to the files (Snapshot).
 
 1. List `nodes/` and read every matching file whole (the cache turns this into a revalidation, see Cache).
 2. Decode each file through the version chain. A file whose `schema_version` is newer than the binary's, whether the higher part is X or Y of `0.X.Y` (the whole triple is compared), fails with `NewerFormat { found, supported, .. }` before anything else in it is parsed.
@@ -201,7 +201,7 @@ read tries again. The store's own writes never do this.
 
 **Technique:** one advisory whole-file lock per campaign on `.rdm/lock`, taken with the `fs4` crate
 (Probe answers), held for the write window only: from before recovery to after the cache update.
-The kernel releases it when the process dies, so no stale lock exists. Readers never touch it.
+The kernel releases it when the process dies, so no stale lock exists. Readers never touch it, except a `SnapshotReader`, which takes it to republish the snapshot (Snapshot).
 
 - **Acquire.** `try_lock`, repeated with a back-off that starts at 5 ms and doubles to 50 ms, until a timeout of 5 seconds. A write takes milliseconds, so five seconds is three orders of magnitude of contention. At the timeout the operation fails with `Locked { holder }` and has changed nothing. The timeout and back-off are store options; the numbers here are the defaults.
 - **In-process.** A second open of the lock file in the same process is also refused (probed on macOS), so two threads or two server tasks of one process are serialised by the same mechanism.
@@ -513,6 +513,78 @@ cold-versus-warm measurement. If one is, it lives in `.rdm/cache/` (untracked), 
 version and format version in a header, is validated by the same signatures, and is discarded when
 any check fails. It is never read as a source of truth and never tracked.
 
+## Snapshot
+
+**The `snapshot` read setting and `SnapshotReader` (option E of the read-path redesign, temporary).** Thirty agent processes
+that only read a campaign need not hold thirty copies of it. `.rdm/snapshot` is one file, derived from the records and
+never a source of truth, that the processes share through the page cache. A `SnapshotReader` (`snapshot.rs`) answers
+per-node and per-query calls from it with positional reads (`read_at`, `seek_read`; no mapping, no `unsafe`, no
+dependency) and holds no `Store`. A handle opened with `Options.read_path = ReadPath::Snapshot` is a full handle: its reads
+are those of `notify`, and after each write it brings the snapshot up to the files it wrote, under the lock it already holds.
+Delete the file at any time: a reader finds none and builds a store of its own, as `notify` would, publishes the snapshot
+from it and lets the store go.
+
+- *Calls.* `node`, `rev`, `amendments_of`, `comments_of` (about one node); `children`, `subtree_rev`, `tree_rev`,
+  `diagnostics` (about the tree). Each returns an owned `Answer { value, stale }`. A call takes `&mut self` (a reader is one
+  per thread; its watcher and counters are its own) and takes no mutex. The whole-campaign views of a `Store`
+  (`campaign()`, `ops()`, `reverse()`) are not offered: materialising them is the memory this setting removes. `referrers` is not
+  offered either.
+- *Layout.* Pages of 64 KiB. Page 0: magic, layout version, a dirty word, two root slots. A root names the pages of the table
+  of its generation and carries a check word, so a slot torn by a partial write is rejected and the other one is used. Every
+  other page starts with a stamp. The content is a logical byte space the table maps to physical pages and the stamp each
+  must hold: a meta record (`tree_rev`, git stamp, times, section addresses); the heap, one bundle per node (its `rev`, its
+  record, the amendments that name it, the comments on it, then a checksum); one record per record file (signature, racy
+  flag, digest), sorted, and room for 4 096 files added since the last full publish; one record per node, sorted by id
+  (parent, order key, `rev`, where its bundle is); and the diagnostics as a list. `children` and `subtree_rev` are computed
+  from the node records, in time proportional to the campaign; `tree_rev` is a meta field.
+- *Protocol.* A page a live root names is never overwritten. A new page gets its stamp first and then its bytes, and the root
+  is written last. A reader copies a page's bytes and then reads its stamp again; a stamp other than the table's means the
+  copy overlapped a rewrite, and the read starts over from the root. Pages a newer generation replaced are written again only
+  after `Options.snapshot_grace` (2 s), so a reader that stalled mid-copy finds its stamp changed and not new bytes under the
+  old one. Two ends of a page are not enough: the proof is "the stamp is written before the bytes, and read again after
+  them". The bundle checksum is a second check, independent of the stamps. The checksum and the file digests use the
+  cache's `digest`, which is stable only within one toolchain: processes of different builds may republish each other's
+  records, never answer wrongly.
+- *Who writes.* Whoever holds `.rdm/lock`: a writer after `write_through`, or a reader that takes the lock to republish. A
+  process that dies mid-publish leaves the old root, which is consistent; the dirty word it set makes the next process that
+  publishes write the whole snapshot again.
+- *Light republish.* From named files, with no store: each file is statted and read, and compared with the record the snapshot
+  holds (the comparison of `kept`, which every read path uses); a node file whose cross-file shape (id, parent, name, order,
+  references) is unchanged rewrites its bundle, its record and its diagnostics, in place when the room set aside holds it
+  and at the end of the heap when it does not; a new comment or amendment is added to the bundles it names. The
+  diagnostics are replaced for exactly the files that changed: the codec's warnings, and the `mark_target` rule from the
+  node and the amendments in its bundle. Everything else is a full publish from a store: a node created, deleted, moved or
+  renamed, a record file replaced or removed, more than 4 096 added files, a heap a quarter of which is garbage. A file that
+  does not decode fails the call that named it, as in every read path, and leaves the snapshot as it was.
+- *Freshness (Eliott's ruling, 2026-12-10).* Exact answers with low memory.
+  1. *Named changes.* A reader that is told of a file by its watcher compares it with the snapshot and, if it differs, takes the
+     lock and republishes it.
+  2. *The per-read check.* A call about one node stats each file its answer was made from and compares the signature with
+     the snapshot's; a signature that moved is settled by the file's digest. It needs neither the watcher nor a publish,
+     so a hand edit the OS did not report, or a `git checkout` that moved nothing the watcher saw, is seen by the first
+     read of that node. A *new* comment or amendment file is named by no known file, so `amendments_of` and
+     `comments_of` also look into a gap, an unarmed watcher or a moved git stamp as a call about the tree does (next
+     item): exact, at the price of the sweep. A directory's modification time was not used: it is not read here on APFS,
+     ext4 or NTFS, and an event the OS dropped without a gap is trusted as `notify` trusts it.
+  3. *Unknown changes.* A call about the tree, after a gap in what the OS reported or a moved git stamp (the stamp the
+     snapshot was last swept at against the stamp now), takes the lock; there the reader lists the three directories,
+     compares each file's signature with the snapshot's (the sweep) and republishes what differs. Other readers wait on the
+     lock for `Options.lock_timeout` (5 s, the writers' own wait); past it they answer from the snapshot as it was, with
+     `stale: true`. The sweep takes 0.15 s on the Mac for node files and about 1 s for every file; on Windows 6 to 43 s, so
+     there the bound is reached and the answer is flagged.
+  4. *Structural changes* are full publishes, by one process under the lock, until the diagnostics can be derived from
+     the node records.
+- *Fallback.* No file, another layout, no valid root, a page or a bundle that kept disagreeing for 64 starts, a snapshot
+  the process may not write: the reader answers from a `CachedCampaign` under `notify` and counts it (`ReaderStats`,
+  `fallback_reason`). It publishes the snapshot from that store and drops the store the first time it can.
+- *Not offered.* A daemon; several writers; the op index in the snapshot; a reader that replaces or deletes the file while
+  others hold it open (a reader holds its file; after a delete it keeps reading the old one until it is reopened).
+  On macOS FSEvents delivers about 12 ms late, as for `notify`; the per-read check does not depend on it.
+- *Memory.* A reader holds a table (20 KB at 16 000 x 10x) and a buffer; the file's pages are in the page cache once. A
+  writer is a full handle (about 1 GB at 16 000 x 10x), and so is a fallback reader while it lasts.
+- *Contract.* A reader that republishes needs write access to the campaign's `.rdm/`; without it the reader falls back. The
+  write lock is the single-writer rule of the snapshot, so a republish makes a writer wait as for another writer.
+
 ## Windows
 
 Windows has no `rename(2)`: the semantics below are the ones the design relies on, with the evidence
@@ -563,6 +635,8 @@ rulings from "the server keeps no state between calls" to the cache rule of this
 | S23 | A retried `op_id` returns the first outcome and writes nothing | Write algorithm, step 3.1 | `replayed_op_id_writes_nothing` |
 | S24 | An unknown key survives in place and produces an `unknown_key` diagnostic, and a warm read reports the same diagnostics as a cold open | Reads, Cache | `unknown_keys_survive_in_place_at_every_level` (survival) and `cached_read_equals_cold_read` (equal diagnostics) |
 | S25 | A file newer than the binary, at any part of `0.X.Y`, is refused with `NewerFormat` | Reads | Not tested here: `codec_and_versions` owns the version refusal and its guard; the store only carries it |
+| S26 | A page torn by a writer that died is stopped by its stamp, whatever its bytes | Snapshot | `a_torn_page_is_stopped_by_its_stamp` |
+| S27 | An edit the OS did not report is seen by the first read of that node, from the signature of its file | Snapshot | `an_edit_the_watcher_did_not_report_is_seen_by_a_single_node_read`, `a_comment_the_watcher_did_not_report_is_seen_by_a_history_call`; the reader equals a cold open after every change in `cached_read_equals_cold_read`, run under `snapshot` |
 
 ## Probe answers
 

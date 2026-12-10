@@ -28,6 +28,7 @@ pub mod lock;
 pub mod order;
 pub(crate) mod publish;
 pub mod rev;
+pub mod snapshot;
 pub mod span;
 #[cfg(all(test, feature = "profile"))]
 mod span_sites;

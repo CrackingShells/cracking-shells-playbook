@@ -970,9 +970,28 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> 
         .join("; ")
 }
 
+/// A write holds the path's own reads to the full path's counts as a ceiling, not as an equality:
+/// under another read path the stats, listings and reads it makes are the path's to decide, but
+/// not to make more of than the full path does, so a notified write that fell back to a sweep still
+/// fails. The effect calls, the writes and the syncs stay held to the signature.
+fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
+    for (want, made) in [
+        (&mut expected.stat, got.stat),
+        (&mut expected.list_dir, got.list_dir),
+        (&mut expected.read, got.read),
+    ] {
+        if made.calls <= want.calls {
+            *want = made;
+        }
+    }
+}
+
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
 fn hold_to_signature(cell: &dyn Cell, fs: &CountingFs, measured: &mut Measured) {
-    let (expected, got) = (cell.signature(), fs.snapshot());
+    let (mut expected, got) = (cell.signature(), fs.snapshot());
+    if cell.def().family == Family::Write && read_path() != ReadPath::Full {
+        ceiling_for_reads(&mut expected, &got);
+    }
     measured.signature_diff = signature_diff(&expected, &got, 1);
     measured.signature_ok = measured.signature_diff.is_empty();
     if !measured.signature_ok {

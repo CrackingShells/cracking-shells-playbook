@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
+use rdm_engine::snapshot::SnapshotReader;
+use rdm_engine::store::ReadPath;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::ops::{CommentOp, Request};
 
@@ -429,6 +431,10 @@ impl ReaderPool {
         for mut reader in self.readers.drain(..) {
             let _ = reader.child.wait();
         }
+        // The snapshot the readers shared is scratch of the window: the copy goes back as it was.
+        if super::read_path() == ReadPath::Snapshot && !self.dir.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(self.dir.join(".rdm"));
+        }
     }
 }
 
@@ -477,13 +483,26 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     // One handle is what the parent's peak resident size says (the probe opened it); the writer
     // keeps the parent's, and a window without a writer gives it up before the readers open theirs.
     // The check is against the memory available now, and comes before any reader starts.
-    let handles = u64::from(def.processes) + u64::from(def.writer);
+    // A reader of the snapshot holds no store: only the writer's handle counts against the memory.
+    let snapshot = super::read_path() == ReadPath::Snapshot;
+    let handles = if snapshot {
+        u64::from(def.writer)
+    } else {
+        u64::from(def.processes) + u64::from(def.writer)
+    };
     if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes())
         && rss.saturating_mul(handles) > available / 100 * MEMORY_SHARE_PERCENT
     {
         return Err(memory_error(handles, rss, available));
     }
     let mut writer_handle = window.handle.take();
+    // The readers find the snapshot already there: thirty that found none would each build a store.
+    if snapshot
+        && !window.dir.join(".rdm").join("snapshot").exists()
+        && let Some(handle) = writer_handle.as_mut()
+    {
+        handle.publish_snapshot().map_err(store_error)?;
+    }
     if !def.writer {
         writer_handle = None;
     }
@@ -552,6 +571,110 @@ pub(super) const fn action(sharing: Sharing) -> Action {
     }
 }
 
+/// What a reader process reads with: a handle of its own, or under the `snapshot` setting a
+/// `SnapshotReader` that makes one call of the kind `RDM_BENCH_SNAPSHOT_CALL` names (`node`, the
+/// default, `rev`, `amendments_of` or `tree_rev`) on each read, over ids spread across the
+/// campaign.
+enum Reading {
+    Handle(Box<CachedCampaign>),
+    Snapshot {
+        reader: Box<SnapshotReader>,
+        ids: Vec<NodeId>,
+        call: String,
+        next: usize,
+    },
+}
+
+/// The most ids a snapshot reader cycles through.
+const SPREAD: usize = 1024;
+
+impl Reading {
+    fn open(dir: &Path, slug: &Name, fs: &Arc<CountingFs>) -> io::Result<Self> {
+        let options = super::options(fs, Durability::default());
+        if super::read_path() != ReadPath::Snapshot {
+            return Ok(Self::Handle(Box::new(
+                CachedCampaign::open(dir, slug, options).map_err(store_error)?,
+            )));
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("nodes"))?
+            .filter_map(|e| {
+                Some(
+                    e.ok()?
+                        .file_name()
+                        .to_str()?
+                        .trim_end_matches(".json")
+                        .to_owned(),
+                )
+            })
+            .collect();
+        names.sort();
+        let step = names.len().div_ceil(SPREAD).max(1);
+        let ids = names
+            .iter()
+            .step_by(step)
+            .filter_map(|n| NodeId::parse(n).ok())
+            .collect();
+        Ok(Self::Snapshot {
+            reader: Box::new(SnapshotReader::open(dir, slug, options).map_err(store_error)?),
+            ids,
+            call: std::env::var("RDM_BENCH_SNAPSHOT_CALL").unwrap_or_else(|_| "node".to_owned()),
+            next: 0,
+        })
+    }
+
+    fn once(&mut self) -> io::Result<()> {
+        match self {
+            Self::Handle(h) => {
+                black_box(h.read().map_err(store_error)?);
+            }
+            Self::Snapshot {
+                reader,
+                ids,
+                call,
+                next,
+            } => {
+                let id = ids.get(*next % ids.len().max(1)).cloned();
+                *next += 1;
+                let id = id.ok_or_else(|| io::Error::other("the campaign has no node"))?;
+                match call.as_str() {
+                    "rev" => drop(black_box(reader.rev(&id).map_err(store_error)?)),
+                    "amendments_of" => {
+                        drop(black_box(reader.amendments_of(&id).map_err(store_error)?));
+                    }
+                    "tree_rev" => drop(black_box(reader.tree_rev().map_err(store_error)?)),
+                    _ => drop(black_box(reader.node(&id).map_err(store_error)?)),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a snapshot reader did: the call, the counters of `ReaderStats`, and the fallback's
+    /// reason if there was one. One line, appended to the file `RDM_BENCH_READER_LOG` names (the
+    /// parent does not read a reader's standard error), else written to standard error.
+    fn report(&self) {
+        if let Self::Snapshot { reader, call, .. } = self {
+            let line = format!(
+                "snapshot_reader pid={} call={call} {:?} fallback={:?}\n",
+                std::process::id(),
+                reader.stats(),
+                reader.fallback_reason()
+            );
+            match std::env::var_os("RDM_BENCH_READER_LOG") {
+                Some(path) => {
+                    use std::io::Write as _;
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                None => eprint!("{line}"),
+            }
+        }
+    }
+}
+
 /// The `reader` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
 /// `go <seconds>` it reads for that many seconds and prints `second=<i> reads=<n>` for each second,
 /// then `late_reads=<n>`, `max_rss_bytes=<n>` (its peak resident size), the `stat_calls=<n>` its counted file system saw since the `go`, and `end`;
@@ -563,10 +686,9 @@ pub(super) const fn action(sharing: Sharing) -> Action {
 pub fn reader_main(dir: &Path) -> io::Result<()> {
     let slug = Name::parse(SLUG).map_err(io::Error::other)?;
     let fs = Arc::new(CountingFs::new());
-    let mut handle = CachedCampaign::open(dir, &slug, super::options(&fs, Durability::default()))
-        .map_err(store_error)?;
+    let mut handle = Reading::open(dir, &slug, &fs)?;
     let asked = Instant::now();
-    handle.read().map_err(store_error)?;
+    handle.once()?;
     let first_read_ns = asked.elapsed().as_nanos();
     let mut out = io::stdout().lock();
     writeln!(out, "ready first_read_ns={first_read_ns}")?;
@@ -582,10 +704,7 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
         };
         let seconds: usize = seconds.parse().map_err(io::Error::other)?;
         fs.reset();
-        let counted = read_loop(Instant::now(), seconds, || {
-            black_box(handle.read().map_err(store_error)?);
-            Ok(())
-        })?;
+        let counted = read_loop(Instant::now(), seconds, || handle.once())?;
         for (second, reads) in counted.seconds.iter().enumerate() {
             writeln!(out, "second={second} reads={reads}")?;
         }
@@ -594,6 +713,7 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
             writeln!(out, "max_rss_bytes={rss}")?;
         }
         writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
+        handle.report();
         writeln!(out, "end")?;
         out.flush()?;
     }
@@ -614,6 +734,11 @@ pub(super) fn hold_window(
     counts: &SyscallCounts,
     series: &Series,
 ) -> String {
+    // A snapshot reader's calls are not a function of the shape (a signature check, a lookup), so
+    // the counts are not held; the window's own reads and `ReaderStats` are what it reports.
+    if super::read_path() == ReadPath::Snapshot {
+        return String::new();
+    }
     let reads: u64 = series.reads.iter().sum::<u64>() + series.late_reads;
     let (files, lists) = (one.stat.calls, one.list_dir.calls);
     // Each comment the writer leaves is one more file, which every later read stats.
