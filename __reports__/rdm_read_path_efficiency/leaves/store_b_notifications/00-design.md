@@ -37,7 +37,7 @@ colgrep note: the colgrep index of this repository was built on the main checkou
 | Rebuild after change | `Entries::generation`, `is_stale`, `Store::rebuild_if_stale` | unchanged: a reread that changed an entry bumps the generation |
 | Layout | `RecordKind::{dir_path, from_dir, from_logical, file_name}` (`layout.rs`): three flat directories of `<id>.json` under the root | the watcher's scope (section 2) |
 | Which files matter | `NodeId::is_valid`, `CommentId::is_valid`, `AmendmentId::is_valid` through `Dir.keep` | an event for a name the directory does not keep is dropped |
-| Existing OS bindings | `windows-sys` 0.61 in `crates/rdm-bench/Cargo.toml` (`Win32_Foundation`, `Win32_System_LibraryLoader`, `Win32_System_ProcessStatus`, `Win32_System_Threading`), used in `matrix.rs` and `cells/ceilings.rs`; `rustix` 1.1.4 in `rdm-engine` on macOS, in the lock, with an `fs::inotify` module | Windows candidate 2 and the Linux pull form (section 4.6). `rdm-engine` has no `windows-sys` line today: it is a new dependency line of the same version, not a new package |
+| Existing OS bindings | `windows-sys` 0.61 in `crates/rdm-bench/Cargo.toml` (`Win32_Foundation`, `Win32_System_LibraryLoader`, `Win32_System_ProcessStatus`, `Win32_System_Threading`), used in `matrix.rs` and `cells/ceilings.rs`; `rustix` 1.1.6 in the lock, a `rdm-engine` dependency on macOS only today, with an `fs::inotify` module (the Linux pull form adds a Linux line for the same package) | Windows candidate 2 and the Linux pull form (section 4.6). `rdm-engine` has no `windows-sys` line today: it is a new dependency line of the same version, not a new package |
 | Test helpers | `tests/cache.rs` loops `for &p in ReadPath::ALL`; `tests/check_nodes.rs`; `git(dir, args)` in `tests/common/campaign.rs` | the oracle picks B up by `ALL`; the git burst rows reuse `git` |
 | The probes' cases | `probes/notifications` (history), `leaves/probe_notifications*` | the cases the oracle must reproduce: checkout burst into new directories, flood, overflow |
 
@@ -186,6 +186,22 @@ now and the first act of step 2 is a small probe of the delivery latency on the 
 callback, Linux moves to the pull form. macOS has only the callback form here; for it the choice is the cookie or the ruling,
 and Eliott's. I did not find a way to flush an FSEvents stream through `notify`'s API and I do not claim there is none.
 
+**4.7 Measured on the Mac (coordinator, 2026-12-10 09:09 JST, one run, load average 1.7).** A scratch probe on `notify`
+8.2.2, which opens FSEvents with latency 0.0 and `NoDefer` (`fsevent.rs`, line 290), wrote 300 new files and then rewrote
+300 files under their names, each 5 ms apart, and timed the event from the write's return:
+
+| Case | Read at the write's return missed it | Missed 1 ms later | Never arrived (2 s) | Latency p50 / p90 / p99 / max |
+|:--|--:|--:|--:|:--|
+| Create | 300 of 300 | 299 of 300 | 0 | 11.2 / 11.3 / 11.4 / 11.5 ms |
+| Rewrite under the same name | 300 of 300 | 298 of 300 | 0 | 11.2 / 11.3 / 11.4 / 11.5 ms |
+
+So on macOS the hazard is not a corner case: a read made within about 11 ms of an external write misses it every time.
+The narrow spread suggests a fixed delivery interval in `fseventsd`, which one run does not establish. What it means for the
+three ways out: the ruling would read "exact up to about 11 ms after the write"; a barrier that waits for its own event
+costs about that interval per read, so about 11 ms against A's 154 ms (about 14x, not 26 000x); keeping macOS on A costs
+154 ms. Linux and Windows are not affected if they read their events at the read (the pull form). The probe source was
+scratch and is deleted; step 2's oracle row "external write, then read at once" is the durable check.
+
 ## 5. Linux, for question 2
 
 Option (a) "watch each new directory, then list it once" sits in this design as the **Directory gap**: the root watch
@@ -267,7 +283,8 @@ test seen red with the stop removed, the Windows 1 KiB-buffer overflow, and an o
 
 1. **Linux (question 2):** (a), as in section 5? If the oracle sees a miss on Linux, B is off there.
 2. **Windows and the crate:** candidate 2, as in section 6, at about 300 lines of `unsafe`; or candidate 1 with Windows on A?
-3. **Freshness:** after the latency probe, if a read can beat the event, is I10 for external changes "within the delivery
-   latency" acceptable on macOS, or does macOS pay a sync cookie? (Linux and Windows have the pull form.)
+3. **Freshness on macOS (measured, 4.7: every read within about 11 ms of an external write misses it):** a ruling that I10
+   for external changes holds "up to about 11 ms", a barrier at about 11 ms per read, or macOS on A at 154 ms? Linux and
+   Windows take the pull form and stay exact.
 4. **A stamp move with a healthy watcher:** a cheap walk (section 4.2, my choice, 119 to 488 ms) or A's full verification
    (0.6 s to 43 s per move)?
