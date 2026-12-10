@@ -1,18 +1,17 @@
 # store_b_notifications: report (option B, ask the OS what changed, option A as the fallback)
 
-**What this means for the next step.** Option B is kept on macOS and on Linux, and its Windows verdict waits for a fix round: the
-Windows engine tests were red on `bic-msi`, so nothing was measured there. On the Mac a warm read with no change costs 1.7 us inside
-a git repository (42 ns outside one), against 205.7 ms for option A and 1 274 ms for today's full check, measured the same day, and
-119 000x over A; on `dlb2` (Linux) it costs 1.30 us inside a git repository (175 ns outside one) against 120.7 ms for A and 636 ms
-for the full check, 93 000x over A. It does not move with the size of the campaign (slope 0.00 on both hosts across the five
-sizes, against the 0.1 line). **The Windows red is one engine test, `rev_tracks_value_not_formatting` in `tests/store.rs`, which
-starts `jq` and `bic-msi` has no `jq` ("program not found");** it is a missing tool of the host, not a failure of the watch code (every
-other engine test passes there with `--no-fail-fast`, including the four of `tests/notify.rs` and the eight of `tests/cache.rs`),
-but the brief says a red stops the measuring on that host and a fix round decides, so the Windows backend's measurements (the
-warm read with the stamp, the slopes, the cost of a burst) and `BURST` on Windows are still open. The residual of the last fix round,
-a recreate after a legacy `rmdir /s /q` under an open store, did not fail on `bic-msi` (section 2). A read after a change is still
-bound by the rebuild of the derived views (1 104 ms on the Mac and 1 413 ms on `dlb2` at 16 000 nodes), so B does not move the
-line that option E and the rebuild leaves own.
+**What this means for the next step.** Option B is kept on all three OS. A warm read with no change inside a git repository costs
+1.73 us on the Mac, 1.30 us on Linux (`dlb2`) and 340 us on Windows (`bic-msi`), against 205.7 ms, 120.7 ms and 528.8 ms for option A
+at 16 000 nodes with 10x history, measured in the same session: 119 000x, 93 000x and 1 556x over A. It does not move with the size
+of the campaign on the hosts that were measured at three sizes (slope 0.00 on the Mac and `dlb2`, against the 0.1 line). **The
+engine suite is green on all three OS:** on `bic-msi` it first failed one test, `rev_tracks_value_not_formatting`, because the host had
+no `jq`; Eliott then installed a standalone `jq.exe` and the test passes there (section 2). On Windows the measurement is thinner than
+on the other two (section 3): the 16 000-node `warm_read_after_change` and `tree_rev` cells and the 16 000-node slope were not run, for
+time (the k probe alone took 80 minutes there), and `full` was not run, as the coordinator ruled; the warm read, the 1 600-node pairs,
+the stamp, the slopes at two sizes and the k probe were. The k probe finds no k where A's check beats B's reread on any of the three
+hosts, so `BURST` stays at 2 048 with the reason in its comment. A read after a change is still bound by the rebuild of the derived
+views (1 104 ms on the Mac and 1 413 ms on `dlb2` at 16 000 nodes), so B does not move the line that option E and the rebuild leaves own.
+The residual of the last fix round, a recreate after a legacy `rmdir /s /q` under an open store, did not fail on `bic-msi`.
 
 **Round 1's rows were lost** (its `runs.csv` files were deleted with the scratchpad, as option A's were); **every number below is
 from the rows of this round, kept under `data/<host>/`** (`summarize.py` there prints a table from a host's `runs.csv` files).
@@ -59,10 +58,10 @@ All runs of this round are from head `be62ca6f` (harness sha `be62ca6ffc1b`).
 | Gate | Result |
 |:--|:--|
 | [static] Design note with the coordinator's go | done before this leaf (`00-design.md`, Eliott's four decisions, binding) |
-| [run] The I10 oracle passes for B on the three OS, including a `git checkout` burst into new directories on Linux and a provoked overflow on Windows, each seen falling back to A | **Linux (`dlb2`): green.** `cargo test -p rdm-engine --locked`: 72 passed, 0 failed (unit 7, `cache` 8, `check_nodes` 4, `codec` 6, `crash_kill` 1, `crash_prefix` 1, `fs` 5, `intent` 2, `lock` 5, `notify` 4, `store` 29; `data/dlb2/tests.log`). **Windows (`bic-msi`): red, one test.** `cargo test -p rdm-engine --locked`: 28 passed, 1 failed in `tests/store.rs`, `rev_tracks_value_not_formatting` (`store.rs:414`, `called Result::unwrap() on an Err value: Error { kind: NotFound, message: "program not found" }`: it starts `jq`, absent on the host; `data/bicmsi/tests_first_run.log`). Cargo stops after the first failing binary, so the same run was repeated with `--no-fail-fast` (`data/bicmsi/tests_no_fail_fast.log`): 71 passed, 1 failed (the same test), 2 ignored (`fs`, the two ignores the repository already carries), unit 8, `cache` 8, `check_nodes` 4, `codec` 6, `crash_kill` 1, `crash_prefix` 1, `fs` 4 + 2 ignored, `intent` 2, `lock` 5, `notify` 4, `store` 28 + 1 failed. The provoked-overflow row of `watch/windows.rs` and the Windows dropped-handle row are in the `notify` run that passed. **Mac:** not rerun in this round (round 1 and the fix round ran it) |
-| [run] Fallback's cost measured: a read after a burst at 16 000 x 10x, per host | Mac and Linux, section 4. Windows: not measured (host red) |
+| [run] The I10 oracle passes for B on the three OS, including a `git checkout` burst into new directories on Linux and a provoked overflow on Windows, each seen falling back to A | **Linux (`dlb2`): green.** `cargo test -p rdm-engine --locked`: 72 passed, 0 failed (unit 7, `cache` 8, `check_nodes` 4, `codec` 6, `crash_kill` 1, `crash_prefix` 1, `fs` 5, `intent` 2, `lock` 5, `notify` 4, `store` 29; `data/dlb2/tests.log`). **Windows (`bic-msi`): one test red for a missing tool, then green.** First run, `cargo test -p rdm-engine --locked`: 28 passed, 1 failed in `tests/store.rs`, `rev_tracks_value_not_formatting` (`store.rs:414`, `program not found`: it starts `jq`, which the host lacked; `data/bicmsi/tests_first_run.log`). Cargo stops after the first failing binary, so the run was repeated with `--no-fail-fast` (`data/bicmsi/tests_no_fail_fast.log`): 71 passed, 1 failed (the same test), 2 ignored (`fs`, ignores the repository already carries), unit 8, `cache` 8, `check_nodes` 4, `codec` 6, `crash_kill` 1, `crash_prefix` 1, `fs` 4 + 2 ignored, `intent` 2, `lock` 5, `notify` 4, `store` 28 + 1 failed. The provoked-overflow row of `watch/windows.rs` and the Windows dropped-handle row are in the `notify` run that passed. **After Eliott installed `jq.exe` (`C:\Users\sshuser\.cargo\bin\jq.exe`), `cargo test -p rdm-engine --locked --test store rev_tracks_value_not_formatting` from the same build: 1 passed, 0 failed** (`data/bicmsi/jq_test_rerun.log`). So the suite is 72 passed, 0 failed, 2 ignored on Windows (the other binaries were not rerun: same source, no change). **Mac:** not rerun in this round (round 1 and the fix round ran it) |
+| [run] Fallback's cost measured: a read after a burst at 16 000 x 10x, per host | Mac, Linux and Windows, section 4 |
 | [run] A dropped handle stops its watcher, seen red with the stop removed | Mac: seen red in round 1 (`mem::forget` of the backend). Linux and Windows rows pass in the `notify` runs above; not seen red this round |
-| [run] Exploratory slopes from a 3-run matrix over the five sizes, per host, against 0.1 | Mac and Linux, section 3. Windows: not run |
+| [run] Exploratory slopes from a 3-run matrix over the five sizes, per host, against 0.1 | Mac and Linux at three sizes; Windows at two (160 and 1 600) and the 16 000 stamp read, section 3 |
 | [static] Verdict against R08 section 3 | section 6 |
 | [run] `uv run crates/rdm-bench/study/hygiene.py store_b_notifications` and the study contract check | `hygiene ok`; `study_contract.py check crates/rdm-bench/study/manifest.json` `RESULT=OK` (run after the data was added) |
 
@@ -126,7 +125,7 @@ Files: `data/mac/matrix/warm_read_nochange_{full,check_nodes,notify}_16000_10/ru
 Files: as for the Mac, under `data/dlb2/matrix/`.
 
 - **The design note's derived stamp costs were overestimates on both hosts that ran: measured 1.73 us on the Mac (derived 6 us) and
-  1.30 us on Linux (derived 2.4 us).** The note's figures were what this section tests. Windows (derived 0.36 ms) is untested.
+  1.30 us on Linux (derived 2.4 us).** The note's figures were what this section tests. Windows measured 340 us (derived 0.36 ms), below.
 - **A inside a git repository costs what A costs outside** (205.7 against 207.6 ms on the Mac, 120.7 against 121.2 ms on dlb2): the
   two stats of the stamp are lost in A's own 120 to 200 ms.
 - **`warm_read_after_change` gains little because the rebuild of the derived views is what it costs**, as A's report said: B's gain over
@@ -149,12 +148,18 @@ History 1 against 10x at 160 and 1 600 nodes (`warm_read_nochange`): Mac 41 agai
 The slope that was B's to flatten, the warm read, is flat on both hosts. The two that are not are the rebuild's and the hash's, and
 say what the next leaves own.
 
-**Windows (`bic-msi`): not measured.** The engine tests were red there (section 2), so by the brief the host was not measured.
-The cells that remain for it, when a fix round decides: the warm read with the stamp (derived 0.36 ms), the profile-off 16 000 x 10x
-warm read for the three settings through `matrix`, the profile-on `warm_read_after_change` and `tree_rev` through `session` (the
-grid has no `bicmsi` 16 000 profile-on cell, A's report section 1), and the k probe. The estimate I wrote for it before deciding not to run it: about 4 to 5 hours
-(the master copy is about 8 minutes and the first read 199 s at 16 000 nodes in A's runs; a full read about 43 s, so the `full`
-cells there are 9 minutes each).
+**Windows (`bic-msi`, NTFS)**, same method, `--origin real --av-state off` (nothing changed in Defender or CrowdStrike), medians of 3 runs, CPU busy 1 to 15 % (Windows has no load average; the `cpu_busy_pct` column), all 13 calls kept all 3 runs, `signature_ok` 1. `full` was not run here, as the coordinator ruled: A's report measured it on this host (`leaves/store_a_check/01-report.md`: 4 512.7 ms at 1 600 x 10x, 42 900 ms at 16 000 x 10x, the latter from `leaves/run_bicmsi/01-report.md` and not a same-session pair). Files under `data/bicmsi/matrix/`.
+
+| Cell, Windows | `check_nodes` (A) | `notify` (B) | B over A |
+|:--|--:|--:|--:|
+| `warm_read_nochange`, 16 000 x 10x, inside a git repository | 528.8 ms (506.1, 584.0, 528.8) | **339.9 us** (458.1, 304.9, 339.9) | **1 556x** |
+| `warm_read_nochange`, 1 600 x 10x, outside a git repository | 49.3 ms (48.0, 49.3, 49.9) | 300 ns (300, 200, 300; the clock's tick is 100 ns) | 164 000x |
+| `warm_read_after_change`, 1 600 x 10x | 638.0 ms (650.0, 638.0, 622.0) | 610.6 ms (576.6, 611.0, 610.6) | 1.04x |
+| `tree_rev`, 1 600 x 10x | 57.8 ms (57.8, 50.8, 57.9) | 1.1 ms (1.1, 1.1, 1.1) | 52x |
+
+- **The Windows stamp read costs 340 us, as the note derived (0.36 ms)**: two `stat` calls at about 179 us each. It is the whole of B's warm read there, and still 1 556x under A's check at 16 000 nodes. Files: `warm_read_nochange_{check_nodes,notify}_16000_10_stamp/runs.csv`, `warm_read_nochange_{check_nodes,notify}_1600_10/runs.csv`, `warm_read_after_change_{check_nodes,notify}_1600_10/runs.csv`, `tree_rev_{check_nodes,notify}_1600_10/runs.csv`.
+- **Slopes at two sizes only (160 and 1 600, `notify`; the 16 000 cells were not run, see below):** `warm_read_nochange` 100 ns then 300 ns (history 1: 50 and 50 ns), at the floor of the clock's 100 ns tick; `warm_read_after_change` 12.3 ms then 610.6 ms and `tree_rev` 23.5 us then 1.1 ms, the rebuild and the hash, linear in the campaign and above the 0.1 line, as on the other two hosts.
+- **Not run on Windows:** the 16 000 x 10x `warm_read_after_change` and `tree_rev` cells (the grid has no `bicmsi` 16 000 profile-on cell, so they need `session`; my first `session` attempt failed on a read-only clone and the redo did not fit the 3 hour cap after the k probe took 80 minutes), the 16 000 warm read outside a git repository, and the three-size slope. The first attempt of the k probe also failed on the read-only master clone (`Access is denied`) and was redone with the read-only attribute cleared; the failed outputs were deleted, the Windows matrix of this section ran once.
 
 ## 4. The fallback's cost and the value of `BURST`
 
@@ -185,11 +190,22 @@ mode. Medians of the 3 reps, in ms (`data/<host>/probe/k_{reread,burst,check}.cs
 - **On both hosts B's reread never loses to A's check, at any k up to every leaf of the campaign**: it is 110 to 220 ms cheaper
   throughout, because the decode and the rebuild are the same in both and B skips A's listing and stats. There is no break-even
   below the size of the campaign.
-- **`BURST` stays at 2 048.** The rule is the lowest k where A's check wins on the slowest host. On the Mac and `dlb2` there is no such
-  k; the slowest host is Windows (one `stat` is 179 us in the ceilings' measurement), where a reread of about 2 700 names was
-  estimated to cost what A's check does, and it was not measured because its tests were red. So 2 048 stays, with this reason in
-  the comment of the constant (`watch/mod.rs`); the Mac and Linux evidence would allow a value up to the campaign's size, at 2 048 names
-  about 200 KB per handle. Whether to raise it before Windows is measured is the coordinator's.
+- **Windows (`bic-msi`), 16 000 x 10x, same probe, one fresh clone per mode** (`data/bicmsi/probe/k_{reread,burst,check}.csv`, cpu busy 0 to 11 %). A read is 6 to 26 s there, the rebuild; medians of 3 reps in ms:
+
+| k | `reread` (B) | `burst` | `check` (A) | reread less A |
+|--:|--:|--:|--:|--:|
+| 1 | 6 891 | 8 077 | 7 669 | -778 |
+| 16 | 6 730 | 7 669 | 7 863 | -1 133 |
+| 128 | 6 958 | 7 247 | 8 673 | -1 715 |
+| 512 | 7 492 | 8 441 | 9 000 | -1 508 |
+| 1 024 | 8 878 | 8 407 | 9 821 | -943 |
+| 2 048 | 10 584 | 10 516 | 10 538 | +46 |
+| 4 096 | 12 543 | 12 290 | 13 817 | -1 274 |
+| 8 192 | 17 486 | 18 025 | 18 231 | -745 |
+| 15 199 | 25 681 | 25 868 | 26 071 | -389 |
+
+  B's reread is cheaper than A's check at eight of nine k, by 0.4 to 1.7 s, and level at k = 2 048 (+46 ms on a 10.5 s read, inside the spread of the reps); A's own warm check is 505 ms (`warm_ms` of `k_check.csv`), against 0.0003 ms for B. As on the other hosts, a read after a burst follows A's.
+- **`BURST` stays at 2 048.** The rule is the lowest k where A's check wins on the slowest host. On none of the three hosts is there such a k: the Mac and `dlb2` by 110 to 220 ms throughout, Windows by up to 1.7 s except for a tie at 2 048. (The note's estimate that a reread of about 2 700 names costs what A's check does on Windows is not borne out.) The reason is in the comment of the constant (`watch/mod.rs`); at 2 048 names a handle holds about 200 KB. Raising it toward the size of the campaign is possible on this evidence and is the coordinator's call.
 - The warm read after any of these (the second read of each pair) was warm again: `warm_ms` of the probe's first lines is 0.0000 to
   0.0002 ms, with no listing (`data/<host>/probe/k_*.csv`, second line).
 
@@ -202,13 +218,7 @@ the first change was not seen at 100 ms and was seen within the next second, in 
 
 ## 5. Findings
 
-1. **The Windows host's engine tests are red on one test that needs a tool the host lacks, so Windows was not measured.** On `bic-msi`
-   `cargo test -p rdm-engine --locked` fails `store::rev_tracks_value_not_formatting` (`store.rs:414`, `jq` not found); every other
-   test of the run passes with `--no-fail-fast` (section 2). I changed no setting and installed nothing. A fix round decides between
-   `jq` on the host (the test's own comment names a native `jq.exe`, so the CI Windows runner has one), the test skipping when `jq` is
-   absent, or measuring Windows with the test known red. Until then the Windows backend has passed its own `notify` and `cache`
-   suites (the provoked-overflow, dropped-handle and recreate rows) but has no measurement: the stamp read (derived 0.36 ms), the
-   slopes, the burst and the value of `BURST` on the slowest host are open.
+1. **Host gap, now closed: `bic-msi` lacked `jq`, and one engine test needs it.** `store::rev_tracks_value_not_formatting` (`store.rs:414`) starts `jq`; on `bic-msi` it failed with `program not found` and the rest of the suite passed (section 2). The coordinator ruled it a known host gap (the test passes on the CI Windows runner, which has `jq`) and had Windows measured with it red; Eliott then installed a standalone `jq.exe` in `.cargo\bin`, and the same test, run again from the existing build, passes. Nothing was changed in the test or the host settings by me. The engine suite is green on all three OS.
 2. **The macOS delivery delay measured 12.2 ms this round, not the 21 ms of round 1.** Through the engine (a 160-node campaign, 3 runs
    of 300 rewrites) the delay from the write's return to the read that sees it is a median of 12.24 to 12.25 ms and a maximum of
    12.32 to 12.50 ms, nothing missed (`data/mac/probe/window.txt`); round 1's 21 ms cannot be traced (its rows were lost) and is
@@ -244,9 +254,9 @@ by the preconditions of this leaf), and its oracle passes on three OS.
 |:--|:--|:--|:--|
 | macOS | 119 000x (5.0 million x outside one); 737 000x over `full` | green in round 1 and the fix round; not rerun here | **kept** |
 | Linux | 93 000x (693 000x outside one); 491 000x over `full` | `dlb2`: 72 passed, 0 failed, including the `git checkout` into a new record directory | **kept** |
-| Windows | not measured | `bic-msi`: 71 passed, 1 failed (`jq` missing from the host), `notify` 4 passed | **not decided**: a fix round decides what to do with the red test; by the design's own rule a Windows backend that cannot pass its oracle falls back to A with one `cfg` |
+| Windows | 1 556x (340 us against 528.8 ms, at 16 000 nodes); `full` not run (A's report holds it) | `bic-msi`: 72 passed, 0 failed, 2 ignored once `jq` was installed (first run 71 + 1 red for the missing `jq`); `notify` 4 passed | **kept** |
 
-For the next leaves: the warm read is flat and tiny on both hosts that ran, so the rest of a read is the rebuild (option E and the
+For the next leaves: the warm read is flat and tiny on all three hosts, so the rest of a read is the rebuild (option E and the
 rebuild leaves), and the delivery delay on macOS is what an agent notices first. The snapshot option's readers can rely on
 `Reported`'s surface (`Backend::open`, `drain`, the gap set) if they share one watcher between handles.
 
@@ -265,14 +275,9 @@ rdm-bench matrix --host <mac|dlb2> --cell <warm_read_nochange|warm_read_after_ch
 
 The probe (`window DIR REPS`, `late DIR`, `k DIR MODE K,K,K REPS`) is in `~/.local/share/rdm-read-path/store_b_notifications/probe/`,
 built in a scratch copy of the source with `BURST` raised to 65 536 (`cargo build --release --offline -p b-probe`). Mac: `k` on
-a `cp -cR` clone of the 16 000 x 10x master per mode, `window` 3 x 300 on a 160-node clone, `late` on three clones. Tests: `cargo test -p rdm-engine
+a `cp -cR` clone of the 16 000 x 10x master per mode, `window` 3 x 300 on a 160-node clone, `late` on three clones. Windows: `data/bicmsi/drv_builds_matrix.ps1` (builds, masters copied with `robocopy`, the matrix calls of `data/bicmsi/table_bicmsi.tsv`, the two stamp calls) and `data/bicmsi/drv_kprobe.ps1` (the k probe, one fresh clone per mode; its `session` section never produced data and was stopped by PID), launched detached through `launch_bic.sh`. Tests: `cargo test -p rdm-engine
 --locked` on `dlb2` and `bic-msi` from a scratch copy of `git archive be62ca6f`, one target under the host scratch.
 
 ## What was deleted and what was left
 
-Deleted this round: on `dlb2` the whole `~/rdm-redesign/store_b_notifications` (3.1 GB: source, target, binaries, the home with the
-copied masters, outputs); on `bic-msi` the whole `%USERPROFILE%\rdm-redesign\store_b_notifications` (source, target) and the `sbn_del.exit`
-marker; on the Mac the scratchpad directory (source tarball, probe tree, binaries, clones, outputs) and the probe's artifacts in the
-shared target. Left on purpose: the state notes and the probe source under `~/.local/share/rdm-read-path/store_b_notifications/`,
-and on the Mac `~/rdm-bench-home` as it was (masters and working copies of the matrix, shared with the other leaves). On `dlb2` the
-shared `~/rdm-bench-home` and `~/gen16k*` were not touched (the masters were copied from it, read only).
+Deleted this round: on `dlb2` the whole `~/rdm-redesign/store_b_notifications` (3.1 GB: source, target, binaries, the home with the copied masters, outputs); on `bic-msi` the whole `%USERPROFILE%\rdm-redesign\store_b_notifications` (source, target, the home with the copied masters, binaries, outputs) twice (after the test run and after the measurement), and the `sbn_del.exit` markers; on the Mac the scratchpad directories (source tarballs, probe tree, binaries, clones, outputs) and the probe's artifacts in the shared target. Left on purpose: the state notes and the probe source under `~/.local/share/rdm-read-path/store_b_notifications/`, and on the Mac `~/rdm-bench-home` as it was (masters and working copies of the matrix, shared with the other leaves). On `dlb2` and `bic-msi` the shared `~/rdm-bench-home` (and on dlb2 `~/gen16k*`) were not touched: the masters were copied from it, read only.

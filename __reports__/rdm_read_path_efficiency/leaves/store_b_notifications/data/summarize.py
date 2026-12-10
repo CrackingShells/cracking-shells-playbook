@@ -17,11 +17,12 @@ for p in sorted(Path(sys.argv[1], "matrix").glob("*/runs.csv")):
         rs = list(csv.DictReader(f))
     kept = [r for r in rs if r["excluded"] == "0"]
     med = [float(r["median_ns"]) for r in kept]
-    load = [float(r["load_avg_1m"]) for r in rs if r["load_avg_1m"] not in ("NA", "")]
+    col = "load_avg_1m" if rs[0]["load_avg_1m"] not in ("NA", "") else "cpu_busy_pct"  # Windows has no load average
+    load = [float(r[col]) for r in rs if r[col] not in ("NA", "")]
     r0 = rs[0]
     rows.append((r0["path"], r0["read_setting"], int(r0["nodes"]), int(r0["history"]), p.parent.name.endswith("_stamp"),
                  r0["build_profile"], len(kept), len(rs), [fmt(m) for m in med], statistics.median(med) if med else float("nan"),
-                 (min(load), max(load)) if load else None, sorted({r["exclusion_reason"] for r in rs if r["excluded"] != "0"})))
+                 (min(load), max(load)) if load else (0, 0), sorted({r["exclusion_reason"] for r in rs if r["excluded"] != "0"}), col))
 for r in sorted(rows, key=lambda r: (r[0], r[4], r[2], r[3], r[1])):
-    path, setting, n, h, stamp, prof, k, tot, runs, m, load, why = r
-    print(f"{path:24s} {setting:12s} {n:6d}x{h:<2d} {'git' if stamp else '   '} {prof:3s} kept {k}/{tot}  median {fmt(m):>10s}  runs {', '.join(runs)}  load {load[0]:.1f}-{load[1]:.1f}" + (f"  EXCLUDED {why}" if why else ""))
+    path, setting, n, h, stamp, prof, k, tot, runs, m, load, why, load_col = r
+    print(f"{path:24s} {setting:12s} {n:6d}x{h:<2d} {'git' if stamp else '   '} {prof:3s} kept {k}/{tot}  median {fmt(m):>10s}  runs {', '.join(runs)}  {'load' if load_col == 'load_avg_1m' else 'cpu%'} {load[0]:.1f}-{load[1]:.1f}" + (f"  EXCLUDED {why}" if why else ""))
