@@ -15,7 +15,7 @@ B is built over A and kept, or blocked with its numbers
 ## Status
 ```mermaid
 graph TD
-    store_b_notifications[Option B over A]:::amendment
+    store_b_notifications[Option B over A]:::done
     after_b[After A and B]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `store_b_notifications.md` | 📄 Leaf Task | 🔵 Amendment |
+| `store_b_notifications.md` | 📄 Leaf Task | ✅ Done |
 | `after_b/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
