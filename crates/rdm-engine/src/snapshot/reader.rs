@@ -65,8 +65,7 @@ struct Config {
 /// the snapshot holds, and brings the snapshot up to a file that differs. A call about the tree
 /// (`tree_rev`, `subtree_rev`, `children`, `diagnostics`) also looks into what the OS reported and
 /// the git stamp, and after a gap or a moved stamp checks every file. Where the snapshot is
-/// missing or unusable the reader answers from a store of its own, as
-/// [`ReadPath::Notify`] would.
+/// missing or unusable the reader answers from a store of its own.
 pub struct SnapshotReader {
     root: PathBuf,
     slug: Name,
@@ -190,7 +189,6 @@ impl SnapshotReader {
             durability: cfg.durability,
             lock_timeout: cfg.lock_timeout,
             fs: Arc::clone(&cfg.fs),
-            read_path: ReadPath::Snapshot,
             snapshot_grace: cfg.grace,
             ..Options::default()
         }
@@ -252,6 +250,15 @@ impl SnapshotReader {
             checksum_failures: self.stats.checksum_failures + own.checksum_failures,
             ..self.stats
         }
+    }
+
+    /// As [`crate::cache::CachedCampaign::await_delivery`], for the watcher of this reader.
+    ///
+    /// # Errors
+    /// The marker cannot be written, or was not reported within ten seconds.
+    #[cfg(feature = "delivery")]
+    pub fn await_delivery(&mut self) -> Result<(), String> {
+        self.watch.await_delivery(&self.root)
     }
 
     /// Drops the watcher and makes arming it fail from now on: a reader that is told nothing by the

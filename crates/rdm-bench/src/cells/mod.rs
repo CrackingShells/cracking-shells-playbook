@@ -17,12 +17,12 @@ mod write;
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::{Durability, Fs};
-use rdm_engine::store::{Options, ReadPath};
+use rdm_engine::store::Options;
 use rdm_schema::error::StoreError;
 
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
@@ -40,30 +40,14 @@ struct Shared {
     handles: Vec<(PathBuf, bool, CachedCampaign)>,
 }
 
-/// The read setting of this process: set once, from `--read-setting`, before any handle opens.
-static READ_PATH: OnceLock<ReadPath> = OnceLock::new();
-
-/// Fix the read setting every handle of this process opens with. Only the first call counts: the
-/// setting is a property of the run, not of a cell.
-pub fn set_read_path(path: ReadPath) {
-    let _ = READ_PATH.set(path);
-}
-
-/// The read setting of this process; today's full check when none was set.
-#[must_use]
-pub fn read_path() -> ReadPath {
-    READ_PATH.get().copied().unwrap_or(ReadPath::Full)
-}
-
-/// The `Options` every cell opens a handle with: `fs`, the tier and the read setting. The one place
-/// a cell's options are made, so a setting reaches the reader processes, the ceilings and the writes alike.
+/// The `Options` every cell opens a handle with: `fs` and the tier. The one place a cell's options
+/// are made, so they reach the reader processes, the ceilings and the writes alike.
 #[must_use]
 pub fn options(fs: &Arc<CountingFs>, tier: Durability) -> Options {
     Options {
         durability: tier,
         // TRAIT_OBJECT: Options.fs is an Arc<dyn Fs>, the store's seam for every file effect
         fs: Arc::clone(fs) as Arc<dyn Fs + Send + Sync>,
-        read_path: read_path(),
         ..Options::default()
     }
 }
@@ -98,6 +82,23 @@ pub(crate) fn take_shared(dir: &Path, tier: Durability) -> Option<CachedCampaign
             .iter()
             .position(|(d, f, _)| d == dir && *f == fsync)?;
         Some(shared.handles.swap_remove(at).2)
+    })
+}
+
+/// Wait until the watcher of every handle the session keeps, and of every reader process of its
+/// pool, has delivered what happened before now
+/// (a restore changed files under them): the next cell's reads must not meet those events.
+///
+/// # Errors
+///
+/// A marker that was not reported in time, naming the campaign.
+pub fn await_delivery() -> io::Result<()> {
+    concurrency::await_reader_delivery()?;
+    SHARED.with(|s| {
+        s.borrow_mut()
+            .handles
+            .iter_mut()
+            .try_for_each(|(_, _, handle)| handle.await_delivery().map_err(io::Error::other))
     })
 }
 
@@ -340,8 +341,6 @@ pub struct PathDef {
     /// One concurrent writer (P4).
     pub writer: bool,
     pub ceiling: Ceiling,
-    /// A delay planted on every `stat`, in µs: the positive control.
-    pub stat_delay_us: u32,
     /// Iterations discarded.
     pub warmup: u32,
     /// Iterations summarised, at most: the budget below can end a run earlier.
@@ -391,7 +390,6 @@ const fn latency(name: &'static str, family: Family, action: Action) -> PathDef 
         processes: 1,
         writer: false,
         ceiling: Ceiling::None,
-        stat_delay_us: 0,
         warmup: 2,
         k: 10,
         budget_s: 30,
@@ -447,9 +445,8 @@ const fn ceiling_row(
     }
 }
 
-const fn control_row(name: &'static str, stat_delay_us: u32) -> PathDef {
+const fn control_row(name: &'static str) -> PathDef {
     PathDef {
-        stat_delay_us,
         calls: controls::calls,
         ..latency(name, Family::Control, read::WARM)
     }
@@ -464,7 +461,7 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
 }
 
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
-pub static PATHS: [PathDef; 53] = [
+pub static PATHS: [PathDef; 52] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
@@ -667,10 +664,9 @@ pub static PATHS: [PathDef; 53] = [
         ceilings::DECODE_VALUE_MIMALLOC,
         ceilings::no_calls,
     ),
-    // Controls: the warm read, with a planted delay, for closure, and on both builds.
-    control_row("control_planted_stat", controls::PLANTED_STAT_US),
-    control_row("control_closure", 0),
-    control_row("control_overhead", 0),
+    // Controls: the warm read, for closure, and on both builds.
+    control_row("control_closure"),
+    control_row("control_overhead"),
 ];
 
 /// A cell: one path of the study, run on one run copy.
@@ -769,9 +765,6 @@ pub struct Series {
     /// The largest peak resident size among the reader processes of a window, in bytes; `None` when
     /// the readers are threads (the run's own process says it) or the OS gives none.
     pub peak_rss_bytes: Option<u64>,
-    /// The `stat` calls of the reader processes, which count their own, when the readers are
-    /// processes.
-    pub read_stats: Option<u64>,
     /// The time from the start of the window to the last reader's end, in ns: measured, not the
     /// nominal length.
     pub elapsed_ns: u64,
@@ -993,7 +986,7 @@ fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
 fn hold_to_signature(cell: &dyn Cell, fs: &CountingFs, measured: &mut Measured) {
     let (mut expected, got) = (cell.signature(), fs.snapshot());
-    if cell.def().family == Family::Write && read_path() != ReadPath::Full {
+    if cell.def().family == Family::Write {
         ceiling_for_reads(&mut expected, &got);
     }
     measured.signature_diff = signature_diff(&expected, &got, 1);
@@ -1197,9 +1190,8 @@ fn measure_window(
     // The measured window, less the seconds dropped as warm-up (one nominal second each).
     let elapsed = measured.series.as_ref().map_or(0, |s| s.elapsed_ns);
     measured.wall_ns = elapsed.saturating_sub(u64::try_from(discard).unwrap_or(0) * 1_000_000_000);
-    if let Some(series) = &measured.series {
-        let diff =
-            concurrency::hold_window(cell.def(), &cell.signature(), &measured.counts, series);
+    if measured.series.is_some() {
+        let diff = concurrency::hold_window(cell.def(), &measured.counts);
         if !diff.is_empty() {
             measured.signature_ok = false;
             measured.signature_diff = format!("window: {diff}");

@@ -16,12 +16,10 @@ use std::process::Command;
 #[path = "builders.rs"]
 mod builders;
 
-use rdm_engine::store::ReadPath;
-
 use crate::cells::{Family, PathDef, registry};
 use crate::csv::{
-    Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages, append_throughput,
-    write_runs, write_stages, write_throughput,
+    READ_SETTING, Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages,
+    append_throughput, write_runs, write_stages, write_throughput,
 };
 use crate::generator::{
     Fnv1a, Meta, Spec, bench_home, generate_master, make_writable, master_path,
@@ -89,14 +87,12 @@ pub struct MatrixArgs {
     pub k: Option<u32>,
     /// Passed to every child: seconds of a window.
     pub window_s: Option<u32>,
-    /// The read setting every handle of the run opens with, a `ReadPath::name`; today's `full` when `None`.
-    pub read_setting: Option<ReadPath>,
     /// Run only the rows of a named group of the grid (`drift_control`); every row when `None`.
     pub group: Option<String>,
 }
 
 /// The group of the grid that shows the build did not drift from the baseline: the cells of 1 600
-/// nodes on today's path (`drift_control` of `cells_expected.csv`).
+/// nodes (`drift_control` of `cells_expected.csv`).
 pub const DRIFT_CONTROL: &str = "drift_control";
 
 // ---------------------------------------------------------------------------------------------
@@ -114,15 +110,9 @@ pub struct Expected {
     pub role: String,
     /// Runs the grid asks of the cell; 0 in a grid that has no `runs` column.
     pub runs: u32,
-    /// The read setting the row runs under: `any` (the setting the matrix was given) or a
-    /// `ReadPath::name` that pins it; `any` in a grid that has no `read_setting` column.
-    pub read_setting: String,
     /// Whether the row is of the `drift_control` group; false in a grid that has no such column.
     pub drift_control: bool,
 }
-
-/// The `read_setting` of a grid row that runs under whatever setting the matrix was given.
-pub const ANY_SETTING: &str = "any";
 
 /// Parse the text of `cells_expected.csv`.
 ///
@@ -141,7 +131,7 @@ pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
     };
     let optional = |name: &str| header.iter().position(|c| *c == name);
     let (role, runs) = (optional("role"), optional("runs"));
-    let (setting, drift) = (optional("read_setting"), optional("drift_control"));
+    let drift = optional("drift_control");
     let (host, nodes, history, path, build) = (
         column("host")?,
         column("nodes")?,
@@ -172,7 +162,6 @@ pub fn parse_expected(text: &str) -> io::Result<Vec<Expected>> {
                 Some(i) if !at(i)?.is_empty() => number(i)?,
                 _ => 0,
             },
-            read_setting: setting.map_or(Ok(ANY_SETTING), at)?.to_owned(),
             drift_control: drift.map_or(Ok(false), |i| at(i).map(|v| v == "1"))?,
         });
     }
@@ -1679,8 +1668,6 @@ pub enum Group {
     Ceiling,
     /// `cold_open`: a process of its own, the open is the measurement.
     Solo,
-    /// The planted-stat control: a process of its own, the delay is on every stat.
-    Planted,
     /// `ceiling_decode_value_mimalloc`: the other binary.
     Alloc,
 }
@@ -1697,7 +1684,6 @@ impl Group {
             Self::ConcProcs => "conc_procs",
             Self::Ceiling => "ceiling",
             Self::Solo => "solo",
-            Self::Planted => "planted",
             Self::Alloc => "alloc",
         }
     }
@@ -1715,7 +1701,6 @@ pub fn group_of(def: &PathDef) -> Group {
         Family::Concurrency => Group::ConcThreads,
         Family::Ceiling if def.name.ends_with("_mimalloc") => Group::Alloc,
         Family::Ceiling => Group::Ceiling,
-        Family::Control if def.stat_delay_us > 0 => Group::Planted,
         Family::Control => Group::Read,
     }
 }
@@ -2070,7 +2055,7 @@ impl Matrix<'_> {
             order_index: order,
             session_pos: Some(job.pos),
             origin: args.origin.clone(),
-            read_setting: args.read_setting.unwrap_or_default().name().to_owned(),
+            read_setting: READ_SETTING.to_owned(),
             ..RunRow::default()
         }
     }
@@ -2230,9 +2215,6 @@ impl Matrix<'_> {
             .arg("--journal")
             .arg(&journal)
             .args(["--cells", &names.join(",")]);
-        command
-            .arg("--read-setting")
-            .arg(args.read_setting.unwrap_or_default().name());
         for (flag, value) in [
             ("--warmup", args.warmup),
             ("--k", args.k),
@@ -2367,17 +2349,8 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
     if !ORIGINS.contains(&args.origin.as_str()) {
         return Err(invalid(format!("--origin must be one of {ORIGINS:?}")));
     }
-    let setting = args.read_setting.unwrap_or_default();
     match args.group.as_deref() {
-        None => {}
-        Some(DRIFT_CONTROL) if setting == ReadPath::Full => {}
-        Some(DRIFT_CONTROL) => {
-            return Err(invalid(format!(
-                "--group {DRIFT_CONTROL} runs on today's path: it takes --read-setting {}, not {}",
-                ReadPath::Full.name(),
-                setting.name()
-            )));
-        }
+        None | Some(DRIFT_CONTROL) => {}
         Some(other) => {
             return Err(invalid(format!(
                 "--group {other}: the grid has only {DRIFT_CONTROL}"
@@ -2403,7 +2376,6 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
         .filter(|r| args.cell.as_deref().is_none_or(|f| r.path.contains(f)))
         .filter(|r| args.nodes == 0 || r.nodes == args.nodes)
         .filter(|r| args.history == 0 || r.history == args.history)
-        .filter(|r| r.read_setting == ANY_SETTING || r.read_setting == setting.name())
         .filter(|r| args.group.is_none() || r.drift_control)
         .collect();
     if rows.is_empty() {
@@ -2766,15 +2738,14 @@ mod tests {
         // (`budget.py`'s `ci_grid` writes them): the cells CI alone must establish, each with `runs` 9
         // (nine replicate jobs of one dispatch), and on Windows the Defender cells with role `ci_defender`.
         let expected = |host: &str| match host {
-            "mac" => 130,
-            "dlb2" => 132,
-            "bicmsi" => 87,
+            "mac" => 129,
+            "dlb2" => 131,
+            "bicmsi" => 86,
             "ubuntu" | "macos" => 15,
             _ => 17,
         };
         let rows = parse_expected(EXPECTED).expect("cells_expected.csv parses");
-        // The one list of read settings is the engine's: the dictionary's allowed values are held to it here, so a
-        // setting added to `ReadPath::ALL` fails until the dictionary names it.
+        // The `read_setting` column keeps its one value, so the datasets join: the dictionary names it.
         let dictionary: serde_json::Value =
             serde_json::from_str(include_str!("../study/dictionary.json"))
                 .expect("dictionary.json parses");
@@ -2784,10 +2755,9 @@ mod tests {
             .and_then(|v| v["allowed_values"].as_array())
             .map(|v| v.iter().filter_map(|a| a.as_str()).collect())
             .expect("dictionary.json names read_setting's allowed values");
-        let names: Vec<&str> = ReadPath::ALL.iter().map(|p| p.name()).collect();
-        assert_eq!(
-            allowed, names,
-            "read_setting's allowed values are ReadPath::ALL"
+        assert!(
+            allowed.contains(&READ_SETTING),
+            "read_setting's allowed values name {READ_SETTING}"
         );
         for host in HOSTS {
             let n = rows.iter().filter(|r| r.host == host).count();
@@ -2840,7 +2810,6 @@ mod tests {
             build_profile: "off".to_owned(),
             role: "P1".to_owned(),
             runs,
-            read_setting: ANY_SETTING.to_owned(),
             drift_control: false,
         };
         assert_eq!(runs_of(&row(3), 0), 3, "a probe's n");
@@ -2891,7 +2860,6 @@ mod tests {
             build_profile: "off".to_owned(),
             role: "battery".to_owned(),
             runs,
-            read_setting: ANY_SETTING.to_owned(),
             drift_control: false,
         };
         let table = parse_cost_table(
@@ -3019,7 +2987,6 @@ mod tests {
                 build_profile: "off".into(),
                 role: "battery".into(),
                 runs: 1,
-                read_setting: ANY_SETTING.to_owned(),
                 drift_control: false,
             })
             .collect();
@@ -3153,7 +3120,6 @@ mod tests {
             build_profile: "off".into(),
             role: "battery".into(),
             runs: 3,
-            read_setting: ANY_SETTING.to_owned(),
             drift_control: false,
         };
         let all: Vec<Expected> = [

@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
 use rdm_engine::snapshot::SnapshotReader;
-use rdm_engine::store::ReadPath;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::ops::{CommentOp, Request};
 
@@ -292,7 +291,6 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writes,
         late_reads,
         peak_rss_bytes: None,
-        read_stats: None,
         elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
         writer_locks: writer_locks.load(Ordering::Relaxed),
@@ -301,12 +299,10 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
-/// What a reader process printed: its reads by second, the reads after the window, and the `stat`
-/// calls its own counted file system saw.
+/// What a reader process printed: its reads by second and the reads after the window.
 #[derive(Debug, Default)]
 struct ChildCounted {
     counted: Counted,
-    stats: u64,
     /// The reader's peak resident size, in bytes, when the OS says it.
     rss: Option<u64>,
     /// What its lock trace counted (see [`trace_counts`]).
@@ -353,7 +349,6 @@ impl ReaderPool {
                 .arg("reader")
                 .arg("--campaign")
                 .arg(dir)
-                .args(["--read-setting", super::read_path().name()])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?;
@@ -404,7 +399,6 @@ impl ReaderPool {
                     seconds: vec![0u64; seconds],
                     late: 0,
                 },
-                stats: 0,
                 rss: None,
                 rebuilds: [0; 4],
             };
@@ -432,10 +426,6 @@ impl ReaderPool {
                     }
                     continue;
                 }
-                if let Some(stats) = line.strip_prefix("stat_calls=") {
-                    child_counted.stats = stats.parse().map_err(io::Error::other)?;
-                    continue;
-                }
                 let Some(rest) = line.strip_prefix("second=") else {
                     continue;
                 };
@@ -452,6 +442,25 @@ impl ReaderPool {
         Ok(series)
     }
 
+    /// Ask every reader to wait until its watcher has delivered what happened before now, and wait
+    /// for each to say so: a restore changed files under their handles.
+    fn await_delivery(&mut self) -> io::Result<()> {
+        for reader in &mut self.readers {
+            writeln!(reader.stdin, "delivery")?;
+            reader.stdin.flush()?;
+        }
+        for reader in &mut self.readers {
+            let mut line = String::new();
+            if reader.out.read_line(&mut line)? == 0 {
+                return Err(io::Error::other("a reader failed"));
+            }
+            if line.trim() != "delivered" {
+                return Err(io::Error::other(format!("a reader said {:?}", line.trim())));
+            }
+        }
+        Ok(())
+    }
+
     /// Tell every reader to quit and wait for it.
     fn quit(&mut self) {
         for reader in &mut self.readers {
@@ -462,7 +471,7 @@ impl ReaderPool {
             let _ = reader.child.wait();
         }
         // The snapshot the readers shared is scratch of the window: the copy goes back as it was.
-        if super::read_path() == ReadPath::Snapshot && !self.dir.as_os_str().is_empty() {
+        if !self.dir.as_os_str().is_empty() {
             let _ = std::fs::remove_dir_all(self.dir.join(".rdm"));
         }
     }
@@ -476,6 +485,19 @@ impl Drop for ReaderPool {
             let _ = reader.child.wait();
         }
     }
+}
+
+/// Wait until the readers of the session's pool have been delivered what happened before now.
+///
+/// # Errors
+///
+/// A reader that failed, or whose marker was not reported in time.
+pub fn await_reader_delivery() -> io::Result<()> {
+    READERS.with(|r| {
+        r.borrow_mut()
+            .as_mut()
+            .map_or(Ok(()), ReaderPool::await_delivery)
+    })
 }
 
 /// Close the session's reader pool: every reader is told to quit and waited for.
@@ -515,12 +537,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     // keeps the parent's, and a window without a writer gives it up before the readers open theirs.
     // The check is against the memory available now, and comes before any reader starts.
     // A reader of the snapshot holds no store: only the writer's handle counts against the memory.
-    let snapshot = super::read_path() == ReadPath::Snapshot;
-    let handles = if snapshot {
-        u64::from(def.writer)
-    } else {
-        u64::from(def.processes) + u64::from(def.writer)
-    };
+    let handles = u64::from(def.writer);
     if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes())
         && rss.saturating_mul(handles) > available / 100 * MEMORY_SHARE_PERCENT
     {
@@ -528,8 +545,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     }
     let mut writer_handle = window.handle.take();
     // The readers find the snapshot already there: thirty that found none would each build a store.
-    if snapshot
-        && !window.dir.join(".rdm").join("snapshot").exists()
+    if !window.dir.join(".rdm").join("snapshot").exists()
         && let Some(handle) = writer_handle.as_mut()
     {
         handle.publish_snapshot().map_err(store_error)?;
@@ -576,7 +592,6 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     window.series = Some(Series {
         late_reads: reads.iter().map(|c| c.counted.late).sum(),
         peak_rss_bytes: reads.iter().filter_map(|c| c.rss).max(),
-        read_stats: Some(reads.iter().map(|c| c.stats).sum()),
         reads: summed(
             &reads
                 .into_iter()
@@ -606,18 +621,14 @@ pub(super) const fn action(sharing: Sharing) -> Action {
     }
 }
 
-/// What a reader process reads with: a handle of its own, or under the `snapshot` setting a
-/// `SnapshotReader` that makes one call of the kind `RDM_BENCH_SNAPSHOT_CALL` names (`node`, the
-/// default, `rev`, `amendments_of` or `tree_rev`) on each read, over ids spread across the
-/// campaign.
-enum Reading {
-    Handle(Box<CachedCampaign>),
-    Snapshot {
-        reader: Box<SnapshotReader>,
-        ids: Vec<NodeId>,
-        call: String,
-        next: usize,
-    },
+/// What a reader process reads with: a `SnapshotReader` that makes one call of the kind
+/// `RDM_BENCH_SNAPSHOT_CALL` names (`node`, the default, `rev`, `amendments_of` or `tree_rev`) on
+/// each read, over ids spread across the campaign.
+struct Reading {
+    reader: Box<SnapshotReader>,
+    ids: Vec<NodeId>,
+    call: String,
+    next: usize,
 }
 
 /// The most ids a snapshot reader cycles through.
@@ -626,11 +637,6 @@ const SPREAD: usize = 1024;
 impl Reading {
     fn open(dir: &Path, slug: &Name, fs: &Arc<CountingFs>) -> io::Result<Self> {
         let options = super::options(fs, Durability::default());
-        if super::read_path() != ReadPath::Snapshot {
-            return Ok(Self::Handle(Box::new(
-                CachedCampaign::open(dir, slug, options).map_err(store_error)?,
-            )));
-        }
         let mut names: Vec<String> = std::fs::read_dir(dir.join("nodes"))?
             .filter_map(|e| {
                 Some(
@@ -649,7 +655,7 @@ impl Reading {
             .step_by(step)
             .filter_map(|n| NodeId::parse(n).ok())
             .collect();
-        Ok(Self::Snapshot {
+        Ok(Self {
             reader: Box::new(SnapshotReader::open(dir, slug, options).map_err(store_error)?),
             ids,
             call: std::env::var("RDM_BENCH_SNAPSHOT_CALL").unwrap_or_else(|_| "node".to_owned()),
@@ -657,29 +663,25 @@ impl Reading {
         })
     }
 
+    fn await_delivery(&mut self) -> io::Result<()> {
+        self.reader.await_delivery().map_err(io::Error::other)
+    }
+
     fn once(&mut self) -> io::Result<()> {
-        match self {
-            Self::Handle(h) => {
-                black_box(h.read().map_err(store_error)?);
-            }
-            Self::Snapshot {
-                reader,
-                ids,
-                call,
-                next,
-            } => {
-                let id = ids.get(*next % ids.len().max(1)).cloned();
-                *next += 1;
-                let id = id.ok_or_else(|| io::Error::other("the campaign has no node"))?;
-                match call.as_str() {
-                    "rev" => drop(black_box(reader.rev(&id).map_err(store_error)?)),
-                    "amendments_of" => {
-                        drop(black_box(reader.amendments_of(&id).map_err(store_error)?));
-                    }
-                    "tree_rev" => drop(black_box(reader.tree_rev().map_err(store_error)?)),
-                    _ => drop(black_box(reader.node(&id).map_err(store_error)?)),
-                }
-            }
+        let Self {
+            reader,
+            ids,
+            call,
+            next,
+        } = self;
+        let id = ids.get(*next % ids.len().max(1)).cloned();
+        *next += 1;
+        let id = id.ok_or_else(|| io::Error::other("the campaign has no node"))?;
+        match call.as_str() {
+            "rev" => drop(black_box(reader.rev(&id).map_err(store_error)?)),
+            "amendments_of" => drop(black_box(reader.amendments_of(&id).map_err(store_error)?)),
+            "tree_rev" => drop(black_box(reader.tree_rev().map_err(store_error)?)),
+            _ => drop(black_box(reader.node(&id).map_err(store_error)?)),
         }
         Ok(())
     }
@@ -688,35 +690,34 @@ impl Reading {
     /// reason if there was one. One line, appended to the file `RDM_BENCH_READER_LOG` names (the
     /// parent does not read a reader's standard error), else written to standard error.
     fn report(&self) {
-        if let Self::Snapshot { reader, call, .. } = self {
-            #[cfg(feature = "lock-trace")]
-            let trace = format!(" {:?}", rdm_engine::lock::observe::stats());
-            #[cfg(not(feature = "lock-trace"))]
-            let trace = "";
-            let line = format!(
-                "snapshot_reader pid={} call={call} {:?} fallback={:?}{trace}\n",
-                std::process::id(),
-                reader.stats(),
-                reader.fallback_reason()
-            );
-            match std::env::var_os("RDM_BENCH_READER_LOG") {
-                Some(path) => {
-                    use std::io::Write as _;
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                        .and_then(|mut f| f.write_all(line.as_bytes()));
-                }
-                None => eprint!("{line}"),
+        #[cfg(feature = "lock-trace")]
+        let trace = format!(" {:?}", rdm_engine::lock::observe::stats());
+        #[cfg(not(feature = "lock-trace"))]
+        let trace = "";
+        let line = format!(
+            "snapshot_reader pid={} call={} {:?} fallback={:?}{trace}\n",
+            std::process::id(),
+            self.call,
+            self.reader.stats(),
+            self.reader.fallback_reason()
+        );
+        match std::env::var_os("RDM_BENCH_READER_LOG") {
+            Some(path) => {
+                use std::io::Write as _;
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut f| f.write_all(line.as_bytes()));
             }
+            None => eprint!("{line}"),
         }
     }
 }
 
 /// The `reader` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
 /// `go <seconds>` it reads for that many seconds and prints `second=<i> reads=<n>` for each second,
-/// then `late_reads=<n>`, `max_rss_bytes=<n>` (its peak resident size), the `stat_calls=<n>` its counted file system saw since the `go`, and `end`;
+/// then `late_reads=<n>`, `max_rss_bytes=<n>` (its peak resident size), and `end`;
 /// on `quit` (or the end of its input) it exits.
 ///
 /// # Errors
@@ -738,6 +739,12 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
         if stdin.read_line(&mut line)? == 0 {
             return Ok(());
         }
+        if line.trim() == "delivery" {
+            handle.await_delivery()?;
+            writeln!(out, "delivered")?;
+            out.flush()?;
+            continue;
+        }
         let Some(seconds) = line.trim().strip_prefix("go ") else {
             return Ok(());
         };
@@ -752,7 +759,6 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
         if let Some(rss) = host::max_rss_bytes() {
             writeln!(out, "max_rss_bytes={rss}")?;
         }
-        writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
         let [reopens, swapped, dropped, busy] = trace_counts();
         writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
         handle.report();
@@ -761,78 +767,24 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Hold the counts of a window to what its reads must have made: every read, in a second or after
-/// the window, made one warm read's calls (`one`). Returns what differs, empty when nothing does.
-///
-/// Readers that are threads are counted by the parent's file system, so a window without a writer
-/// must show exactly `reads x one` of `stat` and `list_dir` and no `read`. With a writer the files
-/// grow by one a comment, which each later read stats, so `stat` is at least `reads x files` and at
-/// most that plus `reads x comments` plus a write's own calls for each time the writer got the lock.
-/// Readers that are processes count their own `stat`s, held to the same two bounds (or exactly
-/// `reads x files` without a writer, where the parent then made no call of its own).
-pub(super) fn hold_window(
-    def: &PathDef,
-    one: &SyscallCounts,
-    counts: &SyscallCounts,
-    series: &Series,
-) -> String {
-    // A snapshot reader's calls are not a function of the shape (a signature check, a lookup), so
-    // the counts are not held; the window's own reads and `ReaderStats` are what it reports.
-    if super::read_path() == ReadPath::Snapshot {
+/// Hold the counts of a window to what its reads must have made: a read goes by what the OS
+/// reported and makes no call, so a window of threads without a writer makes no `stat`, `list_dir`
+/// or `read`. With a writer the writer's own calls are in the counts and nothing separates the
+/// readers'; readers that are processes count their own calls, which the parent does not see, and
+/// the parent's counts hold its setup. Nothing is held for those. Returns what differs, empty
+/// when nothing does.
+pub(super) fn hold_window(def: &PathDef, counts: &SyscallCounts) -> String {
+    if def.writer || !def.name.starts_with("conc_threads") {
         return String::new();
     }
-    let reads: u64 = series.reads.iter().sum::<u64>() + series.late_reads;
-    let (files, lists) = (one.stat.calls, one.list_dir.calls);
-    // Each comment the writer leaves is one more file, which every later read stats.
-    let comments = series.writes.iter().sum::<u64>() + series.writer_locks.max(1);
-    let growth = if def.writer { reads * comments } else { 0 };
-    let mut diff = Vec::new();
-    match series.read_stats {
-        Some(stats) => {
-            if stats < reads * files || stats > reads * files + growth {
-                diff.push(format!(
-                    "reader stat: {} to {}, {stats}",
-                    reads * files,
-                    reads * files + growth
-                ));
-            }
-            if !def.writer && counts.stat.calls + counts.list_dir.calls + counts.read.calls != 0 {
-                diff.push(format!("parent calls without a writer: {counts:?}"));
-            }
-        }
-        None if def.writer => {
-            let extra = growth + series.writer_locks * (files + WRITE_SLACK);
-            let stat = counts.stat.calls;
-            if stat < reads * files || stat > reads * files + extra {
-                diff.push(format!(
-                    "stat: {} to {}, {stat}",
-                    reads * files,
-                    reads * files + extra
-                ));
-            }
-            if counts.list_dir.calls < reads * lists {
-                diff.push(format!(
-                    "list_dir: at least {}, {}",
-                    reads * lists,
-                    counts.list_dir.calls
-                ));
-            }
-        }
-        None => {
-            for (name, expected, got) in [
-                ("stat", reads * files, counts.stat.calls),
-                ("list_dir", reads * lists, counts.list_dir.calls),
-                ("read", 0, counts.read.calls),
-            ] {
-                if expected != got {
-                    diff.push(format!("{name}: {expected}, {got}"));
-                }
-            }
-        }
-    }
-    diff.join("; ")
+    [
+        ("stat", counts.stat.calls),
+        ("list_dir", counts.list_dir.calls),
+        ("read", counts.read.calls),
+    ]
+    .iter()
+    .filter(|(_, got)| *got != 0)
+    .map(|(name, got)| format!("{name}: 0, {got}"))
+    .collect::<Vec<_>>()
+    .join("; ")
 }
-
-/// Calls of one `comment()` beyond the files it revalidates: the stats of what it wrote and of the
-/// guard files, bounded generously (a count below it is still a failure of the window).
-const WRITE_SLACK: u64 = 16;

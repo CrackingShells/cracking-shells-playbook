@@ -11,20 +11,14 @@ use std::time::{Duration, Instant};
 
 use common::campaign::*;
 use common::hooked::{At, observing, options_with};
+use common::reader_after_delivery;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::lock::Lock;
 use rdm_engine::snapshot::{
     Answer, SnapshotReader, plant_foreign_hash, plant_old_layout, plant_torn_page,
 };
-use rdm_engine::store::{Options, ReadPath};
+use rdm_engine::store::Options;
 use rdm_schema::ops::{CommentOp, CreateOp};
-
-fn writer_options() -> Options {
-    Options {
-        read_path: ReadPath::Snapshot,
-        ..Options::default()
-    }
-}
 
 /// Bug caught: a reader that trusts the bytes of a page without the stamp the table promised. A
 /// writer that died after it stamped a page and before it finished its bytes leaves a page whose
@@ -35,7 +29,7 @@ fn writer_options() -> Options {
 #[test]
 fn a_torn_page_is_stopped_by_its_stamp() {
     let disk = Disk::with(&base());
-    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     writer.publish_snapshot().unwrap();
     let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
     assert!(!reader.is_fallback(), "the reader found the snapshot");
@@ -67,7 +61,7 @@ fn a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound() {
     let disk = Disk::with(&base());
     let options = Options {
         snapshot_grace: Duration::from_millis(40),
-        ..writer_options()
+        ..Options::default()
     };
     let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
     writer.publish_snapshot().unwrap();
@@ -152,7 +146,7 @@ fn cold_tree_rev(disk: &Disk) -> rdm_schema::ids::TreeRev {
 
 /// A snapshot published over the aged files of `disk`, by a handle that is then dropped.
 fn published(disk: &Disk) {
-    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     writer.publish_snapshot().unwrap();
 }
 
@@ -172,7 +166,7 @@ fn a_change_seen_before_a_lock_timeout_is_not_lost() {
     reader.tree_rev().unwrap();
 
     rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
-    std::thread::sleep(Duration::from_millis(300));
+    reader_after_delivery(&mut reader);
     let lock = Lock::acquire(&disk.root, Duration::ZERO, b"test").unwrap();
     assert!(reader.tree_rev().unwrap().stale, "the lock was not free");
     drop(lock);
@@ -191,8 +185,9 @@ fn a_change_seen_before_a_lock_timeout_is_not_lost() {
 fn a_read_during_a_write_serves_the_published_snapshot_and_does_not_wait() {
     let disk = Disk::with(&base());
     age(&disk.root);
+    let timeout = Duration::from_secs(30);
     let options = Options {
-        lock_timeout: Duration::from_secs(3),
+        lock_timeout: timeout,
         ..Options::default()
     };
     let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options).unwrap();
@@ -204,10 +199,12 @@ fn a_read_during_a_write_serves_the_published_snapshot_and_does_not_wait() {
 
     let writer = Lock::acquire(&disk.root, Duration::ZERO, b"writer").unwrap();
     rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    // A read that waited for the lock would wait the whole timeout, as the writer never lets go
+    // inside the call: a read that returns inside it did not wait.
     let began = Instant::now();
     let got = reader.node(&nid(3)).unwrap();
     assert!(
-        began.elapsed() < Duration::from_millis(500),
+        began.elapsed() < timeout,
         "the read waited {:?} for the writer's lock",
         began.elapsed()
     );
@@ -259,6 +256,7 @@ fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
                             SnapshotReader::open(&root, &name("demo"), options_with(slow)).unwrap();
                         opened.wait();
                         changed.wait();
+                        reader_after_delivery(&mut reader);
                         // A reader that does not win the lock answers stale from the snapshot as
                         // published and finds the winner's build on a later call: it never waits.
                         let mut got = reader.tree_rev().unwrap();
@@ -281,7 +279,6 @@ fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
             opened.wait();
             if !foreign {
                 disk.write(&leaf_n(9, "gamma", 2, "x"));
-                std::thread::sleep(Duration::from_millis(300));
             }
             changed.wait();
             let want = cold_tree_rev(&disk);
@@ -326,11 +323,11 @@ fn a_writer_does_not_wait_while_a_reader_rebuilds_after_a_change_of_shape() {
     let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options_with(hook)).unwrap();
     let options = Options {
         lock_timeout: Duration::from_millis(200),
-        ..writer_options()
+        ..Options::default()
     };
     let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
     disk.write(&leaf_n(9, "gamma", 2, "x"));
-    std::thread::sleep(Duration::from_millis(300));
+    reader_after_delivery(&mut reader);
     slow.store(true, Ordering::SeqCst);
     std::thread::scope(|scope| {
         let rebuilding = scope.spawn(|| reader.tree_rev().unwrap());
@@ -359,7 +356,7 @@ fn a_reader_that_held_the_snapshot_from_before_rdm_was_deleted_serves_the_new_on
     let disk = Disk::with(&base());
     age(&disk.root);
     published(&disk);
-    let mut other = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let mut other = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     let op = CommentOp {
         node_id: nid(3),
         text: vec!["first".into()],
@@ -367,6 +364,8 @@ fn a_reader_that_held_the_snapshot_from_before_rdm_was_deleted_serves_the_new_on
     other.comment(req(None, None, op)).unwrap();
     drop(other);
     let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    // The events of the comment written just before are delivered to it now, not at the next call.
+    reader_after_delivery(&mut reader);
     assert_eq!(
         reader.comments_of(&nid(3)).unwrap().value.map(|c| c.len()),
         Some(1)
@@ -378,13 +377,17 @@ fn a_reader_that_held_the_snapshot_from_before_rdm_was_deleted_serves_the_new_on
         std::fs::remove_file(e.unwrap().path()).unwrap();
     }
     published(&disk);
+    reader_after_delivery(&mut reader);
 
+    // The first call may have patched the fresh comment file, which was still racy: what the second
+    // call does is what is held.
+    let before = reader.stats();
     let got = reader.comments_of(&nid(3)).unwrap();
     assert_eq!(got.value, Some(vec![]), "the comment is gone from the disk");
     let stats = reader.stats();
     assert_eq!(
         (stats.full_publishes, stats.republishes),
-        (0, 0),
+        (before.full_publishes, before.republishes),
         "the reader took the new file, it did not rebuild or patch: {stats:?}"
     );
     assert!(!reader.is_fallback());

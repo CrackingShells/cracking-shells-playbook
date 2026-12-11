@@ -127,7 +127,6 @@ mac,16000,10,conc_threads_t4_w0,off,P4,3,any,0
 mac,16000,10,conc_threads_t4_w1,off,P4,3,any,0
 mac,1600,10,control_overhead,off,control,16,any,1
 mac,1600,10,control_overhead,on,control,16,any,1
-mac,1600,10,control_planted_stat,on,control,3,any,1
 mac,1600,10,control_closure,on,control,3,any,1
 dlb2,160,1,single_node_read,off,battery,16,any,0
 dlb2,160,10,single_node_read,off,battery,16,any,0
@@ -259,7 +258,6 @@ dlb2,16000,10,conc_threads_t4_w0,off,P4,3,any,0
 dlb2,16000,10,conc_threads_t4_w1,off,P4,3,any,0
 dlb2,1600,10,control_overhead,off,control,16,any,1
 dlb2,1600,10,control_overhead,on,control,16,any,1
-dlb2,1600,10,control_planted_stat,on,control,3,any,1
 dlb2,1600,10,control_closure,on,control,3,any,1
 bicmsi,160,1,single_node_read,off,battery,16,any,0
 bicmsi,160,10,single_node_read,off,battery,16,any,0
@@ -346,7 +344,6 @@ bicmsi,16000,10,ceiling_read_unchecked,on,P3,3,any,0
 bicmsi,16000,10,ceiling_reverse_index_incremental,on,P3,3,any,0
 bicmsi,1600,10,control_overhead,off,control,16,any,1
 bicmsi,1600,10,control_overhead,on,control,16,any,1
-bicmsi,1600,10,control_planted_stat,on,control,3,any,1
 bicmsi,1600,10,control_closure,on,control,3,any,1
 ubuntu,160,1,single_node_read,off,ci,9,any,0
 ubuntu,1600,1,single_node_read,off,ci,9,any,0

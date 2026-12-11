@@ -277,7 +277,7 @@ mod tests {
     }
 
     /// A buffer too small for the events the kernel holds raises the overflow gap, by the zero-length
-    /// completion or `ERROR_NOTIFY_ENUM_DIR`; the read of the setting then runs A's check.
+    /// completion or `ERROR_NOTIFY_ENUM_DIR`; the read of the setting then runs the node check.
     #[test]
     fn a_buffer_that_overflows_raises_the_overflow_gap() {
         let _turn = crate::watch::SERIAL

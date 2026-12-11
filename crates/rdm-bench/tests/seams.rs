@@ -1,13 +1,15 @@
 //! G3 end to end, and the in-process controls (R01, Part 1 Controls and Part 2 G3).
 //!
 //! The unit half of G3 is in `stichotrope-rs/tests`; this half runs the real engine, the real profiler
-//! and the real `CountingFs`: a delay planted on `stat` must land in the block `load_file.stat`, in
-//! proportion to the calls made, and in no other block. The profiler is process-wide, so the tests
+//! and the real `CountingFs`: a warm read makes no call through the file system, and the spans of a
+//! read close on their root. The profiler is process-wide, so the tests
 //! take turns (`serial`), and a test that times anything first refuses to start while our own builders
 //! run (`start_up`) and records the load; it never waits for the load to fall.
 //!
 //! The file is empty without the `profile` feature: the spans do not exist then.
 #![cfg(feature = "profile")]
+
+mod common;
 
 use std::collections::BTreeMap;
 use std::hint::black_box;
@@ -32,9 +34,6 @@ use countingfs::CountingFs;
 
 /// The slug the generator gives every campaign.
 const SLUG: &str = "camp";
-
-/// The delay of the positive control, in ns: `PLANTED_STAT_US` of `cells/controls.rs`, 50 µs.
-const PLANTED_NS: u64 = 50_000;
 
 /// How close a recovered delay or a closure must be, as a share.
 const TOLERANCE: f64 = 0.05;
@@ -179,7 +178,7 @@ fn a_planted_process_named_rustc_is_seen() {
         .trim()
         .parse()
         .expect("a pid");
-    std::thread::sleep(Duration::from_millis(300));
+    common::wait_until_running_as(planted_pid, "rustc");
     let found = builders_among(&scan().expect("a listing"), std::process::id());
     let _ = Command::new("kill").arg(planted_pid.to_string()).status();
     assert!(
@@ -296,14 +295,6 @@ impl Cell {
         }
         cell
     }
-
-    fn excl(&self, stage: &str) -> u64 {
-        self.spans
-            .iter()
-            .filter(|((_, s), _)| s == stage)
-            .map(|(_, v)| v.2)
-            .sum()
-    }
 }
 
 /// The `(file, name, track)` triples of the engine's site list, read from its source: one list for
@@ -339,95 +330,6 @@ fn track_number(name: &str) -> u8 {
 
 // ---------------------------------------------------------------------------------------------
 // G3 end to end.
-
-/// What `reads` warm reads of `campaign` through a `CountingFs` with `delay` planted on `stat`
-/// leave in the profiler: the blocks by name (`hits`, `exclusive_ns`) and the stat calls counted.
-fn warm_reads(
-    campaign: &Campaign,
-    delay: Duration,
-    reads: u32,
-) -> (BTreeMap<String, (u64, u64)>, u64) {
-    let fs = Arc::new(CountingFs::new().with_stat_delay(delay));
-    let mut handle = campaign.open(&fs);
-    handle.read().expect("a warm read");
-    stichotrope::reset();
-    fs.reset();
-    for _ in 0..reads {
-        black_box(handle.read().expect("a warm read"));
-    }
-    let results = stichotrope::take();
-    let reads_made = fs
-        .snapshot()
-        .rows()
-        .iter()
-        .find_map(|(name, c)| (*name == "read").then_some(c.calls));
-    assert_eq!(reads_made, Some(0), "a warm read reads no file");
-    let mut blocks: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for block in &results.blocks {
-        let at = blocks.entry(block.name.to_owned()).or_default();
-        at.0 += block.hits;
-        at.1 += block.exclusive_ns;
-    }
-    (blocks, fs.snapshot().stat.calls)
-}
-
-#[test]
-fn planted_stat_delay_lands_in_load_file_stat() {
-    let _turn = serial();
-    let delay = Duration::from_nanos(PLANTED_NS);
-    let reads = 3;
-    let mut grown = Vec::new();
-    for (nodes, history) in [(160, 1), (160, 10)] {
-        let campaign = Campaign::new(nodes, history);
-        // The counts first: they are exact, and need no check.
-        let (base, base_calls) = warm_reads(&campaign, Duration::ZERO, reads);
-        assert_eq!(
-            base_calls,
-            u64::from(reads) * campaign.files,
-            "a warm read stats every file once"
-        );
-        assert_eq!(
-            base.get("load_file.stat").map(|b| b.0),
-            Some(base_calls),
-            "the block's hits are the stat calls CountingFs counted"
-        );
-        // What follows is timed: a stat's own cost is measured again, with the builders checked.
-        start_up();
-        let (base, _) = warm_reads(&campaign, Duration::ZERO, reads);
-        let (planted, calls) = warm_reads(&campaign, delay, reads);
-        assert_eq!(calls, base_calls);
-        assert_eq!(planted["load_file.stat"].0, calls);
-
-        // The base cost of a stat, per call, is taken from the run without the delay.
-        let per_call = base["load_file.stat"].1 as f64 / base_calls as f64;
-        let expected = calls as f64 * PLANTED_NS as f64;
-        let grew = planted["load_file.stat"].1 as f64 - calls as f64 * per_call;
-        println!(
-            "planted {nodes}x{history}: {calls} stats, load_file.stat grew {grew:.0} ns, planted {expected:.0} ns ({:+.2}%)",
-            100.0 * (grew - expected) / expected
-        );
-        assert!(
-            (grew - expected).abs() <= TOLERANCE * expected,
-            "{nodes}x{history}: load_file.stat grew by {grew} ns, the planted delay is {expected} ns"
-        );
-        for (name, (_, ns)) in &planted {
-            if name != "load_file.stat" {
-                let moved = *ns as f64 - base.get(name).map_or(0, |b| b.1) as f64;
-                assert!(
-                    moved.abs() <= TOLERANCE * expected,
-                    "{nodes}x{history}: {name} moved by {moved} ns; the delay belongs to load_file.stat"
-                );
-            }
-        }
-        grown.push((grew, calls as f64));
-    }
-    // In proportion to the calls: the growth per call is the same at both sizes.
-    let (a, b) = (grown[0].0 / grown[0].1, grown[1].0 / grown[1].1);
-    assert!(
-        (a - b).abs() <= TOLERANCE * a,
-        "growth per stat call differs between sizes: {a} and {b} ns"
-    );
-}
 
 #[test]
 fn every_listed_stage_has_a_block() {
@@ -487,30 +389,19 @@ fn every_listed_stage_has_a_block() {
 // The controls, in process and through the bench's own control cells.
 
 #[test]
-fn positive_control_recovers_the_planted_delay() {
+fn a_warm_read_makes_no_call_through_the_file_system() {
     let _turn = serial();
     start_up();
-    let campaign = Campaign::new(160, 10);
-    let args = ["--warmup", "1", "--k", "5"];
-    let base = campaign.cell("warm_read_nochange", &args);
-    let planted = campaign.cell("control_planted_stat", &args);
-
-    let calls = planted.syscalls["stat"].0;
-    assert_eq!(calls, base.syscalls["stat"].0, "the delay changes no count");
-    let expected = calls as f64 * PLANTED_NS as f64;
-    let per_call = |c: &Cell| c.syscalls["stat"].1 as f64 / calls as f64;
-    let in_fs = planted.syscalls["stat"].1 as f64 - calls as f64 * per_call(&base);
-    let in_span = planted.excl("load_file.stat") as f64 - base.excl("load_file.stat") as f64;
-    for (what, grew) in [("CountingFs stat", in_fs), ("load_file.stat", in_span)] {
-        println!(
-            "positive control: {what} grew {grew:.0} ns for {calls} stats, expected {expected:.0} ns ({:+.2}%)",
-            100.0 * (grew - expected) / expected
-        );
-        assert!(
-            (grew - expected).abs() <= TOLERANCE * expected,
-            "{what} grew by {grew} ns for {calls} stats, +50 us each is {expected} ns"
-        );
+    let campaign = Campaign::new(160, 1);
+    let fs = Arc::new(CountingFs::new());
+    let mut handle = campaign.open(&fs);
+    handle.read().expect("a settling read");
+    fs.reset();
+    for _ in 0..3 {
+        black_box(handle.read().expect("a warm read"));
     }
+    let calls = fs.snapshot().rows();
+    assert!(calls.iter().all(|(_, c)| c.calls == 0), "{calls:?}");
 }
 
 #[test]

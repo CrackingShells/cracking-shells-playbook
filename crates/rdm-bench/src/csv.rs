@@ -54,6 +54,10 @@ pub const RUNS_HEADER: [&str; 42] = [
     "peak_rss_bytes",
 ];
 
+/// The value of the `read_setting` column: the store has one read path, and the column stays so that
+/// datasets of earlier settings still join.
+pub const READ_SETTING: &str = "snapshot";
+
 /// Header of `stages.csv`: one row per run and span, one per system call, and one for the
 /// unattributed share.
 pub const STAGES_HEADER: [&str; 13] = [
@@ -188,7 +192,7 @@ pub struct RunRow {
     pub origin: String,
     /// Reads that finished after the window had closed (concurrency cells); `NA` elsewhere.
     pub late_reads: Option<u64>,
-    /// The read setting the run opened its handles with: a `ReadPath::name`.
+    /// The read setting the run opened its handles with: always [`READ_SETTING`].
     pub read_setting: String,
     /// Peak resident size, in bytes: the run's process, or the largest reader process of a window.
     pub peak_rss_bytes: Option<u64>,

@@ -1,4 +1,4 @@
-//! What the OS reports changed under a campaign: the watcher of the `Notify` read setting
+//! What the OS reports changed under a campaign: the watcher of a read
 //! (`store.md`, §Cache).
 //!
 //! One surface for three backends. A backend is armed on the campaign root and its three record
@@ -39,7 +39,7 @@ use macos::Backend;
 #[cfg(windows)]
 use windows::Backend;
 
-/// A platform with no backend: the watcher never arms, and every read is A's check.
+/// A platform with no backend: the watcher never arms, and every read is the node check.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 struct Backend;
 
@@ -53,10 +53,10 @@ impl Backend {
 }
 
 /// More distinct names than this reported between two reads make a [`Gap::Burst`]: rereading them
-/// would cost about what A's check costs. Kept at 2 048: on the Mac and on dlb2 a reread of k names
-/// is 110 to 220 ms cheaper than A's check at every k from 1 to 15 199 (every leaf of a 16 000 x 10x
+/// would cost about what the node check costs. Kept at 2 048: on the Mac and on dlb2 a reread of k names
+/// is 110 to 220 ms cheaper than the node check at every k from 1 to 15 199 (every leaf of a 16 000 x 10x
 /// campaign), and on Windows (bic-msi) it is cheaper at eight of nine k and level at k = 2 048
-/// (+46 ms on a 10.5 s read, inside the run-to-run spread), so no k was found where A's check wins
+/// (+46 ms on a 10.5 s read, inside the run-to-run spread), so no k was found where the node check wins
 /// on any host (`data/` of the leaf `store_b_notifications`). 2 048 names hold about 200 KB per handle.
 pub(crate) const BURST: usize = 2_048;
 
@@ -119,9 +119,23 @@ impl Place {
 pub(crate) struct Reported {
     names: BTreeSet<(RecordKind, String)>,
     gaps: u8,
+    /// The name of the marker file a waiter wrote and has not yet seen reported; `None` unless a
+    /// wait is under way.
+    #[cfg(feature = "delivery")]
+    expected: Option<String>,
+    /// The expected marker was reported, and the waiter has not taken that yet.
+    #[cfg(feature = "delivery")]
+    delivered: bool,
 }
 
 impl Reported {
+    /// Arms (or, with `None`, disarms) the wait for a marker.
+    #[cfg(feature = "delivery")]
+    pub(crate) fn expect(&mut self, name: Option<&str>) {
+        self.expected = name.map(str::to_owned);
+        self.delivered = false;
+    }
+
     pub(crate) fn gap(&mut self, gap: Gap) {
         self.gaps |= gap.bit();
         if gap == Gap::Burst {
@@ -135,6 +149,11 @@ impl Reported {
     pub(crate) fn entry(&mut self, place: Place, name: &str, is_dir: bool) {
         match place {
             Place::Root => {
+                #[cfg(feature = "delivery")]
+                if self.expected.as_deref() == Some(name) {
+                    self.expected = None;
+                    self.delivered = true;
+                }
                 if is_dir && RecordKind::from_dir(name).is_some() {
                     self.gap(Gap::Directory);
                 }
@@ -156,6 +175,10 @@ impl Reported {
     #[cfg(target_os = "macos")]
     pub(crate) fn absorb(&mut self, other: &mut Self) {
         self.gaps |= mem::take(&mut other.gaps);
+        #[cfg(feature = "delivery")]
+        {
+            self.delivered |= mem::take(&mut other.delivered);
+        }
         if self.gaps & Gap::Burst.bit() != 0 {
             other.names.clear();
         }
@@ -182,7 +205,7 @@ pub(crate) struct Watch {
     arm: fn(&Path) -> io::Result<Backend>,
     backend: Option<Backend>,
     reported: Reported,
-    /// A check or a reread failed after the gap was cleared: the next read runs A's check again.
+    /// A check or a reread failed after the gap was cleared: the next read runs the node check again.
     unsettled: bool,
 }
 
@@ -196,7 +219,7 @@ impl std::fmt::Debug for Watch {
 
 impl Watch {
     /// Arms the watcher on the campaign at `root`. A backend that cannot start leaves it unarmed:
-    /// every read then runs A's check, and tries to arm again first.
+    /// every read then runs the node check, and tries to arm again first.
     pub(crate) fn arm(root: &Path) -> Self {
         let arm: fn(&Path) -> io::Result<Backend> = Backend::open;
         Self {
@@ -248,7 +271,7 @@ impl Watch {
         self.reported.entry(Place::Record(record), name, false);
     }
 
-    /// The read failed after it took what `poll` reported: the next read runs A's check again, so a
+    /// The read failed after it took what `poll` reported: the next read runs the node check again, so a
     /// file that does not decode keeps failing it.
     pub(crate) fn unsettled(&mut self) {
         self.unsettled = true;
@@ -265,6 +288,63 @@ impl Watch {
     pub(crate) fn refuse(&mut self) {
         self.arm = |_| Err(io::ErrorKind::PermissionDenied.into());
         self.backend = None;
+    }
+
+    /// Creates a marker directory in the root of the campaign and waits until the OS has reported it, so
+    /// that every change made before it has been delivered too: a stream delivers in order. Nothing
+    /// a read has not taken is taken, and an unarmed watcher has nothing to wait for. The marker is
+    /// expected only during the wait, so the report of its removal leaves nothing behind.
+    ///
+    /// # Errors
+    /// The marker cannot be created, or it was not reported within ten seconds.
+    #[cfg(feature = "delivery")]
+    pub(crate) fn await_delivery(&mut self, root: &Path) -> Result<(), String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if self.backend.is_none() {
+            return Ok(());
+        }
+        let name = format!(
+            ".delivery-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.expect(Some(&name));
+        let marker = root.join(&name);
+        let result = match std::fs::create_dir(&marker) {
+            Err(e) => Err(format!("{}: {e}", marker.display())),
+            Ok(()) => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    if let Some(backend) = self.backend.as_mut() {
+                        backend.drain(&mut self.reported);
+                    }
+                    if mem::take(&mut self.reported.delivered) {
+                        break Ok(());
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break Err(format!(
+                            "the watcher of {} did not report {name} within 10 s",
+                            root.display()
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
+        self.expect(None);
+        let _ = std::fs::remove_dir(&marker);
+        result
+    }
+
+    /// Arms the wait for a marker on the stream's own side too (macOS: its events cross to the
+    /// reader through a [`Reported`] of their own).
+    #[cfg(feature = "delivery")]
+    fn expect(&mut self, name: Option<&str>) {
+        self.reported.expect(name);
+        #[cfg(target_os = "macos")]
+        if let Some(backend) = self.backend.as_ref() {
+            backend.expect(name);
+        }
     }
 
     #[cfg(feature = "test-support")]

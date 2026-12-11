@@ -23,7 +23,7 @@ mimalloc = ["dep:mimalloc"]
 uring = ["dep:io-uring"]
 
 [dependencies]
-rdm-engine = { path = "../rdm-engine" }
+rdm-engine = { path = "../rdm-engine", features = ["delivery"] }
 rdm-schema = { path = "../rdm-schema" }
 stichotrope-rs = { path = "../stichotrope-rs", optional = true }
 # The typed-decode ceiling (P3, option D) decodes records straight into rdm-schema's types.

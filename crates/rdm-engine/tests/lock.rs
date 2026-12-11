@@ -216,7 +216,7 @@ fn a_writer_gives_up_with_busy_at_the_timeout_and_not_before_or_long_after() {
         "gave up after {waited:?}, before the timeout"
     );
     assert!(
-        waited < Duration::from_secs(15),
+        waited < timeout.mul_f64(10.0),
         "gave up after {waited:?}, long after the timeout"
     );
 }

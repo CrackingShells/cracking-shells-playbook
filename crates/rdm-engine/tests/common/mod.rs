@@ -25,14 +25,17 @@ pub fn soak_cases(default: u32) -> u32 {
     u32::try_from(env_u64("PROPTEST_CASES", u64::from(default))).unwrap_or(default)
 }
 
-/// How long a read waits after a change made outside the handle under the `Notify` read setting on
-/// macOS: FSEvents delivers a change tens of milliseconds after it, longer behind a bulk change
-/// (`store.md`, §Cache), so an earlier read does not see it. A wait well past the usual window;
-/// Linux and Windows read the events at the read and wait for nothing.
-pub fn after_delivery(path: rdm_engine::store::ReadPath) {
-    if cfg!(target_os = "macos") && path.notifies() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+/// Waits until the watcher of `cache` has delivered what happened before now: a change made
+/// outside the handle reaches it after a delay of the OS's own (FSEvents: tens of milliseconds,
+/// longer behind a bulk change, `store.md`, §Cache), and a read made inside it does not see the
+/// change. Panics naming what was not delivered after ten seconds.
+pub fn after_delivery(cache: &mut rdm_engine::cache::CachedCampaign) {
+    cache.await_delivery().unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// As [`after_delivery`], for the watcher of a snapshot reader.
+pub fn reader_after_delivery(reader: &mut rdm_engine::snapshot::SnapshotReader) {
+    reader.await_delivery().unwrap_or_else(|e| panic!("{e}"));
 }
 
 pub const ROLE: &str = "RDM_CHILD_ROLE";

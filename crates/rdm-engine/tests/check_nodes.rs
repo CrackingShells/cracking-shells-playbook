@@ -1,7 +1,9 @@
-//! Guards of the `CheckNodes` read setting (option A): a history file is trusted by its name
-//! until a git operation is seen, and a node file's listing metadata is confirmed by a stat where
-//! it may lag. The oracle of `cache.rs` runs the setting by parameter; these two tests hold what
-//! only it has: the history guard, with real git, and the listing guard.
+//! Guards of A's check, the fallback a read runs on a gap in the OS's report: a history file is
+//! trusted by its name until a git operation is seen, and a node file's listing metadata is
+//! confirmed by a stat where it may lag. The oracle of `cache.rs` holds a read equal to a cold
+//! open; these tests hold what only A's check has: the history guard, with real git, and the
+//! listing guard. Each read that must run A's check raises a gap on the watcher first
+//! ([`checked`]), as `notify.rs` does.
 //!
 //! The git stamp moving is seen through the reads of history files: a read that sees a git
 //! operation verifies every history file against its signature and reads the ones that changed;
@@ -16,12 +18,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::campaign::*;
 use common::hooked::{counting_history_reads, frozen_listing, options_with};
+use rdm_engine::Gap;
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::store::{Options, ReadPath, Store};
+use rdm_engine::store::{Options, Store};
 use rdm_schema::ids::*;
 
 fn cold(root: &Path) -> CachedCampaign {
     CachedCampaign::open(root, &name("demo"), Options::default()).expect("a cold open of the files")
+}
+
+/// A read that runs A's check: a gap is raised on the watcher first, so the files the OS reported
+/// are not what the read goes by.
+fn checked(cache: &mut CachedCampaign) -> &Store {
+    cache.inject_gap(Gap::Overflow);
+    cache.read().unwrap()
 }
 
 /// The warm store against a fresh open of the same directory, on everything a reader sees.
@@ -130,7 +140,7 @@ fn collide(root: &Path) -> String {
     rel
 }
 
-/// Where a change of a history file shows in a `check_nodes` read.
+/// Where a change of a history file shows in a read that runs A's check.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Seen {
     /// At the first read after the operation: the git stamp moved.
@@ -305,10 +315,7 @@ fn rows() -> Vec<Row> {
 /// the handle's reads are held to the row.
 fn hold(row: &Row, root: &Path) {
     let reads = Arc::new(AtomicUsize::new(0));
-    let options = Options {
-        read_path: ReadPath::CheckNodes,
-        ..options_with(counting_history_reads(Arc::clone(&reads)))
-    };
+    let options = options_with(counting_history_reads(Arc::clone(&reads)));
     (row.before)(root);
     let mut cache = CachedCampaign::open(root, &name("demo"), options).unwrap();
     let before = cache.read().unwrap().amendments().clone();
@@ -325,7 +332,7 @@ fn hold(row: &Row, root: &Path) {
         "{}: the actor changes the value of a history file or does not, as the row says",
         row.name
     );
-    let warm = cache.read().unwrap();
+    let warm = checked(&mut cache);
     let verified = reads.swap(0, Ordering::SeqCst);
     match row.seen {
         Seen::AtOperation => {
@@ -359,15 +366,7 @@ fn a_history_rewrite_is_seen_by_the_next_git_operation_or_by_read_verified() {
     // is seen at once, a stray file beside the records or not.
     let disk = world();
     let root = &disk.root;
-    let mut cache = CachedCampaign::open(
-        root,
-        &name("demo"),
-        Options {
-            read_path: ReadPath::CheckNodes,
-            ..Options::default()
-        },
-    )
-    .unwrap();
+    let mut cache = CachedCampaign::open(root, &name("demo"), Options::default()).unwrap();
     same_as_cold("names, as opened", cache.read().unwrap(), root);
     let comments = root.join("_comments");
     // Another handle writes a comment: a new name in the directory.
@@ -381,7 +380,7 @@ fn a_history_rewrite_is_seen_by_the_next_git_operation_or_by_read_verified() {
             },
         ))
         .unwrap();
-    same_as_cold("a history file appears", cache.read().unwrap(), root);
+    same_as_cold("a history file appears", checked(&mut cache), root);
     // The last name goes, so the table holds one more than the listing: the end of the listing is
     // part of the comparison.
     let mut names: Vec<_> = std::fs::read_dir(&comments)
@@ -391,7 +390,7 @@ fn a_history_rewrite_is_seen_by_the_next_git_operation_or_by_read_verified() {
         .collect();
     names.sort();
     std::fs::remove_file(names.last().unwrap()).unwrap();
-    same_as_cold("a history file goes", cache.read().unwrap(), root);
+    same_as_cold("a history file goes", checked(&mut cache), root);
 }
 
 /// The campaign of a git worktree is found by its `.git` file, whether it holds an absolute
@@ -449,11 +448,8 @@ fn a_worktree_is_found_by_its_git_file_absolute_or_relative() {
 #[test]
 fn a_stale_listing_of_a_just_replaced_node_file_is_confirmed_by_a_stat() {
     let disk = Disk::with(&base());
-    let options = Options {
-        read_path: ReadPath::CheckNodes,
-        ..options_with(frozen_listing())
-    };
-    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    let mut cache =
+        CachedCampaign::open(&disk.root, &name("demo"), options_with(frozen_listing())).unwrap();
     cache.read().unwrap(); // the first listing: what the file system will keep reporting
     let node = disk.path(&file(4));
     let staged = disk.path("staged");
@@ -462,11 +458,11 @@ fn a_stale_listing_of_a_just_replaced_node_file_is_confirmed_by_a_stat() {
     std::fs::write(&staged, text.replace("a goal", "b goal")).unwrap();
     std::fs::rename(&staged, &node).unwrap();
     assert_eq!(
-        leaf_in(cache.read().unwrap(), 4).goal,
+        leaf_in(checked(&mut cache), 4).goal,
         "b goal",
         "the listing still reports the old file, and the read confirmed it"
     );
-    same_as_cold("a stale listing", cache.read().unwrap(), &disk.root);
+    same_as_cold("a stale listing", checked(&mut cache), &disk.root);
 }
 
 /// On the real file system: node files replaced by rename, each read straight after, equal a cold
@@ -474,11 +470,7 @@ fn a_stale_listing_of_a_just_replaced_node_file_is_confirmed_by_a_stat() {
 #[test]
 fn node_files_replaced_by_rename_are_seen_straight_after() {
     let disk = Disk::with(&base());
-    let options = Options {
-        read_path: ReadPath::CheckNodes,
-        ..Options::default()
-    };
-    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     let node = disk.path(&file(4));
     let staged = disk.path("staged");
     for i in 0..100 {
@@ -490,10 +482,6 @@ fn node_files_replaced_by_rename_are_seen_straight_after() {
         let text = std::fs::read_to_string(&node).unwrap();
         std::fs::write(&staged, text.replace(from, to)).unwrap();
         std::fs::rename(&staged, &node).unwrap();
-        assert_eq!(
-            leaf_in(cache.read().unwrap(), 4).goal,
-            to,
-            "replacement {i}"
-        );
+        assert_eq!(leaf_in(checked(&mut cache), 4).goal, to, "replacement {i}");
     }
 }

@@ -127,7 +127,6 @@ mac,off,conc_threads_t4_w0,16000,10,12,0,1,5.19374,18.9657,I/A
 mac,off,conc_threads_t4_w1,16000,10,12,0,1,5.24374,19.0157,I/A
 mac,off,control_overhead,1600,10,0.0671037,2,10,0.376463,1.18171,M
 mac,on,control_overhead,1600,10,0.0671037,2,10,0.845399,1.65064,M
-mac,on,control_planted_stat,1600,10,1.10752,1,3,0.926838,5.35691,M/A
 mac,on,control_closure,1600,10,0.0666266,2,10,0.199922,0.999441,M
 dlb2,off,single_node_read,160,1,0.000478683,2,10,0.0209447,0.0266889,M
 dlb2,off,single_node_read,160,10,0.00337169,2,10,0.0493788,0.0898391,I/A
@@ -259,7 +258,6 @@ dlb2,off,conc_threads_t4_w0,16000,10,12,0,1,1.35602,14.9648,I/A
 dlb2,off,conc_threads_t4_w1,16000,10,12,0,1,1.45202,15.0608,I/A
 dlb2,off,control_overhead,1600,10,0.0425877,2,10,0.211244,0.722296,M
 dlb2,on,control_overhead,1600,10,0.0425877,2,10,0.467334,0.978386,M
-dlb2,on,control_planted_stat,1600,10,1.08253,1,3,0.506155,4.83626,M/A
 dlb2,on,control_closure,1600,10,0.0444202,2,10,0.114833,0.647875,M
 bicmsi,off,single_node_read,160,1,0.0598852,2,10,0.131037,0.849659,M
 bicmsi,off,single_node_read,160,10,0.0532859,2,10,0.333384,0.972815,I/A
@@ -346,5 +344,4 @@ bicmsi,on,ceiling_read_unchecked,16000,10,5.3626e-08,2,10,110.33,110.33,A
 bicmsi,on,ceiling_reverse_index_incremental,16000,10,0.0288322,2,10,110.33,110.676,A
 bicmsi,off,control_overhead,1600,10,4.54457,0,1,10.9752,15.5198,M
 bicmsi,on,control_overhead,1600,10,4.54457,0,1,20.4536,24.9982,M
-bicmsi,on,control_planted_stat,1600,10,5.77056,0,1,18.7339,24.5045,M/A
 bicmsi,on,control_closure,1600,10,4.70174,0,1,7.40683,12.1086,M

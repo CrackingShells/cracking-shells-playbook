@@ -115,6 +115,16 @@ impl Backend {
         })
     }
 
+    /// Arms or disarms the wait for a marker in what the stream's thread fills.
+    #[cfg(feature = "delivery")]
+    pub(super) fn expect(&self, name: Option<&str>) {
+        self.shared
+            .reported
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .expect(name);
+    }
+
     pub(super) fn drain(&mut self, out: &mut Reported) {
         let seq = self.shared.seq.load(Ordering::Acquire);
         if seq == self.seen {
