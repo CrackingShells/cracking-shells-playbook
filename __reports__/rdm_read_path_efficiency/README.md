@@ -41,6 +41,19 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
 - [09-notice_derived_views_after_change_v0.md](09-notice_derived_views_after_change_v0.md) (latest, deferred):
   update the derived views after a change instead of rebuilding them; about 1 s per read after a change today.
 
+- [09-findings_redesign_v0.md](09-findings_redesign_v0.md) (latest): what each candidate read path costs on the
+  three hosts, read against the baseline.
+
+### Rounds 10 and 11 (2026-12-11)
+
+- [10-architecture_read_path_v1.md](10-architecture_read_path_v1.md) (latest, approved): the chosen mix, OS
+  notifications with a per-node check as the fallback and a snapshot published by every store.
+- [10-architecture_concurrency_model_v0.md](10-architecture_concurrency_model_v0.md) (latest, fixed): why writes
+  failed under concurrent readers (a reader rebuilt the snapshot under the writer's lock).
+- [11-design_offlock_rebuild_v0.md](11-design_offlock_rebuild_v0.md) (latest, built): the snapshot rebuild leaves
+  the writer's lock.
+- [leaves/](leaves/): one report per roadmap leaf, last `leaves/prune_to_chosen_mix/01-report.md`.
+
 ## Rulings (Eliott, 2026-12-04)
 
 - **Option C is dropped:** history is not stored as fewer, larger files, and nothing in the study measures it.
@@ -97,12 +110,16 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
 
 ## Status
 
-Open. M1 merges with this as a limit of its implementation (Eliott, 2026-11-26). After the test-helper fix
-(a73b07b) the M1 soak passes at 825ea5d, Windows in 33 min 6 s against a 45-minute cap (run 45648611166); the
-store's cost per read is unchanged. Before any redesign comes
-the measurement: throughput benchmarks (MB/s, files/s, per-operation latency, reads/s) and instrumented
-per-stage profiles on macOS, Linux and Windows. This supersedes the "no cost anyone will see" reading in
-`__reports__/m1-core-foundation/01-cache_probe_v0.md`.
-- [10-architecture_concurrency_model_v0.md](10-architecture_concurrency_model_v0.md) (latest, awaiting Eliott's
-  go): the concurrency model of the snapshot read path, why writes still fail after the reader fix (a reader
-  rebuilds under the writer's lock), and the proposed fix (notice a replaced snapshot, rebuild off the lock).
+Closed on the branch (2026-12-12), awaiting the one PR to `main`. Architecture v1 is approved and built: the store
+reads through OS notifications with a per-node check as the fallback, every store publishes its snapshot, and the
+full walk is for verification only; the branch holds only that mix (`leaves/prune_to_chosen_mix/01-report.md`).
+CI is green on Linux, macOS and Windows at f58249d3 (run 48842627227). Every roadmap node is done.
+
+Open cost: bulk creation through the store is about 30 % slower on the Mac, from the snapshot publish on every write;
+it goes to the regression record, not this campaign.
+
+Measurement cleanup (2026-12-12): deleted the bench homes with their masters (Mac 2.8 GB, dlb2 2.8 GB, bic-msi
+0.3 GB), the bench sources, targets, binaries and rerun scratch on dlb2 and bic-msi (about 1.5 GB), seven merged
+campaign worktrees on the Mac with their branches (about 2.6 GB) and the local run scratch. Kept: the run log and
+briefs under `~/.local/share/rdm-read-path/`, and the local `rdm-redesign-*` tags. dlb2's `~/gen16k*` is not ours
+and was left.
