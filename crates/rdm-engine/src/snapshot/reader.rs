@@ -10,8 +10,9 @@ use super::*;
 // The reader
 
 /// An answer, and whether it may lag the files: `stale` is set only when another process held the
-/// writer lock for longer than the reader would wait for it to bring the snapshot up to the files
-/// (the campaign's `lock_timeout`), and the reader answered from the snapshot as it was.
+/// writer lock when the reader found a file to bring the snapshot up to, and the reader answered
+/// from the snapshot as it was. A reader never waits for the lock: a writer in the middle of a
+/// change publishes it to the snapshot itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer<T> {
     pub value: T,
@@ -67,6 +68,10 @@ pub struct SnapshotReader {
     /// The last time this reader found the files equal to the snapshot, with no lock, and what it
     /// is known about the git stamp then. The snapshot is not changed by it.
     swept: Option<Swept>,
+    /// Files this reader found different from the snapshot and could not bring up to it because
+    /// another process held the lock: the next call looks at them again. At most [`PENDING_MAX`];
+    /// past it the reader marks itself unknown instead, and a sweep covers them.
+    pending: BTreeSet<(RecordKind, String)>,
     /// Set while the reader answers from a store of its own after it failed to get back to the
     /// snapshot (unwritable, unpublishable, given up): the git stamp then. It tries again only when
     /// the watcher reports, a gap is raised or the git stamp moves, not on every call.
@@ -114,6 +119,7 @@ impl SnapshotReader {
             // watcher was armed, nothing will report.
             unknown_since: Some(armed),
             swept: None,
+            pending: BTreeSet::new(),
             parked: None,
             stats: ReaderStats::default(),
             why: None,
@@ -449,6 +455,7 @@ impl SnapshotReader {
         // changing under it faster than it can follow, and the answer is the newest it could make.
         for round in 0..2 {
             let fetched = self.live()?.attempt(snap)?;
+            let held = self.live()?.generation;
             let began = Instant::now();
             let (looked, swept) = match self.check(scope, &fetched.files) {
                 Ok(checked) => checked,
@@ -465,16 +472,25 @@ impl SnapshotReader {
             }
             if looked.files.is_empty() {
                 self.note_swept(swept);
+                // The check found a snapshot newer than the one the answer was made from (a
+                // writer published its change meanwhile): answer from the newer one.
+                if round == 0 && self.live()?.generation != held {
+                    continue;
+                }
                 return Ok(Answer {
                     value: fetched.value,
                     stale,
                 });
             }
             let done = self.republish(&looked.files, swept);
-            if !matches!(done, Ok(true)) {
+            match done {
+                Ok(true) => {}
+                // The lock is another process's, a writer in the middle of its change: the files
+                // are kept for the next call, which looks at them again.
+                Ok(false) => self.defer(looked.files),
                 // What was drained from the watcher is not held for later: the next call about
                 // the tree or the history looks at every file instead.
-                self.mark_unknown();
+                Err(_) => self.mark_unknown(),
             }
             if !done? {
                 self.stats.stale_answers += 1;
@@ -508,12 +524,27 @@ impl SnapshotReader {
                 looked.files.insert((*kind, name.clone()));
             }
         }
+        for (kind, name) in std::mem::take(&mut self.pending) {
+            if self.differs(kind, &name)? {
+                looked.files.insert((kind, name));
+            }
+        }
         let swept = if looked.sweep {
             Some(self.sweep_unlocked(&mut looked.files)?)
         } else {
             None
         };
         Ok((looked, swept))
+    }
+
+    /// Keeps files that differ from the snapshot for the next call, or, when they would be more
+    /// than [`PENDING_MAX`], marks changes as possibly missed.
+    fn defer(&mut self, files: BTreeSet<(RecordKind, String)>) {
+        self.pending.extend(files);
+        if self.pending.len() > PENDING_MAX {
+            self.pending.clear();
+            self.mark_unknown();
+        }
     }
 
     /// Changes may have been missed from now on: the next call about the tree or the history
@@ -607,14 +638,27 @@ impl SnapshotReader {
     /// holds. A file in neither the snapshot nor the directory is no change. A signature that moved
     /// with the same bytes is a change only once the file is old enough to be kept: the republish
     /// that takes it only rewrites the record, which stops every later call reading the file.
+    ///
+    /// A difference is looked at once more against the newest snapshot: the writer that made the
+    /// change publishes it to the snapshot itself, and a change it has published is not one.
     fn differs(&mut self, kind: RecordKind, name: &str) -> Result<bool, Fault> {
+        Ok(self.differs_at(kind, name, false)? && self.differs_at(kind, name, true)?)
+    }
+
+    /// [`SnapshotReader::differs`] against the generation held, or with `newest`, the newest one.
+    fn differs_at(&mut self, kind: RecordKind, name: &str, newest: bool) -> Result<bool, Fault> {
         let path = kind.dir_path(&self.root).join(name);
         let stat = match self.cfg.fs.stat(&path) {
             Ok(s) => Some(s),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(Fault::Store(io_error(&kind.logical_of_file(name), &e))),
         };
-        let known = self.live()?.attempt_here(&|l| find_file(l, kind, name))?;
+        let find = |l: &mut Live| find_file(l, kind, name);
+        let known = if newest {
+            self.live()?.attempt(&find)?
+        } else {
+            self.live()?.attempt_here(&find)?
+        };
         let known = known.filter(|l| !l.rec.gone);
         let (stat, loc) = match (stat, known) {
             (None, None) => return Ok(false),
@@ -634,17 +678,17 @@ impl SnapshotReader {
     }
 
     /// Takes the lock and brings the snapshot up to `files`, which are looked at again under it
-    /// (another process may have done it while this one waited); a change of shape is published in
-    /// full from a store built under the same lock, by this process alone. Returns whether it was
-    /// done: `false` when the lock stayed with another process for the wait.
+    /// (another process may have done it meanwhile); a change of shape is published in full from a
+    /// store built under the same lock, by this process alone. The lock is tried once and never
+    /// waited for: a reader does not stand in the way of a writer, or queue behind it. Returns
+    /// whether it was done: `false` when the lock is another process's.
     fn republish(
         &mut self,
         files: &BTreeSet<(RecordKind, String)>,
         swept: Option<Swept>,
     ) -> Result<bool, Fault> {
-        let wait = self.cfg.lock_timeout;
         let began = unix_ms(SystemTime::now());
-        let lock = match take_lock(&self.root, wait, SystemTime::now()) {
+        let lock = match take_lock(&self.root, Duration::ZERO, SystemTime::now()) {
             Ok(l) => l,
             Err(StoreError::Locked { .. }) => return Ok(false),
             Err(e) => return Err(Fault::Store(e)),

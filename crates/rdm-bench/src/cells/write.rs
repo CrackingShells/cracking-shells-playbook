@@ -75,8 +75,14 @@ const BACKDATE: Duration = Duration::from_secs(10);
 /// the new mtimes, and none is made after. If a file still reads again, the window is waited out as
 /// before. A write cell measures a writer's steady state: the iterations write fresh files, which
 /// are racy as they are written; only the state `prepare` leaves is aged, as 2 s of waiting would.
+///
+/// The first read after the stamps is a verified one: a write refreshes by a check of the files
+/// (on macOS under `notify` and `snapshot` too), and a notified read of the handle sees the stamps
+/// only when FSEvents reports them, so a quiet notified read would end the settle before the
+/// handle holds the new mtimes and the first write would read the files again.
 fn settle_aged(write: &mut Write) -> io::Result<()> {
     backdate(write, 0)?;
+    write.handle.read_verified().map_err(store_error)?;
     if read::settle_now(&mut write.handle, &write.fs)? {
         Ok(())
     } else {
@@ -238,11 +244,11 @@ pub(super) fn extend(state: &mut State, total: u32) -> io::Result<()> {
         roots.push(subtree(write, i)?);
     }
     backdate(write, mark)?;
-    // Two reads take the new mtimes into the cache; the file of the first iteration is racy and is
-    // read again each time, so there is no read-free read to wait for. Untimed, uncounted.
-    for _ in 0..2 {
-        write.handle.read().map_err(store_error)?;
-    }
+    // A verified read and one more take the new mtimes into the cache (see `settle_aged`); the file
+    // of the first iteration is racy and is read again each time, so there is no read-free read to
+    // wait for. Untimed, uncounted.
+    write.handle.read_verified().map_err(store_error)?;
+    write.handle.read().map_err(store_error)?;
     take_subtree_revs(write, roots)
 }
 

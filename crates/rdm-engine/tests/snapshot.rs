@@ -7,13 +7,13 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::campaign::*;
 use common::hooked::{At, observing, options_with};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::lock::WriterLock;
-use rdm_engine::snapshot::{SnapshotReader, plant_foreign_hash, plant_torn_page};
+use rdm_engine::snapshot::{Answer, SnapshotReader, plant_foreign_hash, plant_torn_page};
 use rdm_engine::store::{Options, ReadPath};
 use rdm_schema::ops::{CommentOp, CreateOp};
 
@@ -180,10 +180,48 @@ fn a_change_seen_before_a_lock_timeout_is_not_lost() {
     assert_eq!(got.value, cold_tree_rev(&disk), "the edit is in the answer");
 }
 
+/// Bug caught (rerun, `conc_procs_p30_w1`): a read made while a writer holds the lock waited for
+/// the lock, and thirty readers queuing for it starved the writer into `Locked`. The writer holds
+/// the lock and has changed a node file it has not published yet; a reader's call about that node
+/// returns at once with the snapshot as published, not waiting for the writer, and once the writer
+/// is done the next call has the change.
+#[test]
+fn a_read_during_a_write_serves_the_published_snapshot_and_does_not_wait() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    let options = Options {
+        lock_timeout: Duration::from_secs(3),
+        ..Options::default()
+    };
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options).unwrap();
+    let goal = |got: Answer<Option<rdm_schema::stored::Node>>| match got.value {
+        Some(rdm_schema::stored::Node::Leaf(leaf)) => leaf.goal,
+        _ => panic!("node 3 is a leaf"),
+    };
+    assert_eq!(goal(reader.node(&nid(3)).unwrap()), "a goal");
+
+    let writer = WriterLock::acquire(&disk.root, Duration::ZERO, b"writer").unwrap();
+    rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
+    let began = Instant::now();
+    let got = reader.node(&nid(3)).unwrap();
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "the read waited {:?} for the writer's lock",
+        began.elapsed()
+    );
+    assert_eq!(goal(got), "a goal", "the published snapshot");
+    drop(writer);
+
+    let got = reader.node(&nid(3)).unwrap();
+    assert!(!got.stale);
+    assert_eq!(goal(got), "an edited goal");
+}
+
 /// Bug caught (finding 3, and the open path): a structural change an outside process made, or a
 /// snapshot of another hash that every reader finds as it opens, is built by each reader that
 /// notices it, a store of its own each. The reads are slowed so that the readers meet at the lock;
-/// exactly one builds and the others find the result, holding no store while they wait.
+/// exactly one builds and the others find the result, holding no store, after an answer or two
+/// flagged stale.
 #[test]
 fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
     for foreign in [false, true] {
@@ -215,7 +253,16 @@ fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
                             SnapshotReader::open(&root, &name("demo"), options_with(slow)).unwrap();
                         opened.wait();
                         changed.wait();
-                        let got = reader.tree_rev().unwrap();
+                        // A reader that does not win the lock answers stale from the snapshot as
+                        // published and finds the winner's build on a later call: it never waits.
+                        let mut got = reader.tree_rev().unwrap();
+                        for _ in 0..1000 {
+                            if !got.stale {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                            got = reader.tree_rev().unwrap();
+                        }
                         builds.fetch_add(
                             usize::try_from(reader.stats().full_publishes).unwrap(),
                             Ordering::SeqCst,
