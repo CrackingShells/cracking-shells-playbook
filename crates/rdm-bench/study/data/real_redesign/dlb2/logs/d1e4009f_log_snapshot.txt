@@ -1,0 +1,33 @@
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n160-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+projected 24m (47 cells, 365 runs; 0% of the seconds from E rows, 92% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 15s and checkpoints 1s (this host: walk 1.6 us a file, copy 127.7 us a file)
+  conc_procs_p30_w0 16000x10: 10 runs, 5m
+  write_replace_process 16000x10: 10 runs, 1m
+  single_node_read 16000x10: 10 runs, 1m
+  warm_read_nochange 16000x10: 10 runs, 1m
+  conc_procs_p16_w1 16000x10: 3 runs, 51s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n500-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n160-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n500-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.1 s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n5000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.2 s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n16000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.4 s
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n5000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.8 s
+rdm-bench: conc_procs_p30_w1 snapshot-00045-06: child_failed: campaign locked by pid 408555 on unknown since 2026-12-10T23:18:25Z
+rdm-bench: conc_procs_p30_w1 snapshot-00100-06: child_failed: campaign locked by pid 410048 on unknown since 2026-12-10T23:30:29Z
+jobs=365 sessions=213 host=dlb2 build_profile=off failures=2 checkpoints=11 checkpoint_s=1.14
+projected 24m against actual 38m (wall clock, ratio 1.55)
+  concurrency: projected 1043.8 s, actual 2084.2 s
+  control: projected 7.2 s, actual 1.5 s
+  read: projected 220.6 s, actual 60.5 s
+  write: projected 180.8 s, actual 110.8 s
+rdm-bench: 2 runs failed or broke their signature: see the excluded rows

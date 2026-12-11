@@ -1,0 +1,23 @@
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 500 nodes, history 1
+projected 8m (32 cells, 313 runs; 0% of the seconds from E rows, 77% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 1.6 us a file, copy 0.0 us a file)
+  conc_procs_p30_w0 16000x10: 3 runs, 1m
+  write_replace_process 16000x10: 10 runs, 1m
+  single_node_read 16000x10: 10 runs, 1m
+  warm_read_nochange 16000x10: 10 runs, 1m
+  write_replace_process 5000x10: 10 runs, 30s
+jobs=313 sessions=203 host=dlb2 build_profile=off failures=0 checkpoints=10 checkpoint_s=0.71
+projected 8m against actual 5m (wall clock, ratio 0.65)
+  concurrency: projected 97.8 s, actual 142.5 s
+  control: projected 7.2 s, actual 1.4 s
+  read: projected 220.6 s, actual 60.5 s
+  write: projected 180.8 s, actual 98.2 s
