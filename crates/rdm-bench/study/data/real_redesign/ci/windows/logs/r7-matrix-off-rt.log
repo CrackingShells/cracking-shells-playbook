@@ -1,0 +1,6 @@
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: working copy D:\a\_temp/rdm-bench-home\work\n1600-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.3 s
+no model: the cost table has no row for windows
+rdm-bench: working copy D:\a\_temp/rdm-bench-home\work\n16000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 4.1 s
+jobs=6 sessions=4 host=windows build_profile=off failures=0 checkpoints=2 checkpoint_s=0.04

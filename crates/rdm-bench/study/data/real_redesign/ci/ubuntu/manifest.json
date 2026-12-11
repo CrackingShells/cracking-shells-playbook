@@ -1,0 +1,35 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "af514617ec3a",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built once per OS by the build job of run 48733018802 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/48733018802, workflow_dispatch with bench on 500decce, harness version af514617ec3a), runner image ubuntu-latest, origin real, gate-free (load_avg_1m recorded per row where the OS provides it), --runs 1 per replicate job. Nine replicate jobs r1..r9 on nine VMs, one run of every CI cell per pass; cluster_id is <run_id>-r<rep>-<build><tag>. Per replicate, the passes -on (profile-on build, listing ceilings), -off (profile-off, the default read setting full, the drift control against the baseline CI datasets), then -off-check_nodes, -off-notify and -off-snapshot (--read-setting, one pass each); read_setting on every row names the pass. runs.csv and stages.csv are concatenated by header, replicate by replicate r1 to r9, pass by pass in that order (the header is identical in every file, checked); no row dropped or edited. Logs and Defender json per replicate in logs/ as r<rep>-<name>. Only runs.csv is a dataset: CI measures per-OS latency ratios, never stage shares or concurrency; stages.csv is raw evidence (syscall counts), not analysed; throughput.csv is not kept, as no CI cell writes it.",
+        "dates": {
+          "start": "2026-12-11",
+          "end": "2026-12-11"
+        }
+      }
+    }
+  ]
+}
