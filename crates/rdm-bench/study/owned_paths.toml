@@ -621,4 +621,7 @@ globs = [
     "crates/rdm-bench/study/cost_table.csv",
     "crates/rdm-bench/study/test_budget.py",
     "crates/rdm-bench/tests/seams.rs",
+    # Eliott, 2026-12-11: the last file the boundary map found (the cell's grid role and the
+    # dropped settle_copy read in the per-rep price).
+    "crates/rdm-bench/study/budget.py",
 ]
