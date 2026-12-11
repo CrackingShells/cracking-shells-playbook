@@ -198,6 +198,16 @@ pub struct LockHolder {
     pub host: String,
     /// The UTC instant of the acquisition.
     pub since: Ts,
+    /// What the holder is doing with the lock (`writer`, `patch`, `swap`, `builder`). A record
+    /// written before the field existed parses as a writer.
+    #[serde(default = "LockHolder::default_role")]
+    pub role: String,
+}
+
+impl LockHolder {
+    fn default_role() -> String {
+        "writer".to_owned()
+    }
 }
 
 /// The one error type of every store operation and load. M4 maps its variants to tool errors and
@@ -289,8 +299,8 @@ impl fmt::Display for StoreError {
             Self::Stale { .. } => f.write_str("stale revision: re-read and reapply the intent"),
             Self::Locked { holder: Some(h) } => write!(
                 f,
-                "campaign locked by pid {} on {} since {}",
-                h.pid, h.host, h.since
+                "campaign locked by pid {} as {} on {} since {}",
+                h.pid, h.role, h.host, h.since
             ),
             Self::Locked { holder: None } => f.write_str("campaign locked by an unknown writer"),
             Self::NewerFormat {

@@ -55,10 +55,10 @@ use crate::fs::{Durability, FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{self, RecordKind, check_stem};
 use crate::lock::WriterLock;
+use crate::lock::{Role, take};
 use crate::rev;
 use crate::store::{Options, ReadPath, Store, io_error, mark_diagnostics_of, removed_items};
 use crate::watch::Watch;
-use crate::write::take_lock;
 
 mod format;
 mod live;

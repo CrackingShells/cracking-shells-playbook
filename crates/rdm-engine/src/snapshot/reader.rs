@@ -145,7 +145,7 @@ impl SnapshotReader {
         let give_up = Instant::now() + cfg.lock_timeout * OPEN_WAITS;
         loop {
             let began = unix_ms(SystemTime::now());
-            match take_lock(root, cfg.lock_timeout, SystemTime::now()) {
+            match take(root, Role::Writer, cfg.lock_timeout, SystemTime::now()) {
                 Ok(lock) => {
                     if let Ok(live) = Live::open(root) {
                         return Ok((Mode::Snapshot(Box::new(live)), false));
@@ -688,7 +688,12 @@ impl SnapshotReader {
         swept: Option<Swept>,
     ) -> Result<bool, Fault> {
         let began = unix_ms(SystemTime::now());
-        let lock = match take_lock(&self.root, Duration::ZERO, SystemTime::now()) {
+        let lock = match take(
+            &self.root,
+            Role::Patch,
+            self.cfg.lock_timeout,
+            SystemTime::now(),
+        ) {
             Ok(l) => l,
             Err(StoreError::Locked { .. }) => return Ok(false),
             Err(e) => return Err(Fault::Store(e)),

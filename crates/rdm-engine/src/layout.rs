@@ -17,6 +17,8 @@ const TMP_DIR: &str = "tmp";
 const INTENT_DIR: &str = "intent";
 const LOCK_FILE: &str = "lock";
 const HOLDER_FILE: &str = "holder.json";
+const BUILDER_LOCK_FILE: &str = "builder.lock";
+const BUILDER_HOLDER_FILE: &str = "builder.json";
 const SNAPSHOT_FILE: &str = "snapshot";
 const GITIGNORE_FILE: &str = ".gitignore";
 const RECORD_EXT: &str = ".json";
@@ -60,6 +62,17 @@ pub(crate) fn snapshot_path(root: &Path) -> PathBuf {
 /// `.rdm/holder.json`: the informational record of who holds the lock.
 pub(crate) fn holder_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(HOLDER_FILE)
+}
+
+/// `.rdm/builder.lock`: the lock of the one reader that rebuilds the snapshot, apart from the
+/// writer lock so that a rebuild blocks no writer.
+pub(crate) fn builder_lock_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(BUILDER_LOCK_FILE)
+}
+
+/// `.rdm/builder.json`: the informational record of who holds the builder lock.
+pub(crate) fn builder_holder_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(BUILDER_HOLDER_FILE)
 }
 
 /// `.rdm/.gitignore`: holds `*`, so the repository needs no entry of its own.
