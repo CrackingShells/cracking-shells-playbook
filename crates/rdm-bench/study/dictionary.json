@@ -520,7 +520,7 @@
       "name": "read_setting",
       "type": "string",
       "role": "factor",
-      "description": "The store's read setting the run opened its handles with: the name of a rdm_engine::ReadPath variant (ReadPath::name). Data taken under dictionary v1 (data/dictionary.v1.json) carry no such column, and every run there is full, because only one setting existed. The allowed values are exactly the names in ReadPath::ALL; a test in matrix.rs holds them equal.",
+      "description": "The store's read setting the run opened its handles with. Since the prune to the chosen mix (architecture v1) the store has one read path and the bench writes snapshot on every row; the redesign's datasets also carry full, check_nodes and notify, the settings it measured. Data taken under dictionary v1 (data/dictionary.v1.json) carry no such column, and every run there is full, because only one setting existed. A test in matrix.rs holds that the allowed values name the value the bench writes.",
       "allowed_values": [
         "full",
         "check_nodes",
