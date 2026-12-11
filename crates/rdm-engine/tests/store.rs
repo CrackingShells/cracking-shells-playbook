@@ -487,8 +487,8 @@ fn stale_replace_changes_nothing() {
     // Bug caught: a write judged against what the cache holds instead of the disk. The cache `a`
     // holds the old revision of node 3 while the disk has moved on, as two actors leave it: another
     // handle replaced the node through the store, or an editor wrote in place at the same size and
-    // the signature hides it (a coarse-timestamp file system), which only the write's own read
-    // from the disk can see. The stale `expected_rev` would match the entry and the write would go
+    // the signature hides it (a coarse-timestamp file system) from a read on the fallback check
+    // (no watcher), which only the write's own read from the disk can see. The stale `expected_rev` would match the entry and the write would go
     // over the other actor's edit.
     type Make = fn(&Disk) -> (CachedCampaign, Rev);
     let rows: [(&str, Make, &str); 2] = [
@@ -517,6 +517,8 @@ fn stale_replace_changes_nothing() {
                 let mut a =
                     CachedCampaign::open(&disk.root, &name("demo"), options_with(frozen_stat()))
                         .unwrap();
+                // A watcher would report the edit; without one the read trusts the signature.
+                a.refuse_watch();
                 let old = a.read().unwrap().rev(&nid(3)).unwrap().clone();
                 rewrite_in_place(&disk.path(&file(3)), "a goal", "b goal");
                 assert_eq!(
