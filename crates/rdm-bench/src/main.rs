@@ -266,6 +266,8 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
         {
             println!("engine_writer_lock_wait_max_ns={}", writer.wait_max_ns);
             println!("engine_writer_locks={}", writer.taken);
+            let [reopens, swapped, dropped, busy] = series.rebuilds;
+            println!("engine_rebuilds={reopens},{swapped},{dropped},{busy}");
         }
     }
     for (method, count) in measured.counts.rows() {

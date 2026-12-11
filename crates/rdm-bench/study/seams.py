@@ -68,7 +68,17 @@ ENGINE_SRC = CRATES / "rdm-engine" / "src"
 ANALYSIS = STUDY.parent / "analysis"
 
 # The rows the harness writes besides the engine's spans (dictionary.stages.json, "stage").
-HARNESS_STAGES = {"harness.over_coverage", "harness.writer_lock_wait"}
+HARNESS_STAGES = {
+    "harness.over_coverage",
+    "harness.writer_lock_wait",
+    # The engine's lock trace (`lock-trace` builds): the writer's longest lock wait, and what the
+    # rebuild path did in the run. Counts in `hits`, no site and no track.
+    "engine.writer_lock_wait_max",
+    "engine.snapshot_reopens",
+    "engine.builds_swapped",
+    "engine.builds_dropped",
+    "engine.builds_busy",
+}
 OVERFLOW = "<overflow>"
 STAGE_COLUMNS = ["run_id", "kind", "stage", "track", "file", "line", "hits",
                  "inclusive_ns", "exclusive_ns", "min_ns", "max_ns", "bytes", "mb_per_s"]

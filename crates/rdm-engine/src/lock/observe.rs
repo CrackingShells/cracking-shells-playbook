@@ -27,7 +27,7 @@ pub(crate) use on::event;
 #[cfg(feature = "lock-trace")]
 pub(super) use on::{Held, Waited};
 #[cfg(feature = "lock-trace")]
-pub use on::{RoleStats, Trace, stats};
+pub use on::{RoleStats, Trace, reset, stats};
 
 #[cfg(feature = "lock-trace")]
 mod on {
@@ -126,6 +126,16 @@ mod on {
         pub builds_swapped: u64,
         pub builds_dropped: u64,
         pub builds_busy: u64,
+    }
+
+    /// Starts the counts again from zero: a run reports its own window, not the process's life.
+    pub fn reset() {
+        for c in &ROLE_COUNTERS {
+            for a in [&c.taken, &c.refused, &c.wait_max_ns, &c.hold_max_ns] {
+                a.store(0, Ordering::Relaxed);
+            }
+        }
+        EVENTS.iter().for_each(|a| a.store(0, Ordering::Relaxed));
     }
 
     #[must_use]
