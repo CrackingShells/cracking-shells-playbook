@@ -5,7 +5,8 @@
 - **The prune changed no measured behaviour on the Mac.** Reads at 16 000 nodes sit at clock resolution, as in the rerun. Interleaved with the rerun's own binary, the pruned build's write cell takes 0.987× its time (95 % interval 0.931 to 1.011).
 - **The bench now starts each cell on proof that the OS delivered the previous restore's notifications, not on a quiet period or a fixed sleep.** That removed the flake behind the earlier soak failures. The proof sits behind a `delivery` cargo feature that is off in the product build, guarded by the default-build check.
 - **Two test flakes found on the way were fixed, not set aside.** See Defects found and fixed.
-- **Not yet observed: the delivery wait on Linux and Windows.** CI on the merge is its first real run there (the Windows build type-checks).
+- **CI is green on Linux, macOS and Windows** (run 48842627227), the delivery wait's first run on Linux and Windows. The first CI run on the merge found a test that held only by macOS's late delivery; it and a guard with the same blind spot were fixed.
+- **Bulk creation through the store got about 30 % slower on the Mac, and the CI test jobs about 3 minutes longer.** The generator writes its campaigns through a store with default options, which used to read with the full walk and publish nothing; it now runs the chosen mix, so every write publishes the snapshot under a watcher. That is the chosen mix's write cost that the redesign measured, now on bulk creation: a cost to track, not a defect.
 
 ## What changed
 
@@ -34,7 +35,7 @@ Ownership grants (Eliott): the two `Cargo.toml`, `check_default_build.py` (2026-
 | bench tests under load: `cells.rs` 3 of 3, `snapshot.rs` 3 of 3 | green |
 | Mac drift cells within the rerun interval | met (below) |
 | fresh verifier | one blocker and three weaknesses, all resolved (below) |
-| CI on three OS | after the merge |
+| CI on three OS | green, run [48842627227](https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/48842627227) at f58249d3, after the fixes below; the first run on the merge (48835134112) was red on Linux, Windows and MSRV |
 
 **Hygiene waiver (coordinator).** The dependencies check fires on any `Cargo.toml` change. The change adds a feature and enables it in the bench: no new crate, no `Cargo.lock` change.
 
@@ -65,3 +66,22 @@ The run-apart ratio was load: alternating both binaries in one sitting removes i
   - before the last kill, the parent waits for at least one acknowledgement. The `acknowledged > 0` guard stays.
   - **Cost.** A first version waited for *every* worker before each round. That cost 24 to 29 s for the default 25 rounds, against 3.7 s before, and would have added about one worker start-up per round to the 1 000-round soak. Waiting for one live worker costs 2.8 s (load 12).
   - **Strength.** Kills now land in work at least as often as before the fix.
+- **`stale_replace_changes_nothing` (`store.rs`) failed on Linux and Windows in CI and passed on macOS by timing.** Its in-place-edit row asserted that a read cannot see a same-size edit hidden by a frozen signature. That held for the full walk; on the one path the watcher reports the edit, at once on Linux and Windows and later on macOS. The handle now drops its watcher (`refuse_watch`), so the read is the fallback check the row is about, on every OS.
+- **The rebalance guard in `cache.rs` had the same blind spot without failing:** its comment said it could no longer catch a renumbering from the cache entry on Linux and Windows, and on macOS only by racing the delivery. Same fix, so it can fail on every OS.
+
+## The cost on CI and on bulk creation
+
+| test job | before, run 48746521357 (min) | after, run 48842627227 (min) |
+|---|---|---|
+| Linux | 6.9 | 10.4 |
+| macOS | 18.3 | 20.9 |
+| Windows | 29.2 | 32.8 |
+| MSRV | 7.6 | 7.4 |
+
+One run each, and the hosted runners are noisy: the generator's integration tests, which the prune did not touch, moved by 26 to 37 % between the two runs. The bench's unit tests grew on all three OS (+40, +47, +36 s), so they were measured on the Mac:
+
+- **Interleaved A/B**, pre-prune feat 41c0f7bd against f58249d3, four alternated rounds, load 7 to 15: 38.5 s against 51.4 s, every round within 0.7 s of its side's median.
+- **Each of the 45 tests run alone on both builds:** one test carries all of it. `the_master_hash_is_the_same_for_every_worker_count` takes 37.5 s before and 48.9 s after (+30 %); the other 44 moved by 0.3 s in all.
+- **Cause, from the diff:** that test generates a 45-node campaign with history 10 three times through `CachedCampaign` with `Options::default()`. The default read setting was `Full` (no watcher, no snapshot); the one path arms a watcher and publishes the snapshot on every write. How the 11 s splits between the two was not measured.
+
+This is the cost of the chosen mix's write path that `findings_redesign` measured (writes unmet everywhere), here on bulk creation. Generated masters now carry their snapshot, as a real store would. It belongs to the regression record, with the write path's per-write publish cost as the lever.
