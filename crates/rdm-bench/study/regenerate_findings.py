@@ -6,12 +6,15 @@
 # [tool.uv.sources]
 # rdm-analysis = { path = "../analysis", editable = true }
 # ///
-"""Regenerate every number of the baseline findings report from the real datasets.
+"""Regenerate every number of a findings report from the real datasets.
 
-    regenerate_findings.py [--check] [--report PATH] [--no-figures]
+    regenerate_findings.py [--baseline] [--check] [--report PATH] [--no-figures]
 
-Without `--check` it prints the report's tables (each between `<!-- table:NAME -->` markers, so they
-paste into the report as they are) and writes the real-data figures to `study/figures/real/`.
+By default it serves the redesign's report (`09-findings_redesign_v0.md`: the settings A, B and E
+against the baseline, from `data/real_redesign/`); `--baseline` serves the baseline's report (R06,
+from `data/real/`) as it did before the redesign. Without `--check` it prints the report's tables
+(each between `<!-- table:NAME -->` markers, so they paste into the report as they are) and writes
+the figures to `study/figures/redesign/` (`study/figures/real/` under `--baseline`).
 With `--check` it parses those blocks out of the report, compares them to a fresh run, prints each
 difference and exits 1 on any: it never changes the report and has no tolerance. A number of the
 report is either inside such a block, where it carries its dataset id, or quoted from a named
@@ -40,7 +43,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rdm_analysis import battery, figures, load, truth
+from rdm_analysis import battery, figures, gain_table, load, truth
 from rdm_analysis.battery import Outcome
 
 STUDY = Path(__file__).resolve().parent
@@ -94,16 +97,15 @@ class Table:
 # ---------------------------------------------------------------------------------------------
 
 
-def dataset_id(host: str) -> str:
+def dataset_id(host: str, root: str = "real") -> str:
     """The id every row of a host carries: the manifest's folder under `data/` and the dataset's own id."""
-    return "real/" + next(d for h, _, d in HOSTS if h == host) + ":runs"
+    return root + "/" + next(d for h, _, d in HOSTS if h == host) + ":runs"
 
 
-def check_contract() -> None:
+def check_contract(manifests: list[Path] | None = None) -> None:
     """`study_contract.py check` on every manifest, before anything is read; any other result than `RESULT=OK` stops the run."""
     contract = _locate_contract()
-    for host, _, directory in HOSTS:
-        manifest = STUDY / "data/real" / directory / "manifest.json"
+    for manifest in manifests or [STUDY / "data/real" / directory / "manifest.json" for _, _, directory in HOSTS]:
         done = subprocess.run(["uv", "run", str(contract), "check", str(manifest)], capture_output=True, text=True)
         if done.returncode != 0 or "RESULT=OK" not in done.stdout:
             raise SystemExit(f"study_contract.py check {manifest} did not print RESULT=OK:\n{done.stdout}{done.stderr}")
@@ -123,12 +125,13 @@ def load_real() -> dict[str, load.Dataset]:
     return {host: load.load_dataset(STUDY / "data/real" / directory / "manifest.json") for host, _, directory in HOSTS}
 
 
-def pool(parts: dict[str, load.Dataset]) -> load.Dataset:
+def pool(parts: dict[str, load.Dataset], hosts=HOSTS) -> load.Dataset:
     """The loaded datasets as one. Only stacking: rows (run ids prefixed with the host), the sibling tables' run indices and the cluster codes."""
-    order = [parts[h] for h, _, _ in HOSTS]
+    hosts = [t for t in hosts if t[0] in parts]
+    order = [parts[h] for h, _, _ in hosts]
     runs = {k: np.concatenate([p.runs[k] for p in order]) for k in order[0].runs}
     # run ids repeat across the lab hosts (`on-00001-00` on each): prefix them with the host so they are unique again.
-    runs["run_id"] = np.concatenate([np.char.add(f"{h}:", p.runs["run_id"]) for (h, _, _), p in zip(HOSTS, order)])
+    runs["run_id"] = np.concatenate([np.char.add(f"{h}:", p.runs["run_id"]) for (h, _, _), p in zip(hosts, order)])
     offsets = np.cumsum([0] + [p.runs["run_id"].size for p in order])
 
     def stack(table: str, index: str):
@@ -193,7 +196,9 @@ def pct(x: float, digits: int = 1) -> str:
 class Context:
     """What every table reads: the pooled data, the battery's result, the grid's roles and G7's coverage."""
 
-    def __init__(self, parts: dict[str, load.Dataset]):
+    def __init__(self, parts: dict[str, load.Dataset], root: str = "real"):
+        self.root = root
+        self.share_cells = None  # (path, nodes, history) of profile-on cells to read the shares of, when the grid does not name them
         self.parts = parts
         self.ds = pool(parts)
         self.res = battery.run_battery(self.ds, B=B, seed=SEED)
@@ -343,6 +348,10 @@ def _top(row, share_floor=SHARE_FLOOR) -> str:
 def _share_rows(cx: Context, host: str) -> tuple[list, int]:
     """The host's stage shares and the size they are read at: the battery's rows at 16k where the host has them; where
     its probes stop lower (bic-msi at 1.6k aged), the same `_share_row` at the largest size its grid names."""
+    if cx.share_cells:
+        names, matrix = cx.spans
+        out = [battery.share_row(cx.ds, cx.index, names, matrix, host, path, nodes, history, B=B, seed=SEED) for path, nodes, history in sorted(cx.share_cells)]
+        return [r for r in out if r.labels], max(n for _, n, _ in cx.share_cells)
     rows = [r for r in cx.res.shares if r.host == host and r.labels]
     if rows:
         return rows, battery.SHARE_NODES
@@ -363,7 +372,7 @@ def t_shares(cx: Context, host: str, writes: bool) -> Table:
     rows = []
     for r in sorted((r for r in found if r.path.startswith("write_") == writes), key=lambda r: (r.path, r.history)):
         un = dict(zip(r.labels, r.point))["unattributed"]
-        rows.append([f"{code}-{host}-{r.path}-{r.nodes}x{r.history}", dataset_id(host), r.path, f"{r.nodes}x{r.history}", r.n_clusters, _top(r), pct(un), pct(r.closure_gap, 2),
+        rows.append([f"{code}-{host}-{r.path}-{r.nodes}x{r.history}", dataset_id(host, cx.root), r.path, f"{r.nodes}x{r.history}", r.n_clusters, _top(r), pct(un), pct(r.closure_gap, 2),
                      cx.coverage("shares", "P1", host, code)])
     return Table(f"{code.lower()}_{host}", f"{code} exploratory: exclusive stage shares at {nodes // 1000 if nodes >= 1000 else nodes}{'k' if nodes >= 1000 else ''} nodes, {host}",
                  ("row", "dataset", "path", "nodes x history", "clusters", f"stages at {pct(SHARE_FLOOR, 0)} or more [95% CI]", "unattributed", "closure gap", "G7 cover null/effect (nominal 0.95)"), rows)
@@ -390,18 +399,27 @@ def _fixed_size(ceiling: str) -> bool:
     return figures.TODAY[ceiling] != "warm_read_nochange"
 
 
-def t_p3(cx: Context, host: str) -> Table:
+def _v1_paths() -> set[str]:
+    variables = load.read_dictionary(STUDY / "data/dictionary.v1.json")["variables"]
+    return set(next(v for v in variables if v["name"] == "path")["allowed_values"])
+
+
+def t_p3(cx: Context, host: str, nodes_only: int | None = None) -> Table:
     rows = []
-    cells = sorted({(r["path"], int(r["nodes"]), int(r["history"])) for r in load.read_expected()
-                    if r["host"] == host and r["path"].startswith("ceiling_")}, key=lambda c: (c[1], c[2], c[0]))
+    own = _v1_paths() if cx.root == "real" else None  # the baseline lists only the cells its own dictionary (v1) knows
+    cells = {(r["path"], int(r["nodes"]), int(r["history"])) for r in load.read_expected()
+             if r["host"] == host and r["path"].startswith("ceiling_") and (own is None or r["path"] in own)}
+    runs = cx.ds.runs  # a cell the grid does not name (renamed since, or run as a probe) is still listed when the dataset holds it
+    cells |= {(str(p), int(n), int(h)) for p, n, h, ho in zip(runs["path"], runs["nodes"], runs["history"], runs["host"]) if ho == host and str(p).startswith("ceiling_")}
+    cells = sorted((c for c in cells if nodes_only in (None, c[1])), key=lambda c: (c[1], c[2], c[0]))
     for path, nodes, history in cells:
         name = path.removeprefix("ceiling_")
         ident = f"P3-{host}-{name}-{nodes}x{history}"
         est = figures._median_of(cx.ds, cx.res, (host, path, str(nodes), str(history), "on"), "default", None)
         if est is None:
-            rows.append([ident, dataset_id(host), name, f"{nodes}x{history}", "no kept run", "-", "-", "-", "-", "-"])
+            rows.append([ident, dataset_id(host, cx.root), name, f"{nodes}x{history}", "no kept run", "-", "-", "-", "-", "-"])
             continue
-        head = [ident, dataset_id(host), name, f"{nodes}x{history}", tm(est.point), f"[{tm(est.lo)}, {tm(est.hi)}]"]
+        head = [ident, dataset_id(host, cx.root), name, f"{nodes}x{history}", tm(est.point), f"[{tm(est.lo)}, {tm(est.hi)}]"]
         if _fixed_size(path):
             rows.append([*head, "fixed-size microbenchmark, not a whole-path cost", "-", "-", "-"])
             continue
@@ -716,6 +734,389 @@ def render_figures(cx: Context, out: Path = FIGURES) -> list[Path]:
 
 
 # ---------------------------------------------------------------------------------------------
+# The redesign: the same battery and the gain lens, one run per read setting (the arm)
+# ---------------------------------------------------------------------------------------------
+
+REDESIGN_REPORT = REPO / "__reports__/rdm_read_path_efficiency/09-findings_redesign_v0.md"
+REDESIGN_FIGURES = STUDY / "figures/redesign"
+ROOT = "real_redesign"
+PROBES = "bicmsi16k"  # bic-msi's probes at 16 000 x 10x, profile on, under the snapshot
+CI = ("macos", "ubuntu", "windows")
+ARMS = (("check_nodes", "A"), ("notify", "B"), ("snapshot", "E"))  # option A; B over A; the shared snapshot
+CONTROL = "full"  # today's path in the new build: the drift control, never an option
+# Run versions (`harness_sha`), oldest first: a later one replaces an earlier one in the same cell and setting.
+RUN_VERSIONS = ("d1e4009ff40d", "b51157e48fef", "52e82a5c72b6")
+GAIN_PATHS = ("single_node_read", "warm_read_nochange", "write_replace_process")
+LOCK_STAGES = ("engine.writer_lock_wait_max", "engine.builds_swapped", "engine.builds_dropped", "engine.builds_busy", "engine.snapshot_reopens")
+WINDOWS_CEILINGS = ("list_only", "list_stat_nodes", "stat_by_name", "list_with_meta")
+REDESIGN_NUMBER_FREE = ("## What this means for the choice of mix", "## Headline")
+ALL_REDESIGN = "real_redesign/*:runs vs real/*:runs"
+
+
+def newest_mask(runs: dict, mask: np.ndarray) -> np.ndarray:
+    """Within `mask`, drop the runs of a cell and setting that a newer run version also holds (RUN_VERSIONS order)."""
+    keys = list(zip(*(runs[c] for c in (*load.CELL_KEY, "ceiling_mode", "read_setting"))))
+    versions: dict = defaultdict(set)
+    for i in np.flatnonzero(mask):
+        versions[keys[i]].add(str(runs["harness_sha"][i]))
+    newest = {}
+    for key, seen in versions.items():
+        if len(seen) > 1:
+            unknown = seen - set(RUN_VERSIONS)
+            if unknown:
+                raise SystemExit(f"run versions {sorted(unknown)} are not in RUN_VERSIONS: say which is newer")
+            newest[key] = max(seen, key=RUN_VERSIONS.index)
+    return mask & np.array([k not in newest or str(s) == newest[k] for k, s in zip(keys, runs["harness_sha"])])
+
+
+def select_runs(ds: load.Dataset, mask: np.ndarray) -> load.Dataset:
+    """The kept runs where `mask` holds, with their stage and series rows re-indexed to the new runs (`gain_table.for_arm` drops them)."""
+    new = np.cumsum(mask) - 1
+
+    def rows(table, run):
+        if table is None:
+            return None, None
+        keep = mask[run]
+        return {k: v[keep] for k, v in table.items()}, new[run[keep]]
+
+    stages, stage_run = rows(ds.stages, ds.stage_run)
+    series, series_run = rows(ds.series, ds.series_run)
+    return dataclasses.replace(ds, runs={c: v[mask] for c, v in ds.runs.items()}, cluster=ds.cluster[mask],
+                               stages=stages, stage_run=stage_run, series=series, series_run=series_run)
+
+
+class Redesign:
+    """What every redesign table reads: the baseline, the redesign's datasets that are present, and one pooled dataset,
+    battery result and gain table per read setting."""
+
+    def __init__(self, parts: dict[str, load.Dataset] | None = None, red: dict[str, load.Dataset] | None = None):
+        self.base = parts or load_real()
+        self.red = red if red is not None else {h: load.load_dataset(self.manifest(d)) for h, _, d in HOSTS if self.manifest(d).is_file()}
+        self.missing = [h for h, _, _ in HOSTS if h not in self.red]
+        probe = STUDY / "data" / ROOT / PROBES / "manifest.json"
+        self.probes = load.load_dataset(probe) if probe.is_file() else None
+        self.os = {h: o for h, o, _ in HOSTS}
+        self.role_of = truth._roles(load.read_expected())
+        self.superseded: dict = {}
+        self.arm: dict[str, dict[str, load.Dataset]] = {}
+        for host, ds in self.red.items():
+            for arm in (*(a for a, _ in ARMS), CONTROL):
+                have = ds.runs["read_setting"] == arm
+                if have.any():
+                    keep = newest_mask(ds.runs, have)
+                    self.superseded[(host, arm)] = int(have.sum() - keep.sum())
+                    self.arm.setdefault(arm, {})[host] = select_runs(ds, keep)
+        self.pooled = {a: pool(p) for a, p in self.arm.items()}
+        self.res = {a: battery.run_battery(self.pooled[a], B=B, seed=SEED) for a, _ in ARMS if a in self.pooled}
+        self.gain = {a: self._gain(a) for a in self.pooled}
+
+    @staticmethod
+    def manifest(directory: str) -> Path:
+        return STUDY / "data" / ROOT / directory / "manifest.json"
+
+    def reference(self, host: str, arm: str) -> load.Dataset:
+        """What a setting's gain divides by: the baseline's runs, except on a hosted runner, whose gains are read against `full`
+        of the same dispatch (runners differ between dispatches, so never across them)."""
+        if host in CI and arm != CONTROL and host in self.arm.get(CONTROL, {}):
+            return self.arm[CONTROL][host]
+        return self.base[host]
+
+    def _gain(self, arm: str) -> dict:
+        base = pool({h: self.reference(h, arm) for h in self.arm[arm]})
+        with np.errstate(divide="ignore", invalid="ignore"):  # a resample whose redesign median is 0 divides by 0: its ratio is infinite, not an error
+            rows = gain_table.gain_rows(base, self.pooled[arm], B=B, seed=SEED)
+        return {(r.host, r.path, r.nodes, r.history): r for r in rows if r.run_location in ("", "default", "workspace")}
+
+    def confirmatory(self, r) -> bool:
+        return (not r.exploratory and r.kind in ("slope", "throughput") and r.run_location != "runner_temp" and r.sq in ("SQ1", "SQ2", "SQ3")
+                and any(x in CONFIRMATORY for x in self.role_of(r.host, r.path, r.nodes, r.history, "off").split("+")))
+
+    def lines(self, arm: str, host: str) -> list:
+        return [r for r in self.res[arm].rows if r.host == host and self.confirmatory(r)]
+
+
+def _short(arm: str) -> str:
+    return dict(ARMS)[arm]
+
+
+def rdm_id(host: str) -> str:
+    return dataset_id(host, ROOT)
+
+
+def r_provenance(rx: Redesign) -> Table:
+    rows = []
+    for root, parts in (("real", rx.base), (ROOT, rx.red)):
+        for host, _, directory in HOSTS:
+            ident = dataset_id(host, root)
+            ds = parts.get(host)
+            if ds is None:
+                rows.append([ident, host, rx.os[host], "missing", "-", "-", "-", "-", "-"])
+                continue
+            base = STUDY / "data" / root / directory
+            entry = next(d for d in json.loads((base / "manifest.json").read_text())["datasets"] if d["id"] == "runs")
+            versions = ", ".join(f"{v[:8]}:{n}" for v, n in sorted(zip(*np.unique(ds.runs["harness_sha"], return_counts=True))))
+            total = int(sum(ds.attrition["n_runs"]))
+            rows.append([ident, host, rx.os[host], "present", entry["provenance"]["code_commit"], versions, f"{int(ds.runs['run_id'].size)} of {total}",
+                         hashlib.sha256((base / "runs.csv").read_bytes()).hexdigest()[:12], entry["provenance"]["dates"]["end"]])
+    return Table("provenance", "Datasets: the baseline and the redesign, each present or missing",
+                 ("dataset", "host", "OS", "status", "harness commit", "run versions (sha:kept rows)", "kept of rows", "runs.csv sha256 (12)", "date"), rows)
+
+
+def r_arms(rx: Redesign) -> Table:
+    rows = []
+    for arm, short in (*ARMS, (CONTROL, "control")):
+        for host, _, _ in HOSTS:
+            ds = rx.arm.get(arm, {}).get(host)
+            if ds is None:
+                rows.append([f"AR-{short}-{host}", rdm_id(host) if host not in rx.missing else rdm_id(host) + " (missing)", arm, "no run under this setting", "-", "-"])
+            else:
+                rows.append([f"AR-{short}-{host}", rdm_id(host), arm, int(ds.runs["run_id"].size), len(ds.cells()), rx.superseded[(host, arm)]])
+    return Table("arms", "Runs per read setting and host (newest run version only)",
+                 ("row", "dataset", "read setting", "kept runs", "cells", "older runs replaced"), rows)
+
+
+def r_lines(rx: Redesign) -> Table:
+    rows = []
+    for arm, short in ARMS:
+        for host, _, _ in HOSTS:
+            if host not in rx.arm.get(arm, {}):
+                rows.append([f"L-{short}-{host}", rdm_id(host), arm, "-", "-", "-", "-", "-", "no run under this setting"])
+                continue
+            read = rx.lines(arm, host)
+            missing = sum(r.n_clusters == 0 for r in read)
+            count = [sum(r.outcome is o for r in read) for o in (Outcome.SUPPORT, Outcome.EVIDENCE_AGAINST, Outcome.INCONCLUSIVE)]
+            pattern = battery.pattern_of(read)
+            if pattern is battery.Pattern.SUPPORT and missing:
+                pattern = battery.Pattern.INCONCLUSIVE
+            rows.append([f"L-{short}-{host}", rdm_id(host), arm, len(read), *count, missing, READING[pattern]])
+    return Table("lines", "SQ1, SQ2 and SQ3 against their lines, per read setting and host",
+                 ("row", "dataset", "read setting", "cells read", "support", "against", "inconclusive", "of which no kept run", "pattern"), rows)
+
+
+def r_slopes(rx: Redesign) -> Table:
+    rows = []
+    for arm, short in ARMS:
+        for host, _, _ in HOSTS:
+            if arm not in rx.res:
+                continue
+            for r in sorted((r for r in rx.res[arm].rows if r.host == host and r.kind == "slope" and r.sq != "explore"), key=lambda r: (r.sq, r.path, r.history)):
+                have = np.isfinite(r.point)
+                rows.append([f"{short}-{_sq_id(r)}", rdm_id(host), arm, r.path, f"{r.history}x", num(r.point) if have else "-",
+                             span(r.lo, r.hi) if have else "no kept run" if r.n_clusters == 0 else "not estimable (a median is 0)", num(r.intercept, 2), num(r.line, 1), OUTCOME[r.outcome], f"{r.n_clusters}" + ("!" if r.low_k else "")])
+    return Table("slopes", "SQ1 and SQ2: the slope b of log latency against log files (line 0.1; ! = fewer than 5 clusters)",
+                 ("row", "dataset", "read setting", "path", "history", "b", "90% CI", "a (ln ns)", "line", "outcome", "clusters"), rows)
+
+
+def r_sq3(rx: Redesign) -> Table:
+    rows = []
+    for arm, short in ARMS:
+        for host, _, _ in HOSTS:
+            if host not in rx.arm.get(arm, {}):
+                continue
+            for r in sorted((r for r in rx.res[arm].rows if r.host == host and r.kind == "throughput"), key=lambda r: r.path):
+                if r.n_clusters == 0 and r.path != "conc_procs_p30_w0":
+                    continue
+                g = rx.gain[arm].get((host, r.path, r.nodes, r.history))
+                gain = "-" if g is None or not np.isfinite(g.ratio) else f"{num(g.ratio, 2)} {span(g.lo, g.hi, 2)}"
+                if r.n_clusters == 0:
+                    cells = ["no finite rate in any run", "-", "-", "-"]
+                else:
+                    cells = [num(r.point, 2), num(r.lo, 2), num(r.hi, 2), tm(_conc_levels(r.path)[1] / r.point * 1e9)]
+                rows.append([f"{short}-{_sq_id(r)}", rdm_id(host), arm, r.path, *cells, num(r.line, 0), OUTCOME[r.outcome], r.n_clusters, gain])
+    return Table("sq3", "SQ3 and the other concurrent cells at 16k nodes, 10x history: reads/s (line 300 for the 30-reader cell)",
+                 ("row", "dataset", "read setting", "path", "median reads/s", "lower 95% bound (BCa)", "upper 95% bound (BCa)", "time per read per reader", "line", "outcome", "clusters", "gain vs baseline (95% CI)"), rows)
+
+
+def _gain_text(g) -> str:
+    if g is None:
+        return "no cell"
+    if not np.isfinite(g.ratio):
+        return f"no ratio: {g.note}"
+    return f"{g.ratio:.2f} {span(g.lo, g.hi, 2)} {g.vs_best}" + ("!" if g.low_k else "")
+
+
+def r_gain(rx: Redesign, arm: str) -> Table:
+    short = _short(arm)
+    sizes = sorted({(k[2], k[3]) for k in rx.gain[arm] if k[1] in GAIN_PATHS})
+    rows = []
+    for path in GAIN_PATHS:
+        for nodes, history in sizes:
+            cols = ["missing dataset" if h in rx.missing else "-" if h not in rx.arm[arm] else _gain_text(rx.gain[arm].get((h, path, nodes, history))) for h, _, _ in HOSTS]
+            rows.append([f"G-{short}-{SHORT[path]}-{nodes}x{history}", ALL_REDESIGN, arm, path, f"{nodes}x{history}", *cols])
+    return Table(f"gain_{short.lower()}", f"Gain of {arm} over the baseline per OS: ratio, 95% interval, same-range reading (! = fewer than 5 clusters)",
+                 ("row", "dataset", "read setting", "path", "nodes x history", *(h for h, _, _ in HOSTS)), rows)
+
+
+def r_latency(rx: Redesign) -> Table:
+    """The medians behind the gains at the reference size: a ratio is only as meaningful as the times it divides."""
+    rows = []
+    for arm, short in ARMS:
+        for host in rx.arm.get(arm, {}):
+            for path in GAIN_PATHS:
+                times, history = [], 1 if host in CI else 10  # the runners' grid has no 10x history at 16 000
+                for ds in (rx.reference(host, arm), rx.arm[arm][host]):
+                    sel = ds.cells().get((host, path, 16000, history, "off", "workspace" if host in CI else "default"))
+                    times.append(float(np.median(ds.runs["median_ns"][sel])) if sel is not None else float("nan"))
+                rows.append([f"T-{short}-{host}-{SHORT[path]}-16000x{history}", f"{rdm_id(host)} vs {dataset_id(host) if host not in CI else rdm_id(host) + ' (full)'}", arm, path, tm(times[0]), tm(times[1])])
+    return Table("latency", "Median latency at 16k nodes (10x history on the lab hosts, 1x on the runners): the reference and the redesign (the medians the gains divide)",
+                 ("row", "datasets", "read setting", "path", "reference (baseline; `full` of the same run on a runner)", "redesign"), rows)
+
+
+def r_control(rx: Redesign) -> Table:
+    rows = []
+    for host, _, _ in HOSTS:
+        for path in GAIN_PATHS:
+            for history in (1, 10):
+                g = rx.gain.get(CONTROL, {}).get((host, path, 1600, history))
+                if g is None or not np.isfinite(g.ratio):
+                    continue
+                rows.append([f"C-{host}-{SHORT[path]}-1600x{history}", f"{rdm_id(host)} vs {dataset_id(host)}", path, f"1600x{history}", num(g.ratio, 2), span(g.lo, g.hi, 2),
+                             "within" if g.lo <= 1 <= g.hi else "outside", g.n_clusters_baseline, g.n_clusters_redesign])
+    return Table("control", "Drift control: today's path in the new build against the baseline (1.0 = no drift)",
+                 ("row", "datasets", "path", "nodes x history", "ratio", "95% CI", "1.0 is", "baseline clusters", "redesign clusters"), rows)
+
+
+class Ns(float):
+    """A duration in ns that a table prints as `tm` does, and that still compares as a number."""
+
+    def __str__(self) -> str:
+        return tm(float(self))
+
+
+def r_conc(rx: Redesign) -> Table:
+    rows = []
+    for host, ds in rx.red.items():
+        if ds.stages is None:
+            continue
+        at = ds.attrition
+        names = ds.stages["stage"]
+        for path in sorted({str(p) for p in ds.runs["path"] if str(p).endswith("_w1")}):
+            sel = np.flatnonzero((ds.runs["path"] == path) & (ds.runs["nodes"] == 16000) & (ds.runs["history"] == 10))
+            traced = {i for i in sel if np.any((ds.stage_run == i) & np.isin(names, LOCK_STAGES))}
+            if not traced:
+                continue
+            cell = (at["host"] == host) & (at["path"] == path) & (at["nodes"] == 16000) & (at["history"] == 10)
+            failed = int(at["n_runs"][cell & (at["reason"] != "kept")].sum())
+
+            def stage(name: str):
+                rr = np.flatnonzero((names == name) & np.isin(ds.stage_run, list(traced)))
+                return ds.stages["inclusive_ns"][rr], ds.stages["hits"][rr]
+            wait, locks = stage("engine.writer_lock_wait_max")
+            rows.append([f"K-{host}-{path.removeprefix('conc_')}", rdm_id(host), path, len(traced), failed, Ns(wait.max()), int((wait > 1e6).sum()), int(locks.sum()),
+                         *(int(stage(s)[1].sum()) for s in LOCK_STAGES[1:])])
+    return Table("conc", "Writer's lock, from the lock-trace rerun (cells with a writer at 16k nodes, 10x history)",
+                 ("row", "dataset", "path", "runs", "failed runs", "longest writer lock wait", "runs with a wait over 1 ms", "writer locks taken", "builds installed", "builds dropped", "builds busy", "reopens"), rows)
+
+
+def r_probes(rx: Redesign) -> list[Table]:
+    """bic-msi's probes at 16 000 x 10x (the Windows reference, Eliott's ruling 7), beside the baseline's 1 600 ones."""
+    if rx.probes is None:
+        return [Table("probes16k", "bic-msi probes at 16k nodes, 10x history", ("row", "dataset", "status"), [["W-all", rdm_id("bicmsi") + " (" + PROBES + ")", "missing"]])]
+    cx = Context({"bicmsi": rx.probes}, ROOT)
+    runs = cx.ds.runs
+    cx.share_cells = {(str(p), int(n), int(h)) for p, n, h, b, c in zip(runs["path"], runs["nodes"], runs["history"], runs["build_profile"], runs["ceiling_mode"]) if b == "on" and c == "none"}
+    base = Context({"bicmsi": rx.base["bicmsi"]})
+    tables = [dataclasses.replace(t_shares(cx, "bicmsi", False), name="red_p1_bicmsi"), dataclasses.replace(t_p3(cx, "bicmsi", 16000), name="red_p3_bicmsi"),
+              dataclasses.replace(t_p3(base, "bicmsi"), name="base_p3_bicmsi")]
+    ref = []
+    for name in WINDOWS_CEILINGS:
+        key = ("bicmsi", f"ceiling_{name}")
+        a = figures._median_of(base.ds, base.res, (*key, "1600", "10", "on"), "default", None)
+        b = figures._median_of(cx.ds, cx.res, (*key, "16000", "10", "on"), "default", None)
+        sel = (runs["path"] == key[1]) & (runs["nodes"] == 16000) & (runs["history"] == 10)
+        each = ", ".join(f"{tm(float(v))} (k={int(k)})" for v, k in sorted(zip(runs["median_ns"][sel], runs["k"][sel])))
+        ref.append([f"WR-{name}", f"{dataset_id('bicmsi')} vs {rdm_id('bicmsi')} ({PROBES})", name, tm(a.point) if a else "no kept run", tm(b.point) if b else "no kept run",
+                    f"{b.point / a.point:.1f}x" if a and b else "-", each or "-"])
+    tables.append(Table("windows_ref", "Windows reference: the ceilings measured at 16k x 10x beside 1.6k x 10x (3 runs; the last column is each run, sorted)",
+                        ("row", "datasets", "ceiling", "1600x10 (baseline)", "16000x10 (measured)", "ratio", "each run (median, k)"), ref))
+    return tables
+
+
+def r_headline(rx: Redesign, tables: dict[str, Table]) -> Table:
+    rows = [["H01", ALL_REDESIGN, "redesign datasets present / missing", f"{len(rx.red)} / {len(rx.missing)}" + (f" ({', '.join(rx.missing)})" if rx.missing else "")]]
+    for k, (arm, short) in enumerate(ARMS):
+        if arm not in rx.res:
+            rows.append([f"H{k + 2:02d}", ALL_REDESIGN, f"{arm}: cells read, support / against / inconclusive", "no host ran this setting"])
+            continue
+        tally = [sum(r[i] for r in tables["lines"].rows if r[2] == arm and r[3] != "-") for i in (3, 4, 5, 6)]
+        rows.append([f"H{k + 2:02d}", ALL_REDESIGN, f"{arm} ({short}): cells read, support / against / inconclusive", f"{tally[0]}: {tally[1]} / {tally[2]} / {tally[3]}"])
+    for k, (arm, short) in enumerate(ARMS):
+        parts = []
+        for host in rx.arm.get(arm, {}):
+            g = rx.gain[arm].get((host, "warm_read_nochange", 16000, 1 if host in CI else 10))
+            parts.append(f"{host} " + (f"{g.ratio:.1f}x (lower {g.lo:.1f}x)" if g and np.isfinite(g.ratio) else "no ratio"))
+        rows.append([f"H{k + 5:02d}", ALL_REDESIGN, f"gain on warm_read_nochange at 16000x10 (16000x1 on the runners), {arm} ({short})", "; ".join(parts) or "no host"])
+    conc = tables["conc"].rows
+    rows.append(["H08", ALL_REDESIGN, "lock-trace: failed runs of runs with a writer", f"{sum(r[4] for r in conc)} of {sum(r[3] for r in conc)}"])
+    wait, cell = max(((r[5], r[0]) for r in conc), default=(None, "-"))
+    rows.append(["H09", ALL_REDESIGN, "lock-trace: longest writer lock wait, host and cell", f"{cell} {wait if wait is not None else '-'}"])
+    return Table("headline", "Headline", ("row", "dataset", "quantity", "value"), rows)
+
+
+def regenerate_redesign(rx: Redesign | None = None) -> tuple[dict[str, Table], Redesign]:
+    rx = rx or Redesign()
+    tables = [r_provenance(rx), r_arms(rx), r_lines(rx), r_slopes(rx), r_sq3(rx)]
+    tables += [r_gain(rx, a) for a, _ in ARMS if a in rx.pooled] + [r_latency(rx), r_control(rx), r_conc(rx)]
+    named = {t.name: t for t in tables + r_probes(rx)}
+    named = {"headline": r_headline(rx, named), **named}
+    return named, rx
+
+
+def redesign_key_metric(tables: dict[str, Table]) -> str:
+    rows = [r for r in tables["lines"].rows if r[3] != "-"]
+    return f"cells reading support against their line, settings A, B and E: {sum(r[4] for r in rows)} of {sum(r[3] for r in rows)} (prior: N/A, delta: N/A)"
+
+
+def render_redesign_figures(rx: Redesign, out: Path = REDESIGN_FIGURES) -> list[Path]:
+    """Per kept read setting the study's two latency and throughput figures (fitted slopes, error bars), and the gain against size."""
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for arm, short in ARMS:
+        if arm not in rx.res:
+            continue
+        label = f"redesign, setting {arm} ({short}): {', '.join(rdm_id(h) for h in rx.arm[arm])}; B = {B}, seed = {SEED}"
+        for name, plot in (("latency_loglog", figures.plot_latency_loglog), ("reads_per_s", figures.plot_reads_per_second)):
+            plot(rx.pooled[arm], rx.res[arm], label=label).savefig(out / f"{name}_{short}.png", dpi=130)
+            written.append(out / f"{name}_{short}.png")
+    written.append(out / "gain_vs_size.png")
+    plot_gain(rx).savefig(written[-1], dpi=130)
+    return written
+
+
+def plot_gain(rx: Redesign):
+    """Gain over the baseline against files, per path and history: a point per cell with its 95% interval, a line fitted on the log-log points."""
+    import matplotlib as mpl
+    from matplotlib.figure import Figure
+
+    panels = [(p, h) for p in GAIN_PATHS for h in (1, 10)]
+    marks = dict(zip((a for a, _ in ARMS), "osD"))
+    with mpl.rc_context(figures.RC):
+        fig = Figure(figsize=(14, 7), layout="constrained")
+        for ax, (path, history) in zip(fig.subplots(len(GAIN_PATHS), 2, squeeze=False).flat, panels):
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.axhline(WORTH, ls="--", lw=1.0, color=figures.INK2)
+            ax.set_title(f"{path}, {history}x history", loc="left")
+            for arm, _ in ARMS:
+                for k, (host, _, _) in enumerate(HOSTS):
+                    cells = sorted((g for key, g in rx.gain.get(arm, {}).items() if key[:2] == (host, path) and key[3] == history and np.isfinite(g.ratio)), key=lambda g: g.nodes)
+                    if not cells:
+                        continue
+                    x = np.array([g.nodes for g in cells], float)
+                    y = np.array([g.ratio for g in cells])
+                    color = figures.SERIES[k % len(figures.SERIES)]
+                    ax.errorbar(x, y, yerr=[y - [g.lo for g in cells], [g.hi for g in cells] - y], fmt=marks[arm], ms=3.5, lw=1.0, capsize=0, color=color, label=f"{arm} {host}")
+                    if x.size > 1:
+                        slope, icpt = np.polyfit(np.log(x), np.log(y), 1)
+                        ax.plot(x, np.exp(icpt + slope * np.log(x)), lw=1.0, color=color)
+            ax.set_xlabel("nodes", fontsize=7)
+            ax.set_ylabel("gain (baseline time / redesign time)", fontsize=7)
+        fig.axes[0].legend(fontsize=6, ncol=2)
+        fig.suptitle(f"Gain over the baseline by size (dashed: the 2x rule; B = {B}, seed = {SEED})", fontsize=9)
+    return fig
+
+
+# ---------------------------------------------------------------------------------------------
 # The check
 # ---------------------------------------------------------------------------------------------
 
@@ -731,7 +1132,7 @@ def key_metric(tables: dict[str, Table]) -> str:
     return f"cells reading support against their line: {row[3]} of {row[2]} (prior: N/A, delta: N/A)"
 
 
-def check_report(report: str, tables: dict[str, Table]) -> list[str]:
+def check_report(report: str, tables: dict[str, Table], number_free=NUMBER_FREE, metric=None) -> list[str]:
     """Each difference between the report and a fresh run, one line each; empty when they agree.
 
     No tolerance: a block is the same text or it is not. A table of the report that the script does not
@@ -747,7 +1148,7 @@ def check_report(report: str, tables: dict[str, Table]) -> list[str]:
     for name, table in tables.items():
         if name not in found:
             continue
-        if any(not any(str(c).startswith("real/") for c in row[:2]) for row in table.rows):
+        if any(not any(str(c).startswith("real") for c in row[:2]) for row in table.rows):
             problems.append(f"table {name}: a row has no dataset id")
         have, want = found[name].splitlines(), table.block().splitlines()
         if have == want:
@@ -758,10 +1159,11 @@ def check_report(report: str, tables: dict[str, Table]) -> list[str]:
                 break
         else:
             problems.append(f"table {name}: the report has {len(have)} lines, the datasets {len(want)}")
-    if f"key-metric: {key_metric(tables)}" not in report:
-        problems.append(f"front matter: key-metric is not `{key_metric(tables)}`")
+    metric = metric or key_metric(tables)
+    if f"key-metric: {metric}" not in report:
+        problems.append(f"front matter: key-metric is not `{metric}`")
     bare = BLOCK.sub("", report)
-    for heading in NUMBER_FREE:
+    for heading in number_free:
         start = bare.find("\n" + heading)
         if start < 0:
             problems.append(f"the report has no section {heading}")
@@ -773,24 +1175,36 @@ def check_report(report: str, tables: dict[str, Table]) -> list[str]:
 
 
 def main(argv=None) -> int:
-    """Print the findings tables and write the figures, or, with --check, compare the report to the datasets."""
+    """Print the findings tables and write the figures, or, with --check, compare the report to the datasets.
+
+    Without `--baseline` the redesign report (09) is made from `data/real_redesign/` and `data/real/`; with it, the baseline report (06)."""
     parser = argparse.ArgumentParser(prog="regenerate_findings.py", description=main.__doc__)
     parser.add_argument("--check", action="store_true", help="compare the report's tables to a fresh run; exit code only")
-    parser.add_argument("--report", type=Path, default=REPORT)
-    parser.add_argument("--no-figures", action="store_true", help="do not write study/figures/real/")
+    parser.add_argument("--baseline", action="store_true", help="the baseline report (06) instead of the redesign's (09)")
+    parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument("--no-figures", action="store_true", help="do not write the figures")
     args = parser.parse_args(argv)
     start = time.perf_counter()
-    check_contract()
-    tables, cx = regenerate()
+    redesign = not args.baseline
+    report = args.report or (REDESIGN_REPORT if redesign else REPORT)
+    if redesign:
+        present = [Redesign.manifest(d) for _, _, d in HOSTS if Redesign.manifest(d).is_file()]
+        check_contract([STUDY / "data/real" / d / "manifest.json" for _, _, d in HOSTS] + present)
+        tables, cx = regenerate_redesign()
+        free, metric = REDESIGN_NUMBER_FREE, redesign_key_metric(tables)
+    else:
+        check_contract()
+        tables, cx = regenerate()
+        free, metric = NUMBER_FREE, None
     if args.check:
-        problems = check_report(args.report.read_text(encoding="utf-8"), tables)
+        problems = check_report(report.read_text(encoding="utf-8"), tables, free, metric)
         for line in problems:
             print(line, file=sys.stderr)
         print(f"{len(tables)} tables, {len(problems)} differences, {time.perf_counter() - start:.1f} s", file=sys.stderr)
         return 1 if problems else 0
     print(render_tables(tables))
     if not args.no_figures:
-        for path in render_figures(cx):
+        for path in (render_redesign_figures(cx) if redesign else render_figures(cx)):
             print(path, file=sys.stderr)
     print(f"{len(tables)} tables in {time.perf_counter() - start:.1f} s", file=sys.stderr)
     return 0
