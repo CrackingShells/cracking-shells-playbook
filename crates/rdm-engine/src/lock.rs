@@ -60,7 +60,7 @@ use crate::store::io_error;
 
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
 const MAX_BACKOFF: Duration = Duration::from_millis(50);
-/// How long the builder waits for the writer lock to install a finished snapshot.
+/// How long the builder waits for `.rdm/lock` to install a finished snapshot.
 pub const SWAP_WAIT: Duration = Duration::from_millis(250);
 
 /// What a process does with a lock: the table of the module doc.
@@ -96,6 +96,14 @@ impl Role {
         }
     }
 
+    /// The lock file as an error names it.
+    fn logical(self) -> &'static str {
+        match self {
+            Role::Builder => layout::BUILDER_LOCK_NAME,
+            _ => layout::LOCK_NAME,
+        }
+    }
+
     fn wait(self, lock_timeout: Duration) -> Duration {
         match self {
             Role::Writer => lock_timeout,
@@ -115,7 +123,7 @@ pub(crate) fn take(
     role: Role,
     lock_timeout: Duration,
     now: SystemTime,
-) -> Result<WriterLock, StoreError> {
+) -> Result<Lock, StoreError> {
     let holder = LockHolder {
         pid: std::process::id(),
         host: std::env::var("HOSTNAME")
@@ -124,13 +132,13 @@ pub(crate) fn take(
         since: rfc3339(now),
         role: role.name().to_owned(),
     };
-    match WriterLock::acquire_as(root, role, role.wait(lock_timeout), &json_bytes(&holder)) {
+    match Lock::acquire_as(root, role, role.wait(lock_timeout), &json_bytes(&holder)) {
         Ok(lock) => Ok(lock),
         // A holder record that is garbage is an unknown holder, never a failure.
         Err(LockError::Busy { holder }) => Err(StoreError::Locked {
             holder: holder.and_then(|b| serde_json::from_slice(&b).ok()),
         }),
-        Err(LockError::Io(e)) => Err(io_error(layout::LOCK_NAME, &e)),
+        Err(LockError::Io(e)) => Err(io_error(role.logical(), &e)),
     }
 }
 
@@ -138,7 +146,7 @@ pub(crate) fn take(
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LockError {
-    /// Another writer held the lock for the whole timeout. `holder` is the bytes of
+    /// Another process held the lock for the whole wait of the role. `holder` is the bytes of
     /// `.rdm/holder.json` as read (`None` when absent or unreadable). They may be garbage, or
     /// the previous holder's record: the caller parses them and treats a failure as unknown.
     Busy { holder: Option<Vec<u8>> },
@@ -153,13 +161,13 @@ impl fmt::Display for LockError {
                 holder: Some(bytes),
             } => write!(
                 f,
-                "the campaign is locked by another writer ({} byte holder record)",
+                "the campaign is locked by another process ({} byte holder record)",
                 bytes.len()
             ),
             LockError::Busy { holder: None } => {
-                write!(f, "the campaign is locked by an unknown writer")
+                write!(f, "the campaign is locked by an unknown process")
             }
-            LockError::Io(err) => write!(f, "cannot take the writer lock: {err}"),
+            LockError::Io(err) => write!(f, "cannot take the campaign lock: {err}"),
         }
     }
 }
@@ -173,16 +181,17 @@ impl std::error::Error for LockError {
     }
 }
 
-/// A held writer lock. Dropping it removes the holder record and releases the lock.
+/// A held lock, in the role it was taken in. Dropping it removes the holder record and releases the
+/// lock.
 #[derive(Debug)]
-pub struct WriterLock {
+pub struct Lock {
     file: Option<File>,
     holder_path: PathBuf,
     held: observe::Held,
 }
 
-impl WriterLock {
-    /// Take the writer lock of the campaign at `root`, waiting up to `timeout`, then record
+impl Lock {
+    /// Take the lock of the campaign at `root` as a writer, waiting up to `timeout`, then record
     /// `holder_record` in `.rdm/holder.json`.
     ///
     /// Tries at once, then backs off from 5 ms doubling to 50 ms. At the timeout nothing has
@@ -192,17 +201,17 @@ impl WriterLock {
         root: &Path,
         timeout: Duration,
         holder_record: &[u8],
-    ) -> Result<WriterLock, LockError> {
+    ) -> Result<Lock, LockError> {
         Self::acquire_as(root, Role::Writer, timeout, holder_record)
     }
 
-    /// [`WriterLock::acquire`] on the files of `role`, counted under it.
+    /// [`Lock::acquire`] on the files of `role`, counted under it.
     fn acquire_as(
         root: &Path,
         role: Role,
         timeout: Duration,
         holder_record: &[u8],
-    ) -> Result<WriterLock, LockError> {
+    ) -> Result<Lock, LockError> {
         crate::span!(crate::span::IO, "lock.acquire");
         // `create_dir`, not `create_dir_all`: a missing root is an error and creates nothing.
         match std::fs::create_dir(layout::rdm_dir(root)) {
@@ -251,7 +260,7 @@ impl WriterLock {
             holder_record,
             Durability::Process,
         );
-        Ok(WriterLock {
+        Ok(Lock {
             file: Some(file),
             holder_path,
             held: observe::Held::begin(role),
@@ -272,7 +281,7 @@ impl WriterLock {
     }
 }
 
-impl Drop for WriterLock {
+impl Drop for Lock {
     fn drop(&mut self) {
         self.release_inner();
     }

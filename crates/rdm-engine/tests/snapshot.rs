@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use common::campaign::*;
 use common::hooked::{At, observing, options_with};
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::lock::WriterLock;
+use rdm_engine::lock::Lock;
 use rdm_engine::snapshot::{
     Answer, SnapshotReader, plant_foreign_hash, plant_old_layout, plant_torn_page,
 };
@@ -173,7 +173,7 @@ fn a_change_seen_before_a_lock_timeout_is_not_lost() {
 
     rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
     std::thread::sleep(Duration::from_millis(300));
-    let lock = WriterLock::acquire(&disk.root, Duration::ZERO, b"test").unwrap();
+    let lock = Lock::acquire(&disk.root, Duration::ZERO, b"test").unwrap();
     assert!(reader.tree_rev().unwrap().stale, "the lock was not free");
     drop(lock);
 
@@ -202,7 +202,7 @@ fn a_read_during_a_write_serves_the_published_snapshot_and_does_not_wait() {
     };
     assert_eq!(goal(reader.node(&nid(3)).unwrap()), "a goal");
 
-    let writer = WriterLock::acquire(&disk.root, Duration::ZERO, b"writer").unwrap();
+    let writer = Lock::acquire(&disk.root, Duration::ZERO, b"writer").unwrap();
     rewrite_in_place(&disk.path(&file(3)), "a goal", "an edited goal");
     let began = Instant::now();
     let got = reader.node(&nid(3)).unwrap();

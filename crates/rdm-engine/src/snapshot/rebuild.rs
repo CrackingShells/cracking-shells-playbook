@@ -46,8 +46,13 @@ pub(super) fn rebuild(
         Err(e) => return Err(e),
     };
     let began = unix_ms(SystemTime::now());
-    let side = layout::snapshot_build_path(root);
-    let _ = std::fs::remove_file(&side);
+    // Whoever holds the builder lock is the only builder: a side file found now belongs to a dead
+    // or superseded one (a `kill -9`, an `.rdm` deleted mid-build).
+    remove_side_files(root);
+    let side = layout::snapshot_build_path(
+        root,
+        &format!("{}-{}", std::process::id(), unix_nanos(SystemTime::now())),
+    );
     let mut opened;
     let store = match from {
         Supply::Open(slug, options) => {
@@ -70,4 +75,19 @@ pub(super) fn rebuild(
     event(Event::BuildDropped);
     let _ = std::fs::remove_file(&side);
     Ok(Built::Dropped)
+}
+
+fn remove_side_files(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(layout::rdm_dir(root)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(layout::SNAPSHOT_BUILD_PREFIX)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }

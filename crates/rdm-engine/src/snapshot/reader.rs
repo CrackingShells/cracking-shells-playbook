@@ -12,8 +12,8 @@ use super::*;
 
 /// An answer, and whether it may lag the files: `stale` is set only when another process held the
 /// writer lock, or was rebuilding the snapshot, when the reader found a file to bring the snapshot
-/// up to, and the reader answered from the snapshot as it was. A reader never waits for the lock: a writer in the middle of a
-/// change publishes it to the snapshot itself.
+/// up to, and the reader answered from the snapshot as it was. A reader never waits for the lock: a
+/// writer in the middle of a change publishes it to the snapshot itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer<T> {
     pub value: T,
@@ -31,6 +31,18 @@ enum Scope {
     History,
     /// The whole tree: a git operation or a gap in what the OS reported is looked into.
     Tree,
+}
+
+/// What the file at `.rdm/snapshot` is, against the one a reader holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replaced {
+    /// The same file.
+    No,
+    /// Another file: it was opened.
+    Reopened,
+    /// No file at the path, or none that can be opened: the held image goes on answering, stale,
+    /// until a rebuild installs one.
+    Missing,
 }
 
 enum Mode {
@@ -81,6 +93,12 @@ pub struct SnapshotReader {
     /// How often the snapshot was opened again: tells a call that a newer file was installed while
     /// it ran, even when the generation is the same number.
     opened: u64,
+    /// What the last look at the file at `.rdm/snapshot` found, kept for the rest of the call: the
+    /// id is read once per call, not once per file that differs.
+    id_seen: Option<Replaced>,
+    /// Rebuilds dropped in a row: the hold-off grows with it, so a rename that is always refused
+    /// does not become a rebuild on every call.
+    drops: u32,
     /// While a rebuild is under way in another process, until when repairs are left alone.
     held_off_until: Option<Instant>,
     /// Why the snapshot was last given up for a store of the reader's own.
@@ -126,6 +144,8 @@ impl SnapshotReader {
             parked: None,
             stats: ReaderStats::default(),
             held_off_until: None,
+            id_seen: None,
+            drops: 0,
             opened: 0,
             why: None,
         };
@@ -393,6 +413,7 @@ impl SnapshotReader {
         snap: impl Fn(&mut Live) -> Result<Fetched<T>, Fault>,
         store: impl Fn(&Store) -> T,
     ) -> Result<Answer<T>, StoreError> {
+        self.id_seen = None;
         if self.is_fallback() && self.retry_due() {
             self.resume()?;
         }
@@ -646,24 +667,44 @@ impl SnapshotReader {
         if !self.differs_at(kind, name, false)? {
             return Ok(false);
         }
-        if self.follow_replaced()? {
+        if self.follow_replaced(false)? == Replaced::Reopened {
             return self.differs_at(kind, name, false);
         }
         self.differs_at(kind, name, true)
     }
 
     /// Opens `.rdm/snapshot` again if the file at the path is not the one held, and marks the
-    /// reader unknown: what changed since the file was swept, nothing reported. Returns whether it
-    /// did. An unreadable path is a fault, and the reader falls back and tries to get a snapshot.
-    fn follow_replaced(&mut self) -> Result<bool, Fault> {
-        let held = self.live()?.snap.id;
-        if Snap::peek_id(&self.root).is_ok_and(|id| id == held) {
-            return Ok(false);
+    /// reader unknown: what changed since the file was swept, nothing reported. A path with no
+    /// file that opens is [`Replaced::Missing`], not a fault: the reader goes on with the image it
+    /// holds and a repair rebuilds. The path is read once per call unless `fresh`, which a patch
+    /// under the lock is.
+    fn follow_replaced(&mut self, fresh: bool) -> Result<Replaced, Fault> {
+        if let Some(seen) = self.id_seen.filter(|_| !fresh) {
+            return Ok(if seen == Replaced::Reopened {
+                Replaced::No
+            } else {
+                seen
+            });
         }
-        self.reopen()?;
-        event(Event::Reopen);
-        self.mark_unknown();
-        Ok(true)
+        let held = self.live()?.snap.id;
+        let seen = match Snap::peek_id(&self.root) {
+            Ok(id) if id == held => Replaced::No,
+            Ok(_) if self.reopen().is_ok() => {
+                event(Event::Reopen);
+                self.mark_unknown();
+                Replaced::Reopened
+            }
+            _ => {
+                self.mark_unknown();
+                Replaced::Missing
+            }
+        };
+        self.id_seen = Some(if seen == Replaced::Reopened {
+            Replaced::No
+        } else {
+            seen
+        });
+        Ok(seen)
     }
 
     /// Opens `.rdm/snapshot` again, keeping what the old view counted.
@@ -713,7 +754,8 @@ impl SnapshotReader {
     /// does not stand in the way of a writer, or queue behind it. A change of shape is not built
     /// under it: the lock is let go and the snapshot is rebuilt off it (see [`rebuild`]). Returns
     /// whether it was done: `false` when the lock is another process's, or another process is
-    /// rebuilding, in which case repairs are left alone for [`BUILD_HOLDOFF`].
+    /// rebuilding (repairs are left alone for [`BUILD_HOLDOFF`]), or the rebuild was dropped
+    /// (repairs are left alone for longer after each drop in a row).
     fn republish(
         &mut self,
         files: &BTreeSet<(RecordKind, String)>,
@@ -733,8 +775,12 @@ impl SnapshotReader {
             Err(e) => return Err(Fault::Store(e)),
         };
         // The one invariant of the snapshot: under the lock a publisher writes only to the file
-        // that is at the path now, so a file a rebuild replaced is opened again before the patch.
-        self.follow_replaced()?;
+        // that is at the path now, so a file a rebuild replaced is opened again before the patch,
+        // and with no file at the path there is nothing to patch: the snapshot is rebuilt.
+        if self.follow_replaced(true)? == Replaced::Missing {
+            drop(lock);
+            return self.rebuild_and_follow();
+        }
         let (root, grace) = (self.root.clone(), self.cfg.grace);
         let fs = Arc::clone(&self.cfg.fs);
         let outcome = {
@@ -766,14 +812,21 @@ impl SnapshotReader {
         match rebuild(&self.root, self.cfg.lock_timeout, from)? {
             Built::Swapped => {
                 self.stats.full_publishes += 1;
+                self.drops = 0;
                 self.reopen()?;
+                self.id_seen = Some(Replaced::No);
                 Ok(true)
             }
             Built::Busy => {
                 self.held_off_until = Some(Instant::now() + BUILD_HOLDOFF);
                 Ok(false)
             }
-            Built::Dropped => Ok(false),
+            Built::Dropped => {
+                self.drops += 1;
+                let wait = BUILD_HOLDOFF * 2u32.pow(self.drops.min(MAX_DROP_DOUBLINGS));
+                self.held_off_until = Some(Instant::now() + wait);
+                Ok(false)
+            }
         }
     }
 }

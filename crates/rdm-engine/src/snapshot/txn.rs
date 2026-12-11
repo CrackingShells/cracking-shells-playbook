@@ -11,6 +11,9 @@ use super::*;
 /// have just replaced.
 #[derive(Debug)]
 pub(crate) struct Pool {
+    /// The id of the file the page numbers below belong to: another file at the path (a rebuild
+    /// swapped in) makes them meaningless.
+    file: u64,
     born: Instant,
     retired: Vec<(u64, Instant)>,
     /// Pages this process replaced more than the grace ago, which no root names: written again
@@ -26,6 +29,7 @@ pub(crate) struct Pool {
 impl Default for Pool {
     fn default() -> Self {
         Self {
+            file: 0,
             born: Instant::now(),
             retired: Vec::new(),
             reusable: Vec::new(),
@@ -91,6 +95,11 @@ impl<'a> Txn<'a> {
         table: Vec<Slot>,
         meta: Meta,
     ) -> Result<Self, Fault> {
+        if pool.file != snap.id {
+            pool.file = snap.id;
+            pool.retired.clear();
+            pool.reusable.clear();
+        }
         let total = snap.pages()?;
         let mut taken: BTreeSet<u64> = table.iter().map(|s| s.phys).collect();
         if let Some(b) = &base {

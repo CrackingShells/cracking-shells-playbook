@@ -52,7 +52,7 @@ use rdm_schema::validate::check_node;
 use serde_json::Value;
 
 use crate::cache::{CachedCampaign, digest, is_racy, kept, listed_files};
-use crate::clock::unix_ms;
+use crate::clock::{unix_ms, unix_nanos};
 use crate::codec::{Stored, decode, encode, json_value};
 use crate::fs::{Durability, FileStat, Fs};
 use crate::gitstamp::GitStamp;
@@ -110,6 +110,9 @@ const OPEN_POLL: Duration = Duration::from_millis(50);
 /// How long a reader that found a rebuild under way elsewhere leaves repairs alone: each try would
 /// take the writer lock for nothing.
 const BUILD_HOLDOFF: Duration = Duration::from_millis(200);
+/// The hold-off after a dropped rebuild doubles with each drop in a row, up to this many times: 200
+/// ms to 12.8 s.
+const MAX_DROP_DOUBLINGS: u32 = 6;
 /// How many files a reader keeps for its next call when the lock was another process's; past it the
 /// next call about the tree checks every file.
 const PENDING_MAX: usize = 4096;

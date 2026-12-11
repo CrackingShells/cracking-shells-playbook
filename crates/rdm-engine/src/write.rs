@@ -30,7 +30,7 @@ use crate::fs::Fs;
 use crate::intent::{self, Intent, IntentEffect, Pending};
 use crate::layout::{self, RecordKind};
 use crate::links::Record;
-use crate::lock::{Role, WriterLock, take};
+use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev;
@@ -131,7 +131,7 @@ impl Store {
     }
 
     /// Takes the writer lock, naming the holder in the record it leaves.
-    fn lock(&self) -> Result<WriterLock, StoreError> {
+    fn lock(&self) -> Result<Lock, StoreError> {
         take(
             &self.root,
             Role::Writer,

@@ -493,9 +493,7 @@ pub(super) fn from_text<T: Stored>(file: &str, text: &str) -> Result<T, Fault> {
 fn new_id() -> u64 {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+    let now = unix_nanos(SystemTime::now());
     digest(format!("{now}/{}/{n}", std::process::id()).as_bytes())
 }
 
