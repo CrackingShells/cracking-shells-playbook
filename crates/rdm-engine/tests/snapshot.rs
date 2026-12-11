@@ -309,7 +309,8 @@ fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
 /// Bug caught (rerun, `conc_procs_p*_w1` after another cell): a reader that rebuilt the snapshot
 /// after a change of shape held the writer lock for the whole rebuild, and the writer failed with
 /// `Locked`. A node created outside makes the reader rebuild, slowed so that it lasts over half a
-/// second; once it holds a lock, a writer with a 200 ms wait writes a comment. It must not wait.
+/// second; once it holds a lock, a writer with a 200 ms lock wait writes a comment. It must get the
+/// lock: the timeout bounds the wait, so the write's own duration (slow on a CI runner) is not timed.
 #[test]
 fn a_writer_does_not_wait_while_a_reader_rebuilds_after_a_change_of_shape() {
     let disk = Disk::with(&base());
@@ -338,17 +339,13 @@ fn a_writer_does_not_wait_while_a_reader_rebuilds_after_a_change_of_shape() {
         while !(held("holder.json") || held("builder.json")) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let began = Instant::now();
         let op = CommentOp {
             node_id: nid(3),
             text: vec!["during".into()],
         };
-        writer.comment(req(None, None, op)).unwrap();
-        assert!(
-            began.elapsed() < Duration::from_millis(200),
-            "the writer waited {:?} while a reader rebuilt",
-            began.elapsed()
-        );
+        writer
+            .comment(req(None, None, op))
+            .expect("the writer got the lock within 200 ms while a reader rebuilt");
         rebuilding.join().unwrap();
     });
 }
