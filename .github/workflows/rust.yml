@@ -101,7 +101,7 @@ jobs:
   # battery's three-OS claim is the lab hosts'; concurrency, writes, the CPU-bound ceilings, the controls and
   # history 10 at 16k are not measured here. The cells are the CI rows of `cells_expected.csv`.
   #
-  # The CI leg runs its own harness version: the harness at the pilot tag plus the CI grid, which the binary
+  # The CI leg runs its own harness version: the redesign's harness (af514617) plus the CI grid, which the binary
   # embeds. `BENCH_HARNESS_SHA` is the commit that introduced that grid, every job refuses to run if the
   # harness sources or the grid differ from it, and the rows carry it as `harness_sha`: CI rows are read per
   # version, apart from the lab hosts' (`a719dac9a040`, whose grid and rows are unchanged).
@@ -125,8 +125,8 @@ jobs:
           - { os: macos-latest, host: macos, timeout: 15 }
           - { os: windows-latest, host: windows, timeout: 25 }
     env:
-      BENCH_HARNESS_SHA: 1bbe4f395ce5
-      RDM_BENCH_SHA: 1bbe4f395ce5
+      BENCH_HARNESS_SHA: af514617ec3a
+      RDM_BENCH_SHA: af514617ec3a
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,15 +166,15 @@ jobs:
     runs-on: ${{ fromJSON('{"ubuntu":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.host] }}
     # The timeout is twice the projected time of the job (at most 60). The cells step stops a little
     # before it, which leaves the upload its time; the upload runs on failure.
-    timeout-minutes: ${{ fromJSON('{"ubuntu":10,"macos":10,"windows":40}')[matrix.host] }}
+    timeout-minutes: ${{ fromJSON('{"ubuntu":20,"macos":30,"windows":60}')[matrix.host] }}
     strategy:
       fail-fast: false
       matrix:
         host: [ubuntu, macos, windows]
         rep: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      BENCH_HARNESS_SHA: 1bbe4f395ce5
-      RDM_BENCH_SHA: 1bbe4f395ce5
+      BENCH_HARNESS_SHA: af514617ec3a
+      RDM_BENCH_SHA: af514617ec3a
       BENCH_SKIP: ${{ inputs.bench_skip }}
       BENCH_RUNTEMP: ${{ inputs.bench_runtemp }}
       RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
@@ -218,7 +218,7 @@ jobs:
           PS
       - name: Generate the masters and run the cells
         shell: bash
-        timeout-minutes: ${{ fromJSON('{"ubuntu":8,"macos":8,"windows":35}')[matrix.host] }}
+        timeout-minutes: ${{ fromJSON('{"ubuntu":16,"macos":26,"windows":55}')[matrix.host] }}
         env:
           HOST: ${{ matrix.host }}
           REP: ${{ matrix.rep }}
@@ -260,6 +260,11 @@ jobs:
           echo "== pass workspace, av_state $av"
           matrix on workspace "" "$av"
           matrix off workspace "" "$av"
+          # The redesign's read settings, each its own pass of the off build (the pass above is the store's
+          # default, the baseline's path); the rows carry the setting as `read_setting`.
+          for setting in check_nodes notify snapshot; do
+            matrix off workspace "-$setting" "$av" --read-setting "$setting"
+          done
 
           # Pass 2 (Windows): the Defender cells again, the run copies under RUNNER_TEMP. The masters move
           # there (a rename on one volume; the working copies are made again from them).
