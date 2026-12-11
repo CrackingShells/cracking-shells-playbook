@@ -15,7 +15,7 @@ Eliott approves v1
 ## Status
 ```mermaid
 graph TD
-    architecture_v1[Final architecture report v1]:::amendment
+    architecture_v1[Final architecture report v1]:::done
     prune[Prune to the chosen mix]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `architecture_v1.md` | 📄 Leaf Task | 🔵 Amendment |
+| `architecture_v1.md` | 📄 Leaf Task | ✅ Done |
 | `prune/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
