@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,9 @@ use common::campaign::*;
 use common::hooked::{At, observing, options_with};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::lock::WriterLock;
-use rdm_engine::snapshot::{Answer, SnapshotReader, plant_foreign_hash, plant_torn_page};
+use rdm_engine::snapshot::{
+    Answer, SnapshotReader, plant_foreign_hash, plant_old_layout, plant_torn_page,
+};
 use rdm_engine::store::{Options, ReadPath};
 use rdm_schema::ops::{CommentOp, CreateOp};
 
@@ -217,19 +219,23 @@ fn a_read_during_a_write_serves_the_published_snapshot_and_does_not_wait() {
     assert_eq!(goal(got), "an edited goal");
 }
 
-/// Bug caught (finding 3, and the open path): a structural change an outside process made, or a
-/// snapshot of another hash that every reader finds as it opens, is built by each reader that
-/// notices it, a store of its own each. The reads are slowed so that the readers meet at the lock;
+/// Bug caught (finding 3, and the open path): a structural change an outside process made, a
+/// snapshot of another hash or of the previous layout that every reader finds as it opens, is built
+/// by each reader that notices it, a store of its own each. The layout case is the v2 file a
+/// release leaves on disk: it goes down the rebuild path, never to an error or a store of its own. The reads are slowed so that the readers meet at the lock;
 /// exactly one builds and the others find the result, holding no store, after an answer or two
 /// flagged stale.
 #[test]
 fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
-    for foreign in [false, true] {
+    for case in ["create", "hash", "layout"] {
+        let foreign = case != "create";
         let disk = Disk::with(&base());
         age(&disk.root);
         published(&disk);
-        if foreign {
-            plant_foreign_hash(&disk.root).unwrap();
+        match case {
+            "hash" => plant_foreign_hash(&disk.root).unwrap(),
+            "layout" => plant_old_layout(&disk.root).unwrap(),
+            _ => {}
         }
         let (n, builds) = (4, Arc::new(AtomicUsize::new(0)));
         let node_reads = Arc::new(AtomicUsize::new(0));
@@ -288,7 +294,7 @@ fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
         assert_eq!(
             builds.load(Ordering::SeqCst),
             1,
-            "one build, not one each (foreign: {foreign})"
+            "one build, not one each ({case})"
         );
         if foreign {
             assert_eq!(
@@ -298,4 +304,91 @@ fn one_process_builds_after_an_outside_create_or_a_foreign_snapshot() {
             );
         }
     }
+}
+
+/// Bug caught (rerun, `conc_procs_p*_w1` after another cell): a reader that rebuilt the snapshot
+/// after a change of shape held the writer lock for the whole rebuild, and the writer failed with
+/// `Locked`. A node created outside makes the reader rebuild, slowed so that it lasts over half a
+/// second; once it holds a lock, a writer with a 200 ms wait writes a comment. It must not wait.
+#[test]
+fn a_writer_does_not_wait_while_a_reader_rebuilds_after_a_change_of_shape() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    published(&disk);
+    let slow = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&slow);
+    let hook = observing(move |at, _| {
+        if at == At::Read && flag.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options_with(hook)).unwrap();
+    let options = Options {
+        lock_timeout: Duration::from_millis(200),
+        ..writer_options()
+    };
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    disk.write(&leaf_n(9, "gamma", 2, "x"));
+    std::thread::sleep(Duration::from_millis(300));
+    slow.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let rebuilding = scope.spawn(|| reader.tree_rev().unwrap());
+        let held = |name: &str| disk.path(".rdm").join(name).exists();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !(held("holder.json") || held("builder.json")) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let began = Instant::now();
+        let op = CommentOp {
+            node_id: nid(3),
+            text: vec!["during".into()],
+        };
+        writer.comment(req(None, None, op)).unwrap();
+        assert!(
+            began.elapsed() < Duration::from_millis(200),
+            "the writer waited {:?} while a reader rebuilt",
+            began.elapsed()
+        );
+        rebuilding.join().unwrap();
+    });
+}
+
+/// Bug caught (the bench's restore): a reader keeps the descriptor of the snapshot it opened, so
+/// when `.rdm` is deleted and a new snapshot is published it goes on with an image the files no
+/// longer match, and a comment file that is gone makes it rebuild under the lock. A reader that
+/// held the snapshot from before serves the new one: right answer, no patch and no rebuild.
+#[test]
+fn a_reader_that_held_the_snapshot_from_before_rdm_was_deleted_serves_the_new_one() {
+    let disk = Disk::with(&base());
+    age(&disk.root);
+    published(&disk);
+    let mut other = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let op = CommentOp {
+        node_id: nid(3),
+        text: vec!["first".into()],
+    };
+    other.comment(req(None, None, op)).unwrap();
+    drop(other);
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    assert_eq!(
+        reader.comments_of(&nid(3)).unwrap().value.map(|c| c.len()),
+        Some(1)
+    );
+
+    std::fs::remove_dir_all(disk.path(".rdm")).unwrap();
+    let comments = disk.path("_comments");
+    for e in std::fs::read_dir(&comments).unwrap() {
+        std::fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    published(&disk);
+
+    let got = reader.comments_of(&nid(3)).unwrap();
+    assert_eq!(got.value, Some(vec![]), "the comment is gone from the disk");
+    let stats = reader.stats();
+    assert_eq!(
+        (stats.full_publishes, stats.republishes),
+        (0, 0),
+        "the reader took the new file, it did not rebuild or patch: {stats:?}"
+    );
+    assert!(!reader.is_fallback());
 }
