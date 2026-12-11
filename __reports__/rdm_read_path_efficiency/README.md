@@ -88,6 +88,12 @@ Opened when the M1 soak could not finish on Windows within 45 minutes (2026-11-2
 - **A structural write under E is patched in place (amendment A7):** a create or delete rebuilds the snapshot today,
   +3.2 s per write on Windows and +0.45 to 0.5 s on Mac and Linux; leaf `store_e_incremental_publish`
   (`leaves/store_e_snapshot/02-incremental_publish_estimate.md`).
+- **Windows ships option A when its gain is in the Mac and Linux range (steering question 6 of report 07):** the
+  findings report the flat-cost line as unmet on Windows until option B lands there.
+- **16 000 x 10x is the reference size on Windows too (steering question 7):** the probes run at 16 000 nodes on
+  bic-msi, so "the numbers keep striving toward it, and eventually past it".
+- **Hosted CI gives per-OS numbers, not gates:** no cross-OS claim from it; an unavailable hosted runner is not a CI failure,
+  and the local Mac run stands in for macOS.
 
 ## Status
 

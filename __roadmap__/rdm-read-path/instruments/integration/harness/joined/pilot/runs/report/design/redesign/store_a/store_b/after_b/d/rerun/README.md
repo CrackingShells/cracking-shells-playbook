@@ -15,9 +15,9 @@ Every kept mix is measured on every platform with the drift-control set
 ## Status
 ```mermaid
 graph TD
-    rerun_mac[Battery per mix on mac]:::inprogress
-    rerun_dlb2[Battery per mix on dlb2]:::inprogress
-    rerun_bicmsi[Battery per mix on bicmsi]:::inprogress
+    rerun_mac[Battery per mix on mac]:::done
+    rerun_dlb2[Battery per mix on dlb2]:::done
+    rerun_bicmsi[Battery per mix on bicmsi]:::done
     rerun_ci[Battery per mix on ci]:::amendment
     report[Redesign findings]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
@@ -30,9 +30,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `rerun_mac.md` | 📄 Leaf Task | 🔄 In Progress |
-| `rerun_dlb2.md` | 📄 Leaf Task | 🔄 In Progress |
-| `rerun_bicmsi.md` | 📄 Leaf Task | 🔄 In Progress |
+| `rerun_mac.md` | 📄 Leaf Task | ✅ Done |
+| `rerun_dlb2.md` | 📄 Leaf Task | ✅ Done |
+| `rerun_bicmsi.md` | 📄 Leaf Task | ✅ Done |
 | `rerun_ci.md` | 📄 Leaf Task | 🔵 Amendment |
 | `report/` | 📁 Directory | 🔵 Amendment |
 
