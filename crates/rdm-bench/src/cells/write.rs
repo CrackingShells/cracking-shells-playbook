@@ -76,10 +76,10 @@ const BACKDATE: Duration = Duration::from_secs(10);
 /// before. A write cell measures a writer's steady state: the iterations write fresh files, which
 /// are racy as they are written; only the state `prepare` leaves is aged, as 2 s of waiting would.
 ///
-/// The first read after the stamps is a verified one: a write refreshes by a check of the files
-/// (on macOS under `notify` and `snapshot` too), and a notified read of the handle sees the stamps
-/// only when FSEvents reports them, so a quiet notified read would end the settle before the
-/// handle holds the new mtimes and the first write would read the files again.
+/// The first read after the stamps is a verified one: on macOS a write refreshes by the per-node
+/// check of the files, and a read of the handle sees the stamps only when FSEvents reports them, so
+/// a quiet read would end the settle before the handle holds the new mtimes and the first write
+/// would read the files again.
 fn settle_aged(write: &mut Write) -> io::Result<()> {
     backdate(write, 0)?;
     write.handle.read_verified().map_err(store_error)?;

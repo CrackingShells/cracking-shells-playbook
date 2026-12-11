@@ -234,13 +234,20 @@ fn replace_under_reader(fs: &Spy, test_name: &str, load: &Load) -> (String, usiz
         dir.path(),
         &[("RDM_READERS", &readers)],
     );
-    // Replace until the reader has made progress during the replaces, bounded in time.
-    let started = std::time::Instant::now();
-    let (mut i, mut ticks) = (1usize, 0usize);
-    while (i < load.replaces || ticks < 4) && started.elapsed() < Duration::from_secs(20) {
+    // Replace until the reader has made progress during the replaces; a reader that is gone ends
+    // the loop, and the wait for its result line then says so.
+    let (mut i, mut ticks, mut alive) = (1usize, 0usize, true);
+    while alive && (i < load.replaces || ticks < 4) {
         atomic_replace(fs, &target, &tmp, &version(i), load.tier).unwrap();
-        while child.lines.try_recv().is_ok() {
-            ticks += 1;
+        loop {
+            match child.lines.try_recv() {
+                Ok(_) => ticks += 1,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    alive = false;
+                    break;
+                }
+            }
         }
         i += 1;
     }

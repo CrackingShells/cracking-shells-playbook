@@ -442,6 +442,25 @@ impl ReaderPool {
         Ok(series)
     }
 
+    /// Ask every reader to wait until its watcher has delivered what happened before now, and wait
+    /// for each to say so: a restore changed files under their handles.
+    fn await_delivery(&mut self) -> io::Result<()> {
+        for reader in &mut self.readers {
+            writeln!(reader.stdin, "delivery")?;
+            reader.stdin.flush()?;
+        }
+        for reader in &mut self.readers {
+            let mut line = String::new();
+            if reader.out.read_line(&mut line)? == 0 {
+                return Err(io::Error::other("a reader failed"));
+            }
+            if line.trim() != "delivered" {
+                return Err(io::Error::other(format!("a reader said {:?}", line.trim())));
+            }
+        }
+        Ok(())
+    }
+
     /// Tell every reader to quit and wait for it.
     fn quit(&mut self) {
         for reader in &mut self.readers {
@@ -466,6 +485,19 @@ impl Drop for ReaderPool {
             let _ = reader.child.wait();
         }
     }
+}
+
+/// Wait until the readers of the session's pool have been delivered what happened before now.
+///
+/// # Errors
+///
+/// A reader that failed, or whose marker was not reported in time.
+pub fn await_reader_delivery() -> io::Result<()> {
+    READERS.with(|r| {
+        r.borrow_mut()
+            .as_mut()
+            .map_or(Ok(()), ReaderPool::await_delivery)
+    })
 }
 
 /// Close the session's reader pool: every reader is told to quit and waited for.
@@ -631,6 +663,10 @@ impl Reading {
         })
     }
 
+    fn await_delivery(&mut self) -> io::Result<()> {
+        self.reader.await_delivery().map_err(io::Error::other)
+    }
+
     fn once(&mut self) -> io::Result<()> {
         let Self {
             reader,
@@ -702,6 +738,12 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
         let mut line = String::new();
         if stdin.read_line(&mut line)? == 0 {
             return Ok(());
+        }
+        if line.trim() == "delivery" {
+            handle.await_delivery()?;
+            writeln!(out, "delivered")?;
+            out.flush()?;
+            continue;
         }
         let Some(seconds) = line.trim().strip_prefix("go ") else {
             return Ok(());

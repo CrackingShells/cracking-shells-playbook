@@ -468,7 +468,7 @@ impl Entries {
         self.walk(fs, root, [Check::Stat; 3])
     }
 
-    /// A's check, the gap fallback of a read: the node files by listing and signature, the
+    /// The node check, the gap fallback of a read: the node files by listing and signature, the
     /// history files by name; but when the git stamp moved, or a verification it started has not
     /// completed, today's full [`Entries::revalidate`] once (the history guard).
     pub(crate) fn revalidate_nodes(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
@@ -512,10 +512,10 @@ impl Entries {
     }
 
     /// The revalidation of a read: the files the OS reported changed are read again,
-    /// and nothing else is looked at. Any gap in the report (`watch/mod.rs`) runs A's check
+    /// and nothing else is looked at. Any gap in the report (`watch/mod.rs`) runs the node check
     /// ([`Entries::revalidate_nodes`]) instead. The git stamp is read on every read: with a healthy
-    /// watcher a move runs A's walk once, and a move together with a gap sets `verify_pending`, so
-    /// A's check verifies the history in full.
+    /// watcher a move runs the node walk once, and a move together with a gap sets `verify_pending`, so
+    /// the node check verifies the history in full.
     pub(crate) fn revalidate_notified(
         &mut self,
         fs: &dyn Fs,
@@ -523,7 +523,7 @@ impl Entries {
     ) -> Result<(), StoreError> {
         let moved = self.git.as_mut().is_some_and(GitStamp::moved);
         // `watch` is an `Option` (it is `None` until armed) and the lints deny
-        // `expect` and `unreachable!`, so the unarmed case runs A's check.
+        // `expect` and `unreachable!`, so the unarmed case runs the node check.
         let Some(watch) = self.watch.as_mut() else {
             self.verify_pending |= moved;
             return self.revalidate_nodes(fs, root);
@@ -676,7 +676,7 @@ impl Entries {
     }
 
     /// Files changed that the watcher cannot have been told of yet, by this handle's own doing (a
-    /// recovery that redid a write): the next read runs A's check.
+    /// recovery that redid a write): the next read runs the node check.
     pub(crate) fn changed_unreported(&mut self) {
         if let Some(watch) = self.watch.as_mut() {
             watch.unsettled();
@@ -953,6 +953,22 @@ impl CachedCampaign {
         if let Some(w) = self.store.entries.watch.as_mut() {
             w.refuse();
         }
+    }
+
+    /// Waits until the watcher has reported a marker file written in the root now, and with it
+    /// every change made before: a test that must read after the OS has delivered waits here, not
+    /// for a fixed time. Nothing the next read would take is taken.
+    ///
+    /// # Errors
+    /// The marker cannot be written, or was not reported within ten seconds.
+    #[cfg(feature = "delivery")]
+    pub fn await_delivery(&mut self) -> Result<(), String> {
+        let root = self.store.root().to_path_buf();
+        self.store
+            .entries
+            .watch
+            .as_mut()
+            .map_or(Ok(()), |w| w.await_delivery(&root))
     }
 
     /// Whether the handle holds an armed watcher.

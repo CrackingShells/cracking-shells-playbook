@@ -85,6 +85,23 @@ pub(crate) fn take_shared(dir: &Path, tier: Durability) -> Option<CachedCampaign
     })
 }
 
+/// Wait until the watcher of every handle the session keeps, and of every reader process of its
+/// pool, has delivered what happened before now
+/// (a restore changed files under them): the next cell's reads must not meet those events.
+///
+/// # Errors
+///
+/// A marker that was not reported in time, naming the campaign.
+pub fn await_delivery() -> io::Result<()> {
+    concurrency::await_reader_delivery()?;
+    SHARED.with(|s| {
+        s.borrow_mut()
+            .handles
+            .iter_mut()
+            .try_for_each(|(_, _, handle)| handle.await_delivery().map_err(io::Error::other))
+    })
+}
+
 /// Give a handle back to the session when a cell is done with it; outside a session it is dropped.
 pub(crate) fn give_shared(dir: &Path, tier: Durability, handle: CachedCampaign) {
     let fsync = tier != Durability::Process;

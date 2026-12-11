@@ -252,6 +252,15 @@ impl SnapshotReader {
         }
     }
 
+    /// As [`crate::cache::CachedCampaign::await_delivery`], for the watcher of this reader.
+    ///
+    /// # Errors
+    /// The marker cannot be written, or was not reported within ten seconds.
+    #[cfg(feature = "delivery")]
+    pub fn await_delivery(&mut self) -> Result<(), String> {
+        self.watch.await_delivery(&self.root)
+    }
+
     /// Drops the watcher and makes arming it fail from now on: a reader that is told nothing by the
     /// OS, so that only the signatures of the files can show it a change.
     #[cfg(feature = "test-support")]

@@ -186,6 +186,9 @@ pub(super) fn settled_handle(
         Some(handle) => handle,
         None => open(dir, fs, tier)?,
     };
+    // What happened to the files before the handle watched them may still be on its way: the reads
+    // that settle it must take those events, not the cell's.
+    handle.await_delivery().map_err(io::Error::other)?;
     settle(&mut handle, fs)?;
     Ok(handle)
 }
@@ -274,14 +277,10 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     // The harness's own write: it registers with the journal, as every change to the copy does.
     warm.fs.touch(&change.file);
     std::fs::write(&change.file, bytes)?;
-    // FSEvents delivers the change to a handle late (`store.md`, §Cache): about 11 to 22 ms on a
-    // quiet machine, and longer than 100 ms for the first change after a 208 000-file working copy was
-    // made (measured, `01-report.md`), when fseventsd is still behind. The timed read would find nothing
-    // to read, so the window is waited out here, outside the timing, with room to spare. Linux and
-    // Windows read the events at the read and wait for nothing.
-    if cfg!(target_os = "macos") {
-        std::thread::sleep(Duration::from_secs(2));
-    }
+    // The timed read would find nothing to read before the OS has delivered the change: wait for
+    // the delivery here, outside the timing (macOS delivers late, `store.md`, §Cache; elsewhere the
+    // report is read at the read and the wait ends at once).
+    warm.handle.await_delivery().map_err(io::Error::other)?;
     Ok(())
 }
 

@@ -75,7 +75,7 @@ fn each_kind_of_gap_runs_a_check_once() {
     let (mut cache, lists, _) = counted(&disk.root);
     // FSEvents may still deliver the campaign's own creation (a directory gap) after the open:
     // it lands here, not in the counted reads below.
-    after_delivery();
+    after_delivery(&mut cache);
     cache.read().unwrap();
     lists.store(0, Ordering::SeqCst);
     cache.read().unwrap();
@@ -86,7 +86,7 @@ fn each_kind_of_gap_runs_a_check_once() {
     );
 
     rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
-    after_delivery();
+    after_delivery(&mut cache);
     same_as_cold("an edit the OS reported", &mut cache, &disk.root);
     assert_eq!(
         lists.load(Ordering::SeqCst),
@@ -113,7 +113,7 @@ fn each_kind_of_gap_runs_a_check_once() {
     }
     // After the watches were armed again, a change is still reported.
     disk.write(&leaf_n(30, "dropped-in", 2, "t"));
-    after_delivery();
+    after_delivery(&mut cache);
     same_as_cold("a file added after the gaps", &mut cache, &disk.root);
     assert_eq!(lists.load(Ordering::SeqCst), 0, "reported, not listed");
 }
@@ -150,7 +150,7 @@ fn a_git_stamp_move_walks_when_the_watcher_is_healthy_and_verifies_when_it_lost_
         .path();
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("original note", "hand note")).unwrap();
-    after_delivery();
+    after_delivery(&mut cache);
     cache.inject_gap(Gap::Overflow);
     git(root, &["switch", "-c", "again"]);
     history.store(0, Ordering::SeqCst);
@@ -173,7 +173,7 @@ fn a_new_record_directory_is_listed() {
     let (mut cache, lists, _) = counted(root);
     cache.read().unwrap();
     git(root, &["checkout", "HEAD~1", "--", "_amendments"]);
-    after_delivery();
+    after_delivery(&mut cache);
     lists.store(0, Ordering::SeqCst);
     same_as_cold("a checkout into a new record directory", &mut cache, root);
     assert!(
@@ -198,7 +198,7 @@ fn a_new_record_directory_is_listed() {
         plain.path("_amendments").join(from.file_name().unwrap()),
     )
     .unwrap();
-    after_delivery();
+    after_delivery(&mut cache);
     lists.store(0, Ordering::SeqCst);
     same_as_cold(
         "a record directory made and filled",
@@ -218,7 +218,7 @@ fn a_new_record_directory_is_listed() {
         plain.path("_amendments").join(from.file_name().unwrap()),
     )
     .unwrap();
-    after_delivery();
+    after_delivery(&mut cache);
     lists.store(0, Ordering::SeqCst);
     same_as_cold(
         "a record directory deleted and made again",

@@ -1,6 +1,8 @@
 //! Guards of the bench cells leaf (`bench_cells`): what the cells and their instruments are relied
 //! on to do. `rdm-bench` is a binary crate, so a test reaches a module by including its source.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -148,12 +150,9 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
     let mut campaign = CachedCampaign::open(dir.path(), &slug, options).expect("opens cold");
     assert_eq!(called(&fs), vec![("read", 1), ("list_dir", 4), ("stat", 1)]);
 
-    // A warm read with no change makes no call: the OS has reported nothing. The creation of the
-    // campaign is waited out first, so that it is not what the read finds. Counted from a reset, so
-    // the open does not show.
-    if cfg!(target_os = "macos") {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
+    // A warm read with no change makes no call: the OS has reported nothing. The events of the
+    // campaign's own creation are delivered first, and a read takes them.
+    campaign.await_delivery().expect("the events are delivered");
     campaign.read().expect("settling read");
     fs.reset();
     campaign.read().expect("warm read");
@@ -1071,7 +1070,7 @@ fn plant_builder(dir: &Path) -> u32 {
         .trim()
         .parse()
         .expect("a pid");
-    std::thread::sleep(Duration::from_millis(300));
+    common::wait_until_running_as(pid, "rustc");
     assert!(
         Command::new("kill")
             .args(["-0", &pid.to_string()])

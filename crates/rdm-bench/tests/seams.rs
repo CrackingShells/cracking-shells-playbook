@@ -9,6 +9,8 @@
 //! The file is empty without the `profile` feature: the spans do not exist then.
 #![cfg(feature = "profile")]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -176,7 +178,7 @@ fn a_planted_process_named_rustc_is_seen() {
         .trim()
         .parse()
         .expect("a pid");
-    std::thread::sleep(Duration::from_millis(300));
+    common::wait_until_running_as(planted_pid, "rustc");
     let found = builders_among(&scan().expect("a listing"), std::process::id());
     let _ = Command::new("kill").arg(planted_pid.to_string()).status();
     assert!(

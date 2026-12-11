@@ -243,7 +243,7 @@ fn reader_matches(row: &str, reader: &mut SnapshotReader, cold: &Store) {
 
 fn read_same(row: &str, cache: &mut CachedCampaign, root: &Path) {
     // Every row changes the files from outside the handle, or by a write whose events come back.
-    after_delivery();
+    after_delivery(cache);
     let warm = cache
         .read()
         .unwrap_or_else(|e| panic!("{row}: the read failed: {e:?}"));
@@ -470,7 +470,7 @@ fn cached_read_equals_cold_read() {
         dry_run: false,
     };
     cache.batch(req(Some("b"), None, batch)).unwrap_err();
-    after_delivery();
+    after_delivery(&mut cache);
     read_same("a batch that failed part-way", &mut cache, &disk.root);
 
     // Bug caught: a read that fails once and then succeeds on the stale entry, because the
@@ -481,7 +481,7 @@ fn cached_read_equals_cold_read() {
     let file4 = disk.path(&format!("nodes/{}.json", nid(4)));
     let good = std::fs::read(&file4).unwrap();
     std::fs::write(&file4, b"{ not json").unwrap();
-    after_delivery();
+    after_delivery(&mut cache);
     for read in ["first", "second"] {
         assert!(
             cache.read().is_err(),
@@ -489,7 +489,7 @@ fn cached_read_equals_cold_read() {
         );
     }
     std::fs::write(&file4, good).unwrap();
-    after_delivery();
+    after_delivery(&mut cache);
     read_same("a record mended", &mut cache, &disk.root);
 }
 

@@ -250,7 +250,7 @@ impl Store {
     }
 
     /// The revalidation a write runs under the lock. On macOS, where FSEvents delivers
-    /// late, it is A's check, so the replay and stale checks see every change another process made;
+    /// late, it is the node check, so the replay and stale checks see every change another process made;
     /// elsewhere it is [`Store::refresh`], which is already exact.
     ///
     /// # Errors

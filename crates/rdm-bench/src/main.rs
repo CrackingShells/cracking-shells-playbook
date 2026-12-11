@@ -392,6 +392,7 @@ fn run_session(args: &Args) -> io::Result<()> {
         if !is_pure(def) {
             let restored = restore(&master, &copy, &touched)?;
             println!("restored={restored}");
+            cells::await_delivery()?;
         }
         // The cell's own cost to the matrix: its open, its measurement and its restore.
         println!("cell_wall_ns={}", started.elapsed().as_nanos());

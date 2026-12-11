@@ -10,7 +10,11 @@ publish = false
 
 [features]
 # The recording file system and its replay, which the crash tests drive the store with.
-test-support = []
+test-support = ["delivery"]
+# `await_delivery` on a handle and a reader: wait until the OS has reported a marker file, so that a
+# read starts after what happened before has been delivered. Off by default: the product build has
+# no marker. The bench turns it on, to start its cells delivered.
+delivery = []
 # Spans around the stages of a read and a write, through `span.rs`. Off by default: the product
 # build has no `stichotrope-rs` (G1).
 profile = ["dep:stichotrope-rs"]
