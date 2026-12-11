@@ -154,18 +154,27 @@ impl Store {
         let _ = crate::snapshot::publish_written(self, &files);
     }
 
-    /// Publishes the whole store to `.rdm/snapshot`, after revalidating it under the lock: the
-    /// first snapshot of a campaign, and the one a reader that found none or a stale shape asks for.
+    /// Publishes the whole store to `.rdm/snapshot` under the writer lock, after revalidating it:
+    /// the first snapshot of a campaign.
     pub(crate) fn publish_snapshot(&mut self) -> Result<(), StoreError> {
         let _lock = self.lock()?;
-        self.publish_snapshot_held(crate::clock::unix_ms(SystemTime::now()))
+        self.publish_snapshot_to(
+            &layout::snapshot_path(&self.root),
+            crate::clock::unix_ms(SystemTime::now()),
+        )
     }
 
-    /// [`Store::publish_snapshot`] by a process that holds the lock already. `at_ms` is when the
-    /// store began to be brought up to the files, which the snapshot records as its sweep.
-    pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
+    /// Revalidates the store against the files and publishes all of it to `path`. The caller holds
+    /// the writer lock when `path` is the live snapshot; a rebuild writes a side file with none.
+    /// `at_ms` is when the store began to be brought up to the files, which the snapshot records
+    /// as its sweep.
+    pub(crate) fn publish_snapshot_to(
+        &mut self,
+        path: &std::path::Path,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
         self.refresh_for_write()?;
-        crate::snapshot::publish_full(self, at_ms, &layout::snapshot_path(&self.root))
+        crate::snapshot::publish_full(self, at_ms, path)
     }
 
     /// Makes sure `.rdm/.gitignore` holds `*`, so the repository needs no entry of its own.

@@ -2,8 +2,9 @@
 //! reading a campaign share instead of each holding a copy of it.
 //!
 //! A [`SnapshotReader`] answers per-node and per-query calls from the file with positional reads,
-//! takes no lock to read, and holds no store. The writers' step is [`publish_written`]; the step
-//! any reader may take, under the writer lock, is [`SnapshotReader`]'s republish. The file is
+//! takes no lock to read, and holds no store. The writers' step is [`publish_written`]; a reader
+//! brings the file up to a changed record file under the lock for one light patch, and a change of
+//! shape is rebuilt off the lock and installed by a rename (see [`crate::lock`] for the roles). The file is
 //! derived data: delete it and every reader falls back to a store of its own.
 //!
 //! # Layout
@@ -31,7 +32,9 @@
 //! grace period ([`crate::store::Options::snapshot_grace`]). Every bundle ends with a checksum, a
 //! second oracle independent of the stamps.
 //!
-//! The one writer is whichever process holds `.rdm/lock`.
+//! The one writer is whichever process holds `.rdm/lock`, and it writes only to the file at
+//! `.rdm/snapshot` at that moment: the header holds an id, and a reader that finds another id at the
+//! path opens the file again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -54,7 +57,6 @@ use crate::codec::{Stored, decode, encode, json_value};
 use crate::fs::{Durability, FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{self, RecordKind, check_stem};
-use crate::lock::WriterLock;
 use crate::lock::{Role, take};
 use crate::rev;
 use crate::store::{Options, ReadPath, Store, io_error, mark_diagnostics_of, removed_items};
@@ -64,6 +66,7 @@ mod format;
 mod live;
 mod publish;
 mod reader;
+mod rebuild;
 #[cfg(feature = "test-support")]
 mod test_support;
 mod txn;
@@ -100,9 +103,12 @@ const FLUSH_PAGES: usize = 128;
 /// How often a read starts over from the root after a stamp or a checksum disagreed, before the
 /// reader gives the snapshot up for this call.
 const RETRIES: usize = 64;
-/// How many lock waits an opener that finds no usable snapshot lets pass before it builds a store
-/// of its own: 120 of the default 5 s is ten minutes, past the longest full build measured.
-const OPEN_WAITS: u32 = 120;
+/// How often an opener that finds no usable snapshot, while another process rebuilds it, looks
+/// again.
+const OPEN_POLL: Duration = Duration::from_millis(50);
+/// How long a reader that found a rebuild under way elsewhere leaves repairs alone: each try would
+/// take the writer lock for nothing.
+const BUILD_HOLDOFF: Duration = Duration::from_millis(200);
 /// How many files a reader keeps for its next call when the lock was another process's; past it the
 /// next call about the tree checks every file.
 const PENDING_MAX: usize = 4096;
@@ -159,8 +165,11 @@ pub struct ReaderStats {
     pub republishes: u64,
     /// Times this reader found `.rdm/snapshot` replaced by another file and opened it again.
     pub reopens: u64,
-    /// Times this reader built a store and published the whole snapshot.
+    /// Times this reader rebuilt the snapshot and installed it.
     pub full_publishes: u64,
+    /// Times a rebuild by this reader was dropped: the lock was busy past the wait of the swap, or
+    /// the rename failed.
+    pub dropped_builds: u64,
     /// Answers given from the snapshot as it was, after the wait for a republish ran out.
     pub stale_answers: u64,
     /// Instrumentation for the bench, not part of any answer: calls answered from the snapshot, and

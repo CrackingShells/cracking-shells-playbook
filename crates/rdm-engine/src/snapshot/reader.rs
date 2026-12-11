@@ -3,6 +3,7 @@
 use super::format::*;
 use super::live::*;
 use super::publish::*;
+use super::rebuild::*;
 use super::txn::*;
 use super::*;
 
@@ -10,8 +11,8 @@ use super::*;
 // The reader
 
 /// An answer, and whether it may lag the files: `stale` is set only when another process held the
-/// writer lock when the reader found a file to bring the snapshot up to, and the reader answered
-/// from the snapshot as it was. A reader never waits for the lock: a writer in the middle of a
+/// writer lock, or was rebuilding the snapshot, when the reader found a file to bring the snapshot
+/// up to, and the reader answered from the snapshot as it was. A reader never waits for the lock: a writer in the middle of a
 /// change publishes it to the snapshot itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer<T> {
@@ -77,13 +78,15 @@ pub struct SnapshotReader {
     /// the watcher reports, a gap is raised or the git stamp moves, not on every call.
     parked: Option<[Option<FileStat>; 2]>,
     stats: ReaderStats,
+    /// While a rebuild is under way in another process, until when repairs are left alone.
+    held_off_until: Option<Instant>,
     /// Why the snapshot was last given up for a store of the reader's own.
     why: Option<&'static str>,
 }
 
 impl SnapshotReader {
-    /// Opens the campaign at `root`. With no usable snapshot the reader builds a store, publishes
-    /// the whole snapshot from it and lets the store go; if it cannot publish it keeps the store.
+    /// Opens the campaign at `root`. With no usable snapshot the reader rebuilds it (or waits for
+    /// the process that does) and lets the store go; if it cannot, it keeps the store.
     ///
     /// # Errors
     /// As [`CachedCampaign::open`], when a store has to be built.
@@ -104,10 +107,7 @@ impl SnapshotReader {
         let armed = unix_ms(SystemTime::now());
         let watch = Watch::arm(&root);
         let git = GitStamp::find(&root);
-        let (mode, built) = match Live::open(&root) {
-            Ok(live) => (Mode::Snapshot(Box::new(live)), false),
-            Err(_) => Self::obtain(&root, slug, &cfg)?,
-        };
+        let (mode, built) = Self::obtain(&root, slug, &cfg)?;
         let mut reader = Self {
             slug: slug.clone(),
             mode,
@@ -122,6 +122,7 @@ impl SnapshotReader {
             pending: BTreeSet::new(),
             parked: None,
             stats: ReaderStats::default(),
+            held_off_until: None,
             why: None,
         };
         reader.stats.full_publishes += u64::from(built);
@@ -130,43 +131,32 @@ impl SnapshotReader {
     }
 
     /// A usable snapshot for an opener that found none (missing, of another layout or hash,
-    /// unreadable): by the lock, so that one process builds it and the others, which hold no store
-    /// while they wait, read what it published. The opener that gets the lock looks again before it
-    /// builds. An opener waits in slices of the lock wait for as long as [`OPEN_WAITS`] of them:
-    /// the lock has no staleness rule (the kernel releases it when its holder dies, so a held lock
-    /// is a live process), and a build takes 4 to 440 s. One that cannot get a usable snapshot at
-    /// all (the wait ran out, the lock cannot be taken, the snapshot cannot be written) answers from
-    /// a store of its own, exact and a gigabyte at 16 000 x 10x. Returns whether this opener built.
+    /// unreadable): rebuilt off the lock by one process, the builder. An opener that finds another
+    /// process building looks again every [`OPEN_POLL`], holding no store: it waits for a result
+    /// only the builder can give, and the builder's death frees the builder lock, so the opener
+    /// then builds. It takes no writer lock and waits for none. One that cannot get a usable
+    /// snapshot at all (the rebuild was dropped or failed, the snapshot cannot be written) answers
+    /// from a store of its own, exact and a gigabyte at 16 000 x 10x. Returns whether this opener
+    /// built.
     fn obtain(root: &Path, slug: &Name, cfg: &Config) -> Result<(Mode, bool), StoreError> {
-        let own = |built| -> Result<(Mode, bool), StoreError> {
+        let own = || -> Result<Mode, StoreError> {
             let store = CachedCampaign::open(root, slug, Self::store_options(cfg))?;
-            Ok((Mode::Fallback(Box::new(store)), built))
+            Ok(Mode::Fallback(Box::new(store)))
         };
-        let give_up = Instant::now() + cfg.lock_timeout * OPEN_WAITS;
         loop {
-            let began = unix_ms(SystemTime::now());
-            match take(root, Role::Writer, cfg.lock_timeout, SystemTime::now()) {
-                Ok(lock) => {
-                    if let Ok(live) = Live::open(root) {
-                        return Ok((Mode::Snapshot(Box::new(live)), false));
-                    }
-                    let mut store = CachedCampaign::open(root, slug, Self::store_options(cfg))?;
-                    let published = store.publish_snapshot_held(began).is_ok();
-                    drop(lock);
-                    return match Live::open(root) {
-                        Ok(live) if published => Ok((Mode::Snapshot(Box::new(live)), true)),
-                        _ => Ok((Mode::Fallback(Box::new(store)), published)),
-                    };
+            if let Ok(live) = Live::open(root) {
+                return Ok((Mode::Snapshot(Box::new(live)), false));
+            }
+            let from = Supply::Open(slug, Self::store_options(cfg));
+            match rebuild(root, cfg.lock_timeout, from) {
+                Ok(Built::Swapped) => {
+                    return Ok(match Live::open(root) {
+                        Ok(live) => (Mode::Snapshot(Box::new(live)), true),
+                        Err(_) => (own()?, true),
+                    });
                 }
-                Err(StoreError::Locked { .. }) => {
-                    if let Ok(live) = Live::open(root) {
-                        return Ok((Mode::Snapshot(Box::new(live)), false));
-                    }
-                    if Instant::now() >= give_up {
-                        return own(false);
-                    }
-                }
-                Err(_) => return own(false),
+                Ok(Built::Busy) => std::thread::sleep(OPEN_POLL),
+                Ok(Built::Dropped) | Err(_) => return Ok((own()?, false)),
             }
         }
     }
@@ -182,14 +172,19 @@ impl SnapshotReader {
         }
     }
 
-    /// Leaves the fallback for the snapshot if there is a valid one, or after publishing one.
+    /// Leaves the fallback for the snapshot if there is a valid one, or after rebuilding one from
+    /// the store it holds.
     fn resume(&mut self) -> Result<(), StoreError> {
         let Mode::Fallback(store) = &mut self.mode else {
             return Ok(());
         };
-        if Live::open(&self.root).is_err() && store.publish_snapshot().is_err() {
-            self.park();
-            return Ok(());
+        if Live::open(&self.root).is_err() {
+            let built = rebuild(&self.root, self.cfg.lock_timeout, Supply::Held(store));
+            match built {
+                Ok(Built::Swapped) => self.stats.full_publishes += 1,
+                Ok(Built::Dropped) => self.stats.dropped_builds += 1,
+                Ok(Built::Busy) | Err(_) => {}
+            }
         }
         match Live::open(&self.root) {
             Ok(live) => {
@@ -662,13 +657,19 @@ impl SnapshotReader {
         if Snap::peek_id(&self.root).is_ok_and(|id| id == held) {
             return Ok(false);
         }
+        self.reopen()?;
+        self.stats.reopens += 1;
+        self.mark_unknown();
+        Ok(true)
+    }
+
+    /// Opens `.rdm/snapshot` again, keeping what the old view counted.
+    fn reopen(&mut self) -> Result<(), Fault> {
         let live = Live::open(&self.root)?;
         let old = std::mem::replace(self.live()?, live).stats;
         self.stats.stamp_retries += old.stamp_retries;
         self.stats.checksum_failures += old.checksum_failures;
-        self.stats.reopens += 1;
-        self.mark_unknown();
-        Ok(true)
+        Ok(())
     }
 
     /// [`SnapshotReader::differs`] against the generation held, or with `newest`, the newest one.
@@ -703,17 +704,20 @@ impl SnapshotReader {
         }
     }
 
-    /// Takes the lock and brings the snapshot up to `files`, which are looked at again under it
-    /// (another process may have done it meanwhile); a change of shape is published in full from a
-    /// store built under the same lock, by this process alone. The lock is tried once and never
-    /// waited for: a reader does not stand in the way of a writer, or queue behind it. Returns
-    /// whether it was done: `false` when the lock is another process's.
+    /// Brings the snapshot up to `files`, which are looked at again under the patch lock (another
+    /// process may have done it meanwhile). The lock is tried once and never waited for: a reader
+    /// does not stand in the way of a writer, or queue behind it. A change of shape is not built
+    /// under it: the lock is let go and the snapshot is rebuilt off it (see [`rebuild`]). Returns
+    /// whether it was done: `false` when the lock is another process's, or another process is
+    /// rebuilding, in which case repairs are left alone for [`BUILD_HOLDOFF`].
     fn republish(
         &mut self,
         files: &BTreeSet<(RecordKind, String)>,
         swept: Option<Swept>,
     ) -> Result<bool, Fault> {
-        let began = unix_ms(SystemTime::now());
+        if self.held_off_until.is_some_and(|t| Instant::now() < t) {
+            return Ok(false);
+        }
         let lock = match take(
             &self.root,
             Role::Patch,
@@ -739,6 +743,7 @@ impl SnapshotReader {
             live.generation = 0;
             done
         };
+        drop(lock);
         match outcome {
             Ok(Outcome::Done) => {
                 self.stats.republishes += 1;
@@ -746,20 +751,29 @@ impl SnapshotReader {
             }
             Ok(Outcome::Nothing) => Ok(true),
             Err(Fault::Store(e)) => Err(Fault::Store(e)),
-            Ok(Outcome::NeedFull) | Err(_) => self.publish_in_full(&lock, began),
+            Ok(Outcome::NeedFull) | Err(_) => self.rebuild_and_follow(),
         }
     }
 
-    /// A store is built, the whole snapshot published from it, and the store dropped, all under
-    /// the lock the caller holds: the processes that need the same publish wait for this one.
-    // `_held` is a witness: the caller holds the writer lock, and the signature says it must.
-    fn publish_in_full(&mut self, _held: &WriterLock, began: u64) -> Result<bool, Fault> {
-        let mut store =
-            CachedCampaign::open(&self.root, &self.slug, Self::store_options(&self.cfg))?;
-        store.publish_snapshot_held(began)?;
-        self.stats.full_publishes += 1;
-        self.live()?.generation = 0;
-        Ok(true)
+    /// Rebuilds the snapshot off the lock and opens the file installed. `false` when another
+    /// process is rebuilding or the rebuild was dropped.
+    fn rebuild_and_follow(&mut self) -> Result<bool, Fault> {
+        let from = Supply::Open(&self.slug, Self::store_options(&self.cfg));
+        match rebuild(&self.root, self.cfg.lock_timeout, from)? {
+            Built::Swapped => {
+                self.stats.full_publishes += 1;
+                self.reopen()?;
+                Ok(true)
+            }
+            Built::Busy => {
+                self.held_off_until = Some(Instant::now() + BUILD_HOLDOFF);
+                Ok(false)
+            }
+            Built::Dropped => {
+                self.stats.dropped_builds += 1;
+                Ok(false)
+            }
+        }
     }
 }
 

@@ -17,6 +17,7 @@ const TMP_DIR: &str = "tmp";
 const INTENT_DIR: &str = "intent";
 const LOCK_FILE: &str = "lock";
 const HOLDER_FILE: &str = "holder.json";
+const SNAPSHOT_BUILD_FILE: &str = "snapshot.new";
 const BUILDER_LOCK_FILE: &str = "builder.lock";
 const BUILDER_HOLDER_FILE: &str = "builder.json";
 const SNAPSHOT_FILE: &str = "snapshot";
@@ -73,6 +74,12 @@ pub(crate) fn builder_lock_path(root: &Path) -> PathBuf {
 /// `.rdm/builder.json`: the informational record of who holds the builder lock.
 pub(crate) fn builder_holder_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(BUILDER_HOLDER_FILE)
+}
+
+/// `.rdm/snapshot.new`: the snapshot being built, renamed over `.rdm/snapshot` when whole. Not in
+/// `.rdm/tmp`, which a writer's recovery empties.
+pub(crate) fn snapshot_build_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(SNAPSHOT_BUILD_FILE)
 }
 
 /// `.rdm/.gitignore`: holds `*`, so the repository needs no entry of its own.
