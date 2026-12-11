@@ -488,6 +488,23 @@ pub(super) fn from_text<T: Stored>(file: &str, text: &str) -> Result<T, Fault> {
 // ---------------------------------------------------------------------------------------------
 // The file
 
+/// A file id no other snapshot file of this campaign had: the clock, the process and a counter,
+/// hashed. Not a secret, only distinct.
+fn new_id() -> u64 {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    digest(format!("{now}/{}/{n}", std::process::id()).as_bytes())
+}
+
+fn read_id(file: &File) -> io::Result<u64> {
+    let mut b = [0u8; 8];
+    read_at(file, &mut b, FILE_ID_AT)?;
+    Ok(u64::from_le_bytes(b))
+}
+
 pub(super) fn fingerprint() -> u64 {
     digest(b"rdm snapshot hash probe")
 }
@@ -553,47 +570,56 @@ pub(super) struct Root {
 pub(super) struct Snap {
     pub(super) file: File,
     pub(super) writable: bool,
+    /// The id in the header: what tells a reader that the file at the path is another file.
+    pub(super) id: u64,
 }
 
 impl Snap {
     /// Opens the snapshot of the campaign at `root` for reading, and for writing if the file allows.
     pub(super) fn open(root: &Path) -> io::Result<Self> {
         let path = layout::snapshot_path(root);
-        match OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(file) => Ok(Self {
-                file,
-                writable: true,
-            }),
-            Err(_) => Ok(Self {
-                file: File::open(&path)?,
-                writable: false,
-            }),
-        }
+        let (file, writable) = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => (file, true),
+            Err(_) => (File::open(&path)?, false),
+        };
+        let id = read_id(&file)?;
+        Ok(Self { file, writable, id })
     }
 
-    /// Opens the snapshot for a publisher, creating the file with its header if it is new.
-    pub(super) fn create(root: &Path) -> io::Result<Self> {
+    /// The id of the file at the snapshot path now: one open and one 8-byte read.
+    pub(super) fn peek_id(root: &Path) -> io::Result<u64> {
+        read_id(&File::open(layout::snapshot_path(root))?)
+    }
+
+    /// Opens the snapshot at `path` for a publisher, creating the file with its header (and a new
+    /// id) if it is new or of another layout.
+    pub(super) fn create(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(layout::snapshot_path(root))?;
+            .open(path)?;
         if file.metadata()?.len() < PAGE {
             file.set_len(PAGE)?;
         }
-        let snap = Self {
-            file,
-            writable: true,
-        };
-        let mut head = [0u8; 8];
-        if read_at(&snap.file, &mut head, 0).is_err() || &head != MAGIC {
+        let mut head = [0u8; 12];
+        if read_at(&file, &mut head, 0).is_err()
+            || head[..8] != *MAGIC
+            || head[8..] != LAYOUT.to_le_bytes()
+        {
             let mut o = MAGIC.to_vec();
             o.extend_from_slice(&LAYOUT.to_le_bytes());
             o.extend_from_slice(&u32::try_from(PAGE).unwrap_or(0).to_le_bytes());
-            write_at(&snap.file, &o, 0)?;
+            write_at(&file, &o, 0)?;
+            write_at(&file, &new_id().to_le_bytes(), FILE_ID_AT)?;
         }
-        Ok(snap)
+        let id = read_id(&file)?;
+        Ok(Self {
+            file,
+            writable: true,
+            id,
+        })
     }
 
     pub(super) fn pages(&self) -> io::Result<u64> {

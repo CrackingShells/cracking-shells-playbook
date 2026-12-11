@@ -78,12 +78,14 @@ const PAGE: u64 = 64 * 1024;
 const HEAD: u64 = 16;
 const CAP: u64 = PAGE - HEAD;
 const MAGIC: &[u8; 8] = b"RDMSNAP\x01";
-const LAYOUT: u32 = 2;
+const LAYOUT: u32 = 3;
 const SLOT_LEN: u64 = 16 * 1024;
 const SLOTS: [u64; 2] = [4096, 4096 + SLOT_LEN];
 const DIRTY_AT: u64 = 16;
 /// Where the fingerprint of the hash that built the snapshot is, in the header.
 const FINGERPRINT_AT: u64 = 24;
+/// Where the file id is, in the header: it tells a reader that the file at the path was replaced.
+const FILE_ID_AT: u64 = 32;
 const ROOT_LEN: u64 = SLOTS[1] + SLOT_LEN;
 
 const META_LEN: usize = 256;
@@ -155,6 +157,8 @@ pub struct ReaderStats {
     pub fallbacks: u64,
     /// Times this reader brought the snapshot up to the files under the lock.
     pub republishes: u64,
+    /// Times this reader found `.rdm/snapshot` replaced by another file and opened it again.
+    pub reopens: u64,
     /// Times this reader built a store and published the whole snapshot.
     pub full_publishes: u64,
     /// Answers given from the snapshot as it was, after the wait for a republish ran out.

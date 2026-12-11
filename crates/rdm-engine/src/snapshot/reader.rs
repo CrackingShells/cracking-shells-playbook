@@ -455,7 +455,7 @@ impl SnapshotReader {
         // changing under it faster than it can follow, and the answer is the newest it could make.
         for round in 0..2 {
             let fetched = self.live()?.attempt(snap)?;
-            let held = self.live()?.generation;
+            let held = (self.stats.reopens, self.live()?.generation);
             let began = Instant::now();
             let (looked, swept) = match self.check(scope, &fetched.files) {
                 Ok(checked) => checked,
@@ -474,7 +474,7 @@ impl SnapshotReader {
                 self.note_swept(swept);
                 // The check found a snapshot newer than the one the answer was made from (a
                 // writer published its change meanwhile): answer from the newer one.
-                if round == 0 && self.live()?.generation != held {
+                if round == 0 && (self.stats.reopens, self.live()?.generation) != held {
                     continue;
                 }
                 return Ok(Answer {
@@ -641,8 +641,34 @@ impl SnapshotReader {
     ///
     /// A difference is looked at once more against the newest snapshot: the writer that made the
     /// change publishes it to the snapshot itself, and a change it has published is not one.
+    ///
+    /// Before the newest generation is asked, the file at `.rdm/snapshot` is checked to be the one
+    /// held: a replaced file (a rebuild installed, `.rdm` deleted and made again) is opened again.
     fn differs(&mut self, kind: RecordKind, name: &str) -> Result<bool, Fault> {
-        Ok(self.differs_at(kind, name, false)? && self.differs_at(kind, name, true)?)
+        if !self.differs_at(kind, name, false)? {
+            return Ok(false);
+        }
+        if self.follow_replaced()? {
+            return self.differs_at(kind, name, false);
+        }
+        self.differs_at(kind, name, true)
+    }
+
+    /// Opens `.rdm/snapshot` again if the file at the path is not the one held, and marks the
+    /// reader unknown: what changed since the file was swept, nothing reported. Returns whether it
+    /// did. An unreadable path is a fault, and the reader falls back and tries to get a snapshot.
+    fn follow_replaced(&mut self) -> Result<bool, Fault> {
+        let held = self.live()?.snap.id;
+        if Snap::peek_id(&self.root).is_ok_and(|id| id == held) {
+            return Ok(false);
+        }
+        let live = Live::open(&self.root)?;
+        let old = std::mem::replace(self.live()?, live).stats;
+        self.stats.stamp_retries += old.stamp_retries;
+        self.stats.checksum_failures += old.checksum_failures;
+        self.stats.reopens += 1;
+        self.mark_unknown();
+        Ok(true)
     }
 
     /// [`SnapshotReader::differs`] against the generation held, or with `newest`, the newest one.
@@ -698,6 +724,9 @@ impl SnapshotReader {
             Err(StoreError::Locked { .. }) => return Ok(false),
             Err(e) => return Err(Fault::Store(e)),
         };
+        // The one invariant of the snapshot: under the lock a publisher writes only to the file
+        // that is at the path now, so a file a rebuild replaced is opened again before the patch.
+        self.follow_replaced()?;
         let (root, grace) = (self.root.clone(), self.cfg.grace);
         let fs = Arc::clone(&self.cfg.fs);
         let outcome = {

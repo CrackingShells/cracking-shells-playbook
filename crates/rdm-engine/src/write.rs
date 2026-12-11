@@ -165,7 +165,7 @@ impl Store {
     /// store began to be brought up to the files, which the snapshot records as its sweep.
     pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
         self.refresh_for_write()?;
-        crate::snapshot::publish_full(self, at_ms)
+        crate::snapshot::publish_full(self, at_ms, &layout::snapshot_path(&self.root))
     }
 
     /// Makes sure `.rdm/.gitignore` holds `*`, so the repository needs no entry of its own.
