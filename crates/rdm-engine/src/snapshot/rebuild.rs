@@ -39,7 +39,10 @@ pub(super) fn rebuild(
 ) -> Result<Built, StoreError> {
     let _builder = match take(root, Role::Builder, lock_timeout, SystemTime::now()) {
         Ok(lock) => lock,
-        Err(StoreError::Locked { .. }) => return Ok(Built::Busy),
+        Err(StoreError::Locked { .. }) => {
+            event(Event::BuildBusy);
+            return Ok(Built::Busy);
+        }
         Err(e) => return Err(e),
     };
     let began = unix_ms(SystemTime::now());
@@ -61,8 +64,10 @@ pub(super) fn rebuild(
         .ok()
         .map(|_swap| std::fs::rename(&side, layout::snapshot_path(root)));
     if matches!(swapped, Some(Ok(()))) {
+        event(Event::BuildSwapped);
         return Ok(Built::Swapped);
     }
+    event(Event::BuildDropped);
     let _ = std::fs::remove_file(&side);
     Ok(Built::Dropped)
 }

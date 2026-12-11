@@ -57,6 +57,7 @@ use crate::codec::{Stored, decode, encode, json_value};
 use crate::fs::{Durability, FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{self, RecordKind, check_stem};
+use crate::lock::observe::{Event, event};
 use crate::lock::{Role, take};
 use crate::rev;
 use crate::store::{Options, ReadPath, Store, io_error, mark_diagnostics_of, removed_items};
@@ -74,7 +75,7 @@ mod txn;
 pub(crate) use publish::{publish_full, publish_written};
 pub use reader::{Answer, SnapshotReader};
 #[cfg(feature = "test-support")]
-pub use test_support::{plant_foreign_hash, plant_torn_page, publishes};
+pub use test_support::{plant_foreign_hash, plant_old_layout, plant_torn_page, publishes};
 pub(crate) use txn::Pool;
 
 const PAGE: u64 = 64 * 1024;
@@ -163,13 +164,8 @@ pub struct ReaderStats {
     pub fallbacks: u64,
     /// Times this reader brought the snapshot up to the files under the lock.
     pub republishes: u64,
-    /// Times this reader found `.rdm/snapshot` replaced by another file and opened it again.
-    pub reopens: u64,
     /// Times this reader rebuilt the snapshot and installed it.
     pub full_publishes: u64,
-    /// Times a rebuild by this reader was dropped: the lock was busy past the wait of the swap, or
-    /// the rename failed.
-    pub dropped_builds: u64,
     /// Answers given from the snapshot as it was, after the wait for a republish ran out.
     pub stale_answers: u64,
     /// Instrumentation for the bench, not part of any answer: calls answered from the snapshot, and

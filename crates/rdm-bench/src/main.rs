@@ -258,6 +258,15 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
             println!("writer_wait_ns={wait}");
             println!("writer_locks={}", series.writer_locks);
         }
+        #[cfg(feature = "lock-trace")]
+        if let Some(writer) = rdm_engine::lock::observe::stats()
+            .roles
+            .iter()
+            .find(|r| r.role == rdm_engine::lock::Role::Writer)
+        {
+            println!("engine_writer_lock_wait_max_ns={}", writer.wait_max_ns);
+            println!("engine_writer_locks={}", writer.taken);
+        }
     }
     for (method, count) in measured.counts.rows() {
         println!(

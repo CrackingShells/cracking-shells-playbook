@@ -396,6 +396,11 @@ pub struct SyscallLine {
 /// its readers shared (P4's threads): not a block of the profiler, so no track and no site.
 pub const WRITER_LOCK_WAIT: &str = "harness.writer_lock_wait";
 
+/// The stage of the row that holds the longest wait of the engine's writer lock (`lock-trace`
+/// builds), in `inclusive_ns`, and the locks taken in `hits`: the engine's own wait, not the
+/// harness mutex of [`WRITER_LOCK_WAIT`]. Not a block of the profiler either.
+pub const ENGINE_WRITER_LOCK_WAIT_MAX: &str = "engine.writer_lock_wait_max";
+
 /// The stage of the row that holds by how much spans covered more than the wall: the amount the
 /// non-negative `unattributed` row had to clamp (a double-counted nested span, or threads running
 /// together). Only a run that over-covers has one.
@@ -435,6 +440,9 @@ pub struct Report {
     pub writer_wait_ns: Option<u64>,
     /// Times the writer got that lock.
     pub writer_locks: u64,
+    /// The longest wait for the engine's writer lock, and the locks taken (`lock-trace` builds).
+    pub engine_writer_lock_wait_max_ns: Option<u64>,
+    pub engine_writer_locks: u64,
     /// Every `Fs` method that was called.
     pub syscalls: Vec<SyscallLine>,
     /// The span rows of a profile build, with an empty `run_id`.
@@ -483,6 +491,10 @@ impl Report {
                 "peak_rss_bytes" => report.peak_rss_bytes = Some(number(value, key)?),
                 "writer_wait_ns" => report.writer_wait_ns = Some(number(value, key)?),
                 "writer_locks" => report.writer_locks = number(value, key)?,
+                "engine_writer_lock_wait_max_ns" => {
+                    report.engine_writer_lock_wait_max_ns = Some(number(value, key)?);
+                }
+                "engine_writer_locks" => report.engine_writer_locks = number(value, key)?,
                 "second" => {
                     let second: usize = number(value.split(' ').next().unwrap_or(""), key)?;
                     let reads = number(token(line, "reads")?, "reads")?;
@@ -543,6 +555,17 @@ impl Report {
                 hits: self.writer_locks,
                 inclusive_ns: to_f64(wait),
                 exclusive_ns: Some(to_f64(wait)),
+                ..StageRow::default()
+            });
+        }
+        if let Some(max) = self.engine_writer_lock_wait_max_ns {
+            rows.push(StageRow {
+                run_id: run_id.to_owned(),
+                kind: "span".to_owned(),
+                stage: ENGINE_WRITER_LOCK_WAIT_MAX.to_owned(),
+                hits: self.engine_writer_locks,
+                inclusive_ns: to_f64(max),
+                exclusive_ns: Some(to_f64(max)),
                 ..StageRow::default()
             });
         }

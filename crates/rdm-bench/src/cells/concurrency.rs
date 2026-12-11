@@ -654,8 +654,12 @@ impl Reading {
     /// parent does not read a reader's standard error), else written to standard error.
     fn report(&self) {
         if let Self::Snapshot { reader, call, .. } = self {
+            #[cfg(feature = "lock-trace")]
+            let trace = format!(" {:?}", rdm_engine::lock::observe::stats());
+            #[cfg(not(feature = "lock-trace"))]
+            let trace = "";
             let line = format!(
-                "snapshot_reader pid={} call={call} {:?} fallback={:?}\n",
+                "snapshot_reader pid={} call={call} {:?} fallback={:?}{trace}\n",
                 std::process::id(),
                 reader.stats(),
                 reader.fallback_reason()

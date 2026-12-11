@@ -78,6 +78,9 @@ pub struct SnapshotReader {
     /// the watcher reports, a gap is raised or the git stamp moves, not on every call.
     parked: Option<[Option<FileStat>; 2]>,
     stats: ReaderStats,
+    /// How often the snapshot was opened again: tells a call that a newer file was installed while
+    /// it ran, even when the generation is the same number.
+    opened: u64,
     /// While a rebuild is under way in another process, until when repairs are left alone.
     held_off_until: Option<Instant>,
     /// Why the snapshot was last given up for a store of the reader's own.
@@ -123,6 +126,7 @@ impl SnapshotReader {
             parked: None,
             stats: ReaderStats::default(),
             held_off_until: None,
+            opened: 0,
             why: None,
         };
         reader.stats.full_publishes += u64::from(built);
@@ -182,8 +186,7 @@ impl SnapshotReader {
             let built = rebuild(&self.root, self.cfg.lock_timeout, Supply::Held(store));
             match built {
                 Ok(Built::Swapped) => self.stats.full_publishes += 1,
-                Ok(Built::Dropped) => self.stats.dropped_builds += 1,
-                Ok(Built::Busy) | Err(_) => {}
+                Ok(Built::Dropped | Built::Busy) | Err(_) => {}
             }
         }
         match Live::open(&self.root) {
@@ -450,7 +453,7 @@ impl SnapshotReader {
         // changing under it faster than it can follow, and the answer is the newest it could make.
         for round in 0..2 {
             let fetched = self.live()?.attempt(snap)?;
-            let held = (self.stats.reopens, self.live()?.generation);
+            let held = (self.opened, self.live()?.generation);
             let began = Instant::now();
             let (looked, swept) = match self.check(scope, &fetched.files) {
                 Ok(checked) => checked,
@@ -469,7 +472,7 @@ impl SnapshotReader {
                 self.note_swept(swept);
                 // The check found a snapshot newer than the one the answer was made from (a
                 // writer published its change meanwhile): answer from the newer one.
-                if round == 0 && (self.stats.reopens, self.live()?.generation) != held {
+                if round == 0 && (self.opened, self.live()?.generation) != held {
                     continue;
                 }
                 return Ok(Answer {
@@ -658,7 +661,7 @@ impl SnapshotReader {
             return Ok(false);
         }
         self.reopen()?;
-        self.stats.reopens += 1;
+        event(Event::Reopen);
         self.mark_unknown();
         Ok(true)
     }
@@ -669,6 +672,7 @@ impl SnapshotReader {
         let old = std::mem::replace(self.live()?, live).stats;
         self.stats.stamp_retries += old.stamp_retries;
         self.stats.checksum_failures += old.checksum_failures;
+        self.opened += 1;
         Ok(())
     }
 
@@ -769,10 +773,7 @@ impl SnapshotReader {
                 self.held_off_until = Some(Instant::now() + BUILD_HOLDOFF);
                 Ok(false)
             }
-            Built::Dropped => {
-                self.stats.dropped_builds += 1;
-                Ok(false)
-            }
+            Built::Dropped => Ok(false),
         }
     }
 }

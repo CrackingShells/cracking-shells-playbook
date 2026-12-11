@@ -14,6 +14,9 @@ test-support = []
 # Spans around the stages of a read and a write, through `span.rs`. Off by default: the product
 # build has no `stichotrope-rs` (G1).
 profile = ["dep:stichotrope-rs"]
+# Counters of the locks and of the rebuild path, through `lock/observe.rs`. Off by default: the
+# product build holds none of them.
+lock-trace = []
 
 [dependencies]
 rdm-schema = { path = "../rdm-schema" }

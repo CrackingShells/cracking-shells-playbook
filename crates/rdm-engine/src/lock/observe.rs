@@ -1,0 +1,190 @@
+//! What the locks and the rebuild did, for a run to report: how often each role took a lock or was
+//! refused, its longest wait and hold, and the rebuild path's events. Built only with the
+//! `lock-trace` feature, the way `span.rs` is built with `profile`: without it every call here is
+//! an empty inline function and [`Waited`] and [`Held`] are zero-sized, so the product build holds
+//! no counter. The product calls it at the acquire and release points of `lock.rs` and in the
+//! rebuild path, never inside logic, and never on a read that finds nothing changed.
+
+/// What the rebuild path did, counted per process.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Event {
+    /// A reader opened `.rdm/snapshot` again because another file was at the path.
+    Reopen,
+    /// A rebuild was installed.
+    BuildSwapped,
+    /// A rebuild was dropped at the swap.
+    BuildDropped,
+    /// A reader found another process rebuilding.
+    BuildBusy,
+}
+
+#[cfg(not(feature = "lock-trace"))]
+pub(crate) use off::event;
+#[cfg(not(feature = "lock-trace"))]
+pub(super) use off::{Held, Waited};
+#[cfg(feature = "lock-trace")]
+pub(crate) use on::event;
+#[cfg(feature = "lock-trace")]
+pub(super) use on::{Held, Waited};
+#[cfg(feature = "lock-trace")]
+pub use on::{RoleStats, Trace, stats};
+
+#[cfg(feature = "lock-trace")]
+mod on {
+    use super::Event;
+    use crate::lock::Role;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    const ROLES: [Role; 4] = [Role::Writer, Role::Patch, Role::Swap, Role::Builder];
+
+    fn index(role: Role) -> usize {
+        ROLES.iter().position(|r| *r == role).unwrap_or(0)
+    }
+
+    #[derive(Default)]
+    struct Counters {
+        taken: AtomicU64,
+        refused: AtomicU64,
+        wait_max_ns: AtomicU64,
+        hold_max_ns: AtomicU64,
+    }
+
+    static ROLE_COUNTERS: [Counters; 4] = [const {
+        Counters {
+            taken: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
+            wait_max_ns: AtomicU64::new(0),
+            hold_max_ns: AtomicU64::new(0),
+        }
+    }; 4];
+    static EVENTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    fn ns(d: Duration) -> u64 {
+        u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// The time since an acquisition began.
+    pub struct Waited(Instant);
+
+    impl Waited {
+        pub fn start() -> Self {
+            Self(Instant::now())
+        }
+
+        pub fn taken(&self, role: Role) {
+            let c = &ROLE_COUNTERS[index(role)];
+            c.taken.fetch_add(1, Ordering::Relaxed);
+            c.wait_max_ns
+                .fetch_max(ns(self.0.elapsed()), Ordering::Relaxed);
+        }
+
+        pub fn refused(&self, role: Role) {
+            let c = &ROLE_COUNTERS[index(role)];
+            c.refused.fetch_add(1, Ordering::Relaxed);
+            c.wait_max_ns
+                .fetch_max(ns(self.0.elapsed()), Ordering::Relaxed);
+        }
+    }
+
+    /// A lock held, since when and in which role.
+    #[derive(Debug)]
+    pub struct Held(Role, Instant);
+
+    impl Held {
+        pub fn begin(role: Role) -> Self {
+            Self(role, Instant::now())
+        }
+
+        pub fn end(&self) {
+            ROLE_COUNTERS[index(self.0)]
+                .hold_max_ns
+                .fetch_max(ns(self.1.elapsed()), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn event(e: Event) {
+        EVENTS[e as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// What this process did with the locks of one role: how often it took one, how often it was
+    /// refused, and its longest wait and hold in ns.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RoleStats {
+        pub role: Role,
+        pub taken: u64,
+        pub refused: u64,
+        pub wait_max_ns: u64,
+        pub hold_max_ns: u64,
+    }
+
+    /// Everything counted by this process.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Trace {
+        pub roles: Vec<RoleStats>,
+        pub reopens: u64,
+        pub builds_swapped: u64,
+        pub builds_dropped: u64,
+        pub builds_busy: u64,
+    }
+
+    #[must_use]
+    pub fn stats() -> Trace {
+        let get = |e: Event| EVENTS[e as usize].load(Ordering::Relaxed);
+        Trace {
+            roles: ROLES
+                .iter()
+                .map(|&role| {
+                    let c = &ROLE_COUNTERS[index(role)];
+                    RoleStats {
+                        role,
+                        taken: c.taken.load(Ordering::Relaxed),
+                        refused: c.refused.load(Ordering::Relaxed),
+                        wait_max_ns: c.wait_max_ns.load(Ordering::Relaxed),
+                        hold_max_ns: c.hold_max_ns.load(Ordering::Relaxed),
+                    }
+                })
+                .collect(),
+            reopens: get(Event::Reopen),
+            builds_swapped: get(Event::BuildSwapped),
+            builds_dropped: get(Event::BuildDropped),
+            builds_busy: get(Event::BuildBusy),
+        }
+    }
+}
+
+#[cfg(not(feature = "lock-trace"))]
+mod off {
+    use crate::lock::Role;
+
+    /// Nothing: the build counts no events.
+    #[inline(always)]
+    pub(crate) fn event(_: super::Event) {}
+
+    /// Nothing: the build counts no waits.
+    pub struct Waited;
+
+    impl Waited {
+        #[inline(always)]
+        pub fn start() -> Self {
+            Self
+        }
+        #[inline(always)]
+        pub fn taken(&self, _: Role) {}
+        #[inline(always)]
+        pub fn refused(&self, _: Role) {}
+    }
+
+    /// Nothing: the build counts no holds.
+    #[derive(Debug)]
+    pub struct Held;
+
+    impl Held {
+        #[inline(always)]
+        pub fn begin(_: Role) -> Self {
+            Self
+        }
+        #[inline(always)]
+        pub fn end(&self) {}
+    }
+}

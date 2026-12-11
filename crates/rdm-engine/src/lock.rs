@@ -21,6 +21,9 @@
 //! process that is already rebuilding) and `Builder` (it never waits). The `Builder` lock is not
 //! the writer's, so a rebuild blocks no writer; it keeps memory at one transient store.
 //!
+//! Counters of the locks and of the rebuild path are in [`observe`], behind the `lock-trace`
+//! feature, and compile to nothing without it.
+//!
 //! # Who does what, and when they overlap
 //!
 //! A writer writes the files, then publishes the pages it touched, root last, under `.rdm/lock`.
@@ -45,8 +48,9 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+
+pub mod observe;
 
 use rdm_schema::error::{LockHolder, StoreError};
 
@@ -70,12 +74,6 @@ pub enum Role {
 }
 
 impl Role {
-    const ALL: [Role; 4] = [Role::Writer, Role::Patch, Role::Swap, Role::Builder];
-
-    fn index(self) -> usize {
-        self as usize
-    }
-
     /// The name in the holder record.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -105,56 +103,6 @@ impl Role {
             Role::Patch | Role::Builder => Duration::ZERO,
         }
     }
-}
-
-/// What this process did with the locks of one role, for a run to report: how often it took one,
-/// how often it was refused, and its longest wait and hold in ns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoleStats {
-    pub role: Role,
-    pub taken: u64,
-    pub refused: u64,
-    pub wait_max_ns: u64,
-    pub hold_max_ns: u64,
-}
-
-#[derive(Default)]
-struct Counters {
-    taken: AtomicU64,
-    refused: AtomicU64,
-    wait_max_ns: AtomicU64,
-    hold_max_ns: AtomicU64,
-}
-
-static COUNTERS: [Counters; 4] = [const {
-    Counters {
-        taken: AtomicU64::new(0),
-        refused: AtomicU64::new(0),
-        wait_max_ns: AtomicU64::new(0),
-        hold_max_ns: AtomicU64::new(0),
-    }
-}; 4];
-
-fn ns(d: Duration) -> u64 {
-    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// The counters of every role, for this process.
-#[must_use]
-pub fn stats() -> Vec<RoleStats> {
-    Role::ALL
-        .iter()
-        .map(|&role| {
-            let c = &COUNTERS[role.index()];
-            RoleStats {
-                role,
-                taken: c.taken.load(Ordering::Relaxed),
-                refused: c.refused.load(Ordering::Relaxed),
-                wait_max_ns: c.wait_max_ns.load(Ordering::Relaxed),
-                hold_max_ns: c.hold_max_ns.load(Ordering::Relaxed),
-            }
-        })
-        .collect()
 }
 
 /// Takes the lock of `role` on the campaign at `root`, naming this process and the role in the
@@ -230,8 +178,7 @@ impl std::error::Error for LockError {
 pub struct WriterLock {
     file: Option<File>,
     holder_path: PathBuf,
-    role: Role,
-    since: Instant,
+    held: observe::Held,
 }
 
 impl WriterLock {
@@ -273,9 +220,8 @@ impl WriterLock {
             .open(&lock_path)
             .map_err(LockError::Io)?;
 
-        let began = Instant::now();
-        let counters = &COUNTERS[role.index()];
-        let deadline = began + timeout;
+        let waited = observe::Waited::start();
+        let deadline = Instant::now() + timeout;
         let mut backoff = FIRST_BACKOFF;
         loop {
             // The trait method by its full name: std's inherent `File::try_lock` (Rust 1.89)
@@ -286,10 +232,7 @@ impl WriterLock {
                 Err(fs4::TryLockError::WouldBlock) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        counters.refused.fetch_add(1, Ordering::Relaxed);
-                        counters
-                            .wait_max_ns
-                            .fetch_max(ns(began.elapsed()), Ordering::Relaxed);
+                        waited.refused(role);
                         return Err(LockError::Busy {
                             holder: RealFs.read(&holder_path).ok(),
                         });
@@ -300,10 +243,7 @@ impl WriterLock {
             }
         }
 
-        counters.taken.fetch_add(1, Ordering::Relaxed);
-        counters
-            .wait_max_ns
-            .fetch_max(ns(began.elapsed()), Ordering::Relaxed);
+        waited.taken(role);
         let _ = atomic_replace(
             &RealFs,
             &holder_path,
@@ -314,8 +254,7 @@ impl WriterLock {
         Ok(WriterLock {
             file: Some(file),
             holder_path,
-            role,
-            since: Instant::now(),
+            held: observe::Held::begin(role),
         })
     }
 
@@ -326,9 +265,7 @@ impl WriterLock {
 
     fn release_inner(&mut self) {
         if let Some(file) = self.file.take() {
-            COUNTERS[self.role.index()]
-                .hold_max_ns
-                .fetch_max(ns(self.since.elapsed()), Ordering::Relaxed);
+            self.held.end();
             let _ = RealFs.remove_file(&self.holder_path);
             let _ = fs4::FileExt::unlock(&file);
         }

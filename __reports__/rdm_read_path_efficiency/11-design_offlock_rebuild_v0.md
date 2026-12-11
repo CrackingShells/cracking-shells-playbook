@@ -131,14 +131,17 @@ printed with the pid in the bench's reader log, so who ran each rebuild is known
 harness mutex of the in-process cells (`harness.writer_lock_wait`), not the engine lock, so the writer's longest lock wait
 is not recorded today.
 
-Added, the minimum:
-- `ReaderStats`: `reopens` (A), `dropped_builds`. Debug-printed into the same log with no bench change.
-- `lock::stats()`: per role, `taken`, `refused`, `wait_max_ns`, `hold_max_ns`, process-wide atomics (12 counters). It gives
-  the writer's longest wait and each role's longest hold, so "the swap holds milliseconds" becomes a number per run.
+Added, the minimum, built the way the profiling spans are (Eliott's condition):
+- `lock/observe.rs`, behind the `lock-trace` feature of `rdm-engine`, off by default and forwarded by an `rdm-bench` feature of
+  the same name (not depended on outright, so `cargo test --workspace` does not turn it on). Without the feature every call
+  is an empty inline function and its two guard types are zero-sized: no atomic, no field with content, no extra type. The
+  product calls it at the acquire and release points of `lock.rs` and at the three outcomes of the rebuild; never in a read.
+- With it: per role `taken`, `refused`, longest wait and longest hold, and the process's `reopens` and rebuild outcomes
+  (`swapped`, `dropped`, `busy`). `ReaderStats` is unchanged.
 - the holder record gets `role` (`LockHolder.role`, serde default `"writer"`), so a `Locked` message reads "locked by pid N as
-  swap". This touches `rdm-schema/src/error.rs` (one field and the Display).
-- the bench prints `writer_lock_wait_max_ns` from `lock::stats()` and `csv.rs` parses it: about 6 lines in files the leaf does
-  not own; asked, not assumed.
+  swap". It stays in the product: it is part of the error a user reads. This touches `rdm-schema/src/error.rs`.
+- the bench, with the feature, prints `engine_writer_lock_wait_max_ns` and `engine_writer_locks` from the cell process, `csv.rs`
+  parses them into the row `engine.writer_lock_wait_max`, and the reader log line carries the reader process's trace.
 
 The "unknown" host stays a finding: std has no hostname call, and the portable fix is a dependency. Role and pid identify
 the holder on one machine.
