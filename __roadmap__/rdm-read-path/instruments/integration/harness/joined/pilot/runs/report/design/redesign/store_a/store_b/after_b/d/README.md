@@ -18,7 +18,7 @@ D is built and kept, or blocked with its numbers; a structural write under E pat
 ```mermaid
 graph TD
     store_d_typed_decode[Typed decode]:::done
-    rerun[Battery per mix]:::amendment
+    rerun[Battery per mix]:::done
     store_e_incremental_publish[In-place snapshot publish]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `store_d_typed_decode.md` | 📄 Leaf Task | ✅ Done |
-| `rerun/` | 📁 Directory | 🔵 Amendment |
+| `rerun/` | 📁 Directory | ✅ Done |
 | `store_e_incremental_publish.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log

@@ -71,7 +71,7 @@ The baseline battery (SQ1 to SQ3) and probes P1 to P7 are measured on the Mac, d
 ```mermaid
 graph TD
     scaffold[Scaffold: freeze the shared interfaces]:::done
-    instruments[Instruments]:::inprogress
+    instruments[Instruments]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -83,7 +83,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `scaffold.md` | 📄 Leaf Task | ✅ Done |
-| `instruments/` | 📁 Directory | 🔄 In Progress |
+| `instruments/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

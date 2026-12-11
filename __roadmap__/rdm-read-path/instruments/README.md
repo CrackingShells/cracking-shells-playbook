@@ -35,7 +35,7 @@ graph TD
     analysis_battery[Analysis battery]:::done
     analysis_simulator[Analysis simulator]:::done
     probe_notifications[Probe P6: change notifications]:::done
-    integration[Integration]:::planned
+    integration[Integration]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -53,7 +53,7 @@ graph TD
 | `analysis_battery.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_simulator.md` | 📄 Leaf Task | ✅ Done |
 | `probe_notifications.md` | 📄 Leaf Task | ✅ Done |
-| `integration/` | 📁 Directory | ⬜ Planned |
+| `integration/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

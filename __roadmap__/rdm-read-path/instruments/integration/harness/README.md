@@ -32,7 +32,7 @@ The generator, the cost model, the gate-free seams and analysis, and the wide P3
 ## Status
 ```mermaid
 graph TD
-    joined[Joined harness]:::amendment
+    joined[Joined harness]:::done
     bench_generator_shards[Bench generator: sharded generation]:::done
     cells_ceilings_wide[Cells: the wide P3 ceilings]:::done
     analysis_load_sensitivity[Analysis: load as a covariate]:::done
@@ -48,7 +48,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `joined/` | 📁 Directory | 🔵 Amendment |
+| `joined/` | 📁 Directory | ✅ Done |
 | `bench_generator_shards.md` | 📄 Leaf Task | ✅ Done |
 | `cells_ceilings_wide.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_load_sensitivity.md` | 📄 Leaf Task | ✅ Done |

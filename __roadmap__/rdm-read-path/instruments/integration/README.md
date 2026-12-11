@@ -49,7 +49,7 @@ graph TD
     analysis_figures[Analysis figures]:::done
     probe_amendment_rewrites[Probe P5: amendment rewrites]:::done
     cells_ceilings[Cells: the two D ceilings]:::done
-    harness[Harness redesign]:::amendment
+    harness[Harness redesign]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -64,7 +64,7 @@ graph TD
 | `analysis_figures.md` | 📄 Leaf Task | ✅ Done |
 | `probe_amendment_rewrites.md` | 📄 Leaf Task | ✅ Done |
 | `cells_ceilings.md` | 📄 Leaf Task | ✅ Done |
-| `harness/` | 📁 Directory | 🔵 Amendment |
+| `harness/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

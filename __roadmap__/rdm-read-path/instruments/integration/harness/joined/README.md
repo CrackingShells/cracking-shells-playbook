@@ -24,7 +24,7 @@ The sessions matrix exists, passes its rehearsal on the Mac, and the pilot can f
 ## Status
 ```mermaid
 graph TD
-    pilot[Pilot]:::planned
+    pilot[Pilot]:::done
     bench_sessions[Bench sessions: gate-free sessions matrix]:::done
     grid_ci_rows[Grid CI rows]:::done
     classDef done       fill:#166534,color:#bbf7d0
@@ -37,7 +37,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `pilot/` | 📁 Directory | ⬜ Planned |
+| `pilot/` | 📁 Directory | ✅ Done |
 | `bench_sessions.md` | 📄 Leaf Task | ✅ Done |
 | `grid_ci_rows.md` | 📄 Leaf Task | ✅ Done |
 

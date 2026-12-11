@@ -39,7 +39,7 @@ Level 6, the last planned level of the `rdm-read-path` campaign. The architectur
 ```mermaid
 graph TD
     architecture_report[Architecture report]:::done
-    redesign[Redesign as gated experiments (A6)]:::amendment
+    redesign[Redesign as gated experiments (A6)]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -51,7 +51,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `architecture_report.md` | 📄 Leaf Task | ✅ Done |
-| `redesign/` | 📁 Directory | 🔵 Amendment |
+| `redesign/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

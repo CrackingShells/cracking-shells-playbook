@@ -41,7 +41,7 @@ graph TD
     snapshot_probe[Snapshot probe]:::done
     probe_notifications_linux_fix[Linux notification fix probe]:::done
     store_read_setting[Store read setting]:::done
-    store_a[Option A in the store]:::amendment
+    store_a[Option A in the store]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -55,7 +55,7 @@ graph TD
 | `snapshot_probe.md` | 📄 Leaf Task | ✅ Done |
 | `probe_notifications_linux_fix.md` | 📄 Leaf Task | ✅ Done |
 | `store_read_setting.md` | 📄 Leaf Task | ✅ Done |
-| `store_a/` | 📁 Directory | 🔵 Amendment |
+| `store_a/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

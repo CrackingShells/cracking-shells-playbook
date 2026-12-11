@@ -17,7 +17,7 @@ E is built or blocked, and the profile after A and B names D or not
 graph TD
     store_e_snapshot[Snapshot reader]:::done
     p1_rerun_after_ab[Stage profile after A and B]:::done
-    d[Option D]:::amendment
+    d[Option D]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -30,7 +30,7 @@ graph TD
 |:-----|:-----|:-------|
 | `store_e_snapshot.md` | 📄 Leaf Task | ✅ Done |
 | `p1_rerun_after_ab.md` | 📄 Leaf Task | ✅ Done |
-| `d/` | 📁 Directory | 🔵 Amendment |
+| `d/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

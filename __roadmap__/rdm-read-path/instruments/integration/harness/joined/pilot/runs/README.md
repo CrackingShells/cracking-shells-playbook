@@ -48,7 +48,7 @@ graph TD
     run_bicmsi[Run: bic-msi]:::done
     run_ci[Run: CI]:::done
     analysis_truth[Analysis: known-truth run (G7)]:::done
-    report[Report]:::planned
+    report[Report]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -64,7 +64,7 @@ graph TD
 | `run_bicmsi.md` | 📄 Leaf Task | ✅ Done |
 | `run_ci.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_truth.md` | 📄 Leaf Task | ✅ Done |
-| `report/` | 📁 Directory | ⬜ Planned |
+| `report/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

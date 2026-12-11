@@ -18,7 +18,7 @@ graph TD
     store_a_check[Option A in the store]:::done
     harness_rerun_fixes[Harness fixes for the rerun]:::done
     analysis_gain_lens[Gain per OS estimator]:::done
-    store_b[Option B in the store]:::amendment
+    store_b[Option B in the store]:::done
     ceilings_redesign[Ceilings for B and the uncovered stages]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -33,7 +33,7 @@ graph TD
 | `store_a_check.md` | 📄 Leaf Task | ✅ Done |
 | `harness_rerun_fixes.md` | 📄 Leaf Task | ✅ Done |
 | `analysis_gain_lens.md` | 📄 Leaf Task | ✅ Done |
-| `store_b/` | 📁 Directory | 🔵 Amendment |
+| `store_b/` | 📁 Directory | ✅ Done |
 | `ceilings_redesign.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log

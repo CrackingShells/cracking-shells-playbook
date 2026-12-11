@@ -19,7 +19,7 @@ graph TD
     rerun_dlb2[Battery per mix on dlb2]:::done
     rerun_bicmsi[Battery per mix on bicmsi]:::done
     rerun_ci[Battery per mix on ci]:::done
-    report[Redesign findings]:::amendment
+    report[Redesign findings]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -34,7 +34,7 @@ graph TD
 | `rerun_dlb2.md` | 📄 Leaf Task | ✅ Done |
 | `rerun_bicmsi.md` | 📄 Leaf Task | ✅ Done |
 | `rerun_ci.md` | 📄 Leaf Task | ✅ Done |
-| `report/` | 📁 Directory | 🔵 Amendment |
+| `report/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

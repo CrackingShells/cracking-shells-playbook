@@ -32,7 +32,7 @@ Level 5 of the `rdm-read-path` campaign. The findings report is the first readin
 ```mermaid
 graph TD
     findings_report[Findings report]:::done
-    design[Design]:::planned
+    design[Design]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -44,7 +44,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `findings_report.md` | 📄 Leaf Task | ✅ Done |
-| `design/` | 📁 Directory | ⬜ Planned |
+| `design/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
