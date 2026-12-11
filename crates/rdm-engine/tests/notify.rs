@@ -74,6 +74,9 @@ fn world() -> Disk {
 fn each_kind_of_gap_runs_a_check_once() {
     let disk = Disk::with(&base());
     let (mut cache, lists, _) = counted(&disk.root);
+    // FSEvents may still deliver the campaign's own creation (a directory gap) after the open:
+    // it lands here, not in the counted reads below.
+    after_delivery(ReadPath::Notify);
     cache.read().unwrap();
     lists.store(0, Ordering::SeqCst);
     cache.read().unwrap();
