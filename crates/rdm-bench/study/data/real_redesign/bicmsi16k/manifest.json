@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "c08d946c08cb",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "Trimmed 16000 x 10 probe on bic-msi: 4 P3 ceilings (list_only, list_stat_nodes, list_with_meta, stat_by_name) and single_node_read, warm_read_after_change under --read-setting snapshot; n=3 sessions; binary rdm-bench-c08d946c08cb-on.exe built with --features profile at c08d946c (profile on). One matrix run bic16k, rc 0, 1404 s. harness_sha per row names the run version. origin real, gate-free, load recorded per row.",
+        "dates": {
+          "start": "2026-12-11",
+          "end": "2026-12-11"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "c08d946c08cb",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "Trimmed 16000 x 10 probe on bic-msi: 4 P3 ceilings (list_only, list_stat_nodes, list_with_meta, stat_by_name) and single_node_read, warm_read_after_change under --read-setting snapshot; n=3 sessions; binary rdm-bench-c08d946c08cb-on.exe built with --features profile at c08d946c (profile on). One matrix run bic16k, rc 0, 1404 s. harness_sha per row names the run version. origin real, gate-free, load recorded per row.",
+        "dates": {
+          "start": "2026-12-11",
+          "end": "2026-12-11"
+        }
+      }
+    }
+  ]
+}
