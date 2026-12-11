@@ -15,7 +15,7 @@ The findings report is merged with its verifier's verdict
 ## Status
 ```mermaid
 graph TD
-    findings_redesign[Redesign findings report]:::amendment
+    findings_redesign[Redesign findings report]:::done
     final[Final architecture]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `findings_redesign.md` | 📄 Leaf Task | 🔵 Amendment |
+| `findings_redesign.md` | 📄 Leaf Task | ✅ Done |
 | `final/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
