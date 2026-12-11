@@ -148,11 +148,16 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
     let mut campaign = CachedCampaign::open(dir.path(), &slug, options).expect("opens cold");
     assert_eq!(called(&fs), vec![("read", 1), ("list_dir", 4), ("stat", 1)]);
 
-    // A warm read with no change: the three directories are listed and the file is statted, and
-    // nothing is read. Counted from a reset, so the open does not show.
+    // A warm read with no change makes no call: the OS has reported nothing. The creation of the
+    // campaign is waited out first, so that it is not what the read finds. Counted from a reset, so
+    // the open does not show.
+    if cfg!(target_os = "macos") {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    campaign.read().expect("settling read");
     fs.reset();
     campaign.read().expect("warm read");
-    assert_eq!(called(&fs), vec![("list_dir", 3), ("stat", 1)]);
+    assert!(called(&fs).is_empty());
 }
 
 #[test]
@@ -192,132 +197,6 @@ fn the_journal_holds_every_mutating_call_and_the_harness_s_own_writes() {
     assert_eq!(fs.journal_paths(), want, "a look does not clear it");
     assert_eq!(fs.take_journal(), want);
     assert!(fs.take_journal().is_empty(), "taking clears it");
-}
-
-#[test]
-fn planted_stat_delay_equals_stat_calls() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let file = plain_file(dir.path(), "f", b"x");
-    let fs = CountingFs::new().with_stat_delay(Duration::from_micros(50));
-
-    for _ in 0..20 {
-        fs.stat(&file).expect("stat");
-    }
-    fs.read(&file).expect("read");
-
-    let counts = fs.snapshot();
-    assert_eq!(counts.stat.calls, 20, "the count equals the calls made");
-    assert_eq!(counts.read.calls, 1);
-    assert!(
-        counts.stat.ns >= 20 * 50_000,
-        "20 stats with 50 us planted took {} ns",
-        counts.stat.ns
-    );
-}
-
-/// The shortest time, in ns, that `method` took in any of `calls` calls of `call`, read from the
-/// counter of the method before and after each call.
-fn fastest(fs: &CountingFs, method: &str, calls: usize, mut call: impl FnMut(usize)) -> u64 {
-    let ns_of = || {
-        fs.snapshot()
-            .rows()
-            .iter()
-            .find(|(name, _)| *name == method)
-            .map(|(_, count)| count.ns)
-            .expect("a method of the Fs trait")
-    };
-    (0..calls)
-        .map(|i| {
-            let before = ns_of();
-            call(i);
-            ns_of() - before
-        })
-        .min()
-        .expect("at least one call")
-}
-
-#[test]
-fn planted_stat_delay_stays_on_stat() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let file = plain_file(dir.path(), "f", b"x");
-    let delay = Duration::from_millis(100);
-    let fs = CountingFs::new().with_stat_delay(delay);
-
-    fs.stat(&file).expect("stat");
-    let delay_ns = u64::try_from(delay.as_nanos()).expect("a short delay");
-    assert!(fs.snapshot().stat.ns >= delay_ns, "the stat paid the delay");
-
-    // A delay that leaked onto a method would be paid by every call of it. A loaded machine slows
-    // some calls, an `fsync` or a rename most of all, but not all five calls of a method at once. So
-    // the verdict on each method is its fastest call, which stays far under the planted delay when
-    // nothing leaked and cannot be under it when something did. A total over all the calls would
-    // let one slow `fsync` fake a leak.
-    let (p, calls) = (dir.path(), 5);
-    let at = |prefix: &str, i: usize| p.join(format!("{prefix}{i}"));
-    let measured = [
-        (
-            "write_new",
-            fastest(&fs, "write_new", calls, |i| {
-                fs.write_new(&at("w", i), b"y").expect("write");
-            }),
-        ),
-        (
-            "sync_file",
-            fastest(&fs, "sync_file", calls, |i| {
-                fs.sync_file(&at("w", i), Durability::Fsync).expect("sync");
-            }),
-        ),
-        (
-            "sync_dir",
-            fastest(&fs, "sync_dir", calls, |_| {
-                fs.sync_dir(p, Durability::Fsync).expect("sync dir");
-            }),
-        ),
-        (
-            "rename",
-            fastest(&fs, "rename", calls, |i| {
-                fs.rename(&at("w", i), &at("r", i)).expect("rename");
-            }),
-        ),
-        (
-            "hard_link",
-            fastest(&fs, "hard_link", calls, |i| {
-                fs.hard_link(&file, &at("l", i)).expect("link");
-            }),
-        ),
-        (
-            "remove_file",
-            fastest(&fs, "remove_file", calls, |i| {
-                fs.remove_file(&at("r", i)).expect("remove");
-            }),
-        ),
-        (
-            "create_dir_all",
-            fastest(&fs, "create_dir_all", calls, |i| {
-                fs.create_dir_all(&at("d", i)).expect("create");
-            }),
-        ),
-        (
-            "read",
-            fastest(&fs, "read", calls, |_| {
-                fs.read(&file).expect("read");
-            }),
-        ),
-        (
-            "list_dir",
-            fastest(&fs, "list_dir", calls, |_| {
-                fs.list_dir(p).expect("list");
-            }),
-        ),
-    ];
-    assert_eq!(measured.len(), 9, "every method but stat is measured");
-    for (method, ns) in measured {
-        assert!(
-            ns < delay_ns / 2,
-            "the delay leaked onto {method}: even its fastest of {calls} calls took {ns} ns"
-        );
-    }
-    assert_eq!(fs.snapshot().stat.calls, 1, "no other call was a stat");
 }
 
 #[test]
@@ -471,7 +350,7 @@ fn registry_names_equal_cells_expected() {
         "a name is in the registry twice"
     );
     assert_eq!(distinct, expected_paths());
-    assert_eq!(distinct.len(), 53);
+    assert_eq!(distinct.len(), 52);
 }
 
 /// The cells that cannot be measured in this build, and what the reason each gives must name: the
@@ -537,6 +416,8 @@ fn the_dictionary_enumerates_every_path_and_ceiling_mode() {
     // keeps its path and mode, marked superseded by `read_unchecked`.
     let mut named = paths.clone();
     named.insert("ceiling_read_no_revalidate".to_owned());
+    // The rows of the deleted `control_planted_stat` of the baseline stay valid likewise.
+    named.insert("control_planted_stat".to_owned());
     assert_eq!(allowed("path"), named);
     let mut modes: BTreeSet<String> = named
         .iter()
@@ -1105,56 +986,23 @@ fn session_pos_is_written() {
 }
 
 #[test]
-fn the_planted_stat_control_and_the_cold_open_each_run_in_a_session_of_their_own() {
+fn the_cold_open_runs_in_a_session_of_its_own() {
     let home = Home::new();
     let out = home.path().join("out");
-    let cells = [
-        ("control_planted_stat", 160, 1),
-        ("cold_open", 160, 1),
-        ("warm_read_nochange", 160, 1),
-    ];
+    let cells = [("cold_open", 160, 1), ("warm_read_nochange", 160, 1)];
     let grid = write_grid(home.path(), "macos", &cells);
     let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "1"]);
     assert!(ran.status.success(), "{ran:?}");
     let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(runs.len(), 2, "{runs:?}");
     let run_of = |path: &str| {
         runs.iter()
             .find(|r| r["path"] == path)
             .unwrap_or_else(|| panic!("no run of {path}: {runs:?}"))
     };
-    for path in ["control_planted_stat", "cold_open"] {
-        let row = run_of(path);
-        assert_eq!(row["excluded"], "0", "a solo cell is measured: {row:?}");
-        assert_eq!(row["session_pos"], "0", "alone in its session: {row:?}");
-    }
-    // The delay is planted, not only the cell kept apart. It is spun inside the timed section, so
-    // every planted stat lasts at least the delay and the stage holds the calls times the delay
-    // whatever the runner's load. It is not compared with the warm read's stage: preemption inflates
-    // an unplanted stat but is absorbed by a spin, so that difference fell short on loaded runners.
-    // The warm read pins the count instead: the delay changes how long the calls take, not how many.
-    let stages = read_csv(&out.join("stages.csv"));
-    let stat_of = |path: &str| {
-        let id = &run_of(path)["run_id"];
-        let row = stages
-            .iter()
-            .find(|r| &r["run_id"] == id && r["kind"] == "syscall" && r["stage"] == "stat")
-            .unwrap_or_else(|| panic!("no stat stage for {path}: {stages:?}"));
-        let num = |col: &str| row[col].parse::<f64>().expect("a number");
-        (num("hits"), num("inclusive_ns"))
-    };
-    let (hits, planted_ns) = stat_of("control_planted_stat");
-    let (base_hits, _) = stat_of("warm_read_nochange");
-    assert_eq!(
-        hits, base_hits,
-        "the planted control makes the warm read's stats"
-    );
-    // `PLANTED_STAT_US` of `cells/controls.rs`: 50 µs.
-    let owed_ns = hits * 50_000.0;
-    assert!(
-        planted_ns >= owed_ns,
-        "the planted stat stage took {planted_ns} ns over {hits} stats; {owed_ns} ns are owed"
-    );
+    let row = run_of("cold_open");
+    assert_eq!(row["excluded"], "0", "a solo cell is measured: {row:?}");
+    assert_eq!(row["session_pos"], "0", "alone in its session: {row:?}");
 }
 
 #[test]
@@ -1457,7 +1305,7 @@ fn pure_cells_leave_the_copy_alone() {
             Some((w.next()?, w.nth(1)? == "pure"))
         })
         .collect();
-    assert_eq!(class.len(), 53);
+    assert_eq!(class.len(), 52);
     let audited: Vec<&str> = class
         .keys()
         .copied()
@@ -1472,7 +1320,6 @@ fn pure_cells_leave_the_copy_alone() {
                 ]
                 .contains(n)
         })
-        .filter(|n| *n != "control_planted_stat")
         .collect();
     let ran = session(
         home.path(),

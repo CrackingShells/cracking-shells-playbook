@@ -34,7 +34,7 @@ use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev;
-use crate::store::{OpRef, ReadPath, Store, io_error};
+use crate::store::{OpRef, Store, io_error};
 use std::sync::Arc;
 
 fn request_fault(rule: Rule, detail: impl Into<String>) -> StoreError {
@@ -140,7 +140,7 @@ impl Store {
         )
     }
 
-    /// Brings `.rdm/snapshot` up to the files of this write: under [`ReadPath::Snapshot`], after
+    /// Brings `.rdm/snapshot` up to the files of this write: after
     /// `write_through`, with the lock still held. The snapshot is derived data and the write is
     /// already on disk, so a failure here is not the write's: a reader finds the files it did not
     /// reach by their signatures.
@@ -448,7 +448,7 @@ impl Store {
             crate::span!(crate::span::COMPUTE, "run.write_through");
             self.write_through(w.campaign, &plan, began);
         }
-        if self.options.read_path == ReadPath::Snapshot {
+        {
             crate::span!(crate::span::IO, "run.publish_snapshot");
             self.publish_written(&plan);
         }

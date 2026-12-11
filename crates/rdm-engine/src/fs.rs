@@ -68,7 +68,7 @@ pub trait Fs {
     /// signature as the listing reports it. A file that vanishes between the listing and its
     /// signature is left out. The default lists and then statts every name; an implementation
     /// whose listing carries the metadata (`RealFs` on Windows) returns it without a call per
-    /// file, and that metadata can lag the file (`store.md`, §Cache, the A read setting).
+    /// file, and that metadata can lag the file (`store.md`, §Cache, A's check).
     fn list_dir_stat(&self, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
         list_then_stat(self, path)
     }

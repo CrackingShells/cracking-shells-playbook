@@ -22,65 +22,6 @@ use crate::layout::RecordKind;
 use crate::links::ReverseIndex;
 use crate::rev;
 
-/// How a handle makes sure its cached view still equals the files on each read. Chosen when the
-/// handle opens. Temporary: it exists so each candidate read path can be run through the same
-/// oracle, and the pruning step of the redesign deletes it with the paths that lose.
-#[allow(clippy::exhaustive_enums)] // EXHAUSTIVE: matched in `Store::refresh` and `ReadPath::name`
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ReadPath {
-    /// Lists the three directories and stats every file (today's path).
-    #[default]
-    Full,
-    /// Lists the three directories and checks only the node files, by the signature their listing
-    /// reports, confirmed by a stat where the listing may lag. A history file already known is
-    /// trusted by its name, and verified in full when a git operation is seen and by
-    /// [`crate::cache::CachedCampaign::read_verified`] (`store.md`, §Cache).
-    CheckNodes,
-    /// Asks the OS which files changed and reads only those, with [`ReadPath::CheckNodes`]'s check
-    /// as the fallback on any gap in what the OS reported (overflow, a burst, a record directory
-    /// appearing, an error, a watcher that is not armed). A change made outside the handle is seen
-    /// at the next read, except on macOS, where FSEvents delivers it tens of milliseconds after the change,
-    /// longer behind a bulk change (`store.md`, §Cache).
-    Notify,
-    /// [`ReadPath::Notify`]'s reads, and after each write one step more under the lock: the snapshot
-    /// file `.rdm/snapshot` is brought up to the files, so that [`crate::snapshot::SnapshotReader`]s
-    /// in other processes answer from it with no store of their own (`store.md`, §Snapshot).
-    Snapshot,
-}
-
-impl ReadPath {
-    /// Every variant, in declaration order: the oracle tests run once per element.
-    ///
-    /// The compiler does not check that a variant is listed here: `name` and `Store::refresh` must
-    /// handle every variant, but `ALL` is a plain list. A variant left out is never run by the
-    /// oracle and never parsed by [`ReadPath::from_name`].
-    pub const ALL: &'static [Self] = &[Self::Full, Self::CheckNodes, Self::Notify, Self::Snapshot];
-
-    /// The name the bench writes in its CSV and takes on its command line. Exhaustive, so a new
-    /// variant has to be named.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::CheckNodes => "check_nodes",
-            Self::Notify => "notify",
-            Self::Snapshot => "snapshot",
-        }
-    }
-
-    /// Whether reads under this setting ask the OS which files changed.
-    #[must_use]
-    pub const fn notifies(self) -> bool {
-        matches!(self, Self::Notify | Self::Snapshot)
-    }
-
-    /// The variant of [`ReadPath::ALL`] called `name`, if any.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|p| p.name() == name)
-    }
-}
-
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the
 /// file system.
 pub struct Options {
@@ -94,8 +35,6 @@ pub struct Options {
     pub rng: Box<dyn IdRng + Send>,
     /// The wall clock, for the instants the store stamps.
     pub clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
-    /// How a read revalidates the cache (see [`ReadPath`]).
-    pub read_path: ReadPath,
     /// How long a page of the snapshot that a newer one replaced is left alone before it is
     /// written again: a reader that was slow to read it must find its stamp changed, not new bytes
     /// under the old one (`store.md`, §Snapshot). Zero is for the torn-read guard.
@@ -113,7 +52,6 @@ impl Default for Options {
             fs: Arc::new(RealFs),
             rng: Box::new(OsRng),
             clock: Box::new(SystemTime::now),
-            read_path: ReadPath::default(),
             snapshot_grace: Duration::from_secs(2),
             snapshot_slack: 1024,
         }
@@ -259,7 +197,7 @@ pub struct Store {
     pub(crate) entries: Entries,
     /// What the last recovery did, kept until the next one.
     pub(crate) last_recovered: Option<crate::write::Recovered>,
-    /// The pages of the snapshot this handle replaced lately, under [`ReadPath::Snapshot`].
+    /// The pages of the snapshot this handle replaced lately.
     pub(crate) pool: crate::snapshot::Pool,
 }
 
@@ -285,12 +223,8 @@ impl Store {
         let mut entries = Entries::default();
         // The git stamp is taken before the first walk, so an operation between the walk and the
         // first read is seen.
-        if options.read_path != ReadPath::Full {
-            entries.watch_git(&root);
-        }
-        if options.read_path.notifies() {
-            entries.arm_watch(&root);
-        }
+        entries.watch_git(&root);
+        entries.arm_watch(&root);
         entries.revalidate(&*options.fs, &root)?;
         let state = entries.build(slug)?;
         Ok(Self {
@@ -310,27 +244,19 @@ impl Store {
     /// # Errors
     /// As [`Store::open`]: a file that does not decode fails it, naming the file.
     pub(crate) fn refresh(&mut self) -> Result<(), StoreError> {
-        // The one place the read path forks: each setting is one arm calling one `Entries` method.
-        match self.options.read_path {
-            ReadPath::Full => self.entries.revalidate(&*self.options.fs, &self.root)?,
-            ReadPath::CheckNodes => self
-                .entries
-                .revalidate_nodes(&*self.options.fs, &self.root)?,
-            ReadPath::Notify | ReadPath::Snapshot => self
-                .entries
-                .revalidate_notified(&*self.options.fs, &self.root)?,
-        }
+        self.entries
+            .revalidate_notified(&*self.options.fs, &self.root)?;
         self.rebuild_if_stale()
     }
 
-    /// The revalidation a write runs under the lock. Under `Notify` on macOS, where FSEvents delivers
+    /// The revalidation a write runs under the lock. On macOS, where FSEvents delivers
     /// late, it is A's check, so the replay and stale checks see every change another process made;
     /// elsewhere it is [`Store::refresh`], which is already exact.
     ///
     /// # Errors
     /// As [`Store::refresh`].
     pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
-        if cfg!(target_os = "macos") && self.options.read_path.notifies() {
+        if cfg!(target_os = "macos") {
             self.entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
             return self.rebuild_if_stale();
@@ -338,7 +264,7 @@ impl Store {
         self.refresh()
     }
 
-    /// [`Store::refresh`] with every file verified, whatever the read setting (`read_verified`).
+    /// [`Store::refresh`] with every file verified (`read_verified`).
     ///
     /// # Errors
     /// As [`Store::refresh`].

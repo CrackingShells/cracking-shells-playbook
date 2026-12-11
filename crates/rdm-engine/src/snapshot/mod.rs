@@ -60,7 +60,7 @@ use crate::layout::{self, RecordKind, check_stem};
 use crate::lock::observe::{Event, event};
 use crate::lock::{Role, take};
 use crate::rev;
-use crate::store::{Options, ReadPath, Store, io_error, mark_diagnostics_of, removed_items};
+use crate::store::{Options, Store, io_error, mark_diagnostics_of, removed_items};
 use crate::watch::Watch;
 
 mod format;

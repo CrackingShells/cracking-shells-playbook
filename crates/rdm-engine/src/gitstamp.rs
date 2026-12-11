@@ -1,4 +1,4 @@
-//! The git stamp of the A read setting: the signature of `HEAD` and `index` in the git directory
+//! The git stamp of a read: the signature of `HEAD` and `index` in the git directory
 //! of the campaign's repository (`store.md`, §Cache, the history guard).
 //!
 //! A git operation that rewrites files in the working tree writes the index too, so a change of

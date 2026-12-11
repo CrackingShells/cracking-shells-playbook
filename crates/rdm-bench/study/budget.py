@@ -382,7 +382,7 @@ def prepare_cost(host, path, n, h):
     if path == "cold_open": return 0.0
     if path in WARM_CEILINGS and n == 16000: return WARM_OPEN_16K_S[host.name] - T_START[host.name]
     if path.startswith("ceiling_"): return min(n, 1000) * host._rate(host.rq, dir_of(n, h))  # preload the sample's bytes
-    return tc + 2 * tw   # open, settle_copy's read, settle
+    return tc + tw   # open, settle's read
 
 def choose_k(t, budget_s, today=False, path="", kmin_small=3, k1_above=10.0):
     """(warmup, k) from the measured seconds of one iteration.
@@ -543,8 +543,7 @@ BATTERY = ("single_node_read", "warm_read_nochange", "write_replace_process")
 SQ3_CELL = "conc_procs_p30_w0"   # the one SQ3 cell: 30 readers at 16k aged (assumed w0; the brief did not say w0 or w1)
 PROBE_READ = ("cold_open", "warm_read_nochange", "warm_read_after_change", "single_node_read", "diagnostics", "tree_rev")
 SIZES = (160, 500, 1600, 5000, 16000)
-# The read_setting column of the grid: every row runs under the setting `matrix --read-setting` is given (`any` is matrix.rs
-# ANY_SETTING); no row pins one, so this file holds no list of settings (the engine's ReadPath::ALL is the only one).
+# The read_setting column of the grid: every row is `any`; the store has one read path.
 ANY_SETTING = "any"
 # The drift_control group (matrix.rs DRIFT_CONTROL): the cells of 1 600 nodes on today's path, re-run in the new build to show it
 # did not drift from the baseline. Defined here once and read by the matrix as the `drift_control` column.
@@ -593,7 +592,6 @@ def role_grid(host, args):
                 add(p, 16000, 10, "off", args.probe_runs, "P4")
     add("control_overhead", 1600, 10, "off", args.battery_runs, "control")
     add("control_overhead", 1600, 10, "on", args.battery_runs, "control")
-    add("control_planted_stat", 1600, 10, "on", args.probe_runs, "control")
     add("control_closure", 1600, 10, "on", args.probe_runs, "control")
     return rows
 

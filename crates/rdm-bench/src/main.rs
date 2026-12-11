@@ -51,8 +51,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_engine::store::ReadPath;
-
 use cells::{Measured, PathDef, Tuning, is_pure, measure, reader_main, registry};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
@@ -67,21 +65,21 @@ const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags
   generate --nodes N --history H [--seed S] [--dest DIR]
   cells
   cell     --cell NAME (--campaign DIR | --nodes N --history H [--seed S] [--keep])
-           [--warmup W] [--k K] [--window-s S] [--read-setting NAME] [--run-id ID]
+           [--warmup W] [--k K] [--window-s S] [--run-id ID]
   session  --campaign DIR --master DIR --cells A,B,C [--journal FILE]
-           [--warmup W] [--k K] [--window-s S] [--read-setting NAME]
+           [--warmup W] [--k K] [--window-s S]
   version
   preflight   --master DIR
   verify-copy --master DIR --campaign DIR
   pack     --master DIR --out FILE
   unpack   --archive FILE --into DIR
-  reader   --campaign DIR [--read-setting NAME]
+  reader   --campaign DIR
   matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
            [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
            [--run-location L] [--filesystem FS] [--av-state S]
            [--bin-mimalloc PATH] [--max-hours H] [--accept-projection]
            [--cost-table CSV] [--ignore-builders]
-           [--warmup W] [--k K] [--window-s S] [--read-setting NAME] [--group drift_control]
+           [--warmup W] [--k K] [--window-s S] [--group drift_control]
 
 environment:
   RDM_BENCH_HOME   where masters, run copies and scratch live (default .rdm-bench here)
@@ -119,7 +117,6 @@ struct Args {
     warmup: Option<u32>,
     k: Option<u32>,
     window_s: Option<u32>,
-    read_setting: Option<ReadPath>,
     group: Option<String>,
     runs: Option<u32>,
     skips: Vec<(String, String)>,
@@ -178,12 +175,6 @@ fn parse(subcommand: &str, flags: &[String]) -> Result<Args, String> {
             "--warmup" => args.warmup = Some(value.parse().map_err(number)?),
             "--k" => args.k = Some(value.parse().map_err(number)?),
             "--window-s" => args.window_s = Some(value.parse().map_err(number)?),
-            "--read-setting" => {
-                args.read_setting = Some(ReadPath::from_name(value).ok_or_else(|| {
-                    let names: Vec<&str> = ReadPath::ALL.iter().map(|p| p.name()).collect();
-                    format!("{flag}: {value:?} is not one of {names:?}")
-                })?);
-            }
             "--group" => args.group = Some(value.clone()),
             "--runs" => args.runs = Some(value.parse().map_err(number)?),
             "--skip" => args.skips.push((value.clone(), String::new())),
@@ -285,11 +276,6 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
     }
 }
 
-/// The `CountingFs` of a run, with `stat_delay_us` planted on every `stat` (0 plants none).
-fn counting_fs(stat_delay_us: u32) -> CountingFs {
-    CountingFs::new().with_stat_delay(Duration::from_micros(u64::from(stat_delay_us)))
-}
-
 fn run_cell(args: &Args) -> io::Result<()> {
     let name = args
         .cell
@@ -320,7 +306,7 @@ fn run_cell(args: &Args) -> io::Result<()> {
         (Some(dir), _) | (None, Some((dir, _, _))) => dir.clone(),
         (None, None) => return Err(io::Error::other("no campaign to run on")),
     };
-    let fs = Arc::new(counting_fs(def.stat_delay_us));
+    let fs = Arc::new(CountingFs::new());
     let tuning = Tuning {
         warmup: args.warmup,
         k: args.k,
@@ -359,18 +345,7 @@ fn run_session(args: &Args) -> io::Result<()> {
         .cells_list
         .clone()
         .ok_or_else(|| io::Error::other("session needs --cells"))?;
-    // A cell that plants a delay runs alone (the refusal below), so the session's `CountingFs` takes
-    // that cell's delay.
-    let alone = names.split(',').filter(|n| !n.is_empty()).count() == 1;
-    let planted = if alone {
-        registry()
-            .into_iter()
-            .find(|c| c.name() == names)
-            .map_or(0, |c| c.def().stat_delay_us)
-    } else {
-        0
-    };
-    let fs = Arc::new(counting_fs(planted));
+    let fs = Arc::new(CountingFs::new());
     if let Some(journal) = &args.journal {
         fs.journal_to(std::fs::File::create(journal)?);
     }
@@ -386,11 +361,6 @@ fn run_session(args: &Args) -> io::Result<()> {
             .find(|c| c.name() == name)
             .ok_or_else(|| io::Error::other(format!("no cell is named {name}")))?;
         let def = cell.def();
-        if def.stat_delay_us > 0 && !alone {
-            return Err(io::Error::other(format!(
-                "{name} plants a delay on every stat: it runs alone, not in a session"
-            )));
-        }
         fs.reset();
         // Read just before the cell, never waited for: a covariate of the run.
         let load = read_load();
@@ -480,11 +450,6 @@ fn refuse_masters(dest: &std::path::Path) -> io::Result<()> {
 }
 
 fn run(subcommand: &str, args: &Args) -> io::Result<()> {
-    // The one place the read setting is fixed: every handle this process opens, a reader's included
-    // (the pool passes the flag on), takes it from here.
-    if let Some(setting) = args.read_setting {
-        cells::set_read_path(setting);
-    }
     match subcommand {
         "generate" => {
             let spec = Spec {
@@ -582,7 +547,6 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
             warmup: args.warmup,
             k: args.k,
             window_s: args.window_s,
-            read_setting: args.read_setting,
             group: args.group.clone(),
         }),
         other => Err(io::Error::other(format!("unknown subcommand {other}"))),

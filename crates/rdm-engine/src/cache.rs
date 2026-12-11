@@ -132,12 +132,11 @@ pub(crate) struct Entries {
     generation: u64,
     /// The generation the derived views of the store were built from.
     built: u64,
-    /// The git stamp of the `CheckNodes` and `Notify` read settings; `None` for `Full` and when the
-    /// campaign is in no repository.
+    /// The git stamp of the campaign's repository; `None` when the campaign is in no repository.
     git: Option<GitStamp>,
     /// A git operation was seen and its full verification of the history has not completed.
     verify_pending: bool,
-    /// What the OS reports changed, under the `Notify` read setting; `None` for any other.
+    /// What the OS reports changed; `None` until armed.
     watch: Option<Watch>,
 }
 
@@ -469,7 +468,7 @@ impl Entries {
         self.walk(fs, root, [Check::Stat; 3])
     }
 
-    /// The `CheckNodes` read setting's revalidation: the node files by listing and signature, the
+    /// A's check, the gap fallback of a read: the node files by listing and signature, the
     /// history files by name; but when the git stamp moved, or a verification it started has not
     /// completed, today's full [`Entries::revalidate`] once (the history guard).
     pub(crate) fn revalidate_nodes(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
@@ -482,9 +481,9 @@ impl Entries {
         self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
     }
 
-    /// Verifies every file against its signature, as [`Entries::revalidate`] does, whatever the
-    /// read setting, and takes the git stamp first so an operation that lands during the pass is
-    /// seen by the next read. It stays pending until a pass completes.
+    /// Verifies every file against its signature, as [`Entries::revalidate`] does, and takes the git
+    /// stamp first so an operation that lands during the pass is seen by the next read. It stays pending until a pass
+    /// completes.
     pub(crate) fn verify_all(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
         if let Some(git) = self.git.as_mut() {
             git.moved();
@@ -506,13 +505,13 @@ impl Entries {
         self.git = GitStamp::find(root);
     }
 
-    /// Arms the watcher of the `Notify` read setting on the campaign at `root`, before the first
+    /// Arms the watcher on the campaign at `root`, before the first
     /// walk, so a change between arming and the walk is seen twice and never zero times.
     pub(crate) fn arm_watch(&mut self, root: &Path) {
         self.watch = Some(Watch::arm(root));
     }
 
-    /// The `Notify` read setting's revalidation: the files the OS reported changed are read again,
+    /// The revalidation of a read: the files the OS reported changed are read again,
     /// and nothing else is looked at. Any gap in the report (`watch/mod.rs`) runs A's check
     /// ([`Entries::revalidate_nodes`]) instead. The git stamp is read on every read: with a healthy
     /// watcher a move runs A's walk once, and a move together with a gap sets `verify_pending`, so
@@ -523,7 +522,7 @@ impl Entries {
         root: &Path,
     ) -> Result<(), StoreError> {
         let moved = self.git.as_mut().is_some_and(GitStamp::moved);
-        // `watch` is an `Option` (it is `None` under the other read settings) and the lints deny
+        // `watch` is an `Option` (it is `None` until armed) and the lints deny
         // `expect` and `unreachable!`, so the unarmed case runs A's check.
         let Some(watch) = self.watch.as_mut() else {
             self.verify_pending |= moved;
@@ -918,9 +917,8 @@ impl CachedCampaign {
         Ok(&self.store)
     }
 
-    /// As [`CachedCampaign::read`], and every file is verified against its signature whatever the
-    /// read setting: under `CheckNodes`, where a read trusts the history files by name until a git
-    /// operation is seen, this is the read that sees a value-changing rewrite of one now.
+    /// As [`CachedCampaign::read`], and every file is verified against its signature: a read
+    /// trusts the history files by name until a git operation is seen, so this is the read that sees a value-changing rewrite of one now.
     /// `read_verified()?.diagnostics()` is the verified diagnostics.
     ///
     /// # Errors
@@ -940,7 +938,7 @@ impl CachedCampaign {
         &self.store
     }
 
-    /// Raises `gap` on the watcher of the `Notify` read setting, as if the OS had reported it.
+    /// Raises `gap` on the watcher, as if the OS had reported it.
     #[cfg(feature = "test-support")]
     pub fn inject_gap(&mut self, gap: crate::watch::Gap) {
         if let Some(w) = self.store.entries.watch.as_mut() {
@@ -948,7 +946,7 @@ impl CachedCampaign {
         }
     }
 
-    /// Drops the watcher of the `Notify` read setting, and makes arming it fail from now on: an
+    /// Drops the watcher, and makes arming it fail from now on: an
     /// open that cannot arm.
     #[cfg(feature = "test-support")]
     pub fn refuse_watch(&mut self) {
@@ -965,7 +963,7 @@ impl CachedCampaign {
     }
 
     /// Publishes the whole campaign to the shared snapshot `.rdm/snapshot` under the writer lock,
-    /// after reading it again, whatever the read setting of this handle.
+    /// after reading it again.
     ///
     /// # Errors
     /// `Locked`, `Io`, and as [`CachedCampaign::read`].

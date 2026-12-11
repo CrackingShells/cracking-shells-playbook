@@ -65,8 +65,7 @@ struct Config {
 /// the snapshot holds, and brings the snapshot up to a file that differs. A call about the tree
 /// (`tree_rev`, `subtree_rev`, `children`, `diagnostics`) also looks into what the OS reported and
 /// the git stamp, and after a gap or a moved stamp checks every file. Where the snapshot is
-/// missing or unusable the reader answers from a store of its own, as
-/// [`ReadPath::Notify`] would.
+/// missing or unusable the reader answers from a store of its own.
 pub struct SnapshotReader {
     root: PathBuf,
     slug: Name,
@@ -190,7 +189,6 @@ impl SnapshotReader {
             durability: cfg.durability,
             lock_timeout: cfg.lock_timeout,
             fs: Arc::clone(&cfg.fs),
-            read_path: ReadPath::Snapshot,
             snapshot_grace: cfg.grace,
             ..Options::default()
         }

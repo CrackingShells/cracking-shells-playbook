@@ -16,15 +16,8 @@ use rdm_engine::lock::Lock;
 use rdm_engine::snapshot::{
     Answer, SnapshotReader, plant_foreign_hash, plant_old_layout, plant_torn_page,
 };
-use rdm_engine::store::{Options, ReadPath};
+use rdm_engine::store::Options;
 use rdm_schema::ops::{CommentOp, CreateOp};
-
-fn writer_options() -> Options {
-    Options {
-        read_path: ReadPath::Snapshot,
-        ..Options::default()
-    }
-}
 
 /// Bug caught: a reader that trusts the bytes of a page without the stamp the table promised. A
 /// writer that died after it stamped a page and before it finished its bytes leaves a page whose
@@ -35,7 +28,7 @@ fn writer_options() -> Options {
 #[test]
 fn a_torn_page_is_stopped_by_its_stamp() {
     let disk = Disk::with(&base());
-    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     writer.publish_snapshot().unwrap();
     let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
     assert!(!reader.is_fallback(), "the reader found the snapshot");
@@ -67,7 +60,7 @@ fn a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound() {
     let disk = Disk::with(&base());
     let options = Options {
         snapshot_grace: Duration::from_millis(40),
-        ..writer_options()
+        ..Options::default()
     };
     let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
     writer.publish_snapshot().unwrap();
@@ -152,7 +145,7 @@ fn cold_tree_rev(disk: &Disk) -> rdm_schema::ids::TreeRev {
 
 /// A snapshot published over the aged files of `disk`, by a handle that is then dropped.
 fn published(disk: &Disk) {
-    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     writer.publish_snapshot().unwrap();
 }
 
@@ -326,7 +319,7 @@ fn a_writer_does_not_wait_while_a_reader_rebuilds_after_a_change_of_shape() {
     let mut reader = SnapshotReader::open(&disk.root, &name("demo"), options_with(hook)).unwrap();
     let options = Options {
         lock_timeout: Duration::from_millis(200),
-        ..writer_options()
+        ..Options::default()
     };
     let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
     disk.write(&leaf_n(9, "gamma", 2, "x"));
@@ -359,7 +352,7 @@ fn a_reader_that_held_the_snapshot_from_before_rdm_was_deleted_serves_the_new_on
     let disk = Disk::with(&base());
     age(&disk.root);
     published(&disk);
-    let mut other = CachedCampaign::open(&disk.root, &name("demo"), writer_options()).unwrap();
+    let mut other = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
     let op = CommentOp {
         node_id: nid(3),
         text: vec!["first".into()],

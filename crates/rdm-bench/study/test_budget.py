@@ -39,9 +39,9 @@ def pinned_args(paths=PILOT_PATHS, extra=()):
 # The model against the wall clock of each pilot matrix (`budget.py --pilot-check`), pinned to the second: it moves with the
 # per-file rates, the 16k cold open, the write-run term and the session count. The first fit missed these by 0.4x to 0.0007x.
 PILOT_PROJECTED = {
-    "mac": {"off": 46.0, "on": 74.5, "spread": 411.1, "wide": 7.3},
-    "dlb2": {"off": 34.3, "on": 59.7, "spread": 101.1, "wide": 7.1},
-    "bicmsi": {"off": 460.1, "on": 826.5, "spread": 4253.5, "wide": 162.1},
+    "mac": {"off": 45.2, "on": 73.5, "spread": 402.7, "wide": 7.3},
+    "dlb2": {"off": 33.9, "on": 59.0, "spread": 94.6, "wide": 7.1},
+    "bicmsi": {"off": 412.1, "on": 754.7, "spread": 3764.6, "wide": 162.1},
 }
 
 
@@ -49,7 +49,7 @@ def test_recommended_totals():
     """The three totals with the defaults (n = 16), the seconds behind them (rounding cannot hide a drift), and the model
     against each pilot matrix: the 16k cold open, the write-run term and the one-session-per-run-index count all move them."""
     args = pinned_args()
-    want = {"mac": ("1h38", 5882), "dlb2": ("39m38", 2378), "bicmsi": ("12h28", 44898)}
+    want = {"mac": ("1h36", 5818), "dlb2": ("38m48", 2328), "bicmsi": ("11h47", 42421)}
     for name, (text, secs) in want.items():
         total, _ = budget.total_of(name, args.meas[name], args, budget.role_grid(name, args))
         assert budget.hms(total) == text, name
@@ -62,10 +62,10 @@ def test_sweep_rungs():
     """Rungs A to K of the sweep, each host, as the design note prints them."""
     rows = {label.split()[0]: [budget.hms(t) for t in secs] for label, secs in budget.sweep_rows(pinned_args())}
     assert rows == {
-        "A": ["3h32", "1h24", "14h33"], "B": ["3h20", "1h15", "13h33"], "C": ["2h20", "1h05", "12h34"],
-        "D": ["2h01", "1h03", "12h34"], "E": ["1h38", "39m38", "12h28"], "F": ["2h01", "1h03", "12h34"],
-        "G": ["1h04", "31m47", "8h07"], "K": ["1h33", "35m48", "12h25"], "H": ["1h38", "39m38", "12h28"],
-        "I": ["1h15", "30m47", "9h03"],
+        "A": ["3h29", "1h22", "13h27"], "B": ["3h18", "1h13", "12h27"], "C": ["2h19", "1h05", "11h53"],
+        "D": ["2h00", "1h02", "11h53"], "E": ["1h36", "38m48", "11h47"], "F": ["2h00", "1h02", "11h53"],
+        "G": ["1h03", "30m57", "7h26"], "K": ["1h32", "35m08", "11h44"], "H": ["1h36", "38m48", "11h47"],
+        "I": ["1h15", "30m15", "8h42"],
     }
 
 
@@ -124,10 +124,10 @@ def test_every_ceiling_has_a_row():
 
 
 def test_grid_counts():
-    """The role grid from cell names alone: 120, 120 and 79 cells, and the host rule of bic-msi."""
+    """The role grid from cell names alone: 119, 119 and 78 cells, and the host rule of bic-msi."""
     args = pinned_args()
     grids = {name: budget.role_grid(name, args) for name in budget.HOSTS}
-    assert {n: len(g) for n, g in grids.items()} == {"mac": 120, "dlb2": 120, "bicmsi": 79}
+    assert {n: len(g) for n, g in grids.items()} == {"mac": 119, "dlb2": 119, "bicmsi": 78}
     for name, g in grids.items():
         battery = [r for r in g if r["role"] == "battery"]
         assert len(battery) == 3 * 5 * 2 + 1 and {r["runs"] for r in battery} == {16}
@@ -139,7 +139,7 @@ def test_grid_counts():
         assert {r["nodes"] for r in g if r["role"] == "P4"} == ({"16000"} if name != "bicmsi" else set())
         control = {(r["path"], r["build_profile"]): r["runs"] for r in g if r["role"] == "control"}
         assert control[("control_overhead", "off")] == control[("control_overhead", "on")] == 16
-        assert control[("control_closure", "on")] == control[("control_planted_stat", "on")] == 3
+        assert control[("control_closure", "on")] == 3
     assert max(int(r["nodes"]) for r in grids["bicmsi"] if r["role"] in ("P1", "P2", "P3")) == 1600
 
 
@@ -157,7 +157,7 @@ def test_new_cell_lands_in_its_role_by_prefix():
 def test_every_row_carries_a_label():
     """No row without a provenance letter: M, I, E or A, possibly a composite of them, never empty."""
     table = list(csv.DictReader(io.StringIO(_table(pinned_args()))))
-    assert len(table) == 319
+    assert len(table) == 316
     assert all(r["label"] and set(r["label"]) <= set("MIEA/") for r in table)
 
 

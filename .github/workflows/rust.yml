@@ -105,6 +105,7 @@ jobs:
   # embeds. `BENCH_HARNESS_SHA` is the commit that introduced that grid, every job refuses to run if the
   # harness sources or the grid differ from it, and the rows carry it as `harness_sha`: CI rows are read per
   # version, apart from the lab hosts' (`a719dac9a040`, whose grid and rows are unchanged).
+  # The prune removed the per-setting passes and changed the engine sources: a new dispatch needs a new pin.
   #
   # One dispatch is nine replicates per OS, each its own job on its own VM (a cluster is a runner): one run
   # of every cell per job, so nine clusters of one run. A replicate's rows carry `cluster_id`
@@ -260,11 +261,6 @@ jobs:
           echo "== pass workspace, av_state $av"
           matrix on workspace "" "$av"
           matrix off workspace "" "$av"
-          # The redesign's read settings, each its own pass of the off build (the pass above is the store's
-          # default, the baseline's path); the rows carry the setting as `read_setting`.
-          for setting in check_nodes notify snapshot; do
-            matrix off workspace "-$setting" "$av" --read-setting "$setting"
-          done
 
           # Pass 2 (Windows): the Defender cells again, the run copies under RUNNER_TEMP. The masters move
           # there (a rename on one volume; the working copies are made again from them).

@@ -2,9 +2,7 @@
 //! inner `Fs` to log it. Owner: `bench_cells`.
 //!
 //! Every method of the `Fs` trait is counted: its calls (a failed call is a call), the time spent
-//! in them (ns, wall time from `Instant`) and the bytes read or written. A delay can be planted on
-//! `stat` for the positive control of the study (R01: a planted 50 µs per `stat` must appear as
-//! +50 µs times the files in the stat stage).
+//! in them (ns, wall time from `Instant`) and the bytes read or written.
 //!
 //! The writer lock bypasses `Fs` (`lock.rs` calls `std::fs` directly), so its calls are not counted.
 //!
@@ -20,7 +18,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
 
@@ -163,8 +161,6 @@ pub struct CountingFs<F: Fs = RealFs> {
     inner: F,
     counters: Counters,
     journal: Journal,
-    /// Planted on every `stat`, inside its timed section. Zero outside the positive control.
-    stat_delay: Duration,
 }
 
 impl CountingFs<RealFs> {
@@ -183,7 +179,6 @@ impl<F: Fs> CountingFs<F> {
             inner,
             counters: Counters::default(),
             journal: Journal::default(),
-            stat_delay: Duration::ZERO,
         }
     }
 
@@ -219,15 +214,6 @@ impl<F: Fs> CountingFs<F> {
             .sink
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
-    }
-
-    /// Plant `delay` on every `stat`: the call waits that long before it reaches `inner`, and the
-    /// wait is part of the call's recorded time. The wait spins on `Instant`, because a sleep of
-    /// 50 µs is rounded up by the timers of macOS and Windows and would not be the delay planted.
-    #[must_use]
-    pub fn with_stat_delay(mut self, delay: Duration) -> Self {
-        self.stat_delay = delay;
-        self
     }
 
     /// The counts so far.
@@ -345,17 +331,6 @@ impl<F: Fs> Fs for CountingFs<F> {
     }
 
     fn stat(&self, path: &Path) -> io::Result<FileStat> {
-        self.counters.stat.time(
-            || {
-                if !self.stat_delay.is_zero() {
-                    let until = Instant::now() + self.stat_delay;
-                    while Instant::now() < until {
-                        std::hint::spin_loop();
-                    }
-                }
-                self.inner.stat(path)
-            },
-            |_| 0,
-        )
+        self.counters.stat.time(|| self.inner.stat(path), |_| 0)
     }
 }

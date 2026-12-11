@@ -1,5 +1,5 @@
-//! Guards of the `Notify` read setting (option B) that only it has. The oracle of `cache.rs` runs
-//! the setting by parameter; these rows hold what it cannot see: what a read does when the OS
+//! Guards of the read through the OS's report. The oracle of `cache.rs` holds a read equal to a cold
+//! open; these rows hold what it cannot see: what a read does when the OS
 //! reported nothing, and each way the report may have a gap, which must run A's check.
 //!
 //! A read through the OS's report makes no listing; A's check lists the three directories. So the
@@ -16,13 +16,13 @@ use common::campaign::*;
 use common::hooked::{At, observing};
 use rdm_engine::Gap;
 use rdm_engine::cache::CachedCampaign;
-use rdm_engine::store::{Options, ReadPath};
+use rdm_engine::store::Options;
 
 fn cold(root: &Path) -> CachedCampaign {
     CachedCampaign::open(root, &name("demo"), Options::default()).expect("a cold open of the files")
 }
 
-/// A `Notify` handle on `root` that counts the listings and the reads of history files it makes.
+/// A handle on `root` that counts the listings and the reads of history files it makes.
 fn counted(root: &Path) -> (CachedCampaign, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let (lists, history) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (l, h) = (Arc::clone(&lists), Arc::clone(&history));
@@ -36,7 +36,6 @@ fn counted(root: &Path) -> (CachedCampaign, Arc<AtomicUsize>, Arc<AtomicUsize>) 
         _ => {}
     });
     let options = Options {
-        read_path: ReadPath::Notify,
         fs,
         ..Options::default()
     };
@@ -76,7 +75,7 @@ fn each_kind_of_gap_runs_a_check_once() {
     let (mut cache, lists, _) = counted(&disk.root);
     // FSEvents may still deliver the campaign's own creation (a directory gap) after the open:
     // it lands here, not in the counted reads below.
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     cache.read().unwrap();
     lists.store(0, Ordering::SeqCst);
     cache.read().unwrap();
@@ -87,7 +86,7 @@ fn each_kind_of_gap_runs_a_check_once() {
     );
 
     rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     same_as_cold("an edit the OS reported", &mut cache, &disk.root);
     assert_eq!(
         lists.load(Ordering::SeqCst),
@@ -114,7 +113,7 @@ fn each_kind_of_gap_runs_a_check_once() {
     }
     // After the watches were armed again, a change is still reported.
     disk.write(&leaf_n(30, "dropped-in", 2, "t"));
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     same_as_cold("a file added after the gaps", &mut cache, &disk.root);
     assert_eq!(lists.load(Ordering::SeqCst), 0, "reported, not listed");
 }
@@ -151,7 +150,7 @@ fn a_git_stamp_move_walks_when_the_watcher_is_healthy_and_verifies_when_it_lost_
         .path();
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("original note", "hand note")).unwrap();
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     cache.inject_gap(Gap::Overflow);
     git(root, &["switch", "-c", "again"]);
     history.store(0, Ordering::SeqCst);
@@ -174,7 +173,7 @@ fn a_new_record_directory_is_listed() {
     let (mut cache, lists, _) = counted(root);
     cache.read().unwrap();
     git(root, &["checkout", "HEAD~1", "--", "_amendments"]);
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     lists.store(0, Ordering::SeqCst);
     same_as_cold("a checkout into a new record directory", &mut cache, root);
     assert!(
@@ -199,7 +198,7 @@ fn a_new_record_directory_is_listed() {
         plain.path("_amendments").join(from.file_name().unwrap()),
     )
     .unwrap();
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     lists.store(0, Ordering::SeqCst);
     same_as_cold(
         "a record directory made and filled",
@@ -219,7 +218,7 @@ fn a_new_record_directory_is_listed() {
         plain.path("_amendments").join(from.file_name().unwrap()),
     )
     .unwrap();
-    after_delivery(ReadPath::Notify);
+    after_delivery();
     lists.store(0, Ordering::SeqCst);
     same_as_cold(
         "a record directory deleted and made again",

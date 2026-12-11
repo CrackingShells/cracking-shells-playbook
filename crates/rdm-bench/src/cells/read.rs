@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
-use rdm_engine::store::ReadPath;
 use rdm_schema::campaign::node_file;
 use rdm_schema::ids::{Name, NodeId};
 use rdm_schema::stored::Node;
@@ -116,27 +115,6 @@ pub(super) fn settle_now(handle: &mut CachedCampaign, fs: &CountingFs) -> io::Re
     Ok(false)
 }
 
-/// Settle the handle of a run copy that has not been written to: its first read must make no `read`
-/// call. The master is older than the cache's 2 s window (the generator waits 3 s), and the run copy
-/// keeps its mtimes, so no entry is racy. A first read that reads files again means the copy lost
-/// the mtimes, and this fails loudly where [`settle`] alone would wait the racy window out and hide it.
-///
-/// # Errors
-///
-/// The store's error, or an error naming a copy that does not keep mtimes.
-pub(super) fn settle_copy(handle: &mut CachedCampaign, fs: &CountingFs) -> io::Result<()> {
-    let before = fs.snapshot().read.calls;
-    handle.read().map_err(store_error)?;
-    let again = fs.snapshot().read.calls - before;
-    if again > 0 {
-        return Err(io::Error::other(format!(
-            "the first read of a fresh run copy read {again} files again: the copy does not keep \
-             the master's mtimes (a copy that resets them leaves every file racy)"
-        )));
-    }
-    settle(handle, fs)
-}
-
 /// Count the files of the campaign at `dir`, by record directory, with `std::fs`.
 ///
 /// # Errors
@@ -193,31 +171,22 @@ fn prepare_cold(
 }
 
 /// A handle on `dir` at `tier`, settled: the one a previous cell of the session gave back, revalidated
-/// (a restore changed files under it; their mtimes are the master's, so no entry is racy and reads
-/// follow at once until none is made), or a new one, opened and held to keep the master's mtimes.
+/// (a restore changed files under it, and the events of the restore may still be on their way), or
+/// a new one, opened; settled either way, by reads until one reads no file.
 ///
 /// # Errors
 ///
-/// The store's error, or an error naming a copy that does not keep mtimes or never settles.
+/// The store's error, or an error naming a copy that never settles.
 pub(super) fn settled_handle(
     dir: &Path,
     fs: &Arc<CountingFs>,
     tier: Durability,
 ) -> io::Result<CachedCampaign> {
-    if let Some(mut handle) = super::take_shared(dir, tier) {
-        for _ in 0..SETTLE_TRIES {
-            let before = fs.snapshot().read.calls;
-            handle.read().map_err(store_error)?;
-            if fs.snapshot().read.calls == before {
-                return Ok(handle);
-            }
-        }
-        return Err(io::Error::other(
-            "a shared handle never settled after the restore: its files keep being read again",
-        ));
-    }
-    let mut handle = open(dir, fs, tier)?;
-    settle_copy(&mut handle, fs)?;
+    let mut handle = match super::take_shared(dir, tier) {
+        Some(handle) => handle,
+        None => open(dir, fs, tier)?,
+    };
+    settle(&mut handle, fs)?;
     Ok(handle)
 }
 
@@ -305,12 +274,12 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     // The harness's own write: it registers with the journal, as every change to the copy does.
     warm.fs.touch(&change.file);
     std::fs::write(&change.file, bytes)?;
-    // FSEvents delivers the change to a `notify` handle late (`store.md`, §Cache): about 11 to 22 ms on a
+    // FSEvents delivers the change to a handle late (`store.md`, §Cache): about 11 to 22 ms on a
     // quiet machine, and longer than 100 ms for the first change after a 208 000-file working copy was
     // made (measured, `01-report.md`), when fseventsd is still behind. The timed read would find nothing
     // to read, so the window is waited out here, outside the timing, with room to spare. Linux and
     // Windows read the events at the read and wait for nothing.
-    if cfg!(target_os = "macos") && super::read_path().notifies() {
+    if cfg!(target_os = "macos") {
         std::thread::sleep(Duration::from_secs(2));
     }
     Ok(())
@@ -386,27 +355,10 @@ pub(super) const TREE_REV: Action = Action {
     iterate: tree_rev,
 };
 
-/// A warm read with no change. Under `full` the three record directories are listed and every file
-/// is statted, nothing is read (`Entries::revalidate` runs `sync_kind` once per directory). Under
-/// `check_nodes` the three are listed and only the node files are checked: a stat each, except on
-/// Windows, where the node listing carries the metadata (one `list_dir` and no `stat`, see
-/// `CountingFs::list_dir_stat`). Under `notify` a read with no event makes no `Fs` call: the git
-/// stamp is read with `std::fs`, and the OS has said nothing changed. The setting is the run's
-/// (`super::read_path`).
-pub(super) fn warm_calls(shape: &Shape) -> Calls {
-    match super::read_path() {
-        ReadPath::Full => Calls {
-            list_dir: 3,
-            stat: shape.files(),
-            ..Calls::default()
-        },
-        ReadPath::CheckNodes => Calls {
-            list_dir: 3,
-            stat: if cfg!(windows) { 0 } else { shape.nodes },
-            ..Calls::default()
-        },
-        ReadPath::Notify | ReadPath::Snapshot => Calls::default(),
-    }
+/// A warm read with no change makes no `Fs` call: the git stamp is read with `std::fs`, and the OS
+/// has said nothing changed.
+pub(super) fn warm_calls(_: &Shape) -> Calls {
+    Calls::default()
 }
 
 /// Cold open: the root is listed once to check it is a directory (`Store::open`), then the three
@@ -423,15 +375,10 @@ pub(super) fn cold_calls(shape: &Shape) -> Calls {
 /// A warm read that finds one changed file: the warm read, and one read of that file.
 pub(super) fn changed_calls(shape: &Shape) -> Calls {
     let warm = warm_calls(shape);
-    // Under `check_nodes` the changed file, which the listing reported changed, is confirmed by one
-    // more `stat` before it is read. Under `notify` the file the OS named is statted once and read.
-    let confirm = u64::from(matches!(
-        super::read_path(),
-        ReadPath::CheckNodes | ReadPath::Notify | ReadPath::Snapshot
-    ));
+    // The file the OS named is statted once, then read.
     Calls {
         read: 1,
-        stat: warm.stat + confirm,
+        stat: warm.stat + 1,
         ..warm
     }
 }

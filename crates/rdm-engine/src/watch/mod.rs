@@ -1,4 +1,4 @@
-//! What the OS reports changed under a campaign: the watcher of the `Notify` read setting
+//! What the OS reports changed under a campaign: the watcher of a read
 //! (`store.md`, §Cache).
 //!
 //! One surface for three backends. A backend is armed on the campaign root and its three record

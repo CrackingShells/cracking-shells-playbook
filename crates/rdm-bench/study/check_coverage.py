@@ -190,7 +190,7 @@ def main(argv=None) -> int:
     parser.add_argument("--host", required=True, help="a host name used by cells_expected.csv")
     parser.add_argument("--data", type=Path, default=STUDY / "data" / "sample", help="directory holding runs.csv")
     parser.add_argument("--cells", type=Path, default=STUDY / "cells_expected.csv", help="the expected cells")
-    parser.add_argument("--read-setting", default="full", help="the read setting whose rows are checked (default: full, the baseline's: data taken under dictionary v1 have no read_setting column and are all full)")
+    parser.add_argument("--read-setting", default="snapshot", help="the read setting whose rows are checked (default: snapshot, the store's one read path: data taken under dictionary v1 have no read_setting column and are all full)")
     parser.add_argument("--group", choices=["drift_control"], default=None, help="check only the expected cells of this group of the grid")
     parser.add_argument("--runs", type=int, default=0, help="fewest kept rows of each cell (default: not checked)")
     parser.add_argument("--allow-unsupported", default="", help="comma-separated cells that may be all unsupported")
