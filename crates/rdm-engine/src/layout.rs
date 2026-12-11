@@ -17,6 +17,10 @@ const TMP_DIR: &str = "tmp";
 const INTENT_DIR: &str = "intent";
 const LOCK_FILE: &str = "lock";
 const HOLDER_FILE: &str = "holder.json";
+/// The names of the side files of a rebuild start with this, then the builder's tag.
+pub(crate) const SNAPSHOT_BUILD_PREFIX: &str = "snapshot.new.";
+const BUILDER_LOCK_FILE: &str = "builder.lock";
+const BUILDER_HOLDER_FILE: &str = "builder.json";
 const SNAPSHOT_FILE: &str = "snapshot";
 const GITIGNORE_FILE: &str = ".gitignore";
 const RECORD_EXT: &str = ".json";
@@ -26,6 +30,7 @@ const AMENDMENTS_DIR: &str = "_amendments";
 
 /// The logical names of the scratch files and directories, for the `file` of an error.
 pub(crate) const LOCK_NAME: &str = ".rdm/lock";
+pub(crate) const BUILDER_LOCK_NAME: &str = ".rdm/builder.lock";
 pub(crate) const GITIGNORE_NAME: &str = ".rdm/.gitignore";
 pub(crate) const TMP_NAME: &str = ".rdm/tmp";
 pub(crate) const INTENT_NAME: &str = ".rdm/intent";
@@ -60,6 +65,23 @@ pub(crate) fn snapshot_path(root: &Path) -> PathBuf {
 /// `.rdm/holder.json`: the informational record of who holds the lock.
 pub(crate) fn holder_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(HOLDER_FILE)
+}
+
+/// `.rdm/builder.lock`: the lock of the one reader that rebuilds the snapshot, apart from the
+/// writer lock so that a rebuild blocks no writer.
+pub(crate) fn builder_lock_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(BUILDER_LOCK_FILE)
+}
+
+/// `.rdm/builder.json`: the informational record of who holds the builder lock.
+pub(crate) fn builder_holder_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(BUILDER_HOLDER_FILE)
+}
+
+/// `.rdm/snapshot.new.<tag>`: the snapshot one builder is writing, renamed over `.rdm/snapshot` when
+/// whole. Not in `.rdm/tmp`, which a writer's recovery empties.
+pub(crate) fn snapshot_build_path(root: &Path, tag: &str) -> PathBuf {
+    rdm_dir(root).join(format!("{SNAPSHOT_BUILD_PREFIX}{tag}"))
 }
 
 /// `.rdm/.gitignore`: holds `*`, so the repository needs no entry of its own.

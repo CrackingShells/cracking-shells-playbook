@@ -83,6 +83,25 @@ pub struct Window {
     pub(super) series: Option<Series>,
 }
 
+/// What the engine's lock trace counted in this process since the window began: reopens, rebuilds
+/// installed, rebuilds dropped, rebuilds another process was already making. Zeros without the
+/// `lock-trace` feature.
+fn trace_counts() -> [u64; 4] {
+    #[cfg(feature = "lock-trace")]
+    {
+        let t = rdm_engine::lock::observe::stats();
+        [t.reopens, t.builds_swapped, t.builds_dropped, t.builds_busy]
+    }
+    #[cfg(not(feature = "lock-trace"))]
+    [0; 4]
+}
+
+/// Starts the engine's lock trace over, so a window reports its own counts.
+fn trace_reset() {
+    #[cfg(feature = "lock-trace")]
+    rdm_engine::lock::observe::reset();
+}
+
 fn prepare_window(
     _: &PathDef,
     dir: &Path,
@@ -215,6 +234,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Window(window) = state else {
         return Err(wrong_state("window of threads"));
     };
+    trace_reset();
     // The threads take turns on one handle: the slowest read a thread sees is every thread's read in turn.
     let longest = window.first_read_ns.saturating_mul(u64::from(def.threads));
     let seconds = window_seconds(window.seconds, window.sized, longest);
@@ -276,6 +296,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
         writer_locks: writer_locks.load(Ordering::Relaxed),
+        rebuilds: trace_counts(),
     });
     Ok(())
 }
@@ -288,6 +309,8 @@ struct ChildCounted {
     stats: u64,
     /// The reader's peak resident size, in bytes, when the OS says it.
     rss: Option<u64>,
+    /// What its lock trace counted (see [`trace_counts`]).
+    rebuilds: [u64; 4],
 }
 
 /// One reader process: its handle is open and settled, and it waits for `go <seconds>`.
@@ -383,6 +406,7 @@ impl ReaderPool {
                 },
                 stats: 0,
                 rss: None,
+                rebuilds: [0; 4],
             };
             let counts = &mut child_counted.counted.seconds;
             loop {
@@ -400,6 +424,12 @@ impl ReaderPool {
                 }
                 if let Some(rss) = line.strip_prefix("max_rss_bytes=") {
                     child_counted.rss = rss.parse().ok();
+                    continue;
+                }
+                if let Some(counts) = line.strip_prefix("rebuilds=") {
+                    for (slot, n) in child_counted.rebuilds.iter_mut().zip(counts.split(',')) {
+                        *slot = n.parse().map_err(io::Error::other)?;
+                    }
                     continue;
                 }
                 if let Some(stats) = line.strip_prefix("stat_calls=") {
@@ -480,6 +510,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Window(window) = state else {
         return Err(wrong_state("window of processes"));
     };
+    trace_reset();
     // One handle is what the parent's peak resident size says (the probe opened it); the writer
     // keeps the parent's, and a window without a writer gives it up before the readers open theirs.
     // The check is against the memory available now, and comes before any reader starts.
@@ -539,6 +570,9 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
         None => vec![0; seconds],
     };
+    let rebuilds = reads.iter().fold(trace_counts(), |sum, c| {
+        std::array::from_fn(|i| sum[i] + c.rebuilds[i])
+    });
     window.series = Some(Series {
         late_reads: reads.iter().map(|c| c.counted.late).sum(),
         peak_rss_bytes: reads.iter().filter_map(|c| c.rss).max(),
@@ -554,6 +588,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
         writer_wait_ns: None,
         writer_locks: 0,
+        rebuilds,
     });
     Ok(())
 }
@@ -654,8 +689,12 @@ impl Reading {
     /// parent does not read a reader's standard error), else written to standard error.
     fn report(&self) {
         if let Self::Snapshot { reader, call, .. } = self {
+            #[cfg(feature = "lock-trace")]
+            let trace = format!(" {:?}", rdm_engine::lock::observe::stats());
+            #[cfg(not(feature = "lock-trace"))]
+            let trace = "";
             let line = format!(
-                "snapshot_reader pid={} call={call} {:?} fallback={:?}\n",
+                "snapshot_reader pid={} call={call} {:?} fallback={:?}{trace}\n",
                 std::process::id(),
                 reader.stats(),
                 reader.fallback_reason()
@@ -704,6 +743,7 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
         };
         let seconds: usize = seconds.parse().map_err(io::Error::other)?;
         fs.reset();
+        trace_reset();
         let counted = read_loop(Instant::now(), seconds, || handle.once())?;
         for (second, reads) in counted.seconds.iter().enumerate() {
             writeln!(out, "second={second} reads={reads}")?;
@@ -713,6 +753,8 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
             writeln!(out, "max_rss_bytes={rss}")?;
         }
         writeln!(out, "stat_calls={}", fs.snapshot().stat.calls)?;
+        let [reopens, swapped, dropped, busy] = trace_counts();
+        writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
         handle.report();
         writeln!(out, "end")?;
         out.flush()?;

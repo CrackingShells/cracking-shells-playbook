@@ -781,6 +781,10 @@ pub struct Series {
     /// Times the writer got the lock, after the wait of `writer_wait_ns` (a write blocked past the
     /// window still counts: it got the lock when the readers stopped).
     pub writer_locks: u64,
+    /// What the engine's lock trace counted in the window, in every process of it: reopens of the
+    /// snapshot, rebuilds installed, rebuilds dropped, rebuilds that found another in progress.
+    /// Zeros in a build without `lock-trace`.
+    pub rebuilds: [u64; 4],
 }
 
 /// The one struct behind every cell: a row of [`PATHS`] and the state of its run.

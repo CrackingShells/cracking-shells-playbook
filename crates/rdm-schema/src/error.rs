@@ -191,13 +191,23 @@ pub enum Current {
     Tree { tree_rev: TreeRev },
 }
 
-/// The advisory record of the writer lock (`store.md`, §Lock). Nothing decides by it.
+/// The advisory record of a campaign lock (`store.md`, §Lock). Nothing decides by it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LockHolder {
     pub pid: u32,
     pub host: String,
     /// The UTC instant of the acquisition.
     pub since: Ts,
+    /// What the holder is doing with the lock (`writer`, `patch`, `swap`, `builder`). A record
+    /// written before the field existed parses as a writer.
+    #[serde(default = "LockHolder::default_role")]
+    pub role: String,
+}
+
+impl LockHolder {
+    fn default_role() -> String {
+        "writer".to_owned()
+    }
 }
 
 /// The one error type of every store operation and load. M4 maps its variants to tool errors and
@@ -208,7 +218,7 @@ pub enum StoreError {
     /// A presented `expected_rev`, `expected_subtree_rev` or `expected_tree_rev` is not the
     /// current one (I4). Nothing was written.
     Stale { current: Current },
-    /// The writer lock was not taken within the wait. `holder` is the advisory record, `None` if
+    /// The lock was not taken within the wait of its role. `holder` is the advisory record, `None` if
     /// it is absent or unreadable. Nothing was written.
     Locked { holder: Option<LockHolder> },
     /// A file's `schema_version` is newer than this binary reads. Raised before anything else of
@@ -289,10 +299,10 @@ impl fmt::Display for StoreError {
             Self::Stale { .. } => f.write_str("stale revision: re-read and reapply the intent"),
             Self::Locked { holder: Some(h) } => write!(
                 f,
-                "campaign locked by pid {} on {} since {}",
-                h.pid, h.host, h.since
+                "campaign locked by pid {} as {} on {} since {}",
+                h.pid, h.role, h.host, h.since
             ),
-            Self::Locked { holder: None } => f.write_str("campaign locked by an unknown writer"),
+            Self::Locked { holder: None } => f.write_str("campaign locked by an unknown holder"),
             Self::NewerFormat {
                 found,
                 supported,

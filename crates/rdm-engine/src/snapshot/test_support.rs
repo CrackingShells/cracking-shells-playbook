@@ -16,6 +16,17 @@ pub fn plant_foreign_hash(root: &Path) -> io::Result<()> {
     write_at(&snap.file, &(!fingerprint()).to_le_bytes(), FINGERPRINT_AT)
 }
 
+/// Writes the layout number of the previous release into the header, as a snapshot left by it
+/// would have. For the guard that such a snapshot is rebuilt, not read.
+///
+/// # Errors
+/// `Io` if the snapshot cannot be written.
+#[cfg(feature = "test-support")]
+pub fn plant_old_layout(root: &Path) -> io::Result<()> {
+    let snap = Snap::open(root)?;
+    write_at(&snap.file, &(LAYOUT - 1).to_le_bytes(), 8)
+}
+
 /// A torn write of the page that holds the bundle of node `id`, as a writer that died half-way
 /// through rewriting it would leave it: a new stamp, and the first half of the bytes garbled. For
 /// the torn-read guard.

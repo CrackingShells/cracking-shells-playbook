@@ -974,9 +974,14 @@ impl CachedCampaign {
         self.store.publish_snapshot()
     }
 
-    /// [`CachedCampaign::publish_snapshot`] for a process that holds the writer lock already.
-    pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
-        self.store.publish_snapshot_held(at_ms)
+    /// Publishes the whole campaign to `path`, after reading it again, with no lock: a rebuild
+    /// writes a side file that is renamed over `.rdm/snapshot` later.
+    pub(crate) fn publish_snapshot_to(
+        &mut self,
+        path: &Path,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.store.publish_snapshot_to(path, at_ms)
     }
 
     /// What the last recovery did.

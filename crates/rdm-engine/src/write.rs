@@ -11,7 +11,6 @@ use std::time::SystemTime;
 
 use rdm_schema::campaign::Campaign;
 use rdm_schema::diff::{diff, is_state};
-use rdm_schema::error::LockHolder;
 use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev, SubtreeRev};
 use rdm_schema::links::{LINKS, OnDelete, RecordRef};
@@ -26,44 +25,17 @@ use serde_json::Value;
 
 use crate::cache::Published;
 use crate::clock::{rfc3339, unix_ms};
-use crate::codec::{decode, encode, json_bytes, json_value};
+use crate::codec::{decode, encode, json_value};
 use crate::fs::Fs;
 use crate::intent::{self, Intent, IntentEffect, Pending};
 use crate::layout::{self, RecordKind};
 use crate::links::Record;
-use crate::lock::{LockError, WriterLock};
+use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev;
 use crate::store::{OpRef, ReadPath, Store, io_error};
 use std::sync::Arc;
-
-/// Takes the writer lock of the campaign at `root`, naming this process in the holder record, for
-/// a writer and for a reader that republishes the snapshot.
-pub(crate) fn take_lock(
-    root: &std::path::Path,
-    timeout: std::time::Duration,
-    now: std::time::SystemTime,
-) -> Result<WriterLock, StoreError> {
-    let holder = LockHolder {
-        pid: std::process::id(),
-        host: std::env::var("HOSTNAME")
-            .or_else(|_| std::env::var("COMPUTERNAME"))
-            .unwrap_or_else(|_| "unknown".to_owned()),
-        since: rfc3339(now),
-    };
-    let record = json_bytes(&holder);
-    match WriterLock::acquire(root, timeout, &record) {
-        Ok(lock) => Ok(lock),
-        Err(LockError::Busy { holder }) => {
-            // A holder record that is garbage is an unknown holder, never a failure.
-            Err(StoreError::Locked {
-                holder: holder.and_then(|b| serde_json::from_slice(&b).ok()),
-            })
-        }
-        Err(LockError::Io(e)) => Err(io_error(layout::LOCK_NAME, &e)),
-    }
-}
 
 fn request_fault(rule: Rule, detail: impl Into<String>) -> StoreError {
     StoreError::invalid_request(rule, detail)
@@ -159,8 +131,13 @@ impl Store {
     }
 
     /// Takes the writer lock, naming the holder in the record it leaves.
-    fn lock(&self) -> Result<WriterLock, StoreError> {
-        take_lock(&self.root, self.options.lock_timeout, self.now())
+    fn lock(&self) -> Result<Lock, StoreError> {
+        take(
+            &self.root,
+            Role::Writer,
+            self.options.lock_timeout,
+            self.now(),
+        )
     }
 
     /// Brings `.rdm/snapshot` up to the files of this write: under [`ReadPath::Snapshot`], after
@@ -177,18 +154,27 @@ impl Store {
         let _ = crate::snapshot::publish_written(self, &files);
     }
 
-    /// Publishes the whole store to `.rdm/snapshot`, after revalidating it under the lock: the
-    /// first snapshot of a campaign, and the one a reader that found none or a stale shape asks for.
+    /// Publishes the whole store to `.rdm/snapshot` under the writer lock, after revalidating it:
+    /// the first snapshot of a campaign.
     pub(crate) fn publish_snapshot(&mut self) -> Result<(), StoreError> {
         let _lock = self.lock()?;
-        self.publish_snapshot_held(crate::clock::unix_ms(SystemTime::now()))
+        self.publish_snapshot_to(
+            &layout::snapshot_path(&self.root),
+            crate::clock::unix_ms(SystemTime::now()),
+        )
     }
 
-    /// [`Store::publish_snapshot`] by a process that holds the lock already. `at_ms` is when the
-    /// store began to be brought up to the files, which the snapshot records as its sweep.
-    pub(crate) fn publish_snapshot_held(&mut self, at_ms: u64) -> Result<(), StoreError> {
+    /// Revalidates the store against the files and publishes all of it to `path`. The caller holds
+    /// the writer lock when `path` is the live snapshot; a rebuild writes a side file with none.
+    /// `at_ms` is when the store began to be brought up to the files, which the snapshot records
+    /// as its sweep.
+    pub(crate) fn publish_snapshot_to(
+        &mut self,
+        path: &std::path::Path,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
         self.refresh_for_write()?;
-        crate::snapshot::publish_full(self, at_ms)
+        crate::snapshot::publish_full(self, at_ms, path)
     }
 
     /// Makes sure `.rdm/.gitignore` holds `*`, so the repository needs no entry of its own.

@@ -8,16 +8,16 @@ use super::*;
 // Publishing the whole store
 
 /// Writes the whole snapshot from a store that equals the files: the first one of a campaign, a
-/// republish after a change of shape, and a reader's choice when it found none. The caller holds
-/// the lock. `at_ms` is when the store began to be brought up to the files: the snapshot says it was
+/// republish after a change of shape, and a rebuild by a reader. It is written to `path`: the live
+/// snapshot under the lock, or the side file of a rebuild. `at_ms` is when the store began to be brought up to the files: the snapshot says it was
 /// swept then, not when it was finished.
 ///
 /// # Errors
 /// `Io` when the snapshot file cannot be written.
-pub(crate) fn publish_full(store: &mut Store, at_ms: u64) -> Result<(), StoreError> {
+pub(crate) fn publish_full(store: &mut Store, at_ms: u64, path: &Path) -> Result<(), StoreError> {
     let git = store.entries.git_seen();
     let grace = store.options.snapshot_grace;
-    let snap = Snap::create(&store.root).map_err(|e| io_error(".rdm/snapshot", &e))?;
+    let snap = Snap::create(path).map_err(|e| io_error(".rdm/snapshot", &e))?;
     let mut pool = std::mem::take(&mut store.pool);
     let done = write_full(&snap, &mut pool, grace, store, git, at_ms);
     pool.full += u64::from(done.is_ok());
@@ -614,7 +614,8 @@ pub(crate) fn publish_written(
 ) -> Result<(), StoreError> {
     let at_ms = unix_ms(SystemTime::now());
     let grace = store.options.snapshot_grace;
-    let snap = Snap::create(&store.root).map_err(|e| io_error(".rdm/snapshot", &e))?;
+    let snap = Snap::create(&layout::snapshot_path(&store.root))
+        .map_err(|e| io_error(".rdm/snapshot", &e))?;
     let mut pool = std::mem::take(&mut store.pool);
     let outcome = Txn::open(&snap, &mut pool, grace).and_then(|txn| {
         let source = Source::Writer(&*store);
@@ -625,6 +626,8 @@ pub(crate) fn publish_written(
     match outcome {
         Ok(Outcome::Done | Outcome::Nothing) => Ok(()),
         Err(Fault::Store(e)) => Err(e),
-        Ok(Outcome::NeedFull) | Err(_) => publish_full(store, at_ms),
+        Ok(Outcome::NeedFull) | Err(_) => {
+            publish_full(store, at_ms, &layout::snapshot_path(&store.root))
+        }
     }
 }

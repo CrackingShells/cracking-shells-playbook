@@ -13,6 +13,9 @@ publish = false
 # features across the workspace, so depending on `rdm-engine/profile` outright would put the spans
 # into `cargo test --workspace` and make the off-versus-on control impossible (R01, Part 2).
 profile = ["rdm-engine/profile", "dep:stichotrope-rs"]
+# Forwards the engine's lock counters. Off by default for the same reason as `profile`: depending on
+# `rdm-engine/lock-trace` outright would turn it on in `cargo test --workspace`.
+lock-trace = ["rdm-engine/lock-trace"]
 # The allocator ceiling (P3, `ceiling_decode_value_mimalloc`): a global allocator is process-wide, so the
 # cell runs only in a second binary built with this feature (`matrix --bin-mimalloc`).
 mimalloc = ["dep:mimalloc"]
