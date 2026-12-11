@@ -1,0 +1,4 @@
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n16000-h1-s20261204-gc6c094b823ae1805 by clonefile in 4.1 s
+no model: the cost table has no row for macos
+jobs=3 sessions=1 host=macos build_profile=on failures=0 checkpoints=1 checkpoint_s=0.15

@@ -1,0 +1,7 @@
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+no model: the cost table has no row for macos
+jobs=12 sessions=7 host=macos build_profile=off failures=0 checkpoints=5 checkpoint_s=0.76
