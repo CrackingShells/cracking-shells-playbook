@@ -611,4 +611,8 @@ globs = [
     ".github/workflows/rust.yml",
     "__design__/rdm/store.md",
     "__reports__/rdm_read_path_efficiency/leaves/prune_to_chosen_mix/**",
+    # Eliott, 2026-12-11: forced by deleting the read setting (a warm read makes no fs call; the
+    # coverage check's default setting).
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/check_coverage.py",
 ]
