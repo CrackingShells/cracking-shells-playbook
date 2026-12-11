@@ -629,4 +629,7 @@ globs = [
     "crates/rdm-engine/Cargo.toml",
     "crates/rdm-bench/Cargo.toml",
     "crates/rdm-bench/study/check_default_build.py",
+    # Eliott, 2026-12-12 ("we never keep duplicated code unless there is a very strong engineering
+    # reason"): the one home of a test helper tests/cells.rs and tests/seams.rs both need.
+    "crates/rdm-bench/tests/common/mod.rs",
 ]
