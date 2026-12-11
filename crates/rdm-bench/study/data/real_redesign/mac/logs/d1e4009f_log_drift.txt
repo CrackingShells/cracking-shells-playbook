@@ -1,0 +1,14 @@
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+projected 1m (7 cells, 70 runs; 0% of the seconds from E rows, 59% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 2.7 us a file, copy 0.0 us a file)
+  write_replace_process 1600x10: 10 runs, 20s
+  single_node_read 1600x10: 10 runs, 12s
+  warm_read_nochange 1600x10: 10 runs, 12s
+  control_overhead 1600x10: 10 runs, 12s
+  write_replace_process 1600x1: 10 runs, 4s
+jobs=70 sessions=40 host=mac build_profile=off failures=0 checkpoints=2 checkpoint_s=0.07
+projected 1m against actual 1m (wall clock, ratio 1.01)
+  control: projected 11.8 s, actual 9.9 s
+  read: projected 27.5 s, actual 27.5 s
+  write: projected 23.8 s, actual 24.9 s

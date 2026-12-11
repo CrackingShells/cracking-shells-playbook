@@ -1,0 +1,77 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+projected 25m (32 cells, 313 runs; 0% of the seconds from E rows, 80% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 8s (this host: walk 12.0 us a file, copy 0.0 us a file)
+  write_replace_process 16000x10: 10 runs, 6m
+  conc_procs_p30_w0 16000x10: 3 runs, 6m
+  single_node_read 16000x10: 10 runs, 3m
+  warm_read_nochange 16000x10: 10 runs, 3m
+  write_replace_process 5000x10: 10 runs, 1m
+rdm-bench: write_replace_process notify-00001-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00002-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00003-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00004-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00006-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00011-00: the system-call signature differs (read: 3, 4)
+rdm-bench: conc_procs_p30_w0 notify-00015-00: not run: memory: 30 handles of about 1206 MB each need about 36195 MB, over 70% of the 18043 MB available
+rdm-bench: write_replace_process notify-00017-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00022-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00031-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00034-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00043-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00044-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00045-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00046-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00052-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00053-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00058-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00069-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00074-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00076-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00081-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00083-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00090-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00094-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00098-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00102-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00104-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00106-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00109-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00126-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00127-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00128-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00136-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00138-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00140-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00142-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00145-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00147-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00151-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00154-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00156-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00161-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00163-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00167-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00173-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00177-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00179-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00180-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00186-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00196-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00199-00: the system-call signature differs (read: 3, 4)
+rdm-bench: write_replace_process notify-00202-00: the system-call signature differs (read: 3, 4)
+jobs=313 sessions=203 host=mac build_profile=off failures=52 checkpoints=10 checkpoint_s=6.07
+projected 25m against actual 13m (wall clock, ratio 0.51)
+  concurrency: projected 392.4 s, actual 12.0 s
+  control: projected 11.8 s, actual 3.3 s
+  read: projected 600.2 s, actual 400.9 s
+  write: projected 538.4 s, actual 356.4 s
+rdm-bench: 52 runs failed or broke their signature: see the excluded rows
