@@ -1,0 +1,24 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+projected 25m (32 cells, 313 runs; 0% of the seconds from E rows, 80% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 13s (this host: walk 19.3 us a file, copy 0.0 us a file)
+  write_replace_process 16000x10: 10 runs, 6m
+  conc_procs_p30_w0 16000x10: 3 runs, 6m
+  single_node_read 16000x10: 10 runs, 3m
+  warm_read_nochange 16000x10: 10 runs, 3m
+  write_replace_process 5000x10: 10 runs, 1m
+rdm-bench: conc_procs_p30_w0 check-00015-00: not run: memory: 30 handles of about 1218 MB each need about 36564 MB, over 70% of the 18250 MB available
+jobs=313 sessions=203 host=mac build_profile=off failures=0 checkpoints=10 checkpoint_s=6.00
+projected 25m against actual 14m (wall clock, ratio 0.57)
+  concurrency: projected 392.4 s, actual 12.1 s
+  control: projected 11.8 s, actual 5.2 s
+  read: projected 600.2 s, actual 477.5 s
+  write: projected 538.4 s, actual 367.7 s
