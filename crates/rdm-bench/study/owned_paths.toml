@@ -624,4 +624,9 @@ globs = [
     # Eliott, 2026-12-11: the last file the boundary map found (the cell's grid role and the
     # dropped settle_copy read in the per-rep price).
     "crates/rdm-bench/study/budget.py",
+    # Eliott, 2026-12-11: the `delivery` feature the bench needs as proof that a restore's
+    # notifications arrived (off in the product build, guarded by the default-build check).
+    "crates/rdm-engine/Cargo.toml",
+    "crates/rdm-bench/Cargo.toml",
+    "crates/rdm-bench/study/check_default_build.py",
 ]
