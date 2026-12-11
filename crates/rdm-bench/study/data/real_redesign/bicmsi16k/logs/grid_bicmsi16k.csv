@@ -1,0 +1,7 @@
+host,nodes,history,path,build_profile,role,runs,read_setting,drift_control
+bicmsi,16000,10,warm_read_after_change,on,P1,3,any,0
+bicmsi,16000,10,single_node_read,on,P1,3,any,0
+bicmsi,16000,10,ceiling_list_only,on,P3,3,any,0
+bicmsi,16000,10,ceiling_list_stat_nodes,on,P3,3,any,0
+bicmsi,16000,10,ceiling_list_with_meta,on,P3,3,any,0
+bicmsi,16000,10,ceiling_stat_by_name,on,P3,3,any,0
