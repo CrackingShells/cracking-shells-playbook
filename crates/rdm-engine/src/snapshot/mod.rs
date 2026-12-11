@@ -101,6 +101,9 @@ const RETRIES: usize = 64;
 /// How many lock waits an opener that finds no usable snapshot lets pass before it builds a store
 /// of its own: 120 of the default 5 s is ten minutes, past the longest full build measured.
 const OPEN_WAITS: u32 = 120;
+/// How many files a reader keeps for its next call when the lock was another process's; past it the
+/// next call about the tree checks every file.
+const PENDING_MAX: usize = 4096;
 
 // ---------------------------------------------------------------------------------------------
 // Small helpers
