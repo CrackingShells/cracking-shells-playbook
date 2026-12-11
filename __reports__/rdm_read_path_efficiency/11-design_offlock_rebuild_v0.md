@@ -90,12 +90,18 @@ handle (Unix, and Windows if the probe in section 5 passes), answer from it per 
 difference reopen through A. The old inode goes when the last handle closes.
 
 *The builder lock file.* `.rdm/builder.lock`, whole-file advisory like the writer lock, with its holder record in
-`.rdm/builder.json`. Deleting `.rdm` under a builder makes the rename fail (the side file is gone): `Dropped`. Two builders
-can then overlap once (two transient stores); harmless and rare.
+`.rdm/builder.json`. Each build writes its own side file, `.rdm/snapshot.new.<pid>-<nanoseconds>`, and the builder that
+holds the lock first removes every side file it finds (any belongs to a dead or superseded builder, a `kill -9` included).
+Deleting `.rdm` under a builder gives a new `.rdm` with a new builder lock, so two builders can overlap once and make two
+transient stores; because the side names differ, the first one's rename finds no file and is dropped, and it can never install
+the second one's half-written file. (An earlier version of this note called the overlap harmless on a shared side name; it
+was not.)
 
 *Hold-off.* A reader that gets `Busy` keeps the files as `pending`, answers stale and does not try a repair again for
 `BUILD_HOLDOFF` = 200 ms. Reopening through A is not held off, so the swap is picked up at once. Held off after the
 builder lock only, not after a busy writer lock, so the existing test of a change seen before a lock timeout is unchanged.
+A dropped build is held off too, and the hold-off doubles with each drop in a row (200 ms up to 12.8 s), so a rename that is
+always refused cannot become a rebuild on every call; a swap resets it.
 
 **B'. One builder at a time.** The builder lock above; it is the only thing that keeps memory at one transient store
 (about 1 GB at 16000 x 10) instead of one per reader.
@@ -193,6 +199,21 @@ Residual, not fixed in this branch (findings):
 - A writer's own full publish (compaction due, no room, interrupted publish) still holds the writer lock for the whole build.
 - The unfair polled lock (report 10): the hold-off and the short holds make it matter less.
 - The holder record's "unknown" host (std has no hostname call; the portable fix is a dependency).
+- An opener that finds no snapshot while a builder is alive but stuck waits with no bound, by design: the alternative is a store
+  per opener, about 1 GB each at 16000 x 10.
+- The build now reads the files while a writer may be mid-write, where the old rebuild ran under the writer lock. Its
+  diagnostics after a half-applied multi-file write (an intent record half done) are unverified. A stress probe is the check,
+  not a kept test.
+
+## Changes after review
+
+- The id at the path is read once per call (and once under the patch lock), not once per file that differs.
+- No file at the path (a `git clean -X`) is not a fault: the reader answers from the image it holds, stale, and the next repair
+  rebuilds through the one builder. A store of its own is the fallback only if the build fails.
+- The writer's page pool is reset when the file id it last wrote to changes, since its page numbers belong to the old file.
+- A study-contract change: the stages `engine.writer_lock_wait_max`, `engine.snapshot_reopens`, `engine.builds_swapped`,
+  `engine.builds_dropped` and `engine.builds_busy` are harness-style span rows (hits, no site, no track), counted per window over
+  the cell's process and its reader processes, with the trace reset at the start of each window.
 
 ## Decisions taken, and two conditions
 
