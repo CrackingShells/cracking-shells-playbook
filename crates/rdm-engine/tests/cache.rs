@@ -1166,9 +1166,8 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
     // finds no room between them, so every sibling is renumbered. The code rewrites the sibling
     // from the disk bytes: the edit survives, with its new key.
     //
-    // On Linux and Windows the OS reports the edit and the next read rereads it, so the row no
-    // longer catches "renumbers from the cache entry" there; on macOS only by racing the
-    // delivery.
+    // A watcher would report the edit and the next read would reread it, so the handle drops its
+    // watcher: the read is the fallback check, which trusts the signature, on every OS.
     let disk = Disk::new();
     let mut nodes = base();
     nodes[3] = leaf_n(4, "beta", 2, "V");
@@ -1176,6 +1175,7 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
     age(&disk.root);
     let mut cache =
         CachedCampaign::open(&disk.root, &name("demo"), options_with(frozen_stat())).unwrap();
+    cache.refuse_watch();
     read_same("opened", &mut cache, &disk.root);
     let file = disk.path(&file(4));
     rewrite_in_place(&file, "a goal", "b goal");
