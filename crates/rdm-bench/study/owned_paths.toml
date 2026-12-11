@@ -615,4 +615,10 @@ globs = [
     # coverage check's default setting).
     "crates/rdm-bench/tests/cells.rs",
     "crates/rdm-bench/study/check_coverage.py",
+    # Eliott, 2026-12-11: forced by deleting control_planted_stat, a cell that cannot fire on the
+    # one path (its grid rows, pinned budget totals and planted-delay tests).
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/cost_table.csv",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/tests/seams.rs",
 ]
