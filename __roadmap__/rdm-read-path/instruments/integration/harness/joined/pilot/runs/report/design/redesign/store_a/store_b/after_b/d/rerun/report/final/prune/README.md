@@ -15,7 +15,7 @@ The branch holds the chosen mix alone, with CI green on the three OS, ready for 
 ## Status
 ```mermaid
 graph TD
-    prune_to_chosen_mix[Prune to the chosen mix]:::amendment
+    prune_to_chosen_mix[Prune to the chosen mix]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -26,7 +26,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `prune_to_chosen_mix.md` | 📄 Leaf Task | 🔵 Amendment |
+| `prune_to_chosen_mix.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
