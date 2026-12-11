@@ -764,6 +764,11 @@ impl SnapshotReader {
         if self.held_off_until.is_some_and(|t| Instant::now() < t) {
             return Ok(false);
         }
+        // A node file created or deleted is a change of shape, which a patch cannot make: it is
+        // seen here from the stats, so the files are never read under the lock only to find it.
+        if self.shape_changed(files)? {
+            return self.rebuild_and_follow();
+        }
         let lock = match take(
             &self.root,
             Role::Patch,
@@ -803,6 +808,24 @@ impl SnapshotReader {
             Err(Fault::Store(e)) => Err(Fault::Store(e)),
             Ok(Outcome::NeedFull) | Err(_) => self.rebuild_and_follow(),
         }
+    }
+
+    /// Whether a node file in `files` exists on disk and not in the newest snapshot, or the other
+    /// way round: a node created, deleted or moved. One stat per node file, no read.
+    fn shape_changed(&mut self, files: &BTreeSet<(RecordKind, String)>) -> Result<bool, Fault> {
+        for (kind, name) in files.iter().filter(|(k, _)| *k == RecordKind::Node) {
+            let on_disk = match self.cfg.fs.stat(&kind.dir_path(&self.root).join(name)) {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(Fault::Store(io_error(&kind.logical_of_file(name), &e))),
+            };
+            let find = |l: &mut Live| find_file(l, *kind, name);
+            let held = self.live()?.attempt(&find)?.is_some_and(|l| !l.rec.gone);
+            if on_disk != held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Rebuilds the snapshot off the lock and opens the file installed. `false` when another
