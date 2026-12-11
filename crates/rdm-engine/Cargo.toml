@@ -10,7 +10,17 @@ publish = false
 
 [features]
 # The recording file system and its replay, which the crash tests drive the store with.
-test-support = []
+test-support = ["delivery"]
+# `await_delivery` on a handle and a reader: wait until the OS has reported a marker file, so that a
+# read starts after what happened before has been delivered. Off by default: the product build has
+# no marker. The bench turns it on, to start its cells delivered.
+delivery = []
+# Spans around the stages of a read and a write, through `span.rs`. Off by default: the product
+# build has no `stichotrope-rs` (G1).
+profile = ["dep:stichotrope-rs"]
+# Counters of the locks and of the rebuild path, through `lock/observe.rs`. Off by default: the
+# product build holds none of them.
+lock-trace = []
 
 [dependencies]
 rdm-schema = { path = "../rdm-schema" }
@@ -19,9 +29,22 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11.1"
 getrandom = "0.4.3"
+stichotrope-rs = { path = "../stichotrope-rs", optional = true }
 
+# Option B (store_b_notifications) reads what the OS reports changed. Eliott, 2026-12-10: macOS through
+# `notify` (FSEvents, pinned: 8.2.2 is the version probed and builds under the 1.88 MSRV); Linux reads
+# inotify itself at the read through `rustix`; Windows runs `ReadDirectoryChangesW` itself through
+# `windows-sys`, because `notify` 8.2.2 does not report an overflow there. Same versions as the lock
+# already holds.
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The integration tests need the recording file system, which the product build leaves out.

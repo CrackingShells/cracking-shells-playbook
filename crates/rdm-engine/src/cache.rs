@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rdm_schema::campaign::{Campaign, Diagnostic};
-use rdm_schema::error::{Rule, StoreError};
+use rdm_schema::error::StoreError;
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, Rev};
 use rdm_schema::ops::{
     BatchOp, CommentOp, Commented, CreateOp, DeleteOp, Deleted, OpResult, Receipt, RelocateOp,
@@ -25,10 +25,12 @@ use rdm_schema::stored::{Amendment, Comment, Node};
 
 use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
-use crate::layout::RecordKind;
+use crate::gitstamp::GitStamp;
+use crate::layout::{RecordKind, check_stem};
 use crate::links::ReverseIndex;
 use crate::rev;
 use crate::store::{OpIndex, Options, State, Store, io_error};
+use crate::watch::Watch;
 use crate::write::Recovered;
 
 /// A file whose modification time is not older than this when it was read is read again on every
@@ -38,10 +40,16 @@ pub(crate) const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 /// Whether a file with this modification time, read at `read_at`, could still be changed again
 /// within the same timestamp tick. A modification time in the future is also racy.
-fn is_racy(mtime: SystemTime, read_at: SystemTime) -> bool {
+pub(crate) fn is_racy(mtime: SystemTime, read_at: SystemTime) -> bool {
     read_at
         .duration_since(mtime)
         .map_or(true, |age| age < RACY_WINDOW)
+}
+
+/// Whether a file whose signature was recorded as `recorded` (and `racy` then) is unchanged now that
+/// it is statted as `now`: the one comparison every read path makes, so a racy entry is never kept.
+pub(crate) fn kept(recorded: &FileStat, racy: bool, now: &FileStat) -> bool {
+    !racy && recorded == now
 }
 
 /// A deterministic fingerprint of a file's bytes, to tell a re-read that found nothing new from
@@ -50,6 +58,15 @@ pub(crate) fn digest(bytes: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     h.write(bytes);
     h.finish()
+}
+
+/// [`digest`], exposed to `rdm-bench`'s digest ceiling (P3) in profile builds only, so the ceiling
+/// times the cache's own hash rather than a copy that could diverge. The default build's surface is
+/// unchanged.
+#[cfg(feature = "profile")]
+#[must_use]
+pub fn digest_for_bench(bytes: &[u8]) -> u64 {
+    digest(bytes)
 }
 
 /// One decoded file and what a revalidation compares it with.
@@ -115,50 +132,92 @@ pub(crate) struct Entries {
     generation: u64,
     /// The generation the derived views of the store were built from.
     built: u64,
+    /// The git stamp of the campaign's repository; `None` when the campaign is in no repository.
+    git: Option<GitStamp>,
+    /// A git operation was seen and its full verification of the history has not completed.
+    verify_pending: bool,
+    /// What the OS reports changed; `None` until armed.
+    watch: Option<Watch>,
+}
+
+/// The file names of a directory, sorted, as the file system lists them: a missing directory has
+/// none.
+fn listed_raw(fs: &dyn Fs, root: &Path, record: RecordKind) -> Result<Vec<String>, StoreError> {
+    match fs.list_dir(&record.dir_path(root)) {
+        Ok(names) => Ok(names),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(io_error(record.dir(), &e)),
+    }
 }
 
 /// The file names of a directory that a loader reads: `<id>.json` and no other, sorted.
-fn listed(
+fn listed(fs: &dyn Fs, root: &Path, record: RecordKind) -> Result<Vec<String>, StoreError> {
+    let mut names = listed_raw(fs, root, record)?;
+    names.retain(|n| record.is_record_file(n));
+    Ok(names)
+}
+
+/// [`listed`] with the signature the listing reports for each name, in two parallel vectors.
+fn listed_with_stat(
     fs: &dyn Fs,
     root: &Path,
     record: RecordKind,
-    keep: fn(&str) -> bool,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<(Vec<String>, Vec<FileStat>), StoreError> {
     let dir = record.dir();
-    match fs.list_dir(&record.dir_path(root)) {
-        Ok(mut names) => {
-            names.retain(|n| RecordKind::id_of_file(n).is_some_and(keep));
-            Ok(names)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    match fs.list_dir_stat(&record.dir_path(root)) {
+        Ok(rows) => Ok(rows
+            .into_iter()
+            .filter(|(n, _)| record.is_record_file(n))
+            .unzip()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
         Err(e) => Err(io_error(dir, &e)),
     }
+}
+
+/// The files a loader reads in the directory of `record`, sorted, each with the signature the
+/// listing reports: what the snapshot's sweep compares with the signatures it holds.
+pub(crate) fn listed_files(
+    fs: &dyn Fs,
+    root: &Path,
+    record: RecordKind,
+) -> Result<(Vec<String>, Vec<FileStat>), StoreError> {
+    listed_with_stat(fs, root, record)
+}
+
+/// How one directory's files are judged on a revalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    /// Every listed file is statted (today's path).
+    Stat,
+    /// The signature comes from the listing; a file whose listed signature equals its entry's and
+    /// whose entry is not racy is kept without a call, any other is confirmed by one stat in
+    /// `load_file` (the listing's metadata can lag a rename-published file).
+    Listing,
+    /// A name already in the table is trusted with no call; a new name is read, a missing one is
+    /// dropped (the history files under the narrowed promise).
+    Name,
 }
 
 /// What a directory of the campaign holds: its kind, which file names it reads, and how a record
 /// of it gives its id and what is kept with it.
 struct Dir<T, A> {
     record: RecordKind,
-    keep: fn(&str) -> bool,
     id_of: fn(&T) -> String,
     aux_of: fn(&T) -> A,
 }
 
 const NODES: Dir<Node, Rev> = Dir {
     record: RecordKind::Node,
-    keep: NodeId::is_valid,
     id_of: node_id_of,
     aux_of: rev::rev,
 };
 const COMMENTS: Dir<Comment, ()> = Dir {
     record: RecordKind::Comment,
-    keep: CommentId::is_valid,
     id_of: |c| c.id.to_string(),
     aux_of: |_| (),
 };
 const AMENDMENTS: Dir<Amendment, ()> = Dir {
     record: RecordKind::Amendment,
-    keep: AmendmentId::is_valid,
     id_of: |a| a.id.to_string(),
     aux_of: |_| (),
 };
@@ -187,40 +246,59 @@ fn load_file<T: Stored, A>(
     read_at: SystemTime,
     force: bool,
 ) -> Result<Loaded<T, A>, StoreError> {
+    crate::span!(crate::span::CALL, "load_file");
     let file = kind.record.logical_of_file(name);
-    let stat = match fs.stat(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
-        Err(e) => return Err(io_error(&file, &e)),
+    let stat = {
+        crate::span!(crate::span::IO, "load_file.stat");
+        match fs.stat(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
+            Err(e) => return Err(io_error(&file, &e)),
+        }
     };
     if !force
         && let Some(e) = prev
-        && e.stat == stat
-        && !e.racy
+        && kept(&e.stat, e.racy, &stat)
     {
         return Ok(Loaded::Kept);
     }
-    let bytes = match fs.read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
-        Err(e) => return Err(io_error(&file, &e)),
+    let bytes = {
+        crate::span!(let mut read = crate::span::IO, "load_file.read");
+        let bytes = match fs.read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
+            Err(e) => return Err(io_error(&file, &e)),
+        };
+        read.add_bytes(bytes.len());
+        bytes
     };
-    let sum = digest(&bytes);
+    let sum = {
+        crate::span!(
+            crate::span::COMPUTE,
+            "load_file.digest",
+            bytes = bytes.len()
+        );
+        digest(&bytes)
+    };
     let racy = is_racy(stat.mtime, read_at);
     if prev.is_some_and(|e| e.digest == sum) {
         return Ok(Loaded::Same(stat, racy));
     }
-    let decoded = decode::<T>(&file, &bytes)?;
+    let decoded = {
+        crate::span!(
+            crate::span::COMPUTE,
+            "load_file.decode",
+            bytes = bytes.len()
+        );
+        decode::<T>(&file, &bytes)?
+    };
     let stem = RecordKind::id_of_file(name).unwrap_or(name);
     let held = (kind.id_of)(&decoded.value);
-    if held != stem {
-        return Err(StoreError::invalid(
-            &file,
-            Rule::FileIdMismatch,
-            format!("the file is named {stem} and holds the id {held}"),
-        ));
-    }
-    let aux = (kind.aux_of)(&decoded.value);
+    check_stem(&file, stem, &held)?;
+    let aux = {
+        crate::span!(crate::span::COMPUTE, "load_file.rev");
+        (kind.aux_of)(&decoded.value)
+    };
     Ok(Loaded::New(Entry {
         record: decoded.value,
         aux,
@@ -238,14 +316,40 @@ fn sync_kind<T: Stored, A>(
     fs: &dyn Fs,
     root: &Path,
     kind: &Dir<T, A>,
+    check: Check,
     read_at: SystemTime,
     table: &mut Table<T, A>,
 ) -> Result<bool, StoreError> {
-    let names = listed(fs, root, kind.record, kind.keep)?;
+    crate::span!(crate::span::IO, "sync_kind");
+    let (names, listed_stats) = match check {
+        Check::Listing => listed_with_stat(fs, root, kind.record)?,
+        Check::Name => {
+            let mut names = listed_raw(fs, root, kind.record)?;
+            // The usual read finds the names it holds: nothing to load, drop or check. A name that is
+            // not the next one held is tested for the id syntax, by the predicate of the filter below,
+            // and a stray one (a `.DS_Store`, another writer's temp file) is passed over, so it costs
+            // one test and does not send the read through the filter and the merge.
+            let mut held = table.rows.iter().map(|(h, _)| h).peekable();
+            let unchanged = names.iter().all(|n| {
+                if held.peek() == Some(&n) {
+                    held.next();
+                    true
+                } else {
+                    !kind.record.is_record_file(n)
+                }
+            }) && held.peek().is_none();
+            if unchanged {
+                return Ok(false);
+            }
+            names.retain(|n| kind.record.is_record_file(n));
+            (names, Vec::new())
+        }
+        Check::Stat => (listed(fs, root, kind.record)?, Vec::new()),
+    };
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
     let mut i = 0;
-    for name in &names {
+    for (at, name) in names.iter().enumerate() {
         // Entries sorted before this name are no longer listed.
         let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
         if gone > 0 {
@@ -253,6 +357,20 @@ fn sync_kind<T: Stored, A>(
             changed = true;
         }
         let have = table.rows.get(i).is_some_and(|(n, _)| n == name);
+        let trusted = have
+            && match check {
+                Check::Stat => false,
+                Check::Name => true,
+                Check::Listing => table.rows.get(i).is_some_and(|(_, e)| {
+                    listed_stats
+                        .get(at)
+                        .is_some_and(|l| kept(&e.stat, e.racy, l))
+                }),
+            };
+        if trusted {
+            i += 1;
+            continue;
+        }
         path.push(name);
         let loaded = load_file(
             fs,
@@ -302,6 +420,41 @@ fn sync_kind<T: Stored, A>(
     Ok(changed)
 }
 
+/// Reads one file of a table from the disk whatever its entry says, and says whether the entry
+/// changed. A file that is gone is dropped; one that does not decode is dropped and fails.
+fn reread_file<T: Stored, A>(
+    fs: &dyn Fs,
+    root: &Path,
+    kind: &Dir<T, A>,
+    table: &mut Table<T, A>,
+    name: &str,
+    read_at: SystemTime,
+) -> Result<bool, StoreError> {
+    if !kind.record.is_record_file(name) {
+        return Ok(false);
+    }
+    let path = kind.record.dir_path(root).join(name);
+    match load_file(fs, &path, kind, name, table.get(name), read_at, true) {
+        Err(e) => {
+            table.take(name);
+            Err(e)
+        }
+        Ok(Loaded::Gone) => Ok(table.take(name)),
+        Ok(Loaded::Kept) => Ok(false),
+        Ok(Loaded::Same(stat, racy)) => {
+            if let Ok(i) = table.find(name) {
+                table.rows[i].1.stat = stat;
+                table.rows[i].1.racy = racy;
+            }
+            Ok(false)
+        }
+        Ok(Loaded::New(entry)) => {
+            table.put(name.to_owned(), entry);
+            Ok(true)
+        }
+    }
+}
+
 fn node_id_of(n: &Node) -> String {
     n.id().to_string()
 }
@@ -312,13 +465,112 @@ impl Entries {
     /// On an error the entries that were read stay, the one that failed is dropped, and the
     /// generation is bumped, so the next call starts from the files again.
     pub(crate) fn revalidate(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        self.walk(fs, root, [Check::Stat; 3])
+    }
+
+    /// The node check, the gap fallback of a read: the node files by listing and signature, the
+    /// history files by name; but when the git stamp moved, or a verification it started has not
+    /// completed, today's full [`Entries::revalidate`] once (the history guard).
+    pub(crate) fn revalidate_nodes(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        if self.git.as_mut().is_some_and(GitStamp::moved) {
+            self.verify_pending = true;
+        }
+        if self.verify_pending {
+            return self.verify_all(fs, root);
+        }
+        self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
+    }
+
+    /// Verifies every file against its signature, as [`Entries::revalidate`] does, and takes the git
+    /// stamp first so an operation that lands during the pass is seen by the next read. It stays pending until a pass
+    /// completes.
+    pub(crate) fn verify_all(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        if let Some(git) = self.git.as_mut() {
+            git.moved();
+        }
+        self.verify_pending = true;
+        self.revalidate(fs, root)?;
+        self.verify_pending = false;
+        Ok(())
+    }
+
+    /// The git stamp as last seen, before the files it guards were read; `[None, None]` when the
+    /// campaign is in no repository.
+    pub(crate) fn git_seen(&self) -> [Option<FileStat>; 2] {
+        self.git.as_ref().map_or([None, None], GitStamp::seen)
+    }
+
+    /// Arms the git stamp of the campaign at `root`, before the first walk.
+    pub(crate) fn watch_git(&mut self, root: &Path) {
+        self.git = GitStamp::find(root);
+    }
+
+    /// Arms the watcher on the campaign at `root`, before the first
+    /// walk, so a change between arming and the walk is seen twice and never zero times.
+    pub(crate) fn arm_watch(&mut self, root: &Path) {
+        self.watch = Some(Watch::arm(root));
+    }
+
+    /// The revalidation of a read: the files the OS reported changed are read again,
+    /// and nothing else is looked at. Any gap in the report (`watch/mod.rs`) runs the node check
+    /// ([`Entries::revalidate_nodes`]) instead. The git stamp is read on every read: with a healthy
+    /// watcher a move runs the node walk once, and a move together with a gap sets `verify_pending`, so
+    /// the node check verifies the history in full.
+    pub(crate) fn revalidate_notified(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+    ) -> Result<(), StoreError> {
+        let moved = self.git.as_mut().is_some_and(GitStamp::moved);
+        // `watch` is an `Option` (it is `None` until armed) and the lints deny
+        // `expect` and `unreachable!`, so the unarmed case runs the node check.
+        let Some(watch) = self.watch.as_mut() else {
+            self.verify_pending |= moved;
+            return self.revalidate_nodes(fs, root);
+        };
+        let polled = watch.poll(root);
+        let result = if polled.lost {
+            self.verify_pending |= moved;
+            self.revalidate_nodes(fs, root)
+        } else {
+            let reread = if polled.names.is_empty() {
+                Ok(())
+            } else {
+                self.reread(fs, root, &polled.names)
+            };
+            reread.and_then(|()| {
+                if moved {
+                    self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        if result.is_err()
+            && let Some(watch) = self.watch.as_mut()
+        {
+            watch.unsettled();
+        }
+        result
+    }
+
+    fn walk(&mut self, fs: &dyn Fs, root: &Path, checks: [Check; 3]) -> Result<(), StoreError> {
+        crate::span!(crate::span::CALL, "entries.revalidate");
         // One instant for the whole pass, taken before the first stat.
         let read_at = SystemTime::now();
         let mut changed = false;
+        let [nodes, comments, amendments] = checks;
         let result = (|| {
-            changed |= sync_kind(fs, root, &NODES, read_at, &mut self.nodes)?;
-            changed |= sync_kind(fs, root, &COMMENTS, read_at, &mut self.comments)?;
-            changed |= sync_kind(fs, root, &AMENDMENTS, read_at, &mut self.amendments)?;
+            changed |= sync_kind(fs, root, &NODES, nodes, read_at, &mut self.nodes)?;
+            changed |= sync_kind(fs, root, &COMMENTS, comments, read_at, &mut self.comments)?;
+            changed |= sync_kind(
+                fs,
+                root,
+                &AMENDMENTS,
+                amendments,
+                read_at,
+                &mut self.amendments,
+            )?;
             Ok(())
         })();
         // A failure part-way may have changed entries before it: count them.
@@ -337,41 +589,40 @@ impl Entries {
         root: &Path,
         ids: &BTreeSet<NodeId>,
     ) -> Result<(), StoreError> {
+        let files = ids
+            .iter()
+            .map(|id| (RecordKind::Node, RecordKind::Node.file_name(id)))
+            .collect();
+        self.reread(fs, root, &files)
+    }
+
+    /// [`Entries::reread_nodes`] for any files of the three directories, named: the files the OS
+    /// reported changed. A name that is not `<id>.json` of its directory is passed over.
+    pub(crate) fn reread(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+        files: &BTreeSet<(RecordKind, String)>,
+    ) -> Result<(), StoreError> {
         let read_at = SystemTime::now();
-        let mut path = RecordKind::Node.dir_path(root);
         let mut changed = false;
         let mut failed = None;
-        for id in ids {
-            let name = RecordKind::Node.file_name(id);
-            path.push(&name);
-            let loaded = load_file(
-                fs,
-                &path,
-                &NODES,
-                &name,
-                self.nodes.get(&name),
-                read_at,
-                true,
-            );
-            path.pop();
-            match loaded {
+        for (record, name) in files {
+            let step = match record {
+                RecordKind::Node => reread_file(fs, root, &NODES, &mut self.nodes, name, read_at),
+                RecordKind::Comment => {
+                    reread_file(fs, root, &COMMENTS, &mut self.comments, name, read_at)
+                }
+                RecordKind::Amendment => {
+                    reread_file(fs, root, &AMENDMENTS, &mut self.amendments, name, read_at)
+                }
+            };
+            match step {
+                Ok(c) => changed |= c,
                 Err(e) => {
-                    self.nodes.take(&name);
                     changed = true;
                     failed = Some(e);
                     break;
-                }
-                Ok(Loaded::Gone) => changed |= self.nodes.take(&name),
-                Ok(Loaded::Kept) => {}
-                Ok(Loaded::Same(stat, racy)) => {
-                    if let Ok(i) = self.nodes.find(&name) {
-                        self.nodes.rows[i].1.stat = stat;
-                        self.nodes.rows[i].1.racy = racy;
-                    }
-                }
-                Ok(Loaded::New(entry)) => {
-                    self.nodes.put(name, entry);
-                    changed = true;
                 }
             }
         }
@@ -381,74 +632,128 @@ impl Entries {
         failed.map_or(Ok(()), Err)
     }
 
+    /// Calls `f` for each file of `record`, in name order, with its signature, whether it is racy
+    /// and the digest of its bytes: what the snapshot keeps to tell later that a file changed.
+    pub(crate) fn each_file(
+        &self,
+        record: RecordKind,
+        mut f: impl FnMut(&str, &FileStat, bool, u64),
+    ) {
+        fn walk<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u64)) {
+            for (name, e) in &t.rows {
+                f(name, &e.stat, e.racy, e.digest);
+            }
+        }
+        match record {
+            RecordKind::Node => walk(&self.nodes, &mut f),
+            RecordKind::Comment => walk(&self.comments, &mut f),
+            RecordKind::Amendment => walk(&self.amendments, &mut f),
+        }
+    }
+
     /// Whether the derived views lag the entries.
     pub(crate) fn is_stale(&self) -> bool {
         self.generation != self.built
     }
 
-    /// Drops the entry of a path, so the next validation reads it.
+    /// Drops the entry of a path, so the next validation reads it. The watcher of the `Notify`
+    /// setting is told of the path as if the OS had reported it, because it reads nothing else.
     pub(crate) fn forget(&mut self, path: &str) {
-        let gone = match RecordKind::from_logical(path) {
-            Some((RecordKind::Node, n)) => self.nodes.take(n),
-            Some((RecordKind::Comment, n)) => self.comments.take(n),
-            Some((RecordKind::Amendment, n)) => self.amendments.take(n),
-            None => false,
+        let Some((record, name)) = RecordKind::from_logical(path) else {
+            return;
         };
+        let gone = match record {
+            RecordKind::Node => self.nodes.take(name),
+            RecordKind::Comment => self.comments.take(name),
+            RecordKind::Amendment => self.amendments.take(name),
+        };
+        if let Some(watch) = self.watch.as_mut() {
+            watch.reported(record, name);
+        }
         if gone {
             self.generation += 1;
+        }
+    }
+
+    /// Files changed that the watcher cannot have been told of yet, by this handle's own doing (a
+    /// recovery that redid a write): the next read runs the node check.
+    pub(crate) fn changed_unreported(&mut self) {
+        if let Some(watch) = self.watch.as_mut() {
+            watch.unsettled();
         }
     }
 
     /// Builds the derived views from the entries: the campaign, its revisions, the reverse index,
     /// the op index and the diagnostics of the files.
     pub(crate) fn build(&mut self, slug: &Name) -> Result<State, StoreError> {
-        let opened = Campaign::open(
+        crate::span!(crate::span::COMPUTE, "entries.build");
+        let opened = {
+            crate::span!(crate::span::COMPUTE, "entries.build.campaign");
+            Campaign::open(
+                self.nodes
+                    .values()
+                    .map(|e| e.record.clone())
+                    .collect::<Vec<_>>(),
+                slug,
+            )?
+        };
+        let campaign = opened.campaign;
+        let revs = {
+            crate::span!(crate::span::COMPUTE, "entries.build.revs");
             self.nodes
                 .values()
-                .map(|e| e.record.clone())
-                .collect::<Vec<_>>(),
-            slug,
-        )?;
-        let campaign = opened.campaign;
-        let revs = self
-            .nodes
-            .values()
-            .map(|e| (e.record.id().clone(), e.aux.clone()))
-            .collect();
-        let comments: BTreeMap<CommentId, Comment> = self
-            .comments
-            .values()
-            .map(|e| (e.record.id.clone(), e.record.clone()))
-            .collect();
-        let amendments: BTreeMap<AmendmentId, Amendment> = self
-            .amendments
-            .values()
-            .map(|e| (e.record.id.clone(), e.record.clone()))
-            .collect();
-        let mut file_diags: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
-        let all = self
-            .nodes
-            .values()
-            .flat_map(|e| &e.diags)
-            .chain(self.comments.values().flat_map(|e| &e.diags))
-            .chain(self.amendments.values().flat_map(|e| &e.diags));
-        for d in all {
+                .map(|e| (e.record.id().clone(), e.aux.clone()))
+                .collect()
+        };
+        let comments: BTreeMap<CommentId, Comment> = {
+            crate::span!(crate::span::COMPUTE, "entries.build.comments");
+            self.comments
+                .values()
+                .map(|e| (e.record.id.clone(), e.record.clone()))
+                .collect()
+        };
+        let amendments: BTreeMap<AmendmentId, Amendment> = {
+            crate::span!(crate::span::COMPUTE, "entries.build.amendments");
+            self.amendments
+                .values()
+                .map(|e| (e.record.id.clone(), e.record.clone()))
+                .collect()
+        };
+        let file_diags = {
+            crate::span!(crate::span::COMPUTE, "entries.build.file_diags");
+            let mut file_diags: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
+            let all = self
+                .nodes
+                .values()
+                .flat_map(|e| &e.diags)
+                .chain(self.comments.values().flat_map(|e| &e.diags))
+                .chain(self.amendments.values().flat_map(|e| &e.diags));
+            for d in all {
+                file_diags
+                    .entry(d.file.clone())
+                    .or_default()
+                    .push(d.clone());
+            }
             file_diags
-                .entry(d.file.clone())
-                .or_default()
-                .push(d.clone());
-        }
-        let reverse = ReverseIndex::build(
-            &campaign,
-            &comments.values().cloned().collect::<Vec<_>>(),
-            &amendments.values().cloned().collect::<Vec<_>>(),
-        );
-        let mut ops = OpIndex::default();
-        amendments.values().for_each(|a| ops.add_amendment(a));
-        comments.values().for_each(|c| ops.add_comment(c));
-        campaign
-            .nodes()
-            .for_each(|n| ops.replace_node(n.id(), Some(n)));
+        };
+        let reverse = {
+            crate::span!(crate::span::COMPUTE, "entries.build.reverse");
+            ReverseIndex::build(
+                &campaign,
+                &comments.values().cloned().collect::<Vec<_>>(),
+                &amendments.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        let ops = {
+            crate::span!(crate::span::COMPUTE, "entries.build.ops");
+            let mut ops = OpIndex::default();
+            amendments.values().for_each(|a| ops.add_amendment(a));
+            comments.values().for_each(|c| ops.add_comment(c));
+            campaign
+                .nodes()
+                .for_each(|n| ops.replace_node(n.id(), Some(n)));
+            ops
+        };
         self.built = self.generation;
         Ok(State {
             campaign,
@@ -593,6 +898,7 @@ impl CachedCampaign {
         slug: &Name,
         options: Options,
     ) -> Result<Self, StoreError> {
+        crate::span!(crate::span::CALL, "cached.open");
         Ok(Self {
             store: Store::open(root, slug, options)?,
         })
@@ -606,8 +912,90 @@ impl CachedCampaign {
     /// # Errors
     /// As [`CachedCampaign::open`].
     pub fn read(&mut self) -> Result<&Store, StoreError> {
+        crate::span!(crate::span::CALL, "cached.read");
         self.store.refresh()?;
         Ok(&self.store)
+    }
+
+    /// As [`CachedCampaign::read`], and every file is verified against its signature: a read
+    /// trusts the history files by name until a git operation is seen, so this is the read that sees a value-changing rewrite of one now.
+    /// `read_verified()?.diagnostics()` is the verified diagnostics.
+    ///
+    /// # Errors
+    /// As [`CachedCampaign::read`].
+    pub fn read_verified(&mut self) -> Result<&Store, StoreError> {
+        self.store.refresh_verified()?;
+        Ok(&self.store)
+    }
+
+    /// The view as of the last [`CachedCampaign::read`], without revalidating. Exposed to the
+    /// redesign's ceiling cells in profile builds only, so they time a read with its check removed
+    /// on the store's own handle; the default build's surface is unchanged. It is not a read: it
+    /// may lag the files by any amount.
+    #[cfg(feature = "profile")]
+    #[must_use]
+    pub fn read_unchecked_for_bench(&self) -> &Store {
+        &self.store
+    }
+
+    /// Raises `gap` on the watcher, as if the OS had reported it.
+    #[cfg(feature = "test-support")]
+    pub fn inject_gap(&mut self, gap: crate::watch::Gap) {
+        if let Some(w) = self.store.entries.watch.as_mut() {
+            w.inject(gap);
+        }
+    }
+
+    /// Drops the watcher, and makes arming it fail from now on: an
+    /// open that cannot arm.
+    #[cfg(feature = "test-support")]
+    pub fn refuse_watch(&mut self) {
+        if let Some(w) = self.store.entries.watch.as_mut() {
+            w.refuse();
+        }
+    }
+
+    /// Waits until the watcher has reported a marker file written in the root now, and with it
+    /// every change made before: a test that must read after the OS has delivered waits here, not
+    /// for a fixed time. Nothing the next read would take is taken.
+    ///
+    /// # Errors
+    /// The marker cannot be written, or was not reported within ten seconds.
+    #[cfg(feature = "delivery")]
+    pub fn await_delivery(&mut self) -> Result<(), String> {
+        let root = self.store.root().to_path_buf();
+        self.store
+            .entries
+            .watch
+            .as_mut()
+            .map_or(Ok(()), |w| w.await_delivery(&root))
+    }
+
+    /// Whether the handle holds an armed watcher.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn watching(&self) -> bool {
+        self.store.entries.watch.as_ref().is_some_and(Watch::armed)
+    }
+
+    /// Publishes the whole campaign to the shared snapshot `.rdm/snapshot` under the writer lock,
+    /// after reading it again.
+    ///
+    /// # Errors
+    /// `Locked`, `Io`, and as [`CachedCampaign::read`].
+    pub fn publish_snapshot(&mut self) -> Result<(), StoreError> {
+        crate::span!(crate::span::CALL, "cached.publish_snapshot");
+        self.store.publish_snapshot()
+    }
+
+    /// Publishes the whole campaign to `path`, after reading it again, with no lock: a rebuild
+    /// writes a side file that is renamed over `.rdm/snapshot` later.
+    pub(crate) fn publish_snapshot_to(
+        &mut self,
+        path: &Path,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.store.publish_snapshot_to(path, at_ms)
     }
 
     /// What the last recovery did.
@@ -624,6 +1012,7 @@ impl CachedCampaign {
     /// `Locked`, `NewerFormat` for an intent record newer than this binary, `Invalid` when a
     /// create finds other bytes where it must create a file, `Io`.
     pub fn recover(&mut self) -> Result<Recovered, StoreError> {
+        crate::span!(crate::span::CALL, "cached.recover");
         self.store.recover()
     }
 
@@ -633,6 +1022,7 @@ impl CachedCampaign {
     /// # Errors
     /// `Stale`, `Locked`, `NotFound`, `Invalid` with the rule that is broken, `Io`.
     pub fn replace(&mut self, req: Request<ReplaceOp>) -> Result<Receipt<Written>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.replace");
         self.store.replace(req)
     }
 
@@ -645,6 +1035,7 @@ impl CachedCampaign {
     /// `parent_not_directory`, `name_collision`, `root_count`, `root_name_mismatch`,
     /// `unvalidated_node`, `position_not_sibling`, `note_required`, a shape rule), `Io`.
     pub fn create(&mut self, req: Request<CreateOp>) -> Result<Receipt<Written>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.create");
         self.store.create(req)
     }
 
@@ -655,6 +1046,7 @@ impl CachedCampaign {
     /// `parent_not_directory`, `cycle`, `name_collision`, `position_not_sibling`,
     /// `root_delete_or_move`, `unvalidated_node`, `note_required`), `Io`.
     pub fn move_node(&mut self, req: Request<RelocateOp>) -> Result<Receipt<Written>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.move_node");
         self.store.move_node(req)
     }
 
@@ -668,6 +1060,7 @@ impl CachedCampaign {
         &mut self,
         req: Request<DeleteOp>,
     ) -> Result<Receipt<Deleted>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.delete_subtree");
         self.store.delete_subtree(req)
     }
 
@@ -676,6 +1069,7 @@ impl CachedCampaign {
     /// # Errors
     /// `Locked`, `NotFound` for a missing node, `Invalid` (`note_forbidden`), `Io`.
     pub fn comment(&mut self, req: Request<CommentOp>) -> Result<Receipt<Commented>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.comment");
         self.store.comment(req)
     }
 
@@ -687,6 +1081,7 @@ impl CachedCampaign {
     /// The first failing op as `InBatch { index, source }`; `Stale` for a stale
     /// `expected_tree_rev`; `Locked`; `Io`.
     pub fn batch(&mut self, req: Request<BatchOp>) -> Result<Receipt<Vec<OpResult>>, StoreError> {
+        crate::span!(crate::span::CALL, "cached.batch");
         self.store.batch(req)
     }
 }

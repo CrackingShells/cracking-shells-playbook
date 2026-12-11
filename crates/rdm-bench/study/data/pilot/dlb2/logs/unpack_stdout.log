@@ -1,0 +1,42 @@
+== unpack n160-h10-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n160-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+master=/home/user1/rdm-bench-home/masters/n160-h10-s20261204-gc6c094b823ae1805 files=2080 hash_tree_ns=22879493 hash_tree_us_per_file=11.00 working_copy_s=0.04
+rc=0 wall_s=.192533595
+== unpack n160-h1-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n160-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+master=/home/user1/rdm-bench-home/masters/n160-h1-s20261204-gc6c094b823ae1805 files=320 hash_tree_ns=4488205 hash_tree_us_per_file=14.03 working_copy_s=0.01
+rc=0 wall_s=.042129942
+== unpack n500-h10-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n500-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.1 s
+master=/home/user1/rdm-bench-home/masters/n500-h10-s20261204-gc6c094b823ae1805 files=6500 hash_tree_ns=31240941 hash_tree_us_per_file=4.81 working_copy_s=0.10
+rc=0 wall_s=.372244661
+== unpack n500-h1-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n500-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+master=/home/user1/rdm-bench-home/masters/n500-h1-s20261204-gc6c094b823ae1805 files=1000 hash_tree_ns=11599738 hash_tree_us_per_file=11.60 working_copy_s=0.03
+rc=0 wall_s=.098348935
+== unpack n1600-h10-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n1600-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.3 s
+master=/home/user1/rdm-bench-home/masters/n1600-h10-s20261204-gc6c094b823ae1805 files=20800 hash_tree_ns=96064251 hash_tree_us_per_file=4.62 working_copy_s=0.31
+rc=0 wall_s=1.006322838
+== unpack n1600-h1-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n1600-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.1 s
+master=/home/user1/rdm-bench-home/masters/n1600-h1-s20261204-gc6c094b823ae1805 files=3200 hash_tree_ns=30882376 hash_tree_us_per_file=9.65 working_copy_s=0.06
+rc=0 wall_s=.234893240
+== unpack n5000-h10-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n5000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.9 s
+master=/home/user1/rdm-bench-home/masters/n5000-h10-s20261204-gc6c094b823ae1805 files=65000 hash_tree_ns=319386504 hash_tree_us_per_file=4.91 working_copy_s=0.93
+rc=0 wall_s=3.171313861
+== unpack n5000-h1-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n5000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.1 s
+master=/home/user1/rdm-bench-home/masters/n5000-h1-s20261204-gc6c094b823ae1805 files=10000 hash_tree_ns=45748559 hash_tree_us_per_file=4.57 working_copy_s=0.15
+rc=0 wall_s=.507126369
+== unpack n16000-h10-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n16000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 2.9 s
+master=/home/user1/rdm-bench-home/masters/n16000-h10-s20261204-gc6c094b823ae1805 files=208000 hash_tree_ns=1067506713 hash_tree_us_per_file=5.13 working_copy_s=2.92
+rc=0 wall_s=10.331308475
+== unpack n16000-h1-s20261204-gc6c094b823ae1805
+rdm-bench: working copy /home/user1/rdm-bench-home/work/n16000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.5 s
+master=/home/user1/rdm-bench-home/masters/n16000-h1-s20261204-gc6c094b823ae1805 files=32000 hash_tree_ns=179141461 hash_tree_us_per_file=5.60 working_copy_s=0.46
+rc=0 wall_s=1.689749093
+UNPACK_DONE
+2.8G	/home/user1/rdm-bench-home

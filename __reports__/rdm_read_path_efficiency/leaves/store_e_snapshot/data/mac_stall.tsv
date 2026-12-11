@@ -1,0 +1,5 @@
+host	label	mode	run	depth	grace_ms	check	stall	pace	rate	readers	secs	reads	reads_per_s	retries	torn	failed	decode_errors	read_p50_us	read_p99_us	read_max_us	updates	updates_per_s	upd_p50_us	upd_p99_us	upd_max_us	stall_ms	mem_private_mb	mem_rss_sum_mb	mem_cache_mb	mem_total_once_mb	avail_delta_mb	load1
+mac	stress_g0_check	map	0	lookup	0	on	stall	0	0	30	20	38591973	1929599	253	0	0	0	4.1	8.2	1519439.9	1035667	51783	11.6	35.0	76159.1	0	49	4872	173	222	154	4.38
+mac	stress_g0_check	pos	0	lookup	0	on	stall	0	0	30	20	950339	47517	140	0	0	0	262.1	4194.3	1515784.8	148837	7442	32.6	1315.0	498944.6	0	46	192	173	219	-67	9.24
+mac	mutant_g0_nocheck	map	0	lookup	0	off	stall	0	0	30	20	40730137	2036507	0	255	0	0	4.1	8.2	1529989.8	1062732	53137	11.5	29.9	77379.6	0	49	4872	173	222	-466	18.23
+mac	mutant_g0_nocheck	pos	0	lookup	0	off	stall	0	0	30	20	1056691	52835	0	100	0	0	262.1	4194.3	1638046.4	210741	10537	29.5	1324.8	242046.0	0	46	192	173	219	-131	19.61

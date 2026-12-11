@@ -1,0 +1,5 @@
+host	label	mode	run	depth	grace_ms	check	stall	pace	rate	readers	secs	reads	reads_per_s	retries	torn	failed	decode_errors	read_p50_us	read_p99_us	read_max_us	updates	updates_per_s	upd_p50_us	upd_p99_us	upd_max_us	stall_ms	mem_private_mb	mem_rss_sum_mb	mem_cache_mb	mem_total_once_mb	avail_delta_mb	load1
+bicmsi	stress_g0_check	map	0	lookup	0	on	stall	0	0	30	20	26143544	1307177	184	0	0	0	8.2	16.4	1530631.0	266157	13308	50.0	1794.5	14123.4	0	38	4750	173	192	180	NaN
+bicmsi	stress_g0_check	pos	0	lookup	0	on	stall	0	0	30	20	501016	25051	14	0	0	0	1048.6	8388.6	1505378.2	17245	862	796.6	4614.9	19140.0	0	28	135	173	201	170	NaN
+bicmsi	mutant_g0_nocheck	pos	0	lookup	0	off	stall	0	0	30	20	600153	30008	0	31	0	0	524.3	8388.6	1504646.2	23340	1167	481.7	4388.6	12475.2	0	28	133	173	201	20	NaN
+bicmsi	mutant_g0_nocheck	map	0	lookup	0	off	stall	0	0	30	20	24070534	1203527	0	103	0	0	8.2	16.4	1508295.6	136363	6818	60.8	4618.2	26249.2	0	38	4753	173	192	35	NaN

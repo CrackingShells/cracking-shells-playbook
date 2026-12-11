@@ -64,6 +64,53 @@ pub trait Fs {
     /// The signature of a file ([`FileStat`]). A missing file is `NotFound`. No default: every
     /// implementation says what it reports.
     fn stat(&self, path: &Path) -> io::Result<FileStat>;
+    /// The names of a directory, sorted bytewise as [`Fs::list_dir`] gives them, each with its
+    /// signature as the listing reports it. A file that vanishes between the listing and its
+    /// signature is left out. The default lists and then statts every name; an implementation
+    /// whose listing carries the metadata (`RealFs` on Windows) returns it without a call per
+    /// file, and that metadata can lag the file (`store.md`, §Cache, the node check).
+    fn list_dir_stat(&self, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
+        list_then_stat(self, path)
+    }
+}
+
+/// The default body of [`Fs::list_dir_stat`]: [`Fs::list_dir`], then [`Fs::stat`] of each name.
+fn list_then_stat<F: Fs + ?Sized>(fs: &F, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
+    let mut rows = Vec::new();
+    for name in fs.list_dir(path)? {
+        match fs.stat(&path.join(&name)) {
+            Ok(stat) => rows.push((name, stat)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(rows)
+}
+
+/// The signature of a file from its metadata: what `RealFs::stat` and the listing of a directory
+/// report, and what the git stamp compares.
+pub(crate) fn file_stat(meta: &std::fs::Metadata) -> io::Result<FileStat> {
+    #[cfg(unix)]
+    let identity = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(unix)]
+    let ctime = Some((
+        std::os::unix::fs::MetadataExt::ctime(meta),
+        std::os::unix::fs::MetadataExt::ctime_nsec(meta),
+    ));
+    #[cfg(not(unix))]
+    let ctime = None;
+    #[cfg(not(unix))]
+    let identity = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    Ok(FileStat {
+        identity,
+        mtime: meta.modified()?,
+        size: meta.len(),
+        ctime,
+    })
 }
 
 /// One logged effect. Paths are relative to the root the `RecordingFs` was built with, so a
@@ -267,28 +314,27 @@ impl Fs for RealFs {
     }
 
     fn stat(&self, path: &Path) -> io::Result<FileStat> {
-        let meta = std::fs::metadata(path)?;
-        #[cfg(unix)]
-        let identity = std::os::unix::fs::MetadataExt::ino(&meta);
-        #[cfg(unix)]
-        let ctime = Some((
-            std::os::unix::fs::MetadataExt::ctime(&meta),
-            std::os::unix::fs::MetadataExt::ctime_nsec(&meta),
-        ));
-        #[cfg(not(unix))]
-        let ctime = None;
-        #[cfg(not(unix))]
-        let identity = meta
-            .created()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-        Ok(FileStat {
-            identity,
-            mtime: meta.modified()?,
-            size: meta.len(),
-            ctime,
-        })
+        file_stat(&std::fs::metadata(path)?)
+    }
+
+    #[cfg(windows)]
+    fn list_dir_stat(&self, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
+        // The enumeration of a directory on Windows already carries size and times, so
+        // `DirEntry::metadata` makes no call of its own.
+        let mut rows = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            match entry.metadata().and_then(|meta| file_stat(&meta)) {
+                Ok(stat) => rows.push((name, stat)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(rows)
     }
 }
 

@@ -1,0 +1,5 @@
+STEP matrix_on start 2026-12-08 14:00:49
+STEP matrix_on rc=0 end 2026-12-08 14:02:18
+STEP matrix_off start 2026-12-08 14:02:18
+STEP matrix_off rc=0 end 2026-12-08 14:02:51
+MAC_DONE

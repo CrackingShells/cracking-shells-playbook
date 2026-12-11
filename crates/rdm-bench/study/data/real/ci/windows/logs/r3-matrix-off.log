@@ -1,0 +1,11 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: working copy D:\a\cracking-shells-playbook\cracking-shells-playbook/.rdm-bench-home\work\n160-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.0 s
+no model: the cost table has no row for windows
+rdm-bench: working copy D:\a\cracking-shells-playbook\cracking-shells-playbook/.rdm-bench-home\work\n160-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.2 s
+rdm-bench: working copy D:\a\cracking-shells-playbook\cracking-shells-playbook/.rdm-bench-home\work\n1600-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.3 s
+rdm-bench: working copy D:\a\cracking-shells-playbook\cracking-shells-playbook/.rdm-bench-home\work\n1600-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 2.5 s
+jobs=14 sessions=7 host=windows build_profile=off failures=0 checkpoints=5 checkpoint_s=0.05

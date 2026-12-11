@@ -1,0 +1,73 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../dictionary.v1.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "a719dac9a040",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries ~/rdm-bench-a719dac9a040-on and -off on dlb2 (tag rdm-bench-pilot), origin real, --host dlb2 --filesystem ext4 --av-state na, no --window-s, gate-free (load_avg_1m recorded per row), n as the binary's grid (16 on battery and control_overhead rows). Two matrices (--run-id on, profile-on build, then --run-id off, profile-off build; run_id prefixes on-/off-) whose runs.csv, stages.csv and throughput.csv are concatenated by header in that order (logs/). dlb2: Ubuntu, ext4, i9-10940X, no antivirus. Two further matrices (--run-id ceil_uring: binary ~/rdm-bench-a719dac9a040-uring, --cell ceiling_list_statx_uring; --run-id ceil_alloc: the on binary with --bin-mimalloc ~/rdm-bench-a719dac9a040-mimalloc, --cell ceiling_decode_value_mimalloc) are appended by header, built from the same tag; the 12 rows excluded in the first two matrices for those cells are kept as attrition.",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "a719dac9a040",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries ~/rdm-bench-a719dac9a040-on and -off on dlb2 (tag rdm-bench-pilot), origin real, --host dlb2 --filesystem ext4 --av-state na, no --window-s, gate-free (load_avg_1m recorded per row), n as the binary's grid (16 on battery and control_overhead rows). Two matrices (--run-id on, profile-on build, then --run-id off, profile-off build; run_id prefixes on-/off-) whose runs.csv, stages.csv and throughput.csv are concatenated by header in that order (logs/). dlb2: Ubuntu, ext4, i9-10940X, no antivirus. Two further matrices (--run-id ceil_uring: binary ~/rdm-bench-a719dac9a040-uring, --cell ceiling_list_statx_uring; --run-id ceil_alloc: the on binary with --bin-mimalloc ~/rdm-bench-a719dac9a040-mimalloc, --cell ceiling_decode_value_mimalloc) are appended by header, built from the same tag; the 12 rows excluded in the first two matrices for those cells are kept as attrition.",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "a719dac9a040",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries ~/rdm-bench-a719dac9a040-on and -off on dlb2 (tag rdm-bench-pilot), origin real, --host dlb2 --filesystem ext4 --av-state na, no --window-s, gate-free (load_avg_1m recorded per row), n as the binary's grid (16 on battery and control_overhead rows). Two matrices (--run-id on, profile-on build, then --run-id off, profile-off build; run_id prefixes on-/off-) whose runs.csv, stages.csv and throughput.csv are concatenated by header in that order (logs/). dlb2: Ubuntu, ext4, i9-10940X, no antivirus. Two further matrices (--run-id ceil_uring: binary ~/rdm-bench-a719dac9a040-uring, --cell ceiling_list_statx_uring; --run-id ceil_alloc: the on binary with --bin-mimalloc ~/rdm-bench-a719dac9a040-mimalloc, --cell ceiling_decode_value_mimalloc) are appended by header, built from the same tag; the 12 rows excluded in the first two matrices for those cells are kept as attrition.",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+--- perf record
+Missing support for build id in kernel mmap events.
+Error:
+Failure to open event 'cpu/cycles/Pu' on PMU 'cpu' which will be removed.
+Access to performance monitoring and observability operations is limited.
+--- strace -c
+k=10
+median_ns=24187978.5
+syscall=list_dir calls=30 ns=8339326 bytes=0
+syscall=stat calls=20800 ns=227004764 bytes=0
+% time     seconds  usecs/call     calls    errors syscall
+------ ----------- ----------- --------- --------- ------------------
+ 39.18    0.090643           2     41605           statx
+ 18.51    0.042812           5      8389           openat
+ 12.53    0.028980           2     12487           read
+ 11.76    0.027197          13      2084           unlinkat
+  7.80    0.018051           2      8389           close
+  4.15    0.009608           4      2107           write
+  3.41    0.007890          46       168           getdents64
+  2.40    0.005541           2      2080           utimensat
+  0.05    0.000125           1        68           fstat
+  0.05    0.000117          23         5           munmap

@@ -1,0 +1,9 @@
+nonzero_steps=2000000 min_ns=16 p01_ns=17 median_ns=22 p99_ns=67 gcd_first100k_ns=1
+calls_per_nonzero_step=1.00
+instant_now_plus_elapsed_ns_per_pair=30.42 (acc 5304160)
+nonzero_steps=2000000 min_ns=16 p01_ns=17 median_ns=18 p99_ns=67 gcd_first100k_ns=1
+calls_per_nonzero_step=1.00
+instant_now_plus_elapsed_ns_per_pair=30.47 (acc 5330879)
+nonzero_steps=2000000 min_ns=16 p01_ns=17 median_ns=18 p99_ns=19 gcd_first100k_ns=1
+calls_per_nonzero_step=1.00
+instant_now_plus_elapsed_ns_per_pair=30.40 (acc 5272828)

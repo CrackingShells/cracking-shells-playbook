@@ -20,7 +20,7 @@ use rdm_engine::codec::encode;
 use rdm_engine::fs::{Durability, Effect, RealFs, RecordingFs};
 use rdm_engine::ids::{IdRng, MAX_COLLISIONS, MintError, mint_id};
 use rdm_engine::intent::{self, INTENT_FORMAT, Intent, IntentEffect};
-use rdm_engine::lock::WriterLock;
+use rdm_engine::lock::Lock;
 use rdm_engine::store::Options;
 use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::*;
@@ -487,8 +487,8 @@ fn stale_replace_changes_nothing() {
     // Bug caught: a write judged against what the cache holds instead of the disk. The cache `a`
     // holds the old revision of node 3 while the disk has moved on, as two actors leave it: another
     // handle replaced the node through the store, or an editor wrote in place at the same size and
-    // the signature hides it (a coarse-timestamp file system), which only the write's own read
-    // from the disk can see. The stale `expected_rev` would match the entry and the write would go
+    // the signature hides it (a coarse-timestamp file system) from a read on the fallback check
+    // (no watcher), which only the write's own read from the disk can see. The stale `expected_rev` would match the entry and the write would go
     // over the other actor's edit.
     type Make = fn(&Disk) -> (CachedCampaign, Rev);
     let rows: [(&str, Make, &str); 2] = [
@@ -517,6 +517,8 @@ fn stale_replace_changes_nothing() {
                 let mut a =
                     CachedCampaign::open(&disk.root, &name("demo"), options_with(frozen_stat()))
                         .unwrap();
+                // A watcher would report the edit; without one the read trusts the signature.
+                a.refuse_watch();
                 let old = a.read().unwrap().rev(&nid(3)).unwrap().clone();
                 rewrite_in_place(&disk.path(&file(3)), "a goal", "b goal");
                 assert_eq!(
@@ -2480,7 +2482,7 @@ fn open_on_a_path_that_does_not_exist_errors_and_creates_nothing() {
         "{refused:?}"
     );
     assert!(!tmp.path().join("typo").exists(), "nothing was created");
-    let lock = WriterLock::acquire(&missing, Duration::from_millis(50), b"x");
+    let lock = Lock::acquire(&missing, Duration::from_millis(50), b"x");
     assert!(lock.is_err(), "the lock does not create a missing root");
     assert!(
         !tmp.path().join("typo").exists(),
@@ -2934,7 +2936,7 @@ fn an_intent_newer_than_this_binary_refuses_recovery_and_every_write() {
 fn a_garbage_holder_record_gives_locked_with_no_holder_at_the_store() {
     let disk = Disk::new();
     disk.write_all(&base());
-    let held = WriterLock::acquire(&disk.root, Duration::from_secs(1), b"\xff garbage").unwrap();
+    let held = Lock::acquire(&disk.root, Duration::from_secs(1), b"\xff garbage").unwrap();
     let mut store = CachedCampaign::open(
         &disk.root,
         &name("demo"),

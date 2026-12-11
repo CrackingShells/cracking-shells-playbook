@@ -25,6 +25,19 @@ pub fn soak_cases(default: u32) -> u32 {
     u32::try_from(env_u64("PROPTEST_CASES", u64::from(default))).unwrap_or(default)
 }
 
+/// Waits until the watcher of `cache` has delivered what happened before now: a change made
+/// outside the handle reaches it after a delay of the OS's own (FSEvents: tens of milliseconds,
+/// longer behind a bulk change, `store.md`, §Cache), and a read made inside it does not see the
+/// change. Panics naming what was not delivered after ten seconds.
+pub fn after_delivery(cache: &mut rdm_engine::cache::CachedCampaign) {
+    cache.await_delivery().unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// As [`after_delivery`], for the watcher of a snapshot reader.
+pub fn reader_after_delivery(reader: &mut rdm_engine::snapshot::SnapshotReader) {
+    reader.await_delivery().unwrap_or_else(|e| panic!("{e}"));
+}
+
 pub const ROLE: &str = "RDM_CHILD_ROLE";
 pub const DIR: &str = "RDM_CHILD_DIR";
 
@@ -49,12 +62,20 @@ pub fn spawn_child(
     extra_env: &[(&str, &str)],
 ) -> ChildProc {
     let mut cmd = Command::new(std::env::current_exe().expect("current_exe"));
-    cmd.args([test_name, "--exact", "--nocapture", "--test-threads=1"])
-        .env(ROLE, role)
-        .env(DIR, dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+    // `--include-ignored`: a parent run with `--ignored` must still find its child, which carries
+    // the same `#[ignore]`.
+    cmd.args([
+        test_name,
+        "--exact",
+        "--include-ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(ROLE, role)
+    .env(DIR, dir)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::inherit());
     for (k, v) in extra_env {
         cmd.env(k, v);
     }

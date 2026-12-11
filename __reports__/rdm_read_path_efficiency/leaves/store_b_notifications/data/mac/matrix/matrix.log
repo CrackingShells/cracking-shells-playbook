@@ -1,0 +1,171 @@
+== warm_read_after_change 16000 10 check_nodes  13:32:45 13:32  up  5:11, 1 user, load averages: 2.82 3.87 5.49
+rdm-bench: master of 16000 nodes, history 10
+projected 38s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 2s (this host: walk 5.1 us a file, copy 0.0 us a file)
+  warm_read_after_change 16000x10: 3 runs, 36s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.09
+projected 38s against actual 1m (wall clock, ratio 2.02)
+  read: projected 35.8 s, actual 69.4 s
+   exit 0 13:34:31
+== warm_read_nochange 160 1 notify  13:34:31 13:34  up  5:13, 1 user, load averages: 2.18 3.29 5.07
+rdm-bench: master of 160 nodes, history 1
+projected 0s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 2.9 us a file, copy 0.0 us a file)
+  warm_read_nochange 160x1: 3 runs, 0s
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.00
+projected 0s against actual 0s (wall clock, ratio 1.52)
+  read: projected 0.1 s, actual 0.1 s
+   exit 0 13:34:32
+== warm_read_after_change 160 10 notify  13:34:32 13:34  up  5:13, 1 user, load averages: 2.08 3.25 5.05
+rdm-bench: master of 160 nodes, history 10
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.4 us a file, copy 0.0 us a file)
+  warm_read_after_change 160x10: 3 runs, 1s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.01
+projected 1s against actual 1m (wall clock, ratio 110.58)
+  read: projected 0.7 s, actual 73.5 s
+   exit 0 13:35:46
+== warm_read_nochange 16000 10 full  13:35:46 13:35  up  5:14, 1 user, load averages: 2.47 3.09 4.84
+rdm-bench: master of 16000 nodes, history 10
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.5 us a file, copy 0.0 us a file)
+  warm_read_nochange 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=1.14
+projected 1m against actual 1m (wall clock, ratio 1.32)
+  read: projected 64.6 s, actual 80.0 s
+   exit 0 13:37:45
+== tree_rev 1600 10 notify  13:37:45 13:37  up  5:16, 1 user, load averages: 2.57 3.01 4.58
+rdm-bench: master of 1600 nodes, history 10
+projected 3s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 5.0 us a file, copy 0.0 us a file)
+  tree_rev 1600x10: 3 runs, 3s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.08
+projected 3s against actual 6s (wall clock, ratio 1.93)
+  read: projected 3.0 s, actual 5.3 s
+   exit 0 13:37:55
+== warm_read_nochange 16000 10 check_nodes  13:37:55 13:37  up  5:16, 1 user, load averages: 3.05 3.09 4.59
+rdm-bench: master of 16000 nodes, history 10
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.6 us a file, copy 0.0 us a file)
+  warm_read_nochange 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=1.17
+projected 1m against actual 1m (wall clock, ratio 0.97)
+  read: projected 64.6 s, actual 56.6 s
+   exit 0 13:39:31
+== tree_rev 16000 10 check_nodes  13:39:31 13:39  up  5:18, 1 user, load averages: 3.10 3.09 4.43
+rdm-bench: master of 16000 nodes, history 10
+projected 34s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.8 us a file, copy 0.0 us a file)
+  tree_rev 16000x10: 3 runs, 33s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.17
+projected 34s against actual 1m (wall clock, ratio 1.89)
+  read: projected 32.8 s, actual 57.2 s
+   exit 0 13:41:07
+== warm_read_nochange 160 10 notify  13:41:07 13:41  up  5:20, 1 user, load averages: 1.88 2.67 4.12
+rdm-bench: master of 160 nodes, history 10
+projected 0s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 4.2 us a file, copy 0.0 us a file)
+  warm_read_nochange 160x10: 3 runs, 0s
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.01
+projected 0s against actual 1s (wall clock, ratio 1.53)
+  read: projected 0.4 s, actual 0.4 s
+   exit 0 13:41:08
+== warm_read_after_change 16000 10 full  13:41:08 13:41  up  5:20, 1 user, load averages: 1.88 2.67 4.12
+rdm-bench: master of 16000 nodes, history 10
+projected 38s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 2s (this host: walk 5.2 us a file, copy 0.0 us a file)
+  warm_read_after_change 16000x10: 3 runs, 36s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.12
+projected 38s against actual 1m (wall clock, ratio 2.63)
+  read: projected 35.8 s, actual 93.1 s
+   exit 0 13:43:20
+== warm_read_nochange 16000 10 notify  13:43:20 13:43  up  5:22, 1 user, load averages: 3.31 2.88 3.98
+rdm-bench: master of 16000 nodes, history 10
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.3 us a file, copy 0.0 us a file)
+  warm_read_nochange 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=1.13
+projected 1m against actual 59s (wall clock, ratio 0.90)
+  read: projected 64.6 s, actual 52.4 s
+   exit 0 13:44:50
+== tree_rev 160 10 notify  13:44:50 13:44  up  5:23, 1 user, load averages: 2.05 2.53 3.73
+rdm-bench: master of 160 nodes, history 10
+projected 0s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.8 us a file, copy 0.0 us a file)
+  tree_rev 160x10: 3 runs, 0s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.01
+projected 0s against actual 1s (wall clock, ratio 2.12)
+  read: projected 0.3 s, actual 0.4 s
+   exit 0 13:44:52
+== warm_read_nochange 1600 1 notify  13:44:52 13:44  up  5:23, 1 user, load averages: 2.05 2.53 3.73
+rdm-bench: master of 1600 nodes, history 1
+projected 1s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.7 us a file, copy 0.0 us a file)
+  warm_read_nochange 1600x1: 3 runs, 1s
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.01
+projected 1s against actual 1s (wall clock, ratio 1.68)
+  read: projected 0.6 s, actual 0.8 s
+   exit 0 13:44:53
+== tree_rev 16000 10 notify  13:44:53 13:44  up  5:23, 1 user, load averages: 2.05 2.53 3.73
+rdm-bench: master of 16000 nodes, history 10
+projected 35s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 2s (this host: walk 8.6 us a file, copy 0.0 us a file)
+  tree_rev 16000x10: 3 runs, 33s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.13
+projected 35s against actual 59s (wall clock, ratio 1.72)
+  read: projected 32.8 s, actual 51.7 s
+   exit 0 13:46:24
+== warm_read_nochange 1600 10 notify  13:46:24 13:46  up  5:25, 1 user, load averages: 2.77 2.63 3.64
+rdm-bench: master of 1600 nodes, history 10
+projected 4s (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.6 us a file, copy 0.0 us a file)
+  warm_read_nochange 1600x10: 3 runs, 4s
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=0.08
+projected 4s against actual 6s (wall clock, ratio 1.62)
+  read: projected 3.6 s, actual 5.2 s
+   exit 0 13:46:34
+== warm_read_after_change 1600 10 notify  13:46:34 13:46  up  5:25, 1 user, load averages: 2.79 2.63 3.64
+rdm-bench: master of 1600 nodes, history 10
+projected 4s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 3.7 us a file, copy 0.0 us a file)
+  warm_read_after_change 1600x10: 3 runs, 4s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.08
+projected 4s against actual 59s (wall clock, ratio 13.64)
+  read: projected 4.1 s, actual 58.2 s
+   exit 0 13:47:33
+== tree_rev 16000 10 full  13:47:33 13:47  up  5:26, 1 user, load averages: 2.31 2.53 3.53
+rdm-bench: master of 16000 nodes, history 10
+projected 34s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.2 us a file, copy 0.0 us a file)
+  tree_rev 16000x10: 3 runs, 33s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.18
+projected 34s against actual 1m (wall clock, ratio 2.59)
+  read: projected 32.8 s, actual 80.9 s
+   exit 0 13:49:32
+== warm_read_after_change 16000 10 notify  13:49:32 13:49  up  5:28, 1 user, load averages: 2.81 2.50 3.37
+rdm-bench: master of 16000 nodes, history 10
+projected 38s (1 cells, 3 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 2s (this host: walk 5.5 us a file, copy 0.0 us a file)
+  warm_read_after_change 16000x10: 3 runs, 36s
+jobs=3 sessions=3 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=1.18
+projected 38s against actual 1m (wall clock, ratio 2.55)
+  read: projected 35.8 s, actual 90.0 s
+   exit 0 13:51:42
+== warm_read_nochange 16000 10 notify _stamp 13:51:42 13:51  up  5:30, 1 user, load averages: 2.63 2.46 3.22
+rdm-bench: master of 16000 nodes, history 10
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 5.5 us a file, copy 0.0 us a file)
+  warm_read_nochange 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=1.14
+projected 1m against actual 59s (wall clock, ratio 0.89)
+  read: projected 64.6 s, actual 51.7 s
+   exit 0 13:53:13
+== warm_read_nochange 16000 10 check_nodes _stamp 13:53:13 13:53  up  5:32, 1 user, load averages: 4.11 2.81 3.26
+rdm-bench: master of 16000 nodes, history 10
+projected 1m (1 cells, 3 runs; 0% of the seconds from E rows, 0% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 2s (this host: walk 9.1 us a file, copy 0.0 us a file)
+  warm_read_nochange 16000x10: 3 runs, 1m
+jobs=3 sessions=3 host=mac build_profile=off failures=0 checkpoints=1 checkpoint_s=3.83
+projected 1m against actual 1m (wall clock, ratio 1.03)
+  read: projected 64.6 s, actual 57.4 s
+   exit 0 13:54:53

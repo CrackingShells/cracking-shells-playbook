@@ -1,0 +1,635 @@
+# Who may change what, for the rdm-read-path campaign.
+#
+# One entry per leaf of `__roadmap__/rdm-read-path/` (`kind = "leaf"`) and per detached session
+# group (`kind = "session"`). `hygiene.py <name>` holds a branch's diff to that entry's globs, and
+# `hygiene.py --check-ownership` asserts that the globs of one level never overlap (which is what
+# makes the siblings of a level race-free) and that every leaf has an entry.
+#
+# Globs are relative to the repository root: `*` stays within a directory, `**` crosses
+# directories. Every leaf also owns its reports directory. The leaf's roadmap file and its status
+# belong to the coordinator (`dirtree-rdm`), and Cargo.toml, Cargo.lock and the analysis project's
+# pyproject.toml and uv.lock belong to no leaf: a new dependency goes through the coordinator.
+# `scaffold` is level 0: it is the base every other level builds on.
+
+[owner.scaffold]
+kind = "leaf"
+level = 0
+globs = [
+    "Cargo.lock",
+    "crates/stichotrope-rs/**",
+    "crates/rdm-engine/Cargo.toml",
+    "crates/rdm-engine/src/span.rs",
+    "crates/rdm-engine/src/lib.rs",
+    "crates/rdm-bench/**",
+    ".gitignore",
+    "probes/**",
+    ".github/workflows/rust.yml",
+    "__reports__/rdm_read_path_efficiency/leaves/scaffold/**",
+]
+
+[owner.profiler_crate]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/stichotrope-rs/src/**",
+    "crates/stichotrope-rs/tests/**",
+    "crates/stichotrope-rs/README.md",
+    "__reports__/rdm_read_path_efficiency/leaves/profiler_crate/**",
+]
+
+[owner.engine_spans]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/rdm-engine/src/span_sites.rs",
+    "crates/rdm-engine/src/lib.rs",
+    "crates/rdm-engine/src/cache.rs",
+    "crates/rdm-engine/src/store.rs",
+    "crates/rdm-engine/src/rev.rs",
+    "crates/rdm-engine/src/write.rs",
+    "crates/rdm-engine/src/lock.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/engine_spans/**",
+]
+
+[owner.bench_generator]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/rdm-bench/src/generator.rs",
+    "crates/rdm-bench/tests/generator.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/bench_generator/**",
+]
+
+[owner.bench_cells]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/src/cells/**",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/check_coverage.py",
+    "__reports__/rdm_read_path_efficiency/leaves/bench_cells/**",
+]
+
+[owner.analysis_battery]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/load.py",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/rdm_analysis/sizing.py",
+    "crates/rdm-bench/analysis/tests/test_battery.py",
+    "crates/rdm-bench/study/manifest*.json",
+    "crates/rdm-bench/study/dictionary*.json",
+    "crates/rdm-bench/study/data/sample/**",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_battery/**",
+]
+
+[owner.analysis_simulator]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/study/planted.json",
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
+    "crates/rdm-bench/study/data/simulated/**",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_simulator/**",
+]
+
+[owner.probe_notifications]
+kind = "leaf"
+level = 1
+globs = [
+    "probes/notifications/**",
+    "__reports__/rdm_read_path_efficiency/leaves/probe_notifications/**",
+]
+
+[owner.seams]
+kind = "leaf"
+level = 2
+globs = [
+    "crates/rdm-bench/tests/seams.rs",
+    "crates/rdm-bench/study/seams.py",
+    "__reports__/rdm_read_path_efficiency/leaves/seams/**",
+]
+
+[owner.analysis_figures]
+kind = "leaf"
+level = 2
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/tests/test_figures.py",
+    "crates/rdm-bench/study/figures/*.png",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_figures/**",
+]
+
+[owner.probe_amendment_rewrites]
+kind = "leaf"
+level = 2
+globs = [
+    "probes/amendment_rewrites/**",
+    "__reports__/rdm_read_path_efficiency/leaves/probe_amendment_rewrites/**",
+]
+
+[owner.cells_ceilings]
+kind = "leaf"
+level = 2
+globs = [
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/cells_ceilings/**",
+]
+
+# Amendment A2 (2026-12-07): the harness redesign. `harness/` leaves are level 3 and `harness/joined/`
+# is level 4; the pilot and everything below it move down two levels (pilot 5 ... architecture_report 8).
+# These entries share files with done leaves of other levels (seams.py, matrix.rs ...) because the
+# overlap check is per level.
+
+[owner.bench_generator_shards]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/src/generator.rs",
+    "crates/rdm-bench/tests/generator.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/bench_generator_shards/**",
+]
+
+[owner.cells_ceilings_wide]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/tests/ceilings_wide.rs",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/tests/test_figures.py",
+    # Coordinator, 2026-12-07: the registry's count literal, its UNSUPPORTED table and the
+    # dictionary's `path` and `ceiling_mode` enumerations must take the six new cells for the
+    # leaf's own gate and the level's `cargo test --workspace` to pass (cells_ceilings_wide
+    # report, findings 1 and 3). bench_sessions (level 4) starts from them.
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/dictionary*.json",
+    "__reports__/rdm_read_path_efficiency/leaves/cells_ceilings_wide/**",
+]
+
+[owner.analysis_load_sensitivity]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/load.py",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/analysis/tests/test_battery.py",
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
+    "crates/rdm-bench/study/planted.json",
+    "crates/rdm-bench/study/manifest*.json",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_load_sensitivity/**",
+]
+
+[owner.seams_gate_free]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/tests/seams.rs",
+    "crates/rdm-bench/study/seams.py",
+    "__reports__/rdm_read_path_efficiency/leaves/seams_gate_free/**",
+]
+
+[owner.cost_model]
+kind = "leaf"
+level = 3
+globs = [
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/host_probe.py",
+    "crates/rdm-bench/study/host_probe.ps1",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/cost_table.csv",
+    "__reports__/rdm_read_path_efficiency/leaves/cost_model/**",
+]
+
+[owner.bench_sessions]
+kind = "leaf"
+level = 4
+globs = [
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/controls.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/check_coverage.py",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/dictionary*.json",
+    "crates/rdm-bench/study/data/sample/**",
+    "crates/rdm-bench/study/data/simulated/**",
+    # Coordinator, 2026-12-08 (design note D1): one copy of the process scan, shared by the matrix
+    # and the seams test through `#[path]`; the interim builders filter of seams.py goes with GATES.
+    "crates/rdm-bench/src/builders.rs",
+    "crates/rdm-bench/tests/seams.rs",
+    "crates/rdm-bench/study/seams.py",
+    "__reports__/rdm_read_path_efficiency/leaves/bench_sessions/**",
+]
+
+[owner.pilot]
+kind = "leaf"
+level = 5
+globs = [
+    "crates/rdm-bench/study/data/pilot/**",
+    "crates/rdm-bench/study/manifest.json",
+    "__reports__/rdm_read_path_efficiency/leaves/pilot/**",
+    # Amendment A3 (Eliott, 2026-12-08): Step 2b re-fits the cost model before the tag.
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/cost_table.csv",
+    # Amendment A5 (Eliott, 2026-12-08): n = 16 written into the grid before the tag.
+    "crates/rdm-bench/study/cells_expected.csv",
+]
+
+[owner.harness_pilot_fixes]
+kind = "leaf"
+level = 5
+# Amendment A4 (Eliott, 2026-12-08): the pilot's two harness defects, fixed before its tag.
+globs = [
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "__reports__/rdm_read_path_efficiency/leaves/harness_pilot_fixes/**",
+]
+
+[owner.grid_ci_rows]
+kind = "leaf"
+level = 4
+globs = [
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "__reports__/rdm_read_path_efficiency/leaves/grid_ci_rows/**",
+]
+
+[owner.run_mac]
+kind = "leaf"
+level = 6
+globs = [
+    "crates/rdm-bench/study/data/real/mac/**",
+    "__reports__/rdm_read_path_efficiency/leaves/run_mac/**",
+]
+
+[owner.run_dlb2]
+kind = "leaf"
+level = 6
+globs = [
+    "crates/rdm-bench/study/data/real/dlb2/**",
+    "__reports__/rdm_read_path_efficiency/leaves/run_dlb2/**",
+]
+
+[owner.run_bicmsi]
+kind = "leaf"
+level = 6
+globs = [
+    "crates/rdm-bench/study/data/real/bicmsi/**",
+    "__reports__/rdm_read_path_efficiency/leaves/run_bicmsi/**",
+]
+
+[owner.run_ci]
+kind = "leaf"
+level = 6
+globs = [
+    ".github/workflows/rust.yml",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/data/real/ci/**",
+    "__reports__/rdm_read_path_efficiency/leaves/run_ci/**",
+]
+
+[owner.analysis_truth]
+kind = "leaf"
+level = 6
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/truth.py",
+    "crates/rdm-bench/analysis/tests/test_truth.py",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_truth/**",
+]
+
+[owner.findings_report]
+kind = "leaf"
+level = 7
+globs = [
+    "crates/rdm-bench/study/regenerate_findings.py",
+    "__reports__/rdm_read_path_efficiency/06-findings_baseline_v0.md",
+    "crates/rdm-bench/study/figures/real/**",
+    # Amendment A5 (Eliott, 2026-12-08): the battery's fitted line in the log-log figure.
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/tests/**",
+    "__reports__/rdm_read_path_efficiency/leaves/findings_report/**",
+]
+
+[owner.architecture_report]
+kind = "leaf"
+level = 8
+globs = [
+    "__reports__/rdm_read_path_efficiency/07-architecture_read_path_v0.md",
+    "__reports__/rdm_read_path_efficiency/leaves/architecture_report/**",
+]
+
+[owner.rdm-profiler]
+kind = "session"
+level = 1
+globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-profiler.md"]
+
+[owner.rdm-bench]
+kind = "session"
+level = 1
+globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-bench.md"]
+
+[owner.rdm-analysis]
+kind = "session"
+level = 1
+globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-analysis.md"]
+
+[owner.rdm-probes]
+kind = "session"
+level = 1
+globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-probes.md"]
+
+[owner.rdm-run-dlb2]
+kind = "session"
+level = 6
+globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-run-dlb2.md"]
+
+[owner.rdm-run-bicmsi]
+kind = "session"
+level = 6
+globs = ["__reports__/rdm_read_path_efficiency/sessions/rdm-run-bicmsi.md"]
+
+[owner.store_read_setting]
+kind = "leaf"
+level = 9
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    ".github/workflows/rust.yml",
+    "__reports__/rdm_read_path_efficiency/leaves/store_read_setting/**",
+]
+
+[owner.snapshot_probe]
+kind = "leaf"
+level = 9
+globs = [
+    "probes/snapshot/**",
+    "__reports__/rdm_read_path_efficiency/leaves/snapshot_probe/**",
+]
+
+[owner.probe_notifications_linux_fix]
+kind = "leaf"
+level = 9
+globs = [
+    "probes/notifications/**",
+    "__reports__/rdm_read_path_efficiency/leaves/probe_notifications_linux_fix/**",
+]
+
+[owner.store_a_check]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__design__/rdm/store.md",
+    # Granted at the design review: the bench's counting Fs must forward the new listing-with-metadata
+    # method, or the Windows form is never timed, and the warm read's expected calls depend on the read
+    # setting. Both were harness_rerun_fixes's files, done at a1a5ab64.
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/src/cells/read.rs",
+    # Passed from ceilings_redesign (done at bc12ca92): read_setting.allowed_values must equal ReadPath::ALL.
+    "crates/rdm-bench/study/dictionary.json",
+    "__reports__/rdm_read_path_efficiency/leaves/store_a_check/**",
+]
+
+[owner.ceilings_redesign]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    # Passed from harness_rerun_fixes after it merged (a1a5ab64): the registry in mod.rs and the
+    # tests in tests/cells.rs bind the cells to the grid and the dictionary, so the three ceiling
+    # cells, their grid and cost rows and their dictionary values land in one change.
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/cost_table.csv",
+    # Also passed on after the harness merged: the grid's per-host count test in matrix.rs, and
+    # budget.py, which must emit the ceilings' bic-msi 16 000 rows itself.
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    # Passed from analysis_gain_lens (done at 82cf26bc) at the merge review: the simulator plants a base, a
+    # slope and stage weights per cell of cells_expected.csv, so the three new cells need theirs.
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    # Eliott, 2026-12-10 ("You can proceed"): the simulator reads the committed planted values and
+    # raises on a cell without them, so the three new cells' 45 lines are regenerated here.
+    "crates/rdm-bench/study/planted.json",
+    # Coordinator, at the same review: the figures name each ceiling's today path, and the robust
+    # scenario's seed moves only by the rule in the hand-back (rate measured first, seed fixed a priori).
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/study/manifest.sim_robust.json",
+    # Coordinator, at the 50-seed measurement: the slope check's fixed 0.08 fails 26 of 50 robust seeds
+    # even before this leaf's cells, so its tolerance is recalibrated from each fit's standard error.
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
+    "__reports__/rdm_read_path_efficiency/leaves/ceilings_redesign/**",
+]
+
+[owner.harness_rerun_fixes]
+kind = "leaf"
+level = 10
+globs = [
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    "crates/rdm-bench/src/cells/controls.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/builders.rs",
+    "crates/rdm-bench/study/dictionary.stages.json",
+    "crates/rdm-bench/study/dictionary.throughput.json",
+    "crates/rdm-bench/study/manifest.json",
+    "crates/rdm-bench/study/manifest.sim_null.json",
+    "crates/rdm-bench/study/manifest.sim_effect.json",
+    "crates/rdm-bench/study/check_coverage.py",
+    # Granted at the design review: the runs dictionary gains two variables, so the baseline data
+    # keep a frozen copy of the dictionary they were taken under. Their manifests name it; the
+    # measured files are not touched. The sample is the main manifest's example and follows it.
+    "crates/rdm-bench/study/data/dictionary.v1.json",
+    "crates/rdm-bench/study/data/pilot/manifest.json",
+    "crates/rdm-bench/study/data/real/*/manifest.json",
+    "crates/rdm-bench/study/data/real/ci/*/manifest.json",
+    "crates/rdm-bench/study/data/sample/**",
+    "__reports__/rdm_read_path_efficiency/leaves/harness_rerun_fixes/**",
+]
+
+[owner.analysis_gain_lens]
+kind = "leaf"
+level = 10
+globs = [
+    # Done at 82cf26bc; the simulator passed to ceilings_redesign (below), the rest stays here.
+    "crates/rdm-bench/analysis/rdm_analysis/[!s]*.py",
+    "crates/rdm-bench/analysis/rdm_analysis/sizing.py",
+    "crates/rdm-bench/analysis/tests/test_[!s]*.py",
+    "crates/rdm-bench/analysis/pyproject.toml",
+    "crates/rdm-bench/analysis/uv.lock",
+    "crates/rdm-bench/study/manifest.sim_gain*.json",
+    "__reports__/rdm_read_path_efficiency/leaves/analysis_gain_lens/**",
+]
+
+[owner.store_b_notifications]
+kind = "leaf"
+level = 11
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__design__/rdm/store.md",
+    # Granted at the design go (Eliott's decisions, 2026-12-10), from store_a_check (done at 485a8238): a new
+    # ReadPath variant must be matched in the warm read's expected calls, and read_setting.allowed_values
+    # must equal ReadPath::ALL.
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/study/dictionary.json",
+    "__reports__/rdm_read_path_efficiency/leaves/store_b_notifications/**",
+]
+
+[owner.store_e_snapshot]
+kind = "leaf"
+level = 12
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__design__/rdm/store.md",
+    "__reports__/rdm_read_path_efficiency/leaves/store_e_snapshot/**",
+    # Eliott, 2026-12-10: compare a mapped read with a positional read (no unsafe, no new
+    # dependency) before choosing; the comparison probe lives here and is deleted after.
+    "probes/snapshot_read/**",
+    # Granted at the build hand-back (c404bfbf), as for the earlier read settings: a new ReadPath variant
+    # must be matched in the warm read's expected calls, and read_setting.allowed_values must equal ReadPath::ALL.
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/study/dictionary.json",
+    # Granted at the step 3 go: the 30-reader cell must open a SnapshotReader under read_setting=snapshot
+    # (a CachedCampaign would time the 1 GB handle E removes), and the write cells may need the same arm.
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    # Granted at the step 3 hand-back (72d86f33): a write cell under a read path other than full is held
+    # to its signature's effect calls only, since the stats, listings and reads it makes are that path's.
+    "crates/rdm-bench/src/cells/mod.rs",
+]
+
+[owner.p1_rerun_after_ab]
+kind = "leaf"
+level = 12
+globs = [
+    "crates/rdm-bench/study/data/p1_after_ab/**",
+    "__reports__/rdm_read_path_efficiency/leaves/p1_rerun_after_ab/**",
+]
+
+[owner.store_d_typed_decode]
+kind = "leaf"
+level = 13
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__reports__/rdm_read_path_efficiency/leaves/store_d_typed_decode/**",
+]
+
+[owner.store_e_incremental_publish]
+kind = "leaf"
+level = 13
+globs = [
+    # Amendment A7 (Eliott, 2026-12-11): the writer patches the shared snapshot in place on a structural write.
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "__reports__/rdm_read_path_efficiency/leaves/store_e_incremental_publish/**",
+]
+
+[owner.rerun_mac]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/mac/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_mac/**",
+]
+
+[owner.rerun_dlb2]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/dlb2/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_dlb2/**",
+]
+
+[owner.rerun_bicmsi]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/bicmsi/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_bicmsi/**",
+]
+
+[owner.rerun_ci]
+kind = "leaf"
+level = 14
+globs = [
+    "crates/rdm-bench/study/data/real_redesign/ci/**",
+    "__reports__/rdm_read_path_efficiency/leaves/rerun_ci/**",
+]
+
+[owner.findings_redesign]
+kind = "leaf"
+level = 15
+globs = [
+    "__reports__/rdm_read_path_efficiency/09-findings_redesign_v0.md",
+    "crates/rdm-bench/study/regenerate_findings.py",
+    "crates/rdm-bench/study/figures/redesign/**",
+    "__reports__/rdm_read_path_efficiency/leaves/findings_redesign/**",
+]
+
+[owner.architecture_v1]
+kind = "leaf"
+level = 16
+globs = [
+    "__reports__/rdm_read_path_efficiency/10-architecture_read_path_v1.md",
+    "__reports__/rdm_read_path_efficiency/leaves/architecture_v1/**",
+]
+
+[owner.prune_to_chosen_mix]
+kind = "leaf"
+level = 17
+globs = [
+    "crates/rdm-engine/src/**",
+    "crates/rdm-engine/tests/**",
+    "crates/rdm-bench/src/**",
+    ".github/workflows/rust.yml",
+    "__design__/rdm/store.md",
+    "__reports__/rdm_read_path_efficiency/leaves/prune_to_chosen_mix/**",
+    # Eliott, 2026-12-11: forced by deleting the read setting (a warm read makes no fs call; the
+    # coverage check's default setting).
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/check_coverage.py",
+    # Eliott, 2026-12-11: forced by deleting control_planted_stat, a cell that cannot fire on the
+    # one path (its grid rows, pinned budget totals and planted-delay tests).
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/cost_table.csv",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/tests/seams.rs",
+    # Eliott, 2026-12-11: the last file the boundary map found (the cell's grid role and the
+    # dropped settle_copy read in the per-rep price).
+    "crates/rdm-bench/study/budget.py",
+    # Eliott, 2026-12-11: the `delivery` feature the bench needs as proof that a restore's
+    # notifications arrived (off in the product build, guarded by the default-build check).
+    "crates/rdm-engine/Cargo.toml",
+    "crates/rdm-bench/Cargo.toml",
+    "crates/rdm-bench/study/check_default_build.py",
+    # Eliott, 2026-12-12 ("we never keep duplicated code unless there is a very strong engineering
+    # reason"): the one home of a test helper tests/cells.rs and tests/seams.rs both need.
+    "crates/rdm-bench/tests/common/mod.rs",
+]

@@ -1,0 +1,23 @@
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/seams.rs (/home/user1/rdm-dev-target/release/build/rdm-bench/67dc8e3aa5884119/out/seams-67dc8e3aa5884119)
+
+running 1 test
+files=1000 reads_per_batch=100 rounds=24
+per_read_ns all_on: median 1506248
+per_read_ns track0_only: median 1470438
+per_read_ns all_off: median 1418177
+ratio all_on / all_off: median 1.0620 ci95 [1.0608, 1.0634]
+ratio track0_only / all_off: median 1.0369 ci95 [1.0348, 1.0384]
+ratio all_on / track0_only: median 1.0255 ci95 [1.0220, 1.0266]
+spans_per_read all_on track 0 cached.read: 1.00
+spans_per_read all_on track 0 entries.revalidate: 1.00
+spans_per_read all_on track 0 load_file: 1000.00
+spans_per_read all_on track 1 load_file.stat: 1000.00
+spans_per_read all_on track 1 sync_kind: 3.00
+spans_per_read track0_only track 0 cached.read: 1.00
+spans_per_read track0_only track 0 entries.revalidate: 1.00
+spans_per_read track0_only track 0 load_file: 1000.00
+test overhead_by_track ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 14.71s
+

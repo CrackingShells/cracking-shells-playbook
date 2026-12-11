@@ -1,0 +1,20 @@
+﻿cargo :    Compiling rdm-engine v0.1.0 
+(C:\Users\sshuser\rdm-redesign\store_b_notifications\src\crates\rdm-engine)
+At line:20 char:1
++ cargo test -p rdm-engine --locked --test notify a_new_record_director ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling rd...tes\rdm-engine):String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.14s
+     Running tests\notify.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\bui
+ld\rdm-engine/667873dd8364d5bb\out\notify-667873dd8364d5bb.exe)
+
+running 1 test
+PROBE rmdir status: exit code: 0
+PROBE recreate before the next read: Ok(())
+test a_new_record_directory_is_listed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.67s
+

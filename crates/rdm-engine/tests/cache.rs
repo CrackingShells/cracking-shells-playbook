@@ -12,14 +12,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use common::campaign::*;
-use common::hooked::{At, frozen_stat, options_with, vanish_at};
-use common::{child_role, spawn_child};
+use common::hooked::{At, frozen_stat, options_with, race_at_link, vanish_at};
+use common::{after_delivery, child_role, say, spawn_child};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::decode;
 use rdm_engine::fs::{Effect, RecordingFs};
 use rdm_engine::rev::rev;
+use rdm_engine::snapshot::{Answer, SnapshotReader, publishes};
 use rdm_engine::store::{Options, Store};
 use rdm_schema::ids::*;
 use rdm_schema::ops::{
@@ -33,15 +35,6 @@ use serde_json::Value;
 
 // ---------------------------------------------------------------------------------------------
 // Requests
-
-fn edit_goal(store: &Store, n: u32, goal: &str) -> ReplaceOp {
-    let mut leaf = leaf_in(store, n);
-    leaf.goal = goal.into();
-    ReplaceOp {
-        expected_rev: store.rev(&nid(n)).cloned(),
-        node: Node::Leaf(leaf),
-    }
-}
 
 fn comment_on(n: u32, text: &str) -> CommentOp {
     CommentOp {
@@ -126,12 +119,150 @@ fn assert_same_as_files(row: &str, warm: &Store, root: &Path) {
     assert_eq!(reported, warnings, "{row}: file warnings against the files");
 }
 
+thread_local! {
+    /// The readers of the snapshot, one per campaign directory, kept across the rows of a test so
+    /// that each row is a change made while a reader was open.
+    static READERS: std::cell::RefCell<BTreeMap<std::path::PathBuf, SnapshotReader>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// An answer of the reader that is not flagged as lagging the files.
+fn exact<T>(row: &str, a: Answer<T>) -> T {
+    assert!(!a.stale, "{row}: stale");
+    a.value
+}
+
+/// The snapshot's reader against the fresh open of the same directory, call by call: what a reader
+/// of the shared snapshot answers is what a cold open would, and never flagged stale. Held by a
+/// reader opened after the change, which meets a snapshot that may predate it, and by the one that
+/// stayed open across the rows, which was open when the change was made. The new one goes first: the
+/// first reader to look brings the snapshot up to the files, and the second finds it so.
+fn assert_reader_same_as_cold(row: &str, root: &Path) {
+    let mut cold = cold(root);
+    let cold = cold.read().unwrap();
+    let mut fresh = SnapshotReader::open(root, &name("demo"), Options::default()).unwrap();
+    reader_matches(&format!("{row}: fresh reader"), &mut fresh, cold);
+    READERS.with_borrow_mut(|readers| {
+        let reader = readers.entry(root.to_path_buf()).or_insert_with(|| {
+            SnapshotReader::open(root, &name("demo"), Options::default()).unwrap()
+        });
+        reader_matches(&format!("{row}: reader"), reader, cold);
+    });
+}
+
+fn reader_matches(row: &str, reader: &mut SnapshotReader, cold: &Store) {
+    assert_eq!(
+        exact(row, reader.tree_rev().unwrap()),
+        cold.tree_rev(),
+        "{row}: tree_rev"
+    );
+    assert_eq!(
+        exact(row, reader.diagnostics().unwrap()),
+        cold.diagnostics(),
+        "{row}: diagnostics"
+    );
+    for node in cold.campaign().nodes() {
+        let id = node.id();
+        assert_eq!(
+            exact(row, reader.node(id).unwrap()).as_ref(),
+            Some(node),
+            "{row}: node"
+        );
+        assert_eq!(
+            exact(row, reader.rev(id).unwrap()).as_ref(),
+            cold.rev(id),
+            "{row}: rev"
+        );
+        assert_eq!(
+            exact(row, reader.children(id).unwrap()),
+            cold.campaign().children(id),
+            "{row}: children"
+        );
+        assert_eq!(
+            exact(row, reader.subtree_rev(id).unwrap()),
+            cold.subtree_rev(id),
+            "{row}: subtree_rev"
+        );
+        let amendments: Vec<Amendment> = cold
+            .amendments()
+            .values()
+            .filter(|a| a.changes.iter().any(|c| &c.node_id == id))
+            .cloned()
+            .collect();
+        assert_eq!(
+            exact(row, reader.amendments_of(id).unwrap()),
+            Some(amendments),
+            "{row}: amendments_of"
+        );
+        let comments: Vec<Comment> = cold
+            .comments()
+            .values()
+            .filter(|c| &c.node_id == id)
+            .cloned()
+            .collect();
+        assert_eq!(
+            exact(row, reader.comments_of(id).unwrap()),
+            Some(comments),
+            "{row}: comments_of"
+        );
+    }
+    // A node that is nowhere: no answer, as the cold open has none, and nothing to publish.
+    let absent = nid(99);
+    assert!(
+        cold.campaign().get(&absent).is_none(),
+        "{row}: the id is free"
+    );
+    let published = reader.stats().republishes;
+    assert_eq!(
+        exact(row, reader.node(&absent).unwrap()),
+        None,
+        "{row}: absent node"
+    );
+    assert_eq!(
+        exact(row, reader.rev(&absent).unwrap()),
+        None,
+        "{row}: absent rev"
+    );
+    assert_eq!(
+        exact(row, reader.comments_of(&absent).unwrap()),
+        None,
+        "{row}: absent comments_of"
+    );
+    assert_eq!(
+        reader.stats().republishes,
+        published,
+        "{row}: an absent id takes no republish"
+    );
+    assert!(!reader.is_fallback(), "{row}: the reader holds a store");
+    assert_eq!(
+        reader.stats().fallbacks,
+        0,
+        "{row}: answered from a store of its own"
+    );
+}
+
 fn read_same(row: &str, cache: &mut CachedCampaign, root: &Path) {
+    // Every row changes the files from outside the handle, or by a write whose events come back.
+    after_delivery(cache);
     let warm = cache
         .read()
         .unwrap_or_else(|e| panic!("{row}: the read failed: {e:?}"));
     assert_same_as_cold(row, warm, root);
     assert_same_as_files(row, warm, root);
+    assert_reader_same_as_cold(row, root);
+}
+
+/// A structural write is patched into the snapshot, not rebuilt. The
+/// answers are the same either way, so the oracle cannot see it: the handle's counters do. `seen`
+/// is what they held before the write; `full` is how many full publishes it may have made.
+fn in_place(row: &str, cache: &mut CachedCampaign, seen: &mut (u64, u64), full: u64) {
+    let now = publishes(cache.read().unwrap());
+    assert_eq!(
+        now,
+        (seen.0 + 1 - full, seen.1 + full),
+        "{row}: (in place, in full) publishes"
+    );
+    *seen = now;
 }
 
 fn opened(disk: &Disk) -> CachedCampaign {
@@ -165,6 +296,7 @@ fn child_job(root: &Path) {
     store
         .comment(req(None, Some("child-op-2"), comment_on(4, "child says")))
         .unwrap();
+    say("done");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -181,7 +313,6 @@ fn cached_read_equals_cold_read() {
     if let Some((_, root)) = child_role() {
         return child_job(&root);
     }
-
     // Bug caught: a cache that trusts a signature the child's atomic replacement changed, or
     // that never sees the op index of a record another process wrote.
     let disk = sound();
@@ -190,6 +321,16 @@ fn cached_read_equals_cold_read() {
     read_same("a store write from another process", &mut cache, &disk.root);
     let warm = cache.read().unwrap();
     assert_eq!(leaf_in(warm, 3).goal, "written by the child");
+    // The writer only creates history files, so a second handle's comment and amendment are
+    // new names: seen exactly now, with no deferral.
+    assert!(
+        !warm.comments().is_empty()
+            && warm
+                .amendments()
+                .values()
+                .any(|a| a.description == "child edit"),
+        "the comment and the amendment the child wrote"
+    );
     assert!(
         warm.ops()
             .records(&OpId::parse("child-op-2").unwrap())
@@ -298,9 +439,58 @@ fn cached_read_equals_cold_read() {
         &disk.root,
     );
     assert!(!cache.read().unwrap().comments().is_empty());
-    copied.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+    copied.iter().for_each(|f| std::fs::remove_file(f).unwrap());
     read_same("a comment and an amendment removed", &mut cache, &disk.root);
     assert!(cache.read().unwrap().comments().is_empty());
+
+    // Bug caught: a failed write that drops the entry of a node it touched and does not have it
+    // read again. An external writer takes the name of the batch's create, which fails; the
+    // edit of node 4 that came with it leaves node 4's file as it was, so no event names it.
+    let disk = sound();
+    let taken = Disk::new();
+    taken.write(&leaf_n(22, "taken", 2, "u"));
+    let rel = format!("nodes/{}.json", nid(22));
+    let (fs, armed) = race_at_link(
+        false,
+        &disk.path(&rel),
+        &std::fs::read(taken.path(&rel)).unwrap(),
+    );
+    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), options_with(fs)).unwrap();
+    let ops = vec![
+        Op::Create(CreateOp {
+            node: leaf_n(22, "batch-new", 2, "u"),
+            position: None,
+        }),
+        Op::Replace(edit_goal(cache.read().unwrap(), 4, "batched")),
+    ];
+    armed.store(true, Ordering::SeqCst);
+    let batch = BatchOp {
+        expected_tree_rev: None,
+        ops,
+        dry_run: false,
+    };
+    cache.batch(req(Some("b"), None, batch)).unwrap_err();
+    after_delivery(&mut cache);
+    read_same("a batch that failed part-way", &mut cache, &disk.root);
+
+    // Bug caught: a read that fails once and then succeeds on the stale entry, because the
+    // names it was told of were taken by the failed read. A record that does not decode keeps
+    // failing every read until it is mended, as a cold open does.
+    let disk = sound();
+    let mut cache = opened(&disk);
+    let file4 = disk.path(&format!("nodes/{}.json", nid(4)));
+    let good = std::fs::read(&file4).unwrap();
+    std::fs::write(&file4, b"{ not json").unwrap();
+    after_delivery(&mut cache);
+    for read in ["first", "second"] {
+        assert!(
+            cache.read().is_err(),
+            "the {read} read of a record that does not decode succeeded"
+        );
+    }
+    std::fs::write(&file4, good).unwrap();
+    after_delivery(&mut cache);
+    read_same("a record mended", &mut cache, &disk.root);
 }
 
 /// A file changes and the directory's listing does not. Each row is an actor and what it leaves:
@@ -389,6 +579,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     let op = edit_goal(cache.read().unwrap(), 3, "edited");
     cache.replace(req(Some("e"), Some("w-2"), op)).unwrap();
     read_same("a content edit with an op_id", &mut cache, &root);
+    let mut seen = publishes(cache.read().unwrap());
 
     // A node that points at another: the reverse index must learn the link.
     let mut linked = leaf_n(21, "linked", 2, "t");
@@ -407,6 +598,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         ))
         .unwrap();
     read_same("a node created with a link", &mut cache, &root);
+    in_place("a node created with a link", &mut cache, &mut seen, 0);
     assert!(
         !cache
             .read()
@@ -426,10 +618,12 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     };
     cache.move_node(req(Some("m"), None, mv)).unwrap();
     read_same("a node moved", &mut cache, &root);
+    in_place("a node moved", &mut cache, &mut seen, 0);
 
     let del = delete_of(cache.read().unwrap(), 21);
     cache.delete_subtree(req(Some("d"), None, del)).unwrap();
     read_same("a node deleted", &mut cache, &root);
+    in_place("a node deleted", &mut cache, &mut seen, 0);
     assert!(
         cache
             .read()
@@ -460,6 +654,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     };
     cache.replace(req(None, Some("w-hist"), op)).unwrap();
     read_same("a status move with an op_id", &mut cache, &root);
+    in_place("a status move with an op_id", &mut cache, &mut seen, 0);
     assert!(
         cache
             .read()
@@ -489,6 +684,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         ))
         .unwrap();
     read_same("a batch", &mut cache, &root);
+    in_place("a batch", &mut cache, &mut seen, 0);
 
     // An unknown key the store keeps (I12) is still reported after the store rewrote the file.
     let file = disk.path(&format!("nodes/{}.json", nid(3)));
@@ -508,6 +704,12 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
         &mut cache,
         &root,
     );
+    in_place(
+        "a node rewritten without its unknown key",
+        &mut cache,
+        &mut seen,
+        0,
+    );
     assert!(
         cache
             .read()
@@ -525,11 +727,162 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     };
     cache.replace(req(Some("e3"), None, op)).unwrap();
     read_same("a node rewritten with an unknown key", &mut cache, &root);
+    in_place(
+        "a node rewritten with an unknown key",
+        &mut cache,
+        &mut seen,
+        0,
+    );
 
     // The node that holds a history `op_id` goes: the op index must forget it.
     let del = delete_of(cache.read().unwrap(), 4);
     cache.delete_subtree(req(Some("d4"), None, del)).unwrap();
     read_same("a node with a history op_id deleted", &mut cache, &root);
+    in_place(
+        "a node with a history op_id deleted",
+        &mut cache,
+        &mut seen,
+        0,
+    );
+
+    // A create sorts into the node records anywhere: before every id, after every id.
+    for (n, row) in [
+        (0, "a node created before every id"),
+        (900, "a node created after every id"),
+    ] {
+        let node = leaf_n(n, &format!("edge-{n}"), 2, "w");
+        let op = CreateOp {
+            node,
+            position: None,
+        };
+        cache.create(req(Some("edge"), None, op)).unwrap();
+        read_same(row, &mut cache, &root);
+        in_place(row, &mut cache, &mut seen, 0);
+    }
+
+    // A rename, and a reorder, change one record and shift nothing.
+    for (relocate, row) in [
+        (
+            RelocateOp {
+                id: nid(22),
+                expected_rev: cache.read().unwrap().rev(&nid(22)).cloned(),
+                parent_id: None,
+                name: Some(name("renamed")),
+                position: None,
+            },
+            "a node renamed",
+        ),
+        (
+            RelocateOp {
+                id: nid(22),
+                expected_rev: None,
+                parent_id: None,
+                name: None,
+                position: Some(Position::First),
+            },
+            "a node reordered",
+        ),
+    ] {
+        let relocate = RelocateOp {
+            expected_rev: cache.read().unwrap().rev(&nid(22)).cloned(),
+            ..relocate
+        };
+        cache.move_node(req(Some("rel"), None, relocate)).unwrap();
+        read_same(row, &mut cache, &root);
+        in_place(row, &mut cache, &mut seen, 0);
+    }
+
+    // A subtree of several nodes goes, and one of its ids comes back: the record of its file
+    // is marked gone and then used again, and the history that names the id is still its own.
+    for (node, row) in [
+        (dir_n(40, "tree", Some(1), "m"), "a directory created"),
+        (leaf_n(41, "one", 40, "a"), "a leaf created in it"),
+        (leaf_n(42, "two", 40, "b"), "another leaf created in it"),
+    ] {
+        let op = CreateOp {
+            node,
+            position: None,
+        };
+        cache.create(req(Some("sub"), None, op)).unwrap();
+        read_same(row, &mut cache, &root);
+        in_place(row, &mut cache, &mut seen, 0);
+    }
+    let del = delete_of(cache.read().unwrap(), 40);
+    cache.delete_subtree(req(Some("d40"), None, del)).unwrap();
+    read_same("a subtree of three nodes deleted", &mut cache, &root);
+    in_place("a subtree of three nodes deleted", &mut cache, &mut seen, 0);
+    let again = CreateOp {
+        node: leaf_n(41, "again", 2, "z"),
+        position: None,
+    };
+    cache.create(req(Some("again"), None, again)).unwrap();
+    read_same("a deleted id created again", &mut cache, &root);
+    in_place("a deleted id created again", &mut cache, &mut seen, 0);
+
+    // The node a link points at goes: the diagnostics that name the dangling link are the
+    // writer's own, from its campaign, and the snapshot must hold them.
+    let mut pointing = leaf_n(43, "pointing", 2, "y");
+    if let Node::Leaf(l) = &mut pointing {
+        l.references[0].target = None;
+        l.references[0].node_id = Some(nid(41));
+    }
+    let op = CreateOp {
+        node: pointing,
+        position: None,
+    };
+    cache.create(req(Some("point"), None, op)).unwrap();
+    read_same("a node that points at another", &mut cache, &root);
+    in_place("a node that points at another", &mut cache, &mut seen, 0);
+    let del = delete_of(cache.read().unwrap(), 41);
+    cache.delete_subtree(req(Some("d41"), None, del)).unwrap();
+    read_same("the node a link points at deleted", &mut cache, &root);
+    in_place(
+        "the node a link points at deleted",
+        &mut cache,
+        &mut seen,
+        0,
+    );
+
+    // A node that holds an unknown key goes, and its warning with it.
+    let del = delete_of(cache.read().unwrap(), 3);
+    cache.delete_subtree(req(Some("d3"), None, del)).unwrap();
+    read_same("a node with an unknown key deleted", &mut cache, &root);
+    in_place(
+        "a node with an unknown key deleted",
+        &mut cache,
+        &mut seen,
+        0,
+    );
+
+    // The room behind the node records runs out: the create that does not fit publishes in
+    // full, once, and the next ones fit again.
+    let disk = sound();
+    let room = Options {
+        snapshot_slack: 2,
+        ..Options::default()
+    };
+    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), room).unwrap();
+    // The handle builds the snapshot, so that its room is the one set.
+    cache.publish_snapshot().unwrap();
+    read_same("opened with room for two", &mut cache, &disk.root);
+    cache
+        .comment(req(None, None, comment_on(3, "builds the snapshot")))
+        .unwrap();
+    let mut seen = publishes(cache.read().unwrap());
+    for (n, row, full) in [
+        (30, "the first of two created", 0),
+        (31, "the second of two created", 0),
+        (32, "a third, past the room", 1),
+        (33, "one after the full publish", 0),
+    ] {
+        let op = CreateOp {
+            node: leaf_n(n, &format!("room-{n}"), 2, "x"),
+            position: None,
+        };
+        cache.create(req(Some("room"), None, op)).unwrap();
+        read_same(row, &mut cache, &disk.root);
+        in_place(row, &mut cache, &mut seen, full);
+    }
 }
 
 #[test]
@@ -612,8 +965,13 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
     // Bug caught: the replay check run on the cache as it was before the lock was taken. The
     // child wrote `child-op-1` after the cache last looked, so the retry would find no record,
     // judge its `expected_rev` against a state that has moved, and fail with `Stale` (or write
-    // twice) instead of returning the first outcome with nothing written.
+    // twice) instead of returning the first outcome with nothing written. On macOS
+    // the retry follows the child inside the FSEvents window, so only a write that checks as A
+    // does finds the record. The history directories exist, so the child's files are new names
+    // in watched directories and raise no directory gap, which would run A's check by itself.
     let disk = sound();
+    std::fs::create_dir_all(disk.path("_comments")).unwrap();
+    std::fs::create_dir_all(disk.path("_amendments")).unwrap();
     let mut cache = opened(&disk);
     let retry = {
         let store = cache.read().unwrap();
@@ -623,11 +981,26 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
             edit_goal(store, 3, "written by the child"),
         )
     };
-    run_child(
+    // The parent goes on when the child says its writes are done, not when the process has
+    // exited, which takes longer than the FSEvents window.
+    let mut child = spawn_child(
         "a_replayed_op_id_is_found_after_another_process_wrote_it",
+        "job",
         &disk.root,
+        &[],
     );
+    child.wait_line("done", Duration::from_secs(60));
+    // No wait for the delivery on macOS: the write's check must not depend on it. The comment is
+    // the child's last write, so the retry of it follows inside the FSEvents window, and only a
+    // write that checks as A does finds its record.
     let files = names_under(&disk.root);
+    let receipt = cache
+        .comment(req(None, Some("child-op-2"), comment_on(4, "child says")))
+        .expect("the retry is a replay");
+    assert!(
+        receipt.replayed,
+        "the retry of the comment was written as a first-time request"
+    );
     let receipt = cache
         .replace(retry)
         .expect("the retry is a replay, not a stale write");
@@ -636,6 +1009,7 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
         "the retry was written as a first-time request"
     );
     assert_eq!(names_under(&disk.root), files, "a replay writes nothing");
+    child.wait_ok();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -772,6 +1146,9 @@ fn a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_a
         let disk = sound();
         let (fs, armed) = vanish_at(at, &disk.path(&file(4)));
         let mut cache = CachedCampaign::open(&disk.root, &name("demo"), options_with(fs)).unwrap();
+        // A read goes by what the OS names: the file is rewritten, so its read is the one that
+        // races the delete.
+        rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
         armed.store(true, Ordering::SeqCst);
         read_same("a warm read that raced a delete", &mut cache, &disk.root);
         assert!(cache.read().unwrap().campaign().get(&nid(4)).is_none());
@@ -788,6 +1165,9 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
     // Two siblings share an order key (what a merge can leave), and a create after the first
     // finds no room between them, so every sibling is renumbered. The code rewrites the sibling
     // from the disk bytes: the edit survives, with its new key.
+    //
+    // A watcher would report the edit and the next read would reread it, so the handle drops its
+    // watcher: the read is the fallback check, which trusts the signature, on every OS.
     let disk = Disk::new();
     let mut nodes = base();
     nodes[3] = leaf_n(4, "beta", 2, "V");
@@ -795,14 +1175,10 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
     age(&disk.root);
     let mut cache =
         CachedCampaign::open(&disk.root, &name("demo"), options_with(frozen_stat())).unwrap();
+    cache.refuse_watch();
     read_same("opened", &mut cache, &disk.root);
     let file = disk.path(&file(4));
     rewrite_in_place(&file, "a goal", "b goal");
-    assert_eq!(
-        leaf_in(cache.read().unwrap(), 4).goal,
-        "a goal",
-        "the edit is hidden from reads"
-    );
 
     cache
         .create(req(

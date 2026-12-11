@@ -1,0 +1,156 @@
+{
+  "variables": [
+    {
+      "name": "run_id",
+      "type": "string",
+      "role": "id",
+      "description": "The run (a row of runs.csv)."
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "role": "id",
+      "description": "span for a profiler block, syscall for an Fs method (CountingFs writes these in both builds), unattributed for the share no span covers (the wall time less the exclusive span time on a profile-on run, less the time in calls on a profile-off run).",
+      "allowed_values": [
+        "span",
+        "syscall",
+        "unattributed"
+      ]
+    },
+    {
+      "name": "stage",
+      "type": "string",
+      "role": "id",
+      "description": "The block's name, the Fs method's name, or unattributed. The harness adds two span rows of its own: harness.over_coverage, whose inclusive_ns is how far the spans' exclusive time exceeded the wall (the amount clamped off the unattributed row, so the closure control sees it), and harness.writer_lock_wait, whose hits are the writer's lock acquisitions and whose inclusive_ns is the time it waited. A build with the engine's lock-trace feature adds span rows of its own, with no site and no track: engine.writer_lock_wait_max (hits are the engine writer's lock acquisitions, inclusive_ns is its longest wait), and engine.snapshot_reopens, engine.builds_swapped, engine.builds_dropped and engine.builds_busy, whose hits count what the snapshot rebuild path did in the run, in every process of the window. Ceiling cells add bench-side sites of their own, such as ceiling.digest (the cache digest over the ceiling's bytes, profile builds only); they are not engine sites."
+    },
+    {
+      "name": "track",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Track of a span (0 call surface, 1 I/O, 2 compute); NA for the others.",
+      "units": "track",
+      "range": [
+        0,
+        7
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "file",
+      "type": "string",
+      "role": "id",
+      "description": "Source file of a span's site; NA for the others.",
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "line",
+      "type": "integer",
+      "role": "id",
+      "description": "Source line of a span's site; NA for the others.",
+      "units": "line",
+      "range": [
+        0,
+        10000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "hits",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Closes of the block, or calls of the method; 0 on the unattributed row.",
+      "units": "calls",
+      "range": [
+        0,
+        1000000000000.0
+      ]
+    },
+    {
+      "name": "inclusive_ns",
+      "type": "number",
+      "role": "outcome",
+      "description": "Inclusive time of the block, or time spent in the method's calls; on the unattributed row, the time no span (or no call) covers, clamped at 0.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ]
+    },
+    {
+      "name": "exclusive_ns",
+      "type": "number",
+      "role": "outcome",
+      "description": "Exclusive time of a span; NA for the others.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "min_ns",
+      "type": "number",
+      "role": "covariate",
+      "description": "Shortest single close (inclusive); NA for the others.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "max_ns",
+      "type": "number",
+      "role": "covariate",
+      "description": "Longest single close (inclusive); NA for the others.",
+      "units": "ns",
+      "range": [
+        0,
+        10000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "bytes",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Bytes the block or the calls handled; NA when none.",
+      "units": "bytes",
+      "range": [
+        0,
+        1000000000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    },
+    {
+      "name": "mb_per_s",
+      "type": "number",
+      "role": "covariate",
+      "description": "Bytes over inclusive seconds (10^6 bytes), computed once by ProfileBlock::mb_per_s; NA without bytes. A covariate for the checker, which rejects an outcome that is NA in a whole file.",
+      "units": "MB/s",
+      "range": [
+        0,
+        1000000000.0
+      ],
+      "missing_codes": [
+        "NA"
+      ]
+    }
+  ]
+}

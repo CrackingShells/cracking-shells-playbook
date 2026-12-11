@@ -1,0 +1,21 @@
+== n=160 h=1 load_before={ 3.37 3.01 2.80 }
+rc=0
+== n=500 h=1 load_before={ 3.26 2.99 2.79 }
+rc=0
+== n=1600 h=1 load_before={ 3.16 2.98 2.79 }
+rc=0
+== n=5000 h=1 load_before={ 3.05 2.96 2.78 }
+rc=0
+== n=16000 h=1 load_before={ 3.29 3.01 2.80 }
+rc=0
+== n=160 h=10 load_before={ 5.49 3.55 3.00 }
+rc=0
+== n=500 h=10 load_before={ 5.61 3.61 3.03 }
+rc=0
+== n=1600 h=10 load_before={ 6.56 4.01 3.19 }
+rc=0
+== n=5000 h=10 load_before={ 9.32 4.81 3.49 }
+rc=0
+== n=16000 h=10 load_before={ 11.43 6.47 4.21 }
+rc=0
+GEN_DONE

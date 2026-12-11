@@ -1,0 +1,33 @@
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n160-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.3 s
+projected 11h46 (32 cells, 512 runs; 0% of the seconds from E rows, 86% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 5m and checkpoints 3s (this host: walk 4.9 us a file, copy 1085.9 us a file)
+  conc_procs_p30_w0 16000x10: 16 runs, 5h20
+  write_replace_process 16000x10: 16 runs, 1h48
+  single_node_read 16000x10: 16 runs, 1h04
+  warm_read_nochange 16000x10: 16 runs, 1h04
+  write_replace_process 5000x10: 16 runs, 28m
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n500-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 0.7 s
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n1600-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 1.9 s
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n500-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 4.3 s
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n5000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 6.5 s
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n16000-h1-s20261204-gc6c094b823ae1805 by copy_set_modified in 20.5 s
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n5000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 39.9 s
+rdm-bench: working copy C:\Users\sshuser\rdm-bench-home\work\n16000-h10-s20261204-gc6c094b823ae1805 by copy_set_modified in 148.7 s
+rdm-bench: conc_procs_p30_w0 off-00002-00: child_failed: a reader did not get ready: ""
+jobs=512 sessions=336 host=bicmsi build_profile=off failures=1 checkpoints=10 checkpoint_s=2.58
+projected 11h46 against actual 15h10 (wall clock, ratio 1.29)
+  concurrency: projected 19254.7 s, actual 24582.7 s
+  control: projected 248.3 s, actual 358.8 s
+  read: projected 11652.6 s, actual 14150.3 s
+  write: projected 10881.0 s, actual 14650.0 s
+rdm-bench: 1 runs failed or broke their signature: see the excluded rows

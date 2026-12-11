@@ -1,0 +1,33 @@
+cell=control_planted_stat
+family=Control
+durability=na
+threads=1
+processes=1
+concurrent_writer=0
+ceiling_mode=none
+copy_method=set_modified
+copy_ns=162710830800
+signature_ok=1
+warmup=2
+k=6
+median_ns=5420612950
+p95_ns=5553799100
+wall_ns=32106446800
+page_faults=34861
+max_rss_bytes=98172928
+syscall=create_dir_all calls=0 ns=0 bytes=0
+syscall=write_new calls=0 ns=0 bytes=0
+syscall=sync_file calls=0 ns=0 bytes=0
+syscall=sync_dir calls=0 ns=0 bytes=0
+syscall=rename calls=0 ns=0 bytes=0
+syscall=hard_link calls=0 ns=0 bytes=0
+syscall=remove_file calls=0 ns=0 bytes=0
+syscall=read calls=0 ns=0 bytes=0
+syscall=list_dir calls=18 ns=315065000 bytes=0
+syscall=stat calls=124800 ns=30378132500 bytes=0
+profile_wall_ns=32106514200
+span=0|entries.revalidate|crates\rdm-engine\src\cache.rs|351|6|32106428000|24500|5030171900|5553796100|NA|NA
+span=1|sync_kind|crates\rdm-engine\src\cache.rs|279|18|32106403500|1136249100|354918900|4339017000|NA|NA
+span=0|load_file|crates\rdm-engine\src\cache.rs|199|124800|30970154400|503111300|110100|7925500|NA|NA
+span=1|load_file.stat|crates\rdm-engine\src\cache.rs|202|124800|30467043100|30467043100|108900|7920200|NA|NA
+span=0|cached.read|crates\rdm-engine\src\cache.rs|668|6|32106436900|8900|5030173000|5553797600|NA|NA

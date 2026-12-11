@@ -1,0 +1,9 @@
+rdm-bench: master of 1600 nodes, history 10
+projected 9m (2 cells, 32 runs; 0% of the seconds from E rows, 67% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 4.5 us a file, copy 0.0 us a file)
+  control_planted_stat 1600x10: 16 runs, 6m
+  warm_read_nochange 1600x10: 16 runs, 3m
+jobs=32 sessions=32 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=0.09
+projected 9m against actual 49m (wall clock, ratio 5.01)
+  control: projected 392.1 s, actual 2441.5 s
+  read: projected 194.2 s, actual 460.7 s

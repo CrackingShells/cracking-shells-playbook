@@ -1,0 +1,19 @@
+path=/private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/masters/n16000-h1-s20261204-gc6c094b823ae1805 nodes=16000 history=1 seed=20261204 amendments=16000 comments=0 files=32000 master_hash=08cfa11ad8ecffdf generator_sha=c6c094b823ae1805 slug=camp elapsed_ns=17357810959
+       18.74 real        21.98 user        42.28 sys
+           193740800  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               12207  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                 555  voluntary context switches
+              148523  involuntary context switches
+        584393466812  instructions retired
+        218219581682  cycles elapsed
+           166232544  peak memory footprint

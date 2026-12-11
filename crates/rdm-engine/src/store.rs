@@ -35,6 +35,13 @@ pub struct Options {
     pub rng: Box<dyn IdRng + Send>,
     /// The wall clock, for the instants the store stamps.
     pub clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
+    /// How long a page of the snapshot that a newer one replaced is left alone before it is
+    /// written again: a reader that was slow to read it must find its stamp changed, not new bytes
+    /// under the old one (`store.md`, §Snapshot). Zero is for the torn-read guard.
+    pub snapshot_grace: Duration,
+    /// How many nodes a campaign can gain, after its snapshot was last published in full, before
+    /// the next create publishes in full again: the room left behind the node records.
+    pub snapshot_slack: u64,
 }
 
 impl Default for Options {
@@ -45,6 +52,8 @@ impl Default for Options {
             fs: Arc::new(RealFs),
             rng: Box::new(OsRng),
             clock: Box::new(SystemTime::now),
+            snapshot_grace: Duration::from_secs(2),
+            snapshot_slack: 1024,
         }
     }
 }
@@ -130,6 +139,54 @@ impl OpIndex {
     }
 }
 
+/// The `(node id, item id)` pairs that `amendments` removed: a mark may still name one of them.
+pub(crate) fn removed_items<'a>(
+    amendments: impl Iterator<Item = &'a Amendment>,
+) -> BTreeSet<(String, String)> {
+    amendments
+        .flat_map(|a| &a.changes)
+        .filter(|c| c.op == ChangeOp::Remove)
+        .filter_map(|c| {
+            let item = serde_json::to_value(c.item_id.as_ref()?).ok()?;
+            Some((c.node_id.to_string(), item.as_str()?.to_owned()))
+        })
+        .collect()
+}
+
+/// The `mark_target` diagnostics of one node, given what the amendments removed. Depends on the node
+/// and on the amendments that name it, nothing else.
+pub(crate) fn mark_diagnostics_of(
+    node: &Node,
+    removed: &BTreeSet<(String, String)>,
+) -> Vec<Diagnostic> {
+    let value = serde_json::to_value(node).unwrap_or(serde_json::Value::Null);
+    let held: BTreeSet<&str> = ["preconditions", "success_gates"]
+        .iter()
+        .filter_map(|k| value.get(*k).and_then(serde_json::Value::as_array))
+        .flatten()
+        .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
+        .collect();
+    let marks = value.get("marks").and_then(serde_json::Value::as_array);
+    let mut out = Vec::new();
+    for (i, mark) in marks.into_iter().flatten().enumerate() {
+        let target = mark
+            .get("criterion_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !held.contains(target) && !removed.contains(&(node.id().to_string(), target.to_owned()))
+        {
+            out.push(Diagnostic {
+                file: RecordKind::Node.logical(&node.id()),
+                rule: Rule::MarkTarget,
+                detail: format!(
+                    "/marks/{i} names the criterion {target}, which the file does not hold"
+                ),
+            });
+        }
+    }
+    out
+}
+
 /// An open campaign.
 pub struct Store {
     pub(crate) root: PathBuf,
@@ -140,6 +197,8 @@ pub struct Store {
     pub(crate) entries: Entries,
     /// What the last recovery did, kept until the next one.
     pub(crate) last_recovered: Option<crate::write::Recovered>,
+    /// The pages of the snapshot this handle replaced lately.
+    pub(crate) pool: crate::snapshot::Pool,
 }
 
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
@@ -162,6 +221,10 @@ impl Store {
         // let the first write create the whole path, and a typo would leave a stray tree.
         options.fs.list_dir(&root).map_err(|e| io_error(".", &e))?;
         let mut entries = Entries::default();
+        // The git stamp is taken before the first walk, so an operation between the walk and the
+        // first read is seen.
+        entries.watch_git(&root);
+        entries.arm_watch(&root);
         entries.revalidate(&*options.fs, &root)?;
         let state = entries.build(slug)?;
         Ok(Self {
@@ -171,6 +234,7 @@ impl Store {
             state,
             entries,
             last_recovered: None,
+            pool: crate::snapshot::Pool::default(),
         })
     }
 
@@ -180,7 +244,36 @@ impl Store {
     /// # Errors
     /// As [`Store::open`]: a file that does not decode fails it, naming the file.
     pub(crate) fn refresh(&mut self) -> Result<(), StoreError> {
-        self.entries.revalidate(&*self.options.fs, &self.root)?;
+        self.entries
+            .revalidate_notified(&*self.options.fs, &self.root)?;
+        self.rebuild_if_stale()
+    }
+
+    /// The revalidation a write runs under the lock. On macOS, where FSEvents delivers
+    /// late, it is the node check, so the replay and stale checks see every change another process made;
+    /// elsewhere it is [`Store::refresh`], which is already exact.
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
+        if cfg!(target_os = "macos") {
+            self.entries
+                .revalidate_nodes(&*self.options.fs, &self.root)?;
+            return self.rebuild_if_stale();
+        }
+        self.refresh()
+    }
+
+    /// [`Store::refresh`] with every file verified (`read_verified`).
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_verified(&mut self) -> Result<(), StoreError> {
+        self.entries.verify_all(&*self.options.fs, &self.root)?;
+        self.rebuild_if_stale()
+    }
+
+    fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
         if self.entries.is_stale() {
             let slug = self.state.campaign.slug().clone();
             self.state = self.entries.build(&slug)?;
@@ -206,6 +299,7 @@ impl Store {
     /// `(file, rule, detail)`.
     #[must_use]
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        crate::span!(crate::span::COMPUTE, "store.diagnostics");
         let mut all: Vec<Diagnostic> = self.state.file_diags.values().flatten().cloned().collect();
         all.extend(self.state.campaign.diagnostics().iter().cloned());
         all.extend(self.mark_diagnostics());
@@ -216,46 +310,12 @@ impl Store {
     /// One `mark_target` per mark that names a criterion neither in its file nor in an amendment
     /// that removed it: a mark is a declared id link like a reference.
     fn mark_diagnostics(&self) -> Vec<Diagnostic> {
-        let removed: BTreeSet<(String, String)> = self
-            .state
-            .amendments
-            .values()
-            .flat_map(|a| &a.changes)
-            .filter(|c| c.op == ChangeOp::Remove)
-            .filter_map(|c| {
-                let item = serde_json::to_value(c.item_id.as_ref()?).ok()?;
-                Some((c.node_id.to_string(), item.as_str()?.to_owned()))
-            })
-            .collect();
-        let mut out = Vec::new();
-        for node in self.state.campaign.nodes() {
-            let value = serde_json::to_value(node).unwrap_or(serde_json::Value::Null);
-            let held: BTreeSet<&str> = ["preconditions", "success_gates"]
-                .iter()
-                .filter_map(|k| value.get(*k).and_then(serde_json::Value::as_array))
-                .flatten()
-                .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
-                .collect();
-            let marks = value.get("marks").and_then(serde_json::Value::as_array);
-            for (i, mark) in marks.into_iter().flatten().enumerate() {
-                let target = mark
-                    .get("criterion_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                if !held.contains(target)
-                    && !removed.contains(&(node.id().to_string(), target.to_owned()))
-                {
-                    out.push(Diagnostic {
-                        file: RecordKind::Node.logical(&node.id()),
-                        rule: Rule::MarkTarget,
-                        detail: format!(
-                            "/marks/{i} names the criterion {target}, which the file does not hold"
-                        ),
-                    });
-                }
-            }
-        }
-        out
+        let removed = removed_items(self.state.amendments.values());
+        self.state
+            .campaign
+            .nodes()
+            .flat_map(|node| mark_diagnostics_of(node, &removed))
+            .collect()
     }
 
     /// The op index: which records carry each `op_id` (`store.md`, §Cache).

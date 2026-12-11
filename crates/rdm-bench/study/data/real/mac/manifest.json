@@ -1,0 +1,73 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../dictionary.v1.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "a719dac9a040",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-a719dac9a040-on and -off (tag rdm-bench-pilot) and, for ceiling_decode_value_mimalloc only, rdm-bench-a719dac9a040-mimalloc passed with --bin-mimalloc; origin real, host mac (macOS, Apple M3 Pro, APFS, CrowdStrike Falcon IT-managed and untouched, av_state na). Pooled from three matrices run with --max-hours 2 and no other flag: on (run_id prefix on-), off (off-) and mim (mim-). Gate-free: load_avg_1m is a covariate. Excluded rows are kept: 6 'allocator' rows of the on matrix (the earlier attempt of ceiling_decode_value_mimalloc, whose rerun with the mimalloc binary is the mim- rows) and 19 'memory' rows (conc_procs_p30_w0 and _w1 at 16000x10: handles need over 70% of the machine's memory).",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "a719dac9a040",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-a719dac9a040-on and -off (tag rdm-bench-pilot) and, for ceiling_decode_value_mimalloc only, rdm-bench-a719dac9a040-mimalloc passed with --bin-mimalloc; origin real, host mac (macOS, Apple M3 Pro, APFS, CrowdStrike Falcon IT-managed and untouched, av_state na). Pooled from three matrices run with --max-hours 2 and no other flag: on (run_id prefix on-), off (off-) and mim (mim-). Gate-free: load_avg_1m is a covariate. Excluded rows are kept: 6 'allocator' rows of the on matrix (the earlier attempt of ceiling_decode_value_mimalloc, whose rerun with the mimalloc binary is the mim- rows) and 19 'memory' rows (conc_procs_p30_w0 and _w1 at 16000x10: handles need over 70% of the machine's memory).",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "a719dac9a040",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-a719dac9a040-on and -off (tag rdm-bench-pilot) and, for ceiling_decode_value_mimalloc only, rdm-bench-a719dac9a040-mimalloc passed with --bin-mimalloc; origin real, host mac (macOS, Apple M3 Pro, APFS, CrowdStrike Falcon IT-managed and untouched, av_state na). Pooled from three matrices run with --max-hours 2 and no other flag: on (run_id prefix on-), off (off-) and mim (mim-). Gate-free: load_avg_1m is a covariate. Excluded rows are kept: 6 'allocator' rows of the on matrix (the earlier attempt of ceiling_decode_value_mimalloc, whose rerun with the mimalloc binary is the mim- rows) and 19 'memory' rows (conc_procs_p30_w0 and _w1 at 16000x10: handles need over 70% of the machine's memory).",
+        "dates": {
+          "start": "2026-12-08",
+          "end": "2026-12-08"
+        }
+      }
+    }
+  ]
+}

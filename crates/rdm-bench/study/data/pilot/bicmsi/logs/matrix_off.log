@@ -1,0 +1,16 @@
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+projected 5m (10 cells, 55 runs; 0% of the seconds from E rows, 0% from A rows; 5 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 4.2 us a file, copy 0.0 us a file)
+  control_overhead 1600x10: 10 runs, 3m
+  warm_read_nochange 1600x10: 5 runs, 1m
+  warm_read_nochange 1600x1: 5 runs, 14s
+  warm_read_nochange 160x10: 5 runs, 5s
+  warm_read_nochange 160x1: 5 runs, 1s
+  5 cells have no row in the table and are not in the figure
+jobs=55 sessions=50 host=bicmsi build_profile=off failures=0 checkpoints=4 checkpoint_s=0.03
+projected 5m against actual 8m (wall clock, ratio 1.40)
+  control: projected 217.1 s, actual 260.7 s
+  read: projected 127.3 s, actual 150.9 s

@@ -1,0 +1,187 @@
+Using CPython 3.14.4 interpreter at: /usr/bin/python3
+Creating virtual environment at: crates/rdm-bench/analysis/.venv
+   Building rdm-analysis @ file:///home/runner/work/cracking-shells-playbook/cracking-shells-playbook/crates/rdm-bench/analysis
+Downloading fonttools (6.3MiB)
+Downloading matplotlib (10.4MiB)
+Downloading pygments (1.2MiB)
+Downloading pillow (6.8MiB)
+Downloading kiwisolver (1.4MiB)
+Downloading scipy (33.7MiB)
+Downloading numpy (15.0MiB)
+      Built rdm-analysis @ file:///home/runner/work/cracking-shells-playbook/cracking-shells-playbook/crates/rdm-bench/analysis
+ Downloaded pygments
+ Downloaded kiwisolver
+ Downloaded fonttools
+ Downloaded pillow
+ Downloaded matplotlib
+ Downloaded numpy
+ Downloaded scipy
+Installed 17 packages in 41ms
+  sim_effect: 50/1000 simulations, 78 s
+  sim_effect: 100/1000 simulations, 157 s
+  sim_effect: 150/1000 simulations, 235 s
+  sim_effect: 200/1000 simulations, 314 s
+  sim_effect: 250/1000 simulations, 393 s
+  sim_effect: 300/1000 simulations, 470 s
+  sim_effect: 350/1000 simulations, 547 s
+  sim_effect: 400/1000 simulations, 624 s
+  sim_effect: 450/1000 simulations, 703 s
+  sim_effect: 500/1000 simulations, 779 s
+  sim_effect: 550/1000 simulations, 858 s
+  sim_effect: 600/1000 simulations, 935 s
+  sim_effect: 650/1000 simulations, 1014 s
+  sim_effect: 700/1000 simulations, 1091 s
+  sim_effect: 750/1000 simulations, 1168 s
+  sim_effect: 800/1000 simulations, 1247 s
+  sim_effect: 850/1000 simulations, 1325 s
+  sim_effect: 900/1000 simulations, 1404 s
+  sim_effect: 950/1000 simulations, 1481 s
+  sim_effect: 1000/1000 simulations, 1559 s
+spread 0.0944, threshold 0.93, B 10000, seed 20261209, jobs 4
+
+== sim_effect: 1000 simulations in 1559 s, planted pattern support
+pattern (lab hosts)             rate  mc_error   (all hosts)       rate  mc_error
+evidence_against               0.000     0.000                    0.000     0.000
+fleet_limited_by_handle        0.000     0.000                    0.000     0.000
+inconclusive                   0.001     0.001                    0.738     0.014
+support                        0.999     0.001                    0.262     0.014
+outcome by question             rate  mc_error   draws
+SQ1 inconclusive               0.051     0.002   12000
+SQ1 support                    0.949     0.002   12000
+SQ2 inconclusive               0.032     0.001   18000
+SQ2 support                    0.968     0.001   18000
+SQ3 inconclusive               0.000     0.000    9000
+SQ3 support                    1.000     0.000    9000
+explore evidence_against       0.750     0.007    4000
+explore inconclusive           0.046     0.003    4000
+explore support                0.204     0.006    4000
+coverage (kind sq host role)                      side        gated  covered       n    rate  mc_error
+median SQ1 bicmsi battery                         two_sided     yes     9408   10000   0.941     0.002
+median SQ1 bicmsi battery                         lower          no     9711   10000   0.971     0.002
+median SQ1 bicmsi battery                         upper          no     9697   10000   0.970     0.002
+median SQ1 dlb2 battery                           two_sided     yes     9382   10000   0.938     0.002
+median SQ1 dlb2 battery                           lower          no     9703   10000   0.970     0.002
+median SQ1 dlb2 battery                           upper          no     9679   10000   0.968     0.002
+median SQ1 mac battery                            two_sided     yes     9396   10000   0.940     0.002
+median SQ1 mac battery                            lower          no     9693   10000   0.969     0.002
+median SQ1 mac battery                            upper          no     9703   10000   0.970     0.002
+median SQ1 macos ci                               two_sided      no     4807    5000   0.961     0.003
+median SQ1 macos ci                               lower          no     4902    5000   0.980     0.002
+median SQ1 macos ci                               upper          no     4905    5000   0.981     0.002
+median SQ1 ubuntu ci                              two_sided      no     4774    5000   0.955     0.003
+median SQ1 ubuntu ci                              lower          no     4896    5000   0.979     0.002
+median SQ1 ubuntu ci                              upper          no     4878    5000   0.976     0.002
+median SQ1 windows ci                             two_sided      no     2880    3000   0.960     0.004
+median SQ1 windows ci                             lower          no     2942    3000   0.981     0.003
+median SQ1 windows ci                             upper          no     2938    3000   0.979     0.003
+median SQ1 windows ci_defender                    two_sided      no     1931    2000   0.966     0.004
+median SQ1 windows ci_defender                    lower          no     1960    2000   0.980     0.003
+median SQ1 windows ci_defender                    upper          no     1971    2000   0.986     0.003
+median SQ2 bicmsi battery                         two_sided     yes    18844   20000   0.942     0.002
+median SQ2 bicmsi battery                         lower          no    19398   20000   0.970     0.001
+median SQ2 bicmsi battery                         upper          no    19446   20000   0.972     0.001
+median SQ2 dlb2 battery                           two_sided     yes    18859   20000   0.943     0.002
+median SQ2 dlb2 battery                           lower          no    19419   20000   0.971     0.001
+median SQ2 dlb2 battery                           upper          no    19440   20000   0.972     0.001
+median SQ2 mac battery                            two_sided     yes    18769   20000   0.938     0.002
+median SQ2 mac battery                            lower          no    19367   20000   0.968     0.001
+median SQ2 mac battery                            upper          no    19402   20000   0.970     0.001
+median SQ2 macos ci                               two_sided      no     4808    5000   0.962     0.003
+median SQ2 macos ci                               lower          no     4900    5000   0.980     0.002
+median SQ2 macos ci                               upper          no     4908    5000   0.982     0.002
+median SQ2 ubuntu ci                              two_sided      no     4799    5000   0.960     0.003
+median SQ2 ubuntu ci                              lower          no     4904    5000   0.981     0.002
+median SQ2 ubuntu ci                              upper          no     4895    5000   0.979     0.002
+median SQ2 windows ci                             two_sided      no     4821    5000   0.964     0.003
+median SQ2 windows ci                             lower          no     4905    5000   0.981     0.002
+median SQ2 windows ci                             upper          no     4916    5000   0.983     0.002
+median explore macos ci                           two_sided      no     1923    2000   0.962     0.004
+median explore macos ci                           lower          no     1960    2000   0.980     0.003
+median explore macos ci                           upper          no     1963    2000   0.982     0.003
+median explore ubuntu ci                          two_sided      no     1916    2000   0.958     0.004
+median explore ubuntu ci                          lower          no     1967    2000   0.984     0.003
+median explore ubuntu ci                          upper          no     1949    2000   0.975     0.004
+median explore windows ci_defender                two_sided      no     3840    4000   0.960     0.003
+median explore windows ci_defender                lower          no     3934    4000   0.984     0.002
+median explore windows ci_defender                upper          no     3906    4000   0.977     0.002
+shares P1 dlb2 P1                                 two_sided      no    34449   46000   0.749     0.002
+shares P1 dlb2 P1                                 lower          no    40424   46000   0.879     0.002
+shares P1 dlb2 P1                                 upper          no    40025   46000   0.870     0.002
+shares P1 dlb2 P2                                 two_sided      no   125970  168000   0.750     0.001
+shares P1 dlb2 P2                                 lower          no   147941  168000   0.881     0.001
+shares P1 dlb2 P2                                 upper          no   146029  168000   0.869     0.001
+shares P1 mac P1                                  two_sided      no    34510   46000   0.750     0.002
+shares P1 mac P1                                  lower          no    40522   46000   0.881     0.002
+shares P1 mac P1                                  upper          no    39988   46000   0.869     0.002
+shares P1 mac P2                                  two_sided      no   126003  168000   0.750     0.001
+shares P1 mac P2                                  lower          no   147985  168000   0.881     0.001
+shares P1 mac P2                                  upper          no   146018  168000   0.869     0.001
+slope SQ1 bicmsi battery                          two_sided      no     1863    2000   0.931     0.006
+slope SQ1 bicmsi battery                          lower         yes     1928    2000   0.964     0.004
+slope SQ1 bicmsi battery                          upper         yes     1935    2000   0.968     0.004
+slope SQ1 dlb2 battery                            two_sided      no     1859    2000   0.929     0.006
+slope SQ1 dlb2 battery                            lower         yes     1927    2000   0.964     0.004
+slope SQ1 dlb2 battery                            upper         yes     1932    2000   0.966     0.004
+slope SQ1 mac battery                             two_sided      no     1865    2000   0.932     0.006
+slope SQ1 mac battery                             lower         yes     1943    2000   0.972     0.004
+slope SQ1 mac battery                             upper         yes     1922    2000   0.961     0.004
+slope SQ1 macos ci                                two_sided      no     1871    2000   0.935     0.005
+slope SQ1 macos ci                                lower          no     1932    2000   0.966     0.004
+slope SQ1 macos ci                                upper          no     1939    2000   0.970     0.004
+slope SQ1 ubuntu ci                               two_sided      no     1855    2000   0.927     0.006
+slope SQ1 ubuntu ci                               lower          no     1923    2000   0.962     0.004
+slope SQ1 ubuntu ci                               upper          no     1932    2000   0.966     0.004
+slope SQ1 windows ci                              two_sided      no      933    1000   0.933     0.008
+slope SQ1 windows ci                              lower          no      960    1000   0.960     0.006
+slope SQ1 windows ci                              upper          no      973    1000   0.973     0.005
+slope SQ1 windows ci+ci_defender                  two_sided      no      945    1000   0.945     0.007
+slope SQ1 windows ci+ci_defender                  lower          no      973    1000   0.973     0.005
+slope SQ1 windows ci+ci_defender                  upper          no      972    1000   0.972     0.005
+slope SQ2 bicmsi battery                          two_sided      no     3751    4000   0.938     0.004
+slope SQ2 bicmsi battery                          lower         yes     3876    4000   0.969     0.003
+slope SQ2 bicmsi battery                          upper         yes     3875    4000   0.969     0.003
+slope SQ2 dlb2 battery                            two_sided      no     3738    4000   0.934     0.004
+slope SQ2 dlb2 battery                            lower         yes     3875    4000   0.969     0.003
+slope SQ2 dlb2 battery                            upper         yes     3863    4000   0.966     0.003
+slope SQ2 mac battery                             two_sided      no     3742    4000   0.935     0.004
+slope SQ2 mac battery                             lower         yes     3865    4000   0.966     0.003
+slope SQ2 mac battery                             upper         yes     3877    4000   0.969     0.003
+slope SQ2 macos ci                                two_sided      no     1869    2000   0.934     0.006
+slope SQ2 macos ci                                lower          no     1942    2000   0.971     0.004
+slope SQ2 macos ci                                upper          no     1927    2000   0.964     0.004
+slope SQ2 ubuntu ci                               two_sided      no     1857    2000   0.928     0.006
+slope SQ2 ubuntu ci                               lower          no     1932    2000   0.966     0.004
+slope SQ2 ubuntu ci                               upper          no     1925    2000   0.963     0.004
+slope SQ2 windows ci                              two_sided      no     1864    2000   0.932     0.006
+slope SQ2 windows ci                              lower          no     1925    2000   0.963     0.004
+slope SQ2 windows ci                              upper          no     1939    2000   0.970     0.004
+slope explore macos ci                            two_sided      no      931    1000   0.931     0.008
+slope explore macos ci                            lower          no      968    1000   0.968     0.006
+slope explore macos ci                            upper          no      963    1000   0.963     0.006
+slope explore ubuntu ci                           two_sided      no      922    1000   0.922     0.008
+slope explore ubuntu ci                           lower          no      963    1000   0.963     0.006
+slope explore ubuntu ci                           upper          no      959    1000   0.959     0.006
+slope explore windows ci_defender                 two_sided      no     1859    2000   0.929     0.006
+slope explore windows ci_defender                 lower          no     1935    2000   0.968     0.004
+slope explore windows ci_defender                 upper          no     1924    2000   0.962     0.004
+throughput SQ3 bicmsi battery                     two_sided      no      888    1000   0.888     0.010
+throughput SQ3 bicmsi battery                     lower         yes      938    1000   0.938     0.008
+throughput SQ3 bicmsi battery                     upper         yes      950    1000   0.950     0.007
+throughput SQ3 dlb2 P4                            two_sided      no     2209    3000   0.736     0.008
+throughput SQ3 dlb2 P4                            lower          no     2612    3000   0.871     0.006
+throughput SQ3 dlb2 P4                            upper          no     2597    3000   0.866     0.006
+throughput SQ3 dlb2 battery                       two_sided      no      894    1000   0.894     0.010
+throughput SQ3 dlb2 battery                       lower         yes      945    1000   0.945     0.007
+throughput SQ3 dlb2 battery                       upper         yes      949    1000   0.949     0.007
+throughput SQ3 mac P4                             two_sided      no     2261    3000   0.754     0.008
+throughput SQ3 mac P4                             lower          no     2614    3000   0.871     0.006
+throughput SQ3 mac P4                             upper          no     2647    3000   0.882     0.006
+throughput SQ3 mac battery                        two_sided      no      882    1000   0.882     0.010
+throughput SQ3 mac battery                        lower         yes      941    1000   0.941     0.007
+throughput SQ3 mac battery                        upper         yes      941    1000   0.941     0.007
+
+gated groups: 24 (sim_effect; a group fails when coverage + 2 x Monte Carlo error < 0.93)
+
+1000 simulations in 1559 s (1.56 s each, robustness included)
+
+G7 GREEN

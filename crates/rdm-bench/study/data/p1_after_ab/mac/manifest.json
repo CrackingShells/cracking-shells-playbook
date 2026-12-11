@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678516afd31f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary built from feat 678516af with --features profile (profile on), custom grid of the six P1 cells (cold_open, warm_read_nochange, warm_read_after_change, single_node_read, diagnostics, tree_rev) at 16000x10, --runs 3 --read-setting notify --origin real --filesystem apfs --av-state na, host mac (macOS, Apple M3 Pro, APFS, CrowdStrike Falcon IT-managed and untouched). Run id p1mac; one run (p1mac-00005-04, diagnostics) broke its signature and is kept as an excluded row, rerun through the harness with --cell diagnostics --runs 1 (run id p1macre). Gate-free: load_avg_1m is a covariate.",
+        "dates": {
+          "start": "2026-12-10",
+          "end": "2026-12-10"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678516afd31f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary built from feat 678516af with --features profile (profile on), custom grid of the six P1 cells (cold_open, warm_read_nochange, warm_read_after_change, single_node_read, diagnostics, tree_rev) at 16000x10, --runs 3 --read-setting notify --origin real --filesystem apfs --av-state na, host mac (macOS, Apple M3 Pro, APFS, CrowdStrike Falcon IT-managed and untouched). Run id p1mac; one run (p1mac-00005-04, diagnostics) broke its signature and is kept as an excluded row, rerun through the harness with --cell diagnostics --runs 1 (run id p1macre). Gate-free: load_avg_1m is a covariate.",
+        "dates": {
+          "start": "2026-12-10",
+          "end": "2026-12-10"
+        }
+      }
+    }
+  ]
+}

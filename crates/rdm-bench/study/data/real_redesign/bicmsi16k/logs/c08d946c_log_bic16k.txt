@@ -1,0 +1,12 @@
+ÿþrdm-bench-c08d946c08cb-on.exe : rdm-bench: master of 16000 nodes, history 10
+At C:\Users\sshuser\rdm-redesign\rerun_offlock\job2.ps1:11 char:1
++ & $b matrix --host bicmsi --origin real --filesystem ntfs --av-state  ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (rdm-bench: mast...des, history 10:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+projected 1s (6 cells, 18 runs; 0% of the seconds from E rows, 0% from A rows; 6 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 4.0 us a file, copy 0.0 us a file)
+  6 cells have no row in the table and are not in the figure
+jobs=18 sessions=6 host=bicmsi build_profile=on failures=0 checkpoints=1 checkpoint_s=0.85
+projected 1s against actual 20m (wall clock, ratio 1498.82)

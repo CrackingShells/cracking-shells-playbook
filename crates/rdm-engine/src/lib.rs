@@ -19,6 +19,7 @@ pub mod cache;
 pub(crate) mod clock;
 pub mod codec;
 pub mod fs;
+pub(crate) mod gitstamp;
 pub mod ids;
 pub mod intent;
 pub(crate) mod layout;
@@ -27,6 +28,13 @@ pub mod lock;
 pub mod order;
 pub(crate) mod publish;
 pub mod rev;
+pub mod snapshot;
+pub mod span;
+#[cfg(all(test, feature = "profile"))]
+mod span_sites;
 pub mod store;
 pub mod version;
+pub(crate) mod watch;
+#[cfg(feature = "test-support")]
+pub use watch::Gap;
 pub mod write;

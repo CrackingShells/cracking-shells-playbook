@@ -8,6 +8,11 @@ pub(crate) fn unix_ms(t: SystemTime) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Nanoseconds since the Unix epoch; 0 for a clock set before it.
+pub(crate) fn unix_nanos(t: SystemTime) -> u128 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
 /// `2026-11-16T10:20:30Z`, UTC, to the second (the civil-from-days algorithm of H. Hinnant).
 pub(crate) fn rfc3339(t: SystemTime) -> String {
     let secs = unix_ms(t) / 1000;

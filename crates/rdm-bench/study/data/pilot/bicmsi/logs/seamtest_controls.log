@@ -1,0 +1,33 @@
+   Compiling fastrand v2.5.0
+   Compiling once_cell v1.21.4
+   Compiling tempfile v3.27.0
+   Compiling rdm-bench v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-bench)
+    Finished `release` profile [optimized] target(s) in 2.89s
+     Running tests\seams.rs (C:\Users\sshuser\rdm-bench-target\release\build\rdm-bench/f992eb9e82eec41e\out\seams-f992eb9e82eec41e.exe)
+
+running 4 tests
+test closure_control_sums_to_the_root ... load_avg_1m=None
+closure: exclusive 691777600 ns, roots 691777600 ns, gap 0.0000%
+closure: exclusive 618228000 ns, roots 618228000 ns, gap 0.0000%
+ok
+test every_listed_stage_has_a_block ... ok
+test planted_stat_delay_lands_in_load_file_stat ... load_avg_1m=None
+planted 160x1: 960 stats, load_file.stat grew 45302400 ns, planted 48000000 ns (-5.62%)
+
+thread 'planted_stat_delay_lands_in_load_file_stat' (2148) panicked at crates\rdm-bench\tests\seams.rs:409:9:
+160x1: load_file.stat grew by 45302400 ns, the planted delay is 48000000 ns
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test positive_control_recovers_the_planted_delay ... load_avg_1m=None
+positive control: CountingFs stat grew 511190600 ns for 10400 stats, expected 520000000 ns (-1.69%)
+positive control: load_file.stat grew 511181000 ns for 10400 stats, expected 520000000 ns (-1.70%)
+ok
+
+failures:
+
+failures:
+    planted_stat_delay_lands_in_load_file_stat
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 144.10s
+
+error: test failed, to rerun pass `-p rdm-bench --test seams`

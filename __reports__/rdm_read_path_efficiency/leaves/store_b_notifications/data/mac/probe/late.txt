@@ -1,0 +1,30 @@
+load 13:56  up  5:35, 1 user, load averages: 3.48 2.97 3.23
+i=0 since_open_s=0.11 seen_at_100ms=false read_ms=0.0
+   after 1s more: seen=true read_ms=1163.2
+i=1 since_open_s=3.47 seen_at_100ms=true read_ms=1183.3
+i=2 since_open_s=4.71 seen_at_100ms=true read_ms=1137.1
+i=3 since_open_s=5.97 seen_at_100ms=true read_ms=1153.8
+i=4 since_open_s=7.22 seen_at_100ms=true read_ms=1138.2
+i=5 since_open_s=8.46 seen_at_100ms=true read_ms=1135.2
+i=6 since_open_s=9.70 seen_at_100ms=true read_ms=1132.8
+i=7 since_open_s=10.96 seen_at_100ms=true read_ms=1152.5
+load 13:58  up  5:37, 1 user, load averages: 5.85 3.84 3.53
+i=0 since_open_s=0.11 seen_at_100ms=false read_ms=0.0
+   after 1s more: seen=true read_ms=1157.4
+i=1 since_open_s=3.44 seen_at_100ms=true read_ms=1159.2
+i=2 since_open_s=4.67 seen_at_100ms=true read_ms=1127.9
+i=3 since_open_s=5.90 seen_at_100ms=true read_ms=1118.2
+i=4 since_open_s=7.13 seen_at_100ms=true read_ms=1126.3
+i=5 since_open_s=8.36 seen_at_100ms=true read_ms=1125.3
+i=6 since_open_s=9.60 seen_at_100ms=true read_ms=1129.3
+i=7 since_open_s=10.83 seen_at_100ms=true read_ms=1130.0
+load 14:00  up  5:39, 1 user, load averages: 6.34 4.27 3.71
+i=0 since_open_s=0.11 seen_at_100ms=false read_ms=0.0
+   after 1s more: seen=true read_ms=1152.5
+i=1 since_open_s=3.45 seen_at_100ms=true read_ms=1165.4
+i=2 since_open_s=4.67 seen_at_100ms=true read_ms=1117.7
+i=3 since_open_s=5.91 seen_at_100ms=true read_ms=1124.8
+i=4 since_open_s=7.15 seen_at_100ms=true read_ms=1125.0
+i=5 since_open_s=8.38 seen_at_100ms=true read_ms=1127.1
+i=6 since_open_s=9.63 seen_at_100ms=true read_ms=1131.6
+i=7 since_open_s=10.86 seen_at_100ms=true read_ms=1116.5

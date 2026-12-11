@@ -9,11 +9,19 @@
 
 use std::path::{Path, PathBuf};
 
+use rdm_schema::error::{Rule, StoreError};
+use rdm_schema::ids::{AmendmentId, CommentId, NodeId};
+
 const RDM_DIR: &str = ".rdm";
 const TMP_DIR: &str = "tmp";
 const INTENT_DIR: &str = "intent";
 const LOCK_FILE: &str = "lock";
 const HOLDER_FILE: &str = "holder.json";
+/// The names of the side files of a rebuild start with this, then the builder's tag.
+pub(crate) const SNAPSHOT_BUILD_PREFIX: &str = "snapshot.new.";
+const BUILDER_LOCK_FILE: &str = "builder.lock";
+const BUILDER_HOLDER_FILE: &str = "builder.json";
+const SNAPSHOT_FILE: &str = "snapshot";
 const GITIGNORE_FILE: &str = ".gitignore";
 const RECORD_EXT: &str = ".json";
 const NODES_DIR: &str = "nodes";
@@ -22,6 +30,7 @@ const AMENDMENTS_DIR: &str = "_amendments";
 
 /// The logical names of the scratch files and directories, for the `file` of an error.
 pub(crate) const LOCK_NAME: &str = ".rdm/lock";
+pub(crate) const BUILDER_LOCK_NAME: &str = ".rdm/builder.lock";
 pub(crate) const GITIGNORE_NAME: &str = ".rdm/.gitignore";
 pub(crate) const TMP_NAME: &str = ".rdm/tmp";
 pub(crate) const INTENT_NAME: &str = ".rdm/intent";
@@ -47,9 +56,32 @@ pub(crate) fn lock_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(LOCK_FILE)
 }
 
+/// `.rdm/snapshot`: the shared snapshot of the campaign (`snapshot.rs`), derived data that can be
+/// deleted at any time.
+pub(crate) fn snapshot_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(SNAPSHOT_FILE)
+}
+
 /// `.rdm/holder.json`: the informational record of who holds the lock.
 pub(crate) fn holder_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(HOLDER_FILE)
+}
+
+/// `.rdm/builder.lock`: the lock of the one reader that rebuilds the snapshot, apart from the
+/// writer lock so that a rebuild blocks no writer.
+pub(crate) fn builder_lock_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(BUILDER_LOCK_FILE)
+}
+
+/// `.rdm/builder.json`: the informational record of who holds the builder lock.
+pub(crate) fn builder_holder_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(BUILDER_HOLDER_FILE)
+}
+
+/// `.rdm/snapshot.new.<tag>`: the snapshot one builder is writing, renamed over `.rdm/snapshot` when
+/// whole. Not in `.rdm/tmp`, which a writer's recovery empties.
+pub(crate) fn snapshot_build_path(root: &Path, tag: &str) -> PathBuf {
+    rdm_dir(root).join(format!("{SNAPSHOT_BUILD_PREFIX}{tag}"))
 }
 
 /// `.rdm/.gitignore`: holds `*`, so the repository needs no entry of its own.
@@ -90,9 +122,22 @@ pub(crate) fn record_path(root: &Path, logical: &str) -> PathBuf {
     path
 }
 
+/// The refusal of a record whose file is not named after the id it holds: the same for the cache
+/// and the snapshot. `file` is the logical name; `stem` the name's id and `held` the id inside.
+pub(crate) fn check_stem(file: &str, stem: &str, held: &str) -> Result<(), StoreError> {
+    if stem == held {
+        return Ok(());
+    }
+    Err(StoreError::invalid(
+        file,
+        Rule::FileIdMismatch,
+        format!("the file is named {stem} and holds the id {held}"),
+    ))
+}
+
 /// The three kinds of record a campaign directory holds. Owns the name of the directory of each
 /// and the `.json` suffix of its files, so no other module spells either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RecordKind {
     Node,
     Comment,
@@ -129,6 +174,16 @@ impl RecordKind {
     /// The id a file name of this directory is named after, if it is `<something>.json`.
     pub(crate) fn id_of_file(file_name: &str) -> Option<&str> {
         file_name.strip_suffix(RECORD_EXT)
+    }
+
+    /// Whether `file_name` is a file a loader reads in this directory: `<id>.json`, with an id of
+    /// this kind. The one place the id syntax of each kind is chosen.
+    pub(crate) fn is_record_file(self, file_name: &str) -> bool {
+        RecordKind::id_of_file(file_name).is_some_and(|id| match self {
+            RecordKind::Node => NodeId::is_valid(id),
+            RecordKind::Comment => CommentId::is_valid(id),
+            RecordKind::Amendment => AmendmentId::is_valid(id),
+        })
     }
 
     /// The logical name of a file of this directory: `<dir>/<file name>`.

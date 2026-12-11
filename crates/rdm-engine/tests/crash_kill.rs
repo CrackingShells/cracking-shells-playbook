@@ -422,9 +422,30 @@ fn read_events(path: &Path) -> Vec<Event> {
         .collect()
 }
 
+/// How long a worker may take to show a sign of life, or the workers to acknowledge a write.
+const LIFE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The length of a side file now; a worker's incarnations all append to the same one.
+fn side_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+/// Polls `done` every 5 ms until it holds; panics naming `what` after `LIFE_DEADLINE`.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + LIFE_DEADLINE;
+    while !done() {
+        assert!(
+            std::time::Instant::now() < until,
+            "{what} within {LIFE_DEADLINE:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn kill_and_restart(
     procs: &mut [ChildProc],
     incarnations: &mut [u64],
+    since: &mut [u64],
     i: usize,
     root: &Path,
     acks_dir: &Path,
@@ -432,13 +453,9 @@ fn kill_and_restart(
 ) {
     procs[i].kill_and_reap();
     incarnations[i] += 1;
-    let fresh = spawn_worker(
-        root,
-        &acks_dir.join(format!("w{i}.log")),
-        seed,
-        i,
-        incarnations[i],
-    );
+    let side = acks_dir.join(format!("w{i}.log"));
+    since[i] = side_len(&side);
+    let fresh = spawn_worker(root, &side, seed, i, incarnations[i]);
     // The old handle is dropped (and reaped again, harmlessly) as it is replaced.
     procs[i] = fresh;
 }
@@ -470,11 +487,25 @@ fn killed_workers_lose_no_acknowledged_write() {
 
     // The handles kill and reap their child when dropped, so a panic below leaves nothing running.
     let mut incarnations = vec![0u64; workers];
+    let mut since = vec![0u64; workers];
     let mut procs: Vec<ChildProc> = (0..workers)
         .map(|i| spawn_worker(&disk.root, &acks_dir.join(format!("w{i}.log")), seed, i, 0))
         .collect();
     let mut rng = SeededRng(seed);
     for round in 0..iters {
+        // A round's clock starts once some worker is in work (its side file grew since its
+        // spawn), so under load the kills do not all land in start-ups. One live worker is
+        // enough: waiting for every restart would add a start-up to each round, which a soak of
+        // thousands of rounds pays in minutes.
+        wait_until(
+            &format!("round {round}: no worker began an operation"),
+            || {
+                since
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &from)| side_len(&acks_dir.join(format!("w{i}.log"))) > from)
+            },
+        );
         std::thread::sleep(Duration::from_millis(30 + rng.next_u64() % 120));
         for (i, p) in procs.iter_mut().enumerate() {
             if let Some(status) = p.child.try_wait().unwrap() {
@@ -492,6 +523,7 @@ fn killed_workers_lose_no_acknowledged_write() {
             kill_and_restart(
                 &mut procs,
                 &mut incarnations,
+                &mut since,
                 v,
                 &disk.root,
                 &acks_dir,
@@ -500,6 +532,13 @@ fn killed_workers_lose_no_acknowledged_write() {
         }
     }
     std::thread::sleep(Duration::from_millis(30 + rng.next_u64() % 120));
+    wait_until("no worker acknowledged a write", || {
+        (0..workers).any(|i| {
+            read_events(&acks_dir.join(format!("w{i}.log")))
+                .iter()
+                .any(|e| matches!(e, Event::Ack { .. }))
+        })
+    });
     for p in &mut procs {
         p.kill_and_reap();
     }

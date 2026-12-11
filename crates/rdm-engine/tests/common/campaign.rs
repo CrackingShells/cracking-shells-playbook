@@ -16,7 +16,7 @@ use rdm_engine::store::{Options, Store};
 use rdm_schema::campaign::node_file;
 use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
-use rdm_schema::ops::{DeleteOp, EditNote, Header, Request};
+use rdm_schema::ops::{DeleteOp, EditNote, Header, ReplaceOp, Request};
 use rdm_schema::stored::*;
 use rdm_schema::{FORMAT_VERSION, version_string};
 use std::sync::Arc;
@@ -210,6 +210,16 @@ pub fn leaf_in(store: &Store, n: u32) -> Leaf {
 }
 
 /// The leaf `n`, as the cache gives it now.
+/// A replace of leaf `n` that sets its goal, guarded by the revision `store` holds.
+pub fn edit_goal(store: &Store, n: u32, goal: &str) -> ReplaceOp {
+    let mut leaf = leaf_in(store, n);
+    leaf.goal = goal.into();
+    ReplaceOp {
+        expected_rev: store.rev(&nid(n)).cloned(),
+        node: Node::Leaf(leaf),
+    }
+}
+
 pub fn leaf_of(store: &mut CachedCampaign, n: u32) -> Leaf {
     leaf_in(store.read().unwrap(), n)
 }

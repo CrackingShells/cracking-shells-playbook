@@ -1,0 +1,21 @@
+START on 2026-12-08 14:37:32 load: 14:37  up 2 days,  3:12, 3 users, load averages: 5.50 3.81 3.44
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n160-h10-s20261204-gc6c094b823ae1805 by clonefile in 0.1 s
+projected 13m (79 cells, 250 runs; 0% of the seconds from E rows, 79% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 9s and checkpoints 4s (this host: walk 5.2 us a file, copy 40.4 us a file)
+  cold_open 16000x10: 3 runs, 1m
+  write_delete_subtree_10_fsync 16000x10: 3 runs, 40s
+  write_delete_subtree_10_process 16000x10: 3 runs, 40s
+  diagnostics 16000x10: 3 runs, 36s
+  warm_read_after_change 16000x10: 3 runs, 36s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n1600-h10-s20261204-gc6c094b823ae1805 by clonefile in 1.3 s
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n16000-h10-s20261204-gc6c094b823ae1805 by clonefile in 16.2 s
+jobs=250 sessions=64 host=mac build_profile=on failures=0 checkpoints=6 checkpoint_s=1.76
+projected 13m against actual 21m (wall clock, ratio 1.51)
+  ceiling: projected 46.8 s, actual 159.8 s
+  control: projected 45.5 s, actual 76.2 s
+  read: projected 293.9 s, actual 329.8 s
+  write: projected 438.1 s, actual 678.0 s
+END on rc=0 2026-12-08 14:59:13 load: 14:59  up 2 days,  3:34, 3 users, load averages: 3.29 3.38 3.40

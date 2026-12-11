@@ -1,0 +1,7 @@
+   Compiling find-msvc-tools v0.1.17
+   Compiling shlex v2.0.1
+   Compiling cc v1.13.0
+   Compiling libmimalloc-sys v0.1.49
+   Compiling mimalloc v0.1.52
+   Compiling rdm-bench v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-bench)
+    Finished `release` profile [optimized] target(s) in 19.51s

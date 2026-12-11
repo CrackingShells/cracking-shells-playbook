@@ -1,0 +1,26 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+   Compiling windows-sys v0.61.2
+   Compiling rdm-schema v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-schema)
+   Compiling fs4 v1.1.0
+   Compiling rdm-engine v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-engine)
+   Compiling rdm-bench v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-bench)
+    Finished `release` profile [optimized] target(s) in 24.46s
+   Compiling stichotrope-rs v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\stichotrope-rs)
+   Compiling rdm-engine v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-engine)
+   Compiling rdm-bench v0.1.0 (C:\Users\sshuser\rdm-bench-src\crates\rdm-bench)
+    Finished `release` profile [optimized] target(s) in 17.52s
+
+
+    Directory: C:\Users\sshuser
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+-a----         12/8/2026   6:33 AM        3510272 rdm-bench-d5ce18a82035-off.exe                                       
+-a----         12/8/2026   6:33 AM        3556864 rdm-bench-d5ce18a82035-on.exe                                        
+
+
+harness_sha=d5ce18a82035
+BUILD_OK

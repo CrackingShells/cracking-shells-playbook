@@ -1,0 +1,10 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /private/tmp/claude-501/s/360458750224/scratchpad/pil2/home-mac/work/n1600-h10-s20261204-gc6c094b823ae1805 by clonefile in 1.2 s
+projected 58s (3 cells, 26 runs; 0% of the seconds from E rows, 46% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 2.9 us a file, copy 55.5 us a file)
+  control_planted_stat 1600x10: 5 runs, 27s
+  control_overhead 1600x10: 16 runs, 26s
+  control_closure 1600x10: 5 runs, 5s
+jobs=26 sessions=21 host=mac build_profile=on failures=0 checkpoints=1 checkpoint_s=0.06
+projected 58s against actual 1m (wall clock, ratio 1.47)
+  control: projected 58.2 s, actual 84.1 s

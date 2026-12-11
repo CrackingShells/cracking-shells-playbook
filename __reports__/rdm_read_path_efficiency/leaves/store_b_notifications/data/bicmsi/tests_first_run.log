@@ -1,0 +1,225 @@
+﻿cargo :    Compiling proc-macro2 v1.0.107
+At line:5 char:1
++ cargo test -p rdm-engine --locked *> "$d\out\tests.log"
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling proc-macro2 v1.0.107:String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling rand_core v0.10.1
+   Compiling cfg-if v1.0.5
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling typenum v1.20.1
+   Compiling getrandom v0.4.3
+   Compiling hashbrown v0.17.1
+   Compiling serde v1.0.229
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.154
+   Compiling ref-cast v1.0.27
+   Compiling foldhash v0.2.0
+   Compiling cpufeatures v0.3.1
+   Compiling memchr v2.8.3
+   Compiling windows-link v0.2.1
+   Compiling autocfg v1.5.1
+   Compiling itoa v1.0.19
+   Compiling const-oid v0.10.3
+   Compiling dyn-clone v1.0.20
+   Compiling windows-sys v0.61.2
+   Compiling chacha20 v0.10.2
+   Compiling rand_xorshift v0.5.0
+   Compiling bitflags v2.13.2
+   Compiling fastrand v2.5.0
+   Compiling once_cell v1.21.4
+   Compiling regex-syntax v0.8.11
+   Compiling core_detect v1.0.0
+   Compiling unarray v0.1.4
+   Compiling num-traits v0.2.19
+   Compiling indexmap v2.14.2
+   Compiling hybrid-array v0.4.15
+   Compiling rand v0.10.4
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling fs4 v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling syn v3.0.10
+   Compiling digest v0.11.3
+   Compiling proptest v1.12.0
+   Compiling sha2 v0.11.1
+   Compiling serde_derive_internals v0.30.0
+   Compiling serde_derive v1.0.229
+   Compiling ref-cast-impl v1.0.27
+   Compiling schemars_derive v1.2.3
+   Compiling schemars v1.2.3
+   Compiling rdm-schema v0.1.0 
+(C:\Users\sshuser\rdm-redesign\store_b_notifications\src\crates\rdm-schema)
+   Compiling rdm-engine v0.1.0 
+(C:\Users\sshuser\rdm-redesign\store_b_notifications\src\crates\rdm-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.89s
+     Running unittests src\lib.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debu
+g\build\rdm-engine/c1a7d17e1e92e65b\out\rdm_engine-c1a7d17e1e92e65b.exe)
+
+running 8 tests
+test clock::tests::known_instants ... ok
+test fs::tests::a_non_retryable_error_is_returned_after_one_call_and_a_retryable_one_can_recover ... ok
+test fs::tests::only_access_denied_and_sharing_violation_count_as_a_held_open_target ... ok
+test span::tests::every_form_compiles_with_the_feature_on_or_off ... ok
+test span::tests::no_span_is_zero_sized ... ok
+test fs::tests::the_retry_makes_ten_attempts_with_the_documented_waits_and_names_path_and_code ... ok
+test watch::windows::tests::a_buffer_that_overflows_raises_the_overflow_gap ... ok
+test watch::windows::tests::a_dropped_backend_closes_its_handles ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests\cache.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\buil
+d\rdm-engine/f672a7fae0756b92\out\cache-f672a7fae0756b92.exe)
+
+running 8 tests
+test a_file_that_vanishes_between_the_listing_and_its_stat_or_read_is_absent_not_an_error ... ok
+test a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache ... ok
+test an_aged_file_changes_and_the_directory_does_not ... ok
+test a_replayed_op_id_is_found_after_another_process_wrote_it ... ok
+test write_through_visible_to_cold_reader_on_return ... ok
+test a_write_recovers_an_interrupted_operation_and_the_cache_follows ... ok
+test a_write_by_this_process_then_a_read_equals_a_cold_read ... ok
+test cached_read_equals_cold_read ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.48s
+
+     Running tests\check_nodes.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debu
+g\build\rdm-engine/d310f1d5b57095fe\out\check_nodes-d310f1d5b57095fe.exe)
+
+running 4 tests
+test a_stale_listing_of_a_just_replaced_node_file_is_confirmed_by_a_stat ... ok
+test node_files_replaced_by_rename_are_seen_straight_after ... ok
+test a_worktree_is_found_by_its_git_file_absolute_or_relative ... ok
+test a_history_rewrite_is_seen_by_the_next_git_operation_or_by_read_verified ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.87s
+
+     Running tests\codec.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\buil
+d\rdm-engine/c9b5e9e962f9b985\out\codec-c9b5e9e962f9b985.exe)
+
+running 6 tests
+test newer_file_refused_before_parsing ... ok
+test canonical_files_round_trip_byte_for_byte ... ok
+test unknown_keys_survive_in_place_at_every_level ... ok
+test noncanonical_valid_input_reads_and_reencodes_canonically ... ok
+test refused_files_name_their_rule_and_file ... ok
+test decode_encode_is_identity ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+     Running tests\crash_kill.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug
+\build\rdm-engine/ec7fd3949317660a\out\crash_kill-ec7fd3949317660a.exe)
+
+running 1 test
+test killed_workers_lose_no_acknowledged_write ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.27s
+
+     Running tests\crash_prefix.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\deb
+ug\build\rdm-engine/87b7ae5121c7ded4\out\crash_prefix-87b7ae5121c7ded4.exe)
+
+running 1 test
+test every_write_prefix_loads_and_recovers_to_pre_or_post has been running for over 60 seconds
+test every_write_prefix_loads_and_recovers_to_pre_or_post ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 113.94s
+
+     Running tests\fs.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\build\r
+dm-engine/95b6f476041fab88\out\fs-95b6f476041fab88.exe)
+
+running 6 tests
+test many_readers_never_see_the_name_in_transition ... ignored, fails on windows-latest (Server 2025, build 26100) whatever the replace is: see __reports__/m1-core-foundation/05-windows_replace_gap_v0.md
+test reader_sees_old_or_new_never_partial ... ignored, known limit: the OS rename on windows-latest (Server 2025, build 26100) rarely hides the name from concurrent readers; see __reports__/m1-core-foundation/05-windows_replace_gap_v0.md
+test atomic_replace_writes_only_under_tmp_and_syncs_before_publishing ... ok
+test replace_while_target_open ... ok
+test the_reader_guard_catches_a_replace_that_is_not_atomic ... ok
+test replace_fails_cleanly_when_the_target_stays_open ... ok
+
+test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3.09s
+
+     Running tests\intent.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\bui
+ld\rdm-engine/01dcc8047a714325\out\intent-01dcc8047a714325.exe)
+
+running 2 tests
+test begin_refuses_a_name_that_is_not_a_ulid_and_never_overwrites_a_record ... ok
+test pending_reports_newer_and_undecodable_records_oldest_first ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\lock.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\build
+\rdm-engine/94da842eefbc00ba\out\lock-94da842eefbc00ba.exe)
+
+running 5 tests
+test lock_survives_holder_kill ... ok
+test a_writer_waits_for_a_holder_that_releases_inside_the_timeout ... ok
+test second_writer_gets_locked_with_holder ... ok
+test garbage_holder_record_does_not_break_locking ... ok
+test a_writer_gives_up_with_busy_at_the_timeout_and_not_before_or_long_after ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.07s
+
+     Running tests\notify.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\bui
+ld\rdm-engine/667873dd8364d5bb\out\notify-667873dd8364d5bb.exe)
+
+running 4 tests
+test an_open_that_cannot_arm_runs_a_check_on_every_read ... ok
+test each_kind_of_gap_runs_a_check_once ... ok
+test a_git_stamp_move_walks_when_the_watcher_is_healthy_and_verifies_when_it_lost_events ... ok
+test a_new_record_directory_is_listed ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests\store.rs (C:\Users\sshuser\rdm-redesign\store_b_notifications\target\debug\buil
+d\rdm-engine/ef53481cfade4704\out\store-ef53481cfade4704.exe)
+
+running 29 tests
+test order_keys::the_table_of_the_document ... ok
+test open_on_a_path_that_does_not_exist_errors_and_creates_nothing ... ok
+test minting_retries_on_collision ... ok
+test order_keys::order_keys_sort_strictly_between_their_bounds ... ok
+test diagnostics_are_sorted_across_their_producers ... ok
+test rev_tracks_value_not_formatting ... FAILED
+test order_keys::spread_is_ascending_and_short ... ok
+test an_intent_newer_than_this_binary_refuses_recovery_and_every_write ... ok
+test a_garbage_holder_record_gives_locked_with_no_holder_at_the_store ... ok
+test delete_reports_referrers_and_touches_only_the_subtree ... ok
+test replayed_op_id_writes_nothing ... ok
+test marks_name_criteria ... ok
+test failed_batch_writes_nothing ... ok
+test write_order_follows_the_three_rules ... ok
+test order_keys::keys_stay_short_under_repeated_inserts ... ok
+test recovery_does_not_overwrite_a_create_whose_destination_holds_other_bytes ... ok
+test create_on_a_volume_without_hard_links_publishes_and_still_refuses_a_taken_name ... ok
+test recover_redoes_an_interrupted_operation ... ok
+test stale_replace_changes_nothing ... ok
+test a_write_completes_an_interrupted_operation_first_and_keeps_the_report ... ok
+test an_op_id_the_records_cannot_answer_is_refused_not_made_up ... ok
+test every_write_stamps_the_current_format_version ... ok
+test move_writes_one_file_and_keeps_ids ... ok
+test an_intent_naming_a_file_outside_the_records_is_removed_not_redone ... ok
+test tree_rev_changes_on_node_ops_not_comments ... ok
+test requests_breaking_a_rule_are_refused ... ok
+test open_names_invalid_campaigns ... ok
+test reverse::reverse_index_equals_brute_force_scan ... ok
+test rebalance_keeps_order_and_length ... ok
+
+failures:
+
+---- rev_tracks_value_not_formatting stdout ----
+
+thread 'rev_tracks_value_not_formatting' (9928) panicked at crates\rdm-engine\tests\store.rs:414:10:
+called `Result::unwrap()` on an `Err` value: Error { kind: NotFound, message: "program not found" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    rev_tracks_value_not_formatting
+
+test result: FAILED. 28 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.55s
+
+error: test failed, to rerun pass `-p rdm-engine --test store`

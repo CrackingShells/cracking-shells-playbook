@@ -1,0 +1,49 @@
+[package]
+name = "rdm-bench"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The rdm read-path bench: generator, cells, matrix and the study contract"
+publish = false
+
+[features]
+# Forwards the engine's spans and pulls in the profiler's results type. Off by default: Cargo unifies
+# features across the workspace, so depending on `rdm-engine/profile` outright would put the spans
+# into `cargo test --workspace` and make the off-versus-on control impossible (R01, Part 2).
+profile = ["rdm-engine/profile", "dep:stichotrope-rs"]
+# Forwards the engine's lock counters. Off by default for the same reason as `profile`: depending on
+# `rdm-engine/lock-trace` outright would turn it on in `cargo test --workspace`.
+lock-trace = ["rdm-engine/lock-trace"]
+# The allocator ceiling (P3, `ceiling_decode_value_mimalloc`): a global allocator is process-wide, so the
+# cell runs only in a second binary built with this feature (`matrix --bin-mimalloc`).
+mimalloc = ["dep:mimalloc"]
+# The batched-metadata ceiling on Linux (`ceiling_list_statx_uring`); a no-op elsewhere.
+uring = ["dep:io-uring"]
+
+[dependencies]
+rdm-engine = { path = "../rdm-engine", features = ["delivery"] }
+rdm-schema = { path = "../rdm-schema" }
+stichotrope-rs = { path = "../stichotrope-rs", optional = true }
+# The typed-decode ceiling (P3, option D) decodes records straight into rdm-schema's types.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+mimalloc = { version = "0.1.52", optional = true }
+# The archive digest of `pack` / `unpack` (already the engine's, so no new package in the lock).
+sha2 = "0.11.1"
+
+# Per-run page faults (`getrusage`) and the load gate (`getloadavg`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = { version = "0.7.17", optional = true }
+
+# Per-run page faults (`GetProcessMemoryInfo`) and the load gate (`GetSystemTimes`). `ceiling_stat_by_name`
+# resolves `GetFileInformationByName` at run time (`GetModuleHandleW` + `GetProcAddress`): no windows-sys
+# release binds it (0.61.2 and 0.101.0 checked on 2026-12-07), and a missing export is its `Unsupported`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,290 @@
+{
+  "contract_version": 1,
+  "study": "rdm-read-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "SQ1",
+    "SQ2",
+    "SQ3"
+  ],
+  "protocol_version": "R01-v0",
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "data/sample/runs.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          0
+        ],
+        "instrument": "hand-written one-row sample of the contract's shape (scaffold leaf); not a measurement",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "data/sample/stages.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          0
+        ],
+        "instrument": "hand-written one-row sample of the contract's shape (scaffold leaf); not a measurement",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "data/sample/throughput.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e897b19",
+        "seeds": [
+          0
+        ],
+        "instrument": "hand-written one-row sample of the contract's shape (scaffold leaf); not a measurement",
+        "dates": {
+          "start": "2026-12-04",
+          "end": "2026-12-04"
+        }
+      }
+    }
+  ],
+  "evolution_log": [
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "change": "Option C is dropped from the options the architecture report weighs (A, B and D remain). The history ladder's lowest level moves from 0x (no amendments) to 1x (one amendment per node); its levels are now 1x and 10x.",
+      "reason": "Eliott's ruling on the measurement plan (R01) before any run: C is not worth building, and a store always holds at least the amendment its create wrote, so 0x describes no campaign the store can write.",
+      "agreed_by": "Eliott Jacopin",
+      "effect_on_claim": "Nothing was confirmatory yet. SQ1 to SQ3 and their lines are unchanged; every history comparison is between 1x and 10x."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "Eliott Jacopin",
+      "change": "Each CI OS runs 9 dispatches of 1 run each, instead of the 3 dispatches of 3 runs that R01 named as a starting point. Hosts stay at 10 runs per cell.",
+      "reason": "With 3 clusters a cluster bootstrap undercovers. Measured coverage of the median interval at nominal 95% over 1 000 simulations (dispatch effect sd 0.10, within-run sd 0.15): 3 x 3 covers 0.735 under normal noise and 0.756 under t3 noise; 9 x 1 covers 0.963 and 0.940. The 9 runs cost the same.",
+      "effect_on_claim": "Nothing was confirmatory yet. CI cells keep the same lines; the cluster is the dispatch, and it equals the run on CI as on a host."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "Eliott Jacopin",
+      "change": "SQ3 is read, per host and OS, on all four 30-reader cells at 16k nodes and 10x history: conc_threads_t30_w0, conc_threads_t30_w1, conc_procs_p30_w0 and conc_procs_p30_w1 (one shared handle and own handles, each without and with one concurrent writer).",
+      "reason": "R01 names the claim (30 concurrent readers) but not the cell. The strictest reading is chosen before any data, so that the conjunction is not narrowed after the results are seen.",
+      "effect_on_claim": "Nothing was confirmatory yet. The intersection-union conjunction of SQ3 includes all four cells per host; the line (300 reads/s) is unchanged."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "coordinator (editorial, at the rdm-analysis merge)",
+      "change": "dictionary.json: cluster_id's description now says what the cluster is on each kind of host (the run on a host, the dispatch on CI, one run per dispatch in the 9 x 1 shape). manifest.sim_*.json: provenance names the simulator's merge (1e33108) and the command that writes the data, instead of the scaffold commit and a note that the files did not exist yet.",
+      "reason": "Both texts were written at the scaffold, before the simulator and the 9 x 1 CI shape existed; a reader would have had to guess.",
+      "effect_on_claim": "None: no column, unit, code or line changes."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "Eliott Jacopin",
+      "change": "SQ1 and SQ2 fit the slope b by OLS of log(the median, at each campaign size, of the per-run medians) on log(files) over the five sizes, with the cluster bootstrap resampling runs (dispatches on CI) within each size. R01's slope row read literally is the pooled OLS of every run's log median.",
+      "reason": "The estimand is the typical call, and R01 already rejects the mean for OS jitter. On the verifier's heavy-tailed data the per-size median gave the narrower 90% interval ([0.0189, 0.0684] against [0.0252, 0.0963]). It is about 25% less efficient under normal noise; size_runs carries that factor. Fixed now, before any pilot or real data, so the choice cannot follow the results.",
+      "effect_on_claim": "None on the lines (b < 0.1) or the pattern table; the same estimand, read by a more robust estimator. The pilot's residuals are reported beside it."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "coordinator (editorial, at the rdm-bench merge)",
+      "change": "dictionary.stages.json: kind, stage, inclusive_ns and hits now say what the unattributed row holds (its time in inclusive_ns, clamped at 0, hits 0, the other columns NA) and name the two harness span rows bench_cells writes (harness.over_coverage, harness.writer_lock_wait).",
+      "reason": "The harness writes these rows since the bench_cells merge; the scaffold's text did not describe them, and a reader of stages.csv would have had to guess where the unattributed time sits.",
+      "effect_on_claim": "None: no column, unit, code or line changes."
+    },
+    {
+      "date": "2026-12-04",
+      "stage": "before any data",
+      "agreed_by": "coordinator (at the rdm-bench merge, under Eliott's instruction to proceed autonomously; open to his veto)",
+      "change": "No separate racy warm-read cell is built, although R01 Part 1 lists 'warm read (aged, racy, after one external change)'. The racy state is measured where agents meet it: warm_read_after_change reads a file written just before the read, so that file is racy and is read again until it is 2 s old, and the write cells measure a writer's steady state, re-reading the files the previous 2 s wrote.",
+      "reason": "cells_expected.csv never had a racy cell (spec defect C2 of the rdm-bench session). A campaign whose every file is racy is not a state the store reaches: the cache's racily-clean window is 2 s, and a master is published only when its newest file is 3 s old. A cell that touched every file before each read would measure a cold re-read under another name.",
+      "effect_on_claim": "None on SQ1 to SQ3 (no racy cell was in the battery). P1 reads the racy cost from warm_read_after_change and the write cells."
+    },
+    {
+      "date": "2026-12-05",
+      "stage": "before any real data (seams, level 2)",
+      "agreed_by": "coordinator (at the seams verification, under Eliott's instruction to proceed autonomously; open to his veto)",
+      "change": "The negative control is split in two. Build overhead: the profile build with every track disabled (on_none) against the profile-off build must differ by 3% or less in wall time. Span overhead: reported per path as span hits times the measured open + close cost, and subtracted from P1 shares and P3 ceilings. The whole-build comparison (on_all against off) is still measured and reported, and stays red where it exceeds 3%.",
+      "reason": "On the Mac (warm_read_nochange, 500 aged) on_all/off measured +5.76% [5.24, 6.54], which decomposes into on_none/off +0.62% [-0.33, 1.04] and on_all/on_none +5.04% [4.37, 5.56], about 37 ns per span at 2 spans per file. The 3% line tested whether the profiled build distorts what it measures; the build itself does not, and the span cost is known per hit, so it is corrected rather than hidden.",
+      "effect_on_claim": "None on SQ1 to SQ3, which run on the profile-off build. P1 and P3 carry a per-path span correction. The pilot reruns the on_none arm (tests/seams.rs) on each host."
+    },
+    {
+      "date": "2026-12-06",
+      "stage": "before any real data (after seams, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "Two decisions. (1) The 2026-12-05 split of the negative control is accepted, and the whole-build overhead (+5.76% on warm_read_nochange, 500 aged, Mac) is accepted as it is and tracked as a possible optimisation of the profiler. (2) A code change after the pilot tag does not invalidate the runs: it starts a new version. Runs stay comparable on the platforms the change does not touch; runs on a platform it touches are read under the harness_sha they ran on and never pooled across versions. This replaces R01 Part 3's 'a harness fix after it invalidates the runs'.",
+      "reason": "Every run already records harness_sha, so a version boundary is visible in the data; discarding runs that the change cannot have affected would waste host time for nothing.",
+      "effect_on_claim": "None on SQ1 to SQ3 as long as each cell's runs share one harness_sha; the battery reads a cell whose runs span a version boundary per version, or reruns it."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "load_gate_removed: The load gate is removed everywhere. A run starts whatever the host's load: load_avg_1m (Unix) or cpu_busy_pct (Windows) is recorded per run as a covariate, the cell order is randomized and seeded, and only our own heavy jobs (builds, generations) are kept off a host during its matrix. The analysis reads every kept run and shows beside each estimate a trimmed one (the runs above the host's 90th percentile of start load dropped, per host and build) and a regression of log(per-run median) on load; a cell whose verdict differs under either is flagged load_sensitive, never dropped. The pilot's data, taken under the gate, stay as pilot data.",
+      "reason": "The gate spent about 2 h 10 of a 2 h 20 Mac matrix waiting for an idle machine. A benchmark that waits for idle says nothing about a host that is never idle, and a silent exclusion hides what load does; a starved run is a sensitivity analysis.",
+      "effect_on_claim": "None on SQ1 to SQ3 or their lines. Runs that the gate would have excluded now count in the primary estimate; the load_sensitive flag shows which cells depend on them. exclusion_reason load_gate appears only in pilot data."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "bicmsi_av_state_corrected: bic-msi's antivirus state is corrected. It runs CrowdStrike Falcon active (CSAgent, 7 instances in fltmc) with Defender real-time protection off. The pilot recorded Defender only (av_state off). The Mac also runs CrowdStrike; dlb2 runs neither.",
+      "reason": "R02 found that the filter stack sets the open cost on Windows and that the probe cannot separate CrowdStrike from the other filters; the pilot manifest's note named Defender alone and so understated the condition under which bic-msi was measured.",
+      "effect_on_claim": "None on the lines. CrowdStrike is a fixed, IT-managed condition of bic-msi and the Mac: the host comparison is read with it named, and av_state keeps meaning Defender's real-time protection only."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "Eliott",
+      "change": "role_based_n: n depends on a cell's role. The battery (SQ1 to SQ3 cells, profile-off build) runs n = 10; the probes (P1 stages, P2 writes, P3 ceilings, P4 concurrency) run n = 3. bic-msi's n at 16k aged is agreed with Eliott after phase C, from what the measured run costs are by then.",
+      "reason": "One n for every cell does not fit the wall-clock budget of bic-msi (the SQ3 cell alone is 2h54 at n = 10), while the battery's intervals are the ones the lines are read against and need the sample the sizing gave.",
+      "effect_on_claim": "The lines and the battery's n are unchanged. Probe intervals rest on 3 clusters and are flagged low_k by the battery, so a probe is read as a profile of where time goes, never as a test against a line."
+    },
+    {
+      "date": "2026-12-07",
+      "stage": "before any real data (harness redesign, level 3, before the pilot tag)",
+      "agreed_by": "coordinator",
+      "change": "Six wide P3 ceiling paths join the grid and the dictionary: ceiling_list_with_meta, ceiling_stat_by_name (Windows), ceiling_list_bulk_attr (macOS), ceiling_list_statx_loop and ceiling_list_statx_uring (Linux), ceiling_decode_value_mimalloc. dictionary.json lists them in path and ceiling_mode; cells_expected.csv asks each host only for the cells it can run, at 1.6k and 16k aged. The simulator plants a base, slope and stage shares for each (planted.json).",
+      "reason": "Eliott's ruling of 2026-12-07 that no gain is dismissed as small: the listing, by-name, bulk and batched metadata calls and the allocator in decode are measured on every OS they exist on, as ceilings.",
+      "effect_on_claim": "None on SQ1 to SQ3 or their lines; the new cells are P3 ceilings (profile-on, n = 3). The planted values for the Windows and Linux cells and for the io_uring batching are assumptions, as the planted.json source comments say, and claim no gain."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "pilot_spread: run-to-run spread of the per-run median of warm_read_nochange (profile-off, 10 runs): mac 1600x10: sd(ln) 0.0189, upper 95% limit 0.0311; mac 16000x10: sd(ln) 0.0211, upper 95% limit 0.0347; dlb2 1600x10: sd(ln) 0.0050, upper 95% limit 0.0083; dlb2 16000x10: sd(ln) 0.0032, upper 95% limit 0.0053; bicmsi 1600x10: sd(ln) 0.0574, upper 95% limit 0.0944; bicmsi 16000x10: sd(ln) 0.0192, upper 95% limit 0.0316",
+      "reason": "P7 (exploratory), data/pilot/<host>/ and leaves/pilot/01-report.md; sd of the log of the per-run median, upper limit by sizing.spread_upper_limit, 9 degrees of freedom, level 0.95",
+      "effect_on_claim": "None on the lines. It feeds analysis_truth (noise at the pilot spread) and the sizing of n."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "proposed_n: n = 16 runs per size for the 16k battery cells (sizing.size_runs on the upper limit of the worst host, Mac 0.0347; slope target b = 0.05 against the line 0.1, 90% CI half-width at most 10% of the distance). Per host: mac 16, dlb2 2, bicmsi 13",
+      "reason": "R01, Sample size and budget: sized from the upper confidence limit, never the observed effect; runs start at n = 10 and the first 10 stand",
+      "effect_on_claim": "None on the lines; a proposal until Eliott agrees it (n_agreed)."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "minimum_detectable_effect: at n = 16 the minimum detectable slope (80% power, 90% CI, line 0.1) is mac 0.0926, dlb2 0.0989, bicmsi 0.0932; at n = 10 it is mac 0.0906, dlb2 0.0986, bicmsi 0.0915 (mac, dlb2, bicmsi); sensitivity curve over n = 3 to 100 in leaves/pilot/01-report.md",
+      "reason": "sizing.min_detectable_slope on the spread upper limits",
+      "effect_on_claim": "Slopes between about 0.09 and 0.1 cannot be told from the line at this n; reported with the SQ1 and SQ2 intervals."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035 (proposal: n awaits Eliott)",
+      "agreed_by": "proposal by the pilot leaf; Eliott has not agreed yet",
+      "change": "ci_16k_cell: CI keeps the 16k x 10x cell on Linux and macOS and drops it on Windows as ci_budget (matrix --skip <cell> --reason ci_budget); bic-msi carries it. Generation of 16k x 10x: 286 s wall and 1 053 s CPU on the Mac, unpack 33.5 min on bic-msi (assumed 26.4), 10.3 s on dlb2 (assumed 249 s)",
+      "reason": "R01: if generating 16k x 10x through the store exceeds the CI job budget, CI drops that cell. A proposal from the pilot numbers; run_ci re-measures it on its first dispatch and may reverse it",
+      "effect_on_claim": "SQ1 to SQ3 at 16k x 10x on Windows rest on bic-msi alone."
+    },
+    {
+      "date": "2026-12-08",
+      "stage": "pilot, harness d5ce18a82035",
+      "agreed_by": "Eliott",
+      "change": "n_agreed: n = 16 runs per size for the battery cells, as proposed_n. Eliott, 2026-12-08, verbatim: \"I also confirm that 16 runs per cell is okay.\"",
+      "reason": "Gate [n] of the pilot; reported to the pilot leaf by the coordinator, who relayed his words. The first 10 runs collected at n = 10 stand and runs 11 to 16 are added.",
+      "effect_on_claim": "None on the lines. The half-width at n = 16 is 0.0049 against a target of 0.005 for b = 0.05 on the worst host."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis_truth (G7 at the real shape), before any inference on real data",
+      "agreed_by": "Eliott",
+      "change": "sq3_bca: the SQ3 one-sided bounds are BCa on clusters (acceleration from a leave-one-cluster-out jackknife) instead of percentile. Medians and slopes keep the percentile bootstrap. Eliott, 2026-12-09, chose \"BCa, then recheck\".",
+      "reason": "R01's pre-specified fallback: BCa if coverage falls below 93%. At the real shape (50 simulations) the percentile SQ3 bounds covered 0.86 to 0.96 per side.",
+      "effect_on_claim": "BCa moves SQ3 coverage by at most 0.03 (bic-msi 0.92/0.94, CI hosts 0.89 to 0.945, 50 simulations). The 1 000-simulation run decides whether the 16-run and 9-cluster cells reach 93%; a cell that does not is reported with its measured coverage."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis_truth (G7 at the real shape), before any inference on real data",
+      "agreed_by": "Eliott",
+      "change": "probes_coverage_stated: the P1 stage shares and the P4 and other 3-run probe cells are reported as exploratory with the coverage G7 measured beside each interval (\"nominal 95%, measured 75%\"), never as 95% intervals. truth --coverage-csv writes that coverage. No extra runs.",
+      "reason": "With 3 runs per lab host the interval of a median takes a few discrete values; no resampling method reaches 93% (P1 shares covered 0.75 on mac and dlb2). Eliott chose \"exploratory, coverage stated\" over more host runs.",
+      "effect_on_claim": "None on SQ1 to SQ3 except SQ3's pooling: the 3-run P4 cells feed no confirmatory bound. P1 and P4 stay exploratory, as planned."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "run_ci, before any CI dispatch",
+      "agreed_by": "coordinator, on Eliott's ruling (\"we have been designing too expensive experiments ... you need to choose accordingly\")",
+      "change": "ci_resize: the CI leg runs only what the lab hosts cannot give. Per OS: single_node_read and warm_read_nochange at 160/1600/16000 x1 and 160/1600 x10, cold_open 1600/16000 x1, ceiling_list_only/with_meta/stat_nodes 16000 x1 (on build), Windows warm_read_after_change 1600/16000 x1; Windows Defender contrast (role ci_defender, workspace and RUNNER_TEMP) on cold_open, warm_read_after_change, single_node_read at 1600/16000 x1. One dispatch of 9 replicate jobs per OS, one run per cell each (runs 9, cluster = replicate). Dropped from CI: concurrency, writes and fsync, CPU-bound ceilings, controls, 16000 x10, the uring and mimalloc builds. Supersedes ci_16k_cell.",
+      "reason": "The copied lab matrix projected about 603 min for Windows against GitHub's 360-min cap. The plan: quiet baselines on three hosts; GitHub runners add per-OS ratios and the Defender effect. A 3-4 vCPU runner measures its core count, not the store, under concurrency; a VM's fsync says nothing about a disk; CPU-bound ceilings do not depend on the OS. Priced at <= 30 min per replicate job (19.5 projected on Windows at bic-msi speed), about 260 runner-minutes.",
+      "effect_on_claim": "None on SQ1 to SQ3, which rest on the lab hosts. CI gives per-OS ratios at three sizes (two at history 10) and the Defender contrast; no CI slope over five sizes and no CI throughput."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "run_ci, before any CI dispatch",
+      "agreed_by": "coordinator",
+      "change": "ci_harness_version: the CI grid is embedded in the harness binary (include_str of cells_expected.csv), so the CI leg runs harness version 1bbe4f395ce5; the lab hosts keep a719dac9a040 (their rows are byte-identical). The frozen-harness check now also diffs cells_expected.csv.",
+      "reason": "Without it CI runs would carry the lab binary's sha while running another grid. A change versions runs and never invalidates untouched platforms (feaa1af).",
+      "effect_on_claim": "CI rows are read under their own harness_sha, never pooled across versions."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis_truth (G7), before any inference on real data",
+      "agreed_by": "coordinator, applying the plan and Eliott's probes_coverage_stated",
+      "change": "g7_gate_scope: G7's 93% gate covers the confirmatory battery only: medians and one-sided slope bounds of the lab hosts' battery cells, and SQ3 on each lab host's battery cell (conc_procs_p30_w0, 16000 x10, 16 runs) alone, no longer pooled with the 3-run P4 cells. P1 shares, 3-run probe cells, CI rows, two-sided slope/SQ3 rows and the robustness case are reported with their coverage, not gated. A group fails when coverage + 2 x Monte Carlo error < 0.93; below 0.93 within that it is MARGINAL and reported.",
+      "reason": "Verifier finding F1: the gate still gated groups declared exploratory, so G7 could never exit 0. Gating about 100 groups on the point rate alone would also fail by Monte Carlo noise (F9).",
+      "effect_on_claim": "The battery's intervals are gated where the claim rests; every other interval carries its measured coverage in the findings report."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "data collection (run_ci)",
+      "agreed_by": "coordinator: a limit found in the data, not a design change; reported to Eliott",
+      "change": "The Defender contrast on CI is reported as a two-location table, not as Defender's effect.",
+      "reason": "Get-MpComputerStatus on every replicate of dispatch 48210806786 shows real-time protection off on the GitHub Windows image, with C:\\ and D:\\ excluded, in both the workspace and the RUNNER_TEMP pass; bic-msi runs CrowdStrike, not Defender.",
+      "effect_on_claim": "No host or runner in the study measures Windows Defender's real-time scanning. The findings report states this as a limit; the battery's claims (lab hosts) are unaffected."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "analysis (findings_report)",
+      "agreed_by": "Eliott, 2026-12-09",
+      "change": "The negative control's red result on the Mac and dlb2 (the profile-on build about 5% slower than profile-off, against a 3% line) is accepted; the span correction named earlier is not built. P1 stage shares and P3 ceilings are read uncorrected, with the overhead stated.",
+      "reason": "The stages and ceilings the architecture report compares differ by factors of 5 to 30, so an overhead of about 5% cannot change their order; Eliott: '5% is okay'.",
+      "effect_on_claim": "None on the battery, which runs on the profile-off build. The exploratory shares carry the overhead as a stated limit."
+    },
+    {
+      "date": "2026-12-09",
+      "stage": "design (redesign, amendment A6)",
+      "agreed_by": "Eliott, 2026-12-09",
+      "change": "The redesign is run as gated experiments: each option behind a store read setting, the battery rerun on the kept mixes with a column `read_setting` (baseline value `full`), and a drift-control set on today's path. The `late_reads` column, the SQ3 window sizing and the memory refusal of report 07 section 8 are added before the rerun.",
+      "reason": "Report 07 is a direction; the mix is chosen from measurements of the built options on three OS.",
+      "effect_on_claim": "None on the baseline's results. The rerun's datasets stay swappable with the baseline's under the same battery."
+    },
+    {
+      "date": "2026-12-10",
+      "stage": "design (redesign, harness_rerun_fixes)",
+      "agreed_by": "Eliott, 2026-12-09 (amendment A6); the coordinator's design review, 2026-12-10",
+      "change": "The runs dictionary gains three variables after origin: late_reads, read_setting (baseline value full) and peak_rss_bytes, and three ceiling cell names. The baseline data keep the dictionary they were taken under, data/dictionary.v1.json (their manifests name it; the measured files are untouched), so compare against the new dictionary reports exactly these differences and no other. The SQ3 window is the larger of 30 s and 3 times the longest first read the readers saw, with the warm-up one seventh added; a window that completed fewer than 10 reads is read as short (reads_completed < 10), with no column. A conc_procs cell is refused before its window when its readers' handles would take more than 70% of the memory available.",
+      "reason": "Report 07 section 8: one SQ3 cell of the baseline had no rate because reads finished after a 30 s window (one read took 43 s), and the 30-process cell of the Mac needs about 30 GB of 36 GB.",
+      "effect_on_claim": "None on the baseline's results. SQ1 to SQ3 and their lines are unchanged; the rerun's rows carry the read setting as the arm."
+    }
+  ]
+}

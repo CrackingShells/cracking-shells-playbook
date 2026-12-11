@@ -1,0 +1,5 @@
+host	label	mode	run	depth	grace_ms	check	stall	pace	rate	readers	secs	reads	reads_per_s	retries	torn	failed	decode_errors	read_p50_us	read_p99_us	read_max_us	updates	updates_per_s	upd_p50_us	upd_p99_us	upd_max_us	stall_ms	mem_private_mb	mem_rss_sum_mb	mem_cache_mb	mem_total_once_mb	avail_delta_mb	load1
+dlb2	stress_g0_check	pos	0	lookup	0	on	stall	0	0	30	20	3629667	181483	363	0	0	0	32.8	65.5	1503054.2	765140	38257	27.5	39.7	3055.5	0	5	85	173	180	-33	0.00
+dlb2	stress_g0_check	map	0	lookup	0	on	stall	0	0	30	20	58390606	2919530	272	0	0	0	4.1	8.2	1504899.3	598100	29905	23.8	105.3	71179.2	0	5	5252	173	175	4	0.28
+dlb2	mutant_g0_nocheck	pos	0	lookup	0	off	stall	0	0	30	20	3630000	181500	0	363	0	0	16.4	65.5	1500934.7	535797	26790	28.0	58.3	64837.3	0	5	84	173	180	6	2.37
+dlb2	mutant_g0_nocheck	map	0	lookup	0	off	stall	0	0	30	20	59625812	2981291	0	293	0	0	4.1	8.2	1504935.1	451738	22587	24.4	179.0	80183.1	0	5	5252	173	175	7	2.20
