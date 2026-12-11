@@ -97,3 +97,6 @@ store's cost per read is unchanged. Before any redesign comes
 the measurement: throughput benchmarks (MB/s, files/s, per-operation latency, reads/s) and instrumented
 per-stage profiles on macOS, Linux and Windows. This supersedes the "no cost anyone will see" reading in
 `__reports__/m1-core-foundation/01-cache_probe_v0.md`.
+- [10-architecture_concurrency_model_v0.md](10-architecture_concurrency_model_v0.md) (latest, awaiting Eliott's
+  go): the concurrency model of the snapshot read path, why writes still fail after the reader fix (a reader
+  rebuilds under the writer's lock), and the proposed fix (notice a replaced snapshot, rebuild off the lock).
