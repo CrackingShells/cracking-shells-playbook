@@ -1,0 +1,55 @@
+rdm-bench-e6b4f0659015-on.exe : rdm-bench: master of 1600 nodes, history 10
+At C:\Users\sshuser\wp-run.ps1:9 char:1
++ & "$u\rdm-bench-e6b4f0659015-on.exe" matrix @common --run-id on --out ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (rdm-bench: mast...des, history 10:String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+projected 12m (12 cells, 36 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 5.4 us a file, copy 0.0 us a file)
+  write_delete_subtree_10_process 1600x10: 3 runs, 1m
+  write_batch_10_process 1600x10: 3 runs, 1m
+  write_replace_process 1600x10: 3 runs, 1m
+  write_move_process 1600x10: 3 runs, 1m
+  write_create_process 1600x10: 3 runs, 1m
+rdm-bench: write_replace_process on-00000-00: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_move_process on-00000-01: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_batch_10_process on-00000-03: the system-call signature differs (rename: 11, 12)
+rdm-bench: write_create_process on-00000-04: the system-call signature differs (rename: 1, 3)
+rdm-bench: write_rename_dir_process on-00000-05: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_comment_process on-00000-07: the system-call signature differs (rename: 0, 1)
+rdm-bench: write_delete_subtree_10_process on-00000-08: the system-call signature differs 
+(rename: 1, 2)
+rdm-bench: write_move_dir_process on-00000-09: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_batch_1_process on-00000-10: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_batch_100_process on-00000-11: the system-call signature differs (rename: 101, 
+102)
+rdm-bench: write_batch_1_process on-00001-00: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_move_process on-00001-01: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_batch_100_process on-00001-02: the system-call signature differs (rename: 101, 
+102)
+rdm-bench: write_rename_dir_process on-00001-04: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_comment_process on-00001-05: the system-call signature differs (rename: 0, 1)
+rdm-bench: write_delete_subtree_10_process on-00001-06: the system-call signature differs 
+(rename: 1, 2)
+rdm-bench: write_move_dir_process on-00001-07: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_create_process on-00001-08: the system-call signature differs (rename: 1, 3)
+rdm-bench: write_replace_process on-00001-10: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_batch_10_process on-00001-11: the system-call signature differs (rename: 11, 12)
+rdm-bench: write_create_process on-00002-00: the system-call signature differs (rename: 1, 3)
+rdm-bench: write_batch_10_process on-00002-02: the system-call signature differs (rename: 11, 12)
+rdm-bench: write_rename_dir_process on-00002-03: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_delete_subtree_10_process on-00002-04: the system-call signature differs 
+(rename: 1, 2)
+rdm-bench: write_batch_1_process on-00002-05: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_batch_100_process on-00002-06: the system-call signature differs (rename: 101, 
+102)
+rdm-bench: write_move_dir_process on-00002-08: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_move_process on-00002-09: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_replace_process on-00002-10: the system-call signature differs (rename: 2, 3)
+rdm-bench: write_comment_process on-00002-11: the system-call signature differs (rename: 0, 1)
+jobs=36 sessions=3 host=bicmsi build_profile=on failures=30 checkpoints=2 checkpoint_s=0.21
+projected 12m against actual 5m (wall clock, ratio 0.42)
+  write: projected 770.7 s, actual 283.7 s
+rdm-bench: 30 runs failed or broke their signature: see the excluded rows
