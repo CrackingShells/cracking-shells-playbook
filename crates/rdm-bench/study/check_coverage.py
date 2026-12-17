@@ -7,8 +7,13 @@
 
 The frozen interface that the seams and the run leaves use:
 
-    check_coverage.py --host <host> [--data <dir>] [--cells <csv>] [--runs N]
+    check_coverage.py --host <host> [--data <dir>] [--grid <name> | --cells <csv>] [--runs N]
                       [--allow-unsupported name[,name]] [--read-setting NAME] [--group drift_control]
+
+`--grid` names the expected cells: `study` (the default: cells_expected.csv, the read path's) or one of
+the write path's, `write_leaf_probe` and `write_path` (grids/<name>.csv, the grid `matrix` embeds under
+that name; `write_path_baseline`, `write_path_after_a` and `write_path_after_b` are the same file).
+`--cells <csv>` still takes any file and wins over `--grid`.
 
 It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
 
@@ -199,18 +204,44 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
     return problems, warnings
 
 
+# The named grids of the write path, and the file each one is (the names `matrix` embeds).
+GRIDS = {
+    "write_leaf_probe": "write_leaf_probe",
+    "write_path": "write_path",
+    "write_path_baseline": "write_path",
+    "write_path_after_a": "write_path",
+    "write_path_after_b": "write_path",
+}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--host", required=True, help="a host name used by cells_expected.csv")
     parser.add_argument("--data", type=Path, default=STUDY / "data" / "sample", help="directory holding runs.csv")
-    parser.add_argument("--cells", type=Path, default=STUDY / "cells_expected.csv", help="the expected cells")
+    parser.add_argument("--grid", default="study", help="the expected cells: the study's (cells_expected.csv) or the named grids of the write path (grids/<name>.csv), several joined by commas: " + ", ".join(["study", *GRIDS]))
+    parser.add_argument("--cells", type=Path, default=None, help="the expected cells, as a file of your own (wins over --grid)")
     parser.add_argument("--read-setting", default="snapshot", help="the read setting whose rows are checked (default: snapshot, the store's one read path: data taken under dictionary v1 have no read_setting column and are all full)")
     parser.add_argument("--group", choices=["drift_control"], default=None, help="check only the expected cells of this group of the grid")
     parser.add_argument("--runs", type=int, default=0, help="fewest kept rows of each cell (default: not checked)")
     parser.add_argument("--allow-unsupported", default="", help="comma-separated cells that may be all unsupported")
     args = parser.parse_args(argv)
+    if args.cells is not None:
+        files = [args.cells]
+    else:
+        names = [name for name in args.grid.split(",") if name]
+        unknown = [name for name in names if name != "study" and name not in GRIDS]
+        if unknown or not names:
+            parser.error(f"--grid {args.grid!r}: no grid named {', '.join(unknown) or '(none)'}; the grids are {', '.join(['study', *GRIDS])}")
+        files = [STUDY / "cells_expected.csv" if name == "study" else STUDY / "grids" / f"{GRIDS[name]}.csv" for name in names]
+        args.cells = files[0]
 
-    header, expected_rows = read_rows(args.cells)
+    header, expected_rows = read_rows(files[0])
+    for extra in files[1:]:
+        extra_header, extra_rows = read_rows(extra)
+        if extra_header != header:
+            sys.stderr.write(f"{extra} has not the columns of {files[0]}\n")
+            return 1
+        expected_rows = expected_rows + extra_rows
     missing = [column for column in KEY if column not in header]
     if missing:
         sys.stderr.write(f"{args.cells} has no column {', '.join(missing)}\n")
