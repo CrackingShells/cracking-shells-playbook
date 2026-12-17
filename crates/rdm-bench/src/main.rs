@@ -460,9 +460,10 @@ fn injected_fault(
     if kind == "journaled" {
         fs.touch(&stray);
     }
-    Some(std::fs::write(&stray, b"left by a failed cell").and_then(|()| {
-        Err(io::Error::other("a fault injected by RDM_BENCH_FAULT"))
-    }))
+    Some(
+        std::fs::write(&stray, b"left by a failed cell")
+            .and_then(|()| Err(io::Error::other("a fault injected by RDM_BENCH_FAULT"))),
+    )
 }
 
 #[cfg(not(debug_assertions))]

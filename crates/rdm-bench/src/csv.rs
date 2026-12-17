@@ -547,13 +547,16 @@ impl Report {
                     report.write_outcomes.get_or_insert_default().refused = number(value, key)?;
                 }
                 "write_p50_ns" => {
-                    report.write_outcomes.get_or_insert_default().latency_ns[0] = number(value, key)?;
+                    report.write_outcomes.get_or_insert_default().latency_ns[0] =
+                        number(value, key)?;
                 }
                 "write_p99_ns" => {
-                    report.write_outcomes.get_or_insert_default().latency_ns[1] = number(value, key)?;
+                    report.write_outcomes.get_or_insert_default().latency_ns[1] =
+                        number(value, key)?;
                 }
                 "write_max_ns" => {
-                    report.write_outcomes.get_or_insert_default().latency_ns[2] = number(value, key)?;
+                    report.write_outcomes.get_or_insert_default().latency_ns[2] =
+                        number(value, key)?;
                 }
                 "engine_rebuilds" => {
                     for (slot, n) in report.engine_rebuilds.iter_mut().zip(value.split(',')) {
@@ -1035,7 +1038,9 @@ mod tests {
         assert_eq!(of(WRITES_REFUSED).hits, 3);
         assert!((of(WRITE_LATENCY[1]).inclusive_ns - 5000.0).abs() < f64::EPSILON);
         assert_eq!(of(WRITE_LATENCY[2]).hits, 40, "the writes asked for");
-        let none = Report::parse("wall_ns=1000\n").expect("parses").stage_rows("r");
+        let none = Report::parse("wall_ns=1000\n")
+            .expect("parses")
+            .stage_rows("r");
         assert!(none.iter().all(|r| r.stage != WRITES_ACCEPTED));
     }
 

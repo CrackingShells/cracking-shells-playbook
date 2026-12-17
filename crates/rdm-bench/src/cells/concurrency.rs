@@ -405,7 +405,9 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
             let (ns, refused) = write
                 .split_once(' ')
                 .map_or((write, false), |(ns, _)| (ns, true));
-            child_counted.write_ns.push(ns.parse().map_err(io::Error::other)?);
+            child_counted
+                .write_ns
+                .push(ns.parse().map_err(io::Error::other)?);
             child_counted.refused += u64::from(refused);
             continue;
         }
@@ -709,9 +711,11 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let node = window.node.clone();
     let writes = std::thread::scope(|scope| {
         let writer = writer_handle.as_mut().map(|handle| {
-            scope.spawn(move || write_loop(start, seconds, |tick| {
-                comment(handle, &node, tick).map(|()| true)
-            }))
+            scope.spawn(move || {
+                write_loop(start, seconds, |tick| {
+                    comment(handle, &node, tick).map(|()| true)
+                })
+            })
         });
         let started = writers.go(seconds);
         let reads = started.and_then(|()| pool.run(readers, seconds));
@@ -1240,7 +1244,11 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
             Ok(matches!(outcomes.last(), Some((_, false))))
         })?;
         for (ns, refused) in outcomes {
-            writeln!(out, "write_ns={ns}{}", if refused { " refused" } else { "" })?;
+            writeln!(
+                out,
+                "write_ns={ns}{}",
+                if refused { " refused" } else { "" }
+            )?;
         }
         for (second, writes) in counts.iter().enumerate() {
             writeln!(out, "second={second} writes={writes}")?;
@@ -1302,7 +1310,9 @@ mod tests {
         let locked = store_error(StoreError::Locked { holder: None });
         assert!(is_lock_timeout(&locked));
         assert!(locked.to_string().contains("locked"), "the text is kept");
-        assert!(!is_lock_timeout(&io::Error::other("campaign locked by pid 1")));
+        assert!(!is_lock_timeout(&io::Error::other(
+            "campaign locked by pid 1"
+        )));
         let io = store_error(StoreError::Io {
             file: "f".to_owned(),
             message: "m".to_owned(),
