@@ -141,7 +141,7 @@ impl Store {
     }
 
     /// [`Store::lock`], then the migration to the current publish form if the working directory
-    /// has not got it. Every writer takes the lock through here.
+    /// has not got it. Every writer of a record, and a recovery, takes the lock through here.
     fn lock_migrated(&mut self) -> Result<Lock, StoreError> {
         let lock = self.lock()?;
         if self.migrate_publish_form()? {
@@ -217,7 +217,9 @@ impl Store {
     /// Publishes the whole store to `.rdm/snapshot` under the writer lock, after revalidating it:
     /// the first snapshot of a campaign.
     pub(crate) fn publish_snapshot(&mut self) -> Result<(), StoreError> {
-        let _lock = self.lock_migrated()?;
+        // No migration here: the snapshot is derived data, no record is published, and a campaign
+        // whose files a snapshot publisher leaves alone stays as it was (the bench's pure cells).
+        let _lock = self.lock()?;
         self.publish_snapshot_to(
             &layout::snapshot_path(&self.root),
             crate::clock::unix_ms(SystemTime::now()),

@@ -254,7 +254,7 @@ a delete, whose before-image must precede the unlink.
 
 Notation. `I`: publish the intent record `.rdm/intent/<ulid>.json` (written under `.rdm/tmp/`,
 synced, renamed into place). `put X`: write the new bytes under `.rdm/tmp/`, sync them, rename over
-`X`. `create X`: the same, but publish with `link()` and then unlink the temporary name, so it fails
+`X`. `create X`: the same, but publish with an exclusive rename (`renameat2(RENAME_NOREPLACE)`, `renameatx_np(RENAME_EXCL)`) where the platform has one, else with `link()` and then unlink the temporary name, so it fails
 if `X` exists instead of replacing it. `del X`: unlink. `N`, `A`, `C`: a node, an amendment, a comment.
 After the last effect of an operation with an intent: sync every touched directory, remove `I`, sync
 `.rdm/intent/`. `pre` and `post` are the states before and after the operation.
@@ -439,6 +439,17 @@ closes it.
   entries, and a recovery it ran makes its next read run the node check. On macOS a write makes the node check
   instead of draining the watcher, so its replay by `op_id` and its `expected_tree_rev` see every change
   another process made: writes are exact, at the node check's cost. Reads keep the watcher's path.
+- *macOS reports no unlink of a name made by hard link* (`__reports__/rdm_write_path/leaves/watch_removals/`, probed with
+  `kFSEventStreamCreateFlagFileEvents` on APFS: the unlink of such a name gives no event on any path, and none of the
+  flags of its creation can tell the unlink later; the unlink of a name made by rename, or by a replace, is a `Removed`).
+  So the engine publishes a new record by the exclusive rename, and the first writer of a working directory that has no
+  `.rdm/publish-form.2` (macOS only; the marker is one link of the layout version chain) republishes every node, comment
+  and amendment file by replace-by-rename of its own bytes, under the writer lock, and writes the marker last. A crash
+  leaves no marker and the next writer redoes it. **Bound: readers never write.** A handle that only reads, opened
+  before any writer migrated a legacy directory, still misses the removal of a legacy node until it is reopened or a
+  writer has migrated; `read_verified` is exact. Where the exclusive rename is unsupported (Windows, a volume that
+  refuses it) a new record still goes by hard link and macOS-style loss does not apply there, because ReadDirectoryChangesW
+  and inotify report every unlink; only a macOS volume that refuses `RENAME_EXCL` keeps the loss for the nodes it creates.
 - *The git stamp and the history guard.* The stamp is read on every read. A stamp move with a healthy watcher runs the node walk
   once (the node files by listing, the history by name), not the full verification: a rewrite of a history file under its
   name is an event, so the watcher hears it. History files are verified in full at a git operation only when a
