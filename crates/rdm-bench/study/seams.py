@@ -584,7 +584,7 @@ def one_cell(binary, home, cell, nodes, history, extra):
             spans.append(line[5:].split("|"))
         elif "=" in line and " " not in line.split("=", 1)[0]:
             values.setdefault(line.split("=", 1)[0], line.split("=", 1)[1])
-    return float(values["median_ns"]), float(values["wall_ns"]), spans
+    return float(values["median_ns"]), float(values["wall_ns"]), spans, int(values["k"])
 
 
 def bootstrap(values, resamples=10_000, seed=0):
@@ -621,6 +621,7 @@ def negative_control(args):
     one_cell(off, home, cell, args.nodes, args.history, extra)  # the master is made once, outside the timing
     rng = random.Random(args.seed)
     cells, walls, spans, off_medians, loads, i = [], [], [], [], [], 0
+    per_read = args.k
     orders = {"off_first": 0, "on_first": 0}
     result = ("undecided", 0.0, 0.0, 0.0)
     while i < args.max_pairs:
@@ -630,12 +631,13 @@ def negative_control(args):
         rng.shuffle(order)  # the order of each pair is drawn: no pair is waited for, and none is favoured
         orders["off_first" if order[0][0] == "off" else "on_first"] += 1
         for build_name, binary in order:
-            median, wall, rows = one_cell(binary, home, cell, args.nodes, args.history, extra)
+            median, wall, rows, reads = one_cell(binary, home, cell, args.nodes, args.history, extra)
             pair[build_name] = (median, wall)
             if build_name == "off":
                 off_medians.append(median)
             if build_name == "on":
                 spans = rows
+                per_read = reads  # the cell's own k: the reads the spans were counted over
         cells.append(pair["on"][0] / pair["off"][0])
         walls.append(pair["on"][1] / pair["off"][1])
         i += 1
@@ -658,12 +660,12 @@ def negative_control(args):
     per_stage = {}
     for track, stage, _file, _line, hits, *_ in spans:
         per_stage[(stage, track)] = per_stage.get((stage, track), 0) + int(hits)
-    print(f"spans per iteration on the profile-on build (hits / k), with the cost modelled at "
+    print(f"spans per read on the profile-on build (hits / the cell's k), with the cost modelled at "
           f"{args.open_close_ns:.0f} ns per open + close, as a cross-check:")
     median_off = statistics.median(off_medians)
     for (stage, track), hits in sorted(per_stage.items(), key=lambda kv: -kv[1]):
-        modelled = hits / args.k * args.open_close_ns
-        print(f"  {stage:28s} track {track}  {hits / args.k:10.1f} per iteration  {modelled:12.0f} ns  "
+        modelled = hits / per_read * args.open_close_ns
+        print(f"  {stage:28s} track {track}  {hits / per_read:10.1f} per read  {modelled:12.0f} ns  "
               f"{100 * modelled / median_off:5.2f}% of the off median")
     print(f"RESULT {state}")
     if args.clean:

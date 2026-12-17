@@ -445,10 +445,10 @@ const fn ceiling_row(
     }
 }
 
-const fn control_row(name: &'static str) -> PathDef {
+const fn control_row(name: &'static str, action: Action) -> PathDef {
     PathDef {
         calls: controls::calls,
-        ..latency(name, Family::Control, read::WARM)
+        ..latency(name, Family::Control, action)
     }
 }
 
@@ -665,8 +665,8 @@ pub static PATHS: [PathDef; 52] = [
         ceilings::no_calls,
     ),
     // Controls: the warm read, for closure, and on both builds.
-    control_row("control_closure"),
-    control_row("control_overhead"),
+    control_row("control_closure", read::WARM),
+    control_row("control_overhead", controls::OVERHEAD),
 ];
 
 /// A cell: one path of the study, run on one run copy.
