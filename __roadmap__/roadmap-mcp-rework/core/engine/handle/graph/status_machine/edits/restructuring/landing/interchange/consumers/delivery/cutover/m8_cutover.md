@@ -10,7 +10,7 @@
 - ⬜ Every campaign under `__roadmap__/` is migrated to JSON, or its exclusion is recorded with the reason
 - ⬜ `README.md`, `CONTRIBUTING.md`, `instructions/code-change-phases.instructions.md` and the `writing-reports` handoff text describe the new tooling
 - ⬜ A fresh agent session, given only the installed plugin, authors and amends a small roadmap
-**References**: [R01 §Executive Summary, §Key Flows, §Deliberately open](../../../../../../../../../../../../__design__/rdm/architecture.md) — what the skill must teach and the flows its usage patterns cover
+**References**: [R01 §Executive Summary, §Key Flows, §Deliberately open](../../../../../../../../../../../../../../__design__/rdm/architecture.md) — what the skill must teach and the flows its usage patterns cover; [store.md §Reads, §Cache, §Snapshot](../../../../../../../../../../../../../../__design__/rdm/store.md) — the read path, the cache and the snapshot as built; `architecture.md` §Concurrency and §Data Model (`.rdm/cache/`, the hot cache) are pre-redesign; [A4 code surfaces](../../../../../../../../../../../../../../__reports__/m2-graph-engine/01-architecture_code_surfaces_v0.md) — what the code holds today, per leaf
 
 ## Step 1: Plan the milestone
 
@@ -36,6 +36,6 @@ Execute the campaign on `feat/m8-cutover`, then land it on `main` through the la
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
 Write a knowledge-transfer report under `__reports__/m8-cutover/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M8` complete; the rework is complete. Apply only on his yes, through the scheduling-work writer.
-**Deliverables**: `__reports__/m8-cutover/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/delivery/cutover/README.md`
+**Deliverables**: `__reports__/m8-cutover/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/handle/graph/status_machine/edits/restructuring/landing/interchange/consumers/delivery/cutover/README.md`
 **Consistency Checks**: `rdm validate __roadmap__/roadmap-mcp-rework` (expected: PASS)
 **Commit**: `docs(reports): close the m8-cutover milestone`

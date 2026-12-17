@@ -12,7 +12,7 @@
 - ⬜ A batch is atomic: a failing operation leaves the campaign untouched, and a dry-run writes nothing
 - ⬜ `done` is refused while a step lacks its commit (I8); deleting or reopening done work and moving work in progress are refused without an acknowledgement (I9)
 - ⬜ Integrity: across the whole M2 diff, one definition per concept and one way to do each thing; no module duplicates another slice's work; the growth of `rdm-engine` and `rdm-schema` (lines added and removed, modules) is reported in the knowledge transfer
-**References**: [R01 §Graph operations, §Contracts & Invariants](../../../../../../../../__design__/rdm/architecture.md) — validation, order, the status machine, the operations, impact analysis and batch; [A3 gap analysis](../../../../../../../../__reports__/m2-graph-engine/00-gap_analysis_v0.md) — why M2 is built in four slices; [M1 knowledge transfer](../../../../../../../../__reports__/m1-core-foundation/04-knowledge_transfer_v0.md) — the items M1 carried to M2 (§Carried forward)
+**References**: [R01 §Graph operations, §Contracts & Invariants](../../../../../../../../../../__design__/rdm/architecture.md) — validation, order, the status machine, the operations, impact analysis and batch; [A3 gap analysis](../../../../../../../../../../__reports__/m2-graph-engine/00-gap_analysis_v0.md) — why M2 is built in four slices; [M1 knowledge transfer](../../../../../../../../../../__reports__/m1-core-foundation/04-knowledge_transfer_v0.md) — the items M1 carried to M2 (§Carried forward); [store.md §Reads, §Cache, §Snapshot](../../../../../../../../../../__design__/rdm/store.md) — the read path, the cache and the snapshot as built; `architecture.md` §Concurrency and §Data Model (`.rdm/cache/`, the hot cache) are pre-redesign; [A4 code surfaces](../../../../../../../../../../__reports__/m2-graph-engine/01-architecture_code_surfaces_v0.md) — what the code holds today, per leaf
 
 ## Step 1: Land
 
@@ -28,6 +28,6 @@ Land `feat/m2-graph-engine` on `main` through the lane the `writing-release` ski
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
 Write a knowledge-transfer report under `__reports__/m2-graph-engine/` that draws on the four slice reports. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M2-land` complete; `skills-rdm-M3` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
-**Deliverables**: `__reports__/m2-graph-engine/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/README.md`
-**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/` (expected: PASS)
+**Deliverables**: `__reports__/m2-graph-engine/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/handle/graph/status_machine/edits/restructuring/landing/README.md`
+**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/handle/graph/status_machine/edits/restructuring/landing/` (expected: PASS)
 **Commit**: `docs(reports): close the m2-graph-engine milestone`
