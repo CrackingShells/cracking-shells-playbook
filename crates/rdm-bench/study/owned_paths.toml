@@ -20,7 +20,7 @@
 [campaign]
 base = "feat/rdm-write-path"
 roadmap = "__roadmap__/rdm-write-path"
-shared = ["crates/rdm-engine/src/span_sites.rs"]
+shared = ["crates/rdm-engine/src/span_sites.rs", "crates/rdm-bench/study/dictionary.json"]
 
 [owner.scaffold]
 kind = "leaf"
@@ -42,6 +42,7 @@ globs = [
 [owner.bench_cells]
 kind = "leaf"
 level = 1
+shared = ["crates/rdm-bench/study/dictionary.json"]
 globs = [
     "crates/rdm-bench/src/cells/write.rs",
     "crates/rdm-bench/src/cells/mod.rs",
@@ -83,6 +84,7 @@ globs = [
 [owner.analysis_truth]
 kind = "leaf"
 level = 1
+shared = ["crates/rdm-bench/study/dictionary.json"]
 globs = [
     "crates/rdm-bench/analysis/**",
     "crates/rdm-bench/study/manifest.sim_write_*.json",
