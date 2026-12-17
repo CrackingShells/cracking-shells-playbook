@@ -144,10 +144,9 @@ impl Store {
     /// has not got it. Every writer of a record, and a recovery, takes the lock through here.
     fn lock_migrated(&mut self) -> Result<Lock, StoreError> {
         let lock = self.lock()?;
-        if self.migrate_publish_form()? {
-            // The files changed identity under this handle's watcher, which reports it later.
-            self.entries.changed_unreported();
-        }
+        // The republished files have the bytes the cache holds under another identity, so no read
+        // is wrong while the watcher has not told of it, and the next write's node check sees it.
+        self.migrate_publish_form()?;
         Ok(lock)
     }
 
@@ -160,20 +159,20 @@ impl Store {
     /// and the next writer redoes it, each replace being atomic and of identical content, so a
     /// reader never sees a torn file. Readers never write, so a reader-only handle opened before
     /// any writer migrated still misses the removal of a legacy node (`store.md`, Notification).
-    /// Other platforms report every unlink and need none. Says whether it republished a file.
-    fn migrate_publish_form(&mut self) -> Result<bool, StoreError> {
+    /// Other platforms report every unlink and need none.
+    fn migrate_publish_form(&mut self) -> Result<(), StoreError> {
         if !cfg!(target_os = "macos") {
-            return Ok(false);
+            return Ok(());
         }
         // The lock bypasses `Fs` (`lock.rs`), and so does this check: it is a stat of one name per
         // write, no row of the signature of a write.
         if self.publish_form_seen {
-            return Ok(false);
+            return Ok(());
         }
         let marker = layout::publish_form_marker_path(&self.root);
         if std::fs::symlink_metadata(&marker).is_ok() {
             self.publish_form_seen = true;
-            return Ok(false);
+            return Ok(());
         }
         let (fs, tier) = (self.fs(), self.options.durability);
         let tmp = layout::tmp_dir(&self.root);
@@ -222,7 +221,7 @@ impl Store {
         publish::put(fs, &marker, &tmp, b"2\n", tier)
             .map_err(|e| io_error(layout::PUBLISH_FORM_MARKER_NAME, &e))?;
         self.publish_form_seen = true;
-        Ok(republished)
+        Ok(())
     }
 
     /// Brings `.rdm/snapshot` up to the files of this write: after
