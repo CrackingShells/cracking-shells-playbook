@@ -1,0 +1,14 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: working copy /home/user1/wp-home/work/n1600-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.3 s
+projected 3m (24 cells, 72 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 3s and checkpoints 1s (this host: walk 1.8 us a file, copy 14.0 us a file)
+  write_delete_subtree_10_process 16000x10: 3 runs, 21s
+  write_batch_10_process 16000x10: 3 runs, 13s
+  write_replace_process 16000x10: 3 runs, 13s
+  write_move_process 16000x10: 3 runs, 13s
+  write_create_process 16000x10: 3 runs, 13s
+rdm-bench: working copy /home/user1/wp-home/work/n16000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 2.7 s
+jobs=72 sessions=6 host=dlb2 build_profile=on failures=0 checkpoints=4 checkpoint_s=1.00
+projected 3m against actual 4m (wall clock, ratio 1.39)
+  write: projected 188.4 s, actual 262.1 s

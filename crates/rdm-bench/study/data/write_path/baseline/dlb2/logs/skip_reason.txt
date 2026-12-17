@@ -1,0 +1,1 @@
+conc_procs_p30_w4 failed deterministically at 1600x10 and 16000x10 on the baseline build: a writer process's 5 s lock wait expired (campaign locked by pid as writer), child_failed; the failed run leaves a dirty copy and the matrix stops; skipped to finish the grid; reported to the coordinator
