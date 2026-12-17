@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C1",
+    "C2",
+    "C6"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "data/simulated/sim_write_null/runs.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.write_path.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "893e3aca",
+        "seeds": [
+          1
+        ],
+        "instrument": "rdm_analysis.simulate (analysis_truth), written by `python -m rdm_analysis.simulate --out <data/simulated>` under the gitignored data/simulated/; same seed, same bytes",
+        "dates": {
+          "start": "2026-12-17",
+          "end": "2026-12-17"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "data/simulated/sim_write_null/stages.csv",
+      "format": "csv",
+      "origin": "simulated-null",
+      "dictionary": "dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "893e3aca",
+        "seeds": [
+          1
+        ],
+        "instrument": "rdm_analysis.simulate (analysis_truth), written by `python -m rdm_analysis.simulate --out <data/simulated>` under the gitignored data/simulated/; same seed, same bytes",
+        "dates": {
+          "start": "2026-12-17",
+          "end": "2026-12-17"
+        }
+      }
+    }
+  ]
+}

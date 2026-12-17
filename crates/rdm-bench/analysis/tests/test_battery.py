@@ -1036,3 +1036,13 @@ def test_the_judgement_does_not_depend_on_which_other_cells_exist():
 
     (a,), (b,) = pick(judged(one)), pick(judged(extra))
     assert (a.lo, a.hi) == (b.lo, b.hi)
+
+
+def test_a_zero_median_is_an_inconclusive_row_with_a_note_not_a_crash():
+    rows, i = [], 0
+    for nodes in (160, 500, 1600, 5000, 16000):
+        rows += write_cell("write_replace_process", nodes, 1, lambda f: 1e6, start=i)
+        i += K_RUNS
+    rows[0] = {**rows[0], "median_ns": 0.0}
+    (row,) = of(judged(rows), "C1")
+    assert row.outcome is battery.Outcome.INCONCLUSIVE and "non-positive" in row.note

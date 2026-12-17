@@ -9,9 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from test_battery import dataset_of, run_row
-
 from rdm_analysis import battery, sizing
+from test_battery import dataset_of, run_row
 
 STUDY = Path(__file__).resolve().parents[2] / "study"
 SD = 0.10  # the planted per-cell sd of the log median

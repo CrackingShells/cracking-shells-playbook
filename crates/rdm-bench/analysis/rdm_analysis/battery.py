@@ -1031,10 +1031,12 @@ def _is_write_cell(path: str) -> bool:
     return path.startswith("write_") and not path.startswith(C1_EXCLUDED)
 
 
-def _slope_of(ds: Dataset, parts: Sequence[np.ndarray], strata: Sequence[float], x: Sequence[float], B: int, rng) -> Estimate:
-    """`slope_ci` over cell row-groups `parts`, one per stratum, with the stratum labels and the abscissa `x`."""
+def _slope_of(ds: Dataset, parts: Sequence[np.ndarray], strata: Sequence[float], x: Sequence[float], B: int, rng) -> Estimate | None:
+    """`slope_ci` over cell row-groups `parts`, one per stratum, with the stratum labels and the abscissa `x`; None when a median is not positive."""
     rows = np.concatenate(parts)
     values = _finite(ds.runs["median_ns"][rows], ("slope",))
+    if np.any(values <= 0):  # the slope is on the log scale: the timer's floor makes the cell unreadable, never an error
+        return None
     stratum = np.concatenate([np.full(p.size, s) for p, s in zip(parts, strata)])
     return slope_ci(values, ds.cluster[rows], stratum, np.asarray(x, dtype=np.float64), level=WRITE_LEVEL, B=B, rng=rng)
 
@@ -1078,6 +1080,9 @@ def judge_write_path(ds: Dataset, *, B: int = 10_000, seed: int = 0) -> WritePat
                 raise ValueError(f"{key}: files is not one value at nodes {n}")
             x.append(np.log(files[0]))
         est = _slope_of(ds, [by_nodes[n] for n in levels], levels, x, B, rng_of("C1", *key))
+        if est is None:
+            add("C1", key, path, 0, history, loc, "slope", C1_LINE, Outcome.INCONCLUSIVE, 0, note="non-positive median_ns: no slope")
+            continue
         add("C1", key, path, 0, history, loc, "slope", C1_LINE, classify(est, C1_LINE, "below"), est.n_clusters,
             point=est.point, lo=est.lo, hi=est.hi)
 
@@ -1091,9 +1096,11 @@ def judge_write_path(ds: Dataset, *, B: int = 10_000, seed: int = 0) -> WritePat
         ks = sorted(by_k)
         key = (host, nodes, history, loc)
         if len(ks) < 2:
-            add("C2a", key, "write_batch_k_process", nodes, history, loc, "slope", C2A_LINE, Outcome.INCONCLUSIVE, 0, note=f"one op count only: {ks}")
-            continue
+            continue  # a batch of one op count is a C1 cell, not a sweep
         est = _slope_of(ds, [by_k[k] for k in ks], ks, np.log(ks), B, rng_of("C2a", *key))
+        if est is None:
+            add("C2a", key, "write_batch_k_process", nodes, history, loc, "slope", C2A_LINE, Outcome.INCONCLUSIVE, 0, note="non-positive median_ns: no slope")
+            continue
         add("C2a", key, "write_batch_k_process", nodes, history, loc, "slope", C2A_LINE, classify(est, C2A_LINE, "below"), est.n_clusters,
             point=est.point, lo=est.lo, hi=est.hi)
 
@@ -1116,7 +1123,7 @@ def judge_write_path(ds: Dataset, *, B: int = 10_000, seed: int = 0) -> WritePat
                 point=t.ratio, lo=t.lo, hi=t.hi, level=t.level)
 
     # C2(b): refusal and dry run against the accepted batch of the same ops, per host, size, history
-    cells_b = {(h, n, hist, loc) for (h, p, n, hist, _, loc) in index if p in (BATCH_ACCEPTED, *BATCH_ARMS)}
+    cells_b = {(h, n, hist, loc) for (h, p, n, hist, _, loc) in index if p in BATCH_ARMS}
     for host, nodes, history, loc in sorted(cells_b):
         for test_path in BATCH_ARMS:
             ratio_row("C2b", (host, test_path, nodes, history, loc), f"{test_path} vs {BATCH_ACCEPTED}", nodes, history, loc,
