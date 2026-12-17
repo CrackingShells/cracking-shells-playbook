@@ -367,11 +367,12 @@ fn every_listed_stage_has_a_block() {
         // A write cell reuses its operation ids: each needs a campaign no other cell wrote to.
         note(&Campaign::new(160, 1).cell(name, &args));
     }
-    // No cell recovers: `recover` is its own entry point.
+    // No cell recovers or publishes: `recover` and `publish_snapshot` are their own entry points.
     let fs = Arc::new(CountingFs::new());
     let mut handle = read.open(&fs);
     stichotrope::reset();
     handle.recover().expect("recovers");
+    handle.publish_snapshot().expect("publishes");
     for block in stichotrope::take().blocks {
         seen.insert(block.name.to_owned(), block.track);
     }
@@ -380,7 +381,7 @@ fn every_listed_stage_has_a_block() {
         assert_eq!(
             seen.get(&name),
             Some(&track_number(&track)),
-            "the listed stage {name} (track {track}) has no block after a read, a write and a recovery"
+            "the listed stage {name} (track {track}) has no block after a read, a write, a recovery and a publish"
         );
     }
 }

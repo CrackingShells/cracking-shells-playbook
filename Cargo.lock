@@ -458,6 +458,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "stichotrope-rs",
 ]
 
 [[package]]

@@ -15,9 +15,9 @@ test-support = ["delivery"]
 # read starts after what happened before has been delivered. Off by default: the product build has
 # no marker. The bench turns it on, to start its cells delivered.
 delivery = []
-# Spans around the stages of a read and a write, through `span.rs`. Off by default: the product
-# build has no `stichotrope-rs` (G1).
-profile = ["dep:stichotrope-rs"]
+# Spans around the stages of a read and a write, through `span.rs`, and `rdm-schema`'s. Off by
+# default: the product build has no `stichotrope-rs` (G1).
+profile = ["dep:stichotrope-rs", "rdm-schema/profile"]
 # Counters of the locks and of the rebuild path, through `lock/observe.rs`. Off by default: the
 # product build holds none of them.
 lock-trace = []

@@ -11,18 +11,31 @@
 //! `CountingFs` times at the `Fs` boundary); digest, decode, rev, build, clone, apply, plan, encode
 //! and `tree_rev` are on `COMPUTE`.
 //!
-//! The test reads the sources, so it needs none of the profiler's bodies.
+//! The test reads the sources, so it needs none of the profiler's bodies. It reads every file of
+//! `SOURCES`, so a span in a file that is not listed there is not missed: add the file to `SOURCES`
+//! when it gets its first span. A file of `snapshot/` is named with its directory.
 
-/// The five files that hold span sites, by the name `EXPECTED` gives them.
+/// The files that may hold span sites, by the path from `src/` that `EXPECTED` gives them. A file
+/// of `snapshot/` is named with its directory, because `publish.rs` is also a file of `src/`.
+const SOURCES: &[(&str, &str)] = &[
+    ("cache.rs", include_str!("cache.rs")),
+    ("store.rs", include_str!("store.rs")),
+    ("rev.rs", include_str!("rev.rs")),
+    ("write.rs", include_str!("write.rs")),
+    ("lock.rs", include_str!("lock.rs")),
+    ("snapshot/format.rs", include_str!("snapshot/format.rs")),
+    ("snapshot/live.rs", include_str!("snapshot/live.rs")),
+    ("snapshot/mod.rs", include_str!("snapshot/mod.rs")),
+    ("snapshot/publish.rs", include_str!("snapshot/publish.rs")),
+    ("snapshot/reader.rs", include_str!("snapshot/reader.rs")),
+    ("snapshot/rebuild.rs", include_str!("snapshot/rebuild.rs")),
+    ("snapshot/txn.rs", include_str!("snapshot/txn.rs")),
+];
+
 fn source_of(file: &str) -> Option<&'static str> {
-    match file {
-        "cache.rs" => Some(include_str!("cache.rs")),
-        "store.rs" => Some(include_str!("store.rs")),
-        "rev.rs" => Some(include_str!("rev.rs")),
-        "write.rs" => Some(include_str!("write.rs")),
-        "lock.rs" => Some(include_str!("lock.rs")),
-        _ => None,
-    }
+    SOURCES
+        .iter()
+        .find_map(|(name, text)| (*name == file).then_some(*text))
 }
 
 /// Every site: the file, the block name and the track.
@@ -74,6 +87,15 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ("write.rs", "run.write_through", "COMPUTE"),
     ("write.rs", "run.tree_rev", "COMPUTE"),
     ("lock.rs", "lock.acquire", "IO"),
+    // The snapshot's writer.
+    ("snapshot/publish.rs", "snapshot.find_files", "IO"),
+    (
+        "snapshot/publish.rs",
+        "snapshot.diagnostics_edit",
+        "COMPUTE",
+    ),
+    ("snapshot/publish.rs", "snapshot.tree_rev", "COMPUTE"),
+    ("snapshot/txn.rs", "snapshot.splice_nodes", "IO"),
 ];
 
 /// The block name and the track of one `span!(...)` call, as written in the source.
@@ -157,15 +179,12 @@ fn span_sites_cover_the_stage_list() {
 /// for, and a name listed twice would be two sites that one row cannot tell apart.
 #[test]
 fn every_span_in_the_files_is_on_the_list() {
-    let mut files: Vec<&str> = EXPECTED.iter().map(|(file, _, _)| *file).collect();
-    files.dedup();
     let mut unlisted = Vec::new();
-    for file in files {
-        let text = source_of(file).unwrap_or_default();
+    for (file, text) in SOURCES {
         for call in calls_in(text) {
             let listed = EXPECTED
                 .iter()
-                .any(|(f, n, t)| *f == file && *n == call.name && *t == call.track);
+                .any(|(f, n, t)| f == file && *n == call.name && *t == call.track);
             if !listed {
                 unlisted.push(format!("{file}: {} on {}", call.name, call.track));
             }
