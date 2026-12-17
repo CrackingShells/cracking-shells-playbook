@@ -411,6 +411,9 @@ pub const ENGINE_WRITER_LOCK_WAIT_MAX: &str = "engine.writer_lock_wait_max";
 /// its 99th percentile and its longest, in `inclusive_ns`. Not blocks of the profiler either.
 pub const WRITES_ACCEPTED: &str = "harness.writes_accepted";
 pub const WRITES_REFUSED: &str = "harness.writes_refused_lock_timeout";
+/// The slots of the writers' schedule (one write a second each) that went by while a write was
+/// still running, in `hits`: dropped, not made up, so the offered rate stays one a second.
+pub const WRITE_SLOTS_MISSED: &str = "harness.write_slots_missed";
 pub const WRITE_LATENCY: [&str; 3] = [
     "harness.write_latency_p50",
     "harness.write_latency_p99",
@@ -491,6 +494,7 @@ pub struct Report {
 pub struct WriteOutcomes {
     pub accepted: u64,
     pub refused: u64,
+    pub slots_missed: u64,
     pub latency_ns: [u64; 3],
 }
 
@@ -545,6 +549,10 @@ impl Report {
                 }
                 "writes_refused" => {
                     report.write_outcomes.get_or_insert_default().refused = number(value, key)?;
+                }
+                "write_slots_missed" => {
+                    report.write_outcomes.get_or_insert_default().slots_missed =
+                        number(value, key)?;
                 }
                 "write_p50_ns" => {
                     report.write_outcomes.get_or_insert_default().latency_ns[0] =
@@ -627,7 +635,11 @@ impl Report {
             });
         }
         if let Some(w) = self.write_outcomes {
-            let counts = [(WRITES_ACCEPTED, w.accepted), (WRITES_REFUSED, w.refused)];
+            let counts = [
+                (WRITES_ACCEPTED, w.accepted),
+                (WRITES_REFUSED, w.refused),
+                (WRITE_SLOTS_MISSED, w.slots_missed),
+            ];
             for (stage, hits) in counts {
                 rows.push(StageRow {
                     run_id: run_id.to_owned(),
@@ -1031,11 +1043,12 @@ mod tests {
     #[test]
     fn the_writes_of_a_window_with_a_refusal_are_kept_as_outcomes() {
         let text = "wall_ns=1000\nwrites_accepted=37\nwrites_refused=3\n\
-            write_p50_ns=100\nwrite_p99_ns=5000\nwrite_max_ns=6000\n";
+            write_slots_missed=12\nwrite_p50_ns=100\nwrite_p99_ns=5000\nwrite_max_ns=6000\n";
         let rows = Report::parse(text).expect("parses").stage_rows("r");
         let of = |stage: &str| rows.iter().find(|r| r.stage == stage).expect(stage);
         assert_eq!(of(WRITES_ACCEPTED).hits, 37);
         assert_eq!(of(WRITES_REFUSED).hits, 3);
+        assert_eq!(of(WRITE_SLOTS_MISSED).hits, 12);
         assert!((of(WRITE_LATENCY[1]).inclusive_ns - 5000.0).abs() < f64::EPSILON);
         assert_eq!(of(WRITE_LATENCY[2]).hits, 40, "the writes asked for");
         let none = Report::parse("wall_ns=1000\n")

@@ -2331,6 +2331,45 @@ fn a_child_that_fails_mid_matrix_leaves_the_following_cells_rows_present_and_val
     }
 }
 
+/// A window whose writers do not all open (one fails, `RDM_BENCH_FAULT_WRITER`, debug builds) leaves
+/// the directories the others made in the copy. They are given back too: before the writers said what
+/// they changed in opening, this was `copy_dirty` and the end of the matrix (bic-msi, 16k x 10).
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_whose_writers_do_not_all_open_gives_the_copy_back() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("conc_procs_p30_w4", 160, 10),
+        ("tree_rev", 160, 10),
+        ("write_replace_process", 160, 10),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "2"],
+        &[("RDM_BENCH_FAULT_WRITER", "3")],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(!stderr.contains("copy_dirty"), "{stderr}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 6, "{stderr}");
+    for row in &runs {
+        if row["path"] == "conc_procs_p30_w4" {
+            assert_eq!(row["excluded"], "1");
+            assert!(
+                row["exclusion_reason"].contains("a fault injected by RDM_BENCH_FAULT_WRITER"),
+                "the writer says why it failed to open: {row:?}"
+            );
+        } else {
+            assert_eq!(row["excluded"], "0", "{row:?}");
+        }
+    }
+}
+
 /// A child that dies in a cell is not the end either: the copy is given back and held to the
 /// manifest, and the cells the child did not reach run in a child of their own.
 #[cfg(debug_assertions)]
@@ -2380,6 +2419,8 @@ fn a_copy_the_restore_cannot_prove_is_the_master_ends_the_matrix() {
     let cells = [
         ("warm_read_nochange", 160, 1),
         ("write_comment_process", 160, 1),
+        ("write_replace_process", 160, 1),
+        ("tree_rev", 160, 1),
     ];
     let grid = write_grid(home.path(), this_host(), &cells);
     let ran = matrix_with(
@@ -2393,6 +2434,22 @@ fn a_copy_the_restore_cannot_prove_is_the_master_ends_the_matrix() {
     assert!(!ran.status.success());
     let stderr = String::from_utf8_lossy(&ran.stderr);
     assert!(stderr.contains("copy_dirty"), "{stderr}");
+    // The cells after the one the child failed in never ran, and get no row that says they did: no
+    // row of the matrix is later in the session's order than the first one of the faulty cell.
+    let (header, rows) = read_table(&out.join("runs.csv"));
+    let at = |name: &str| header.iter().position(|h| h == name).expect(name);
+    let order = |r: &Vec<String>| r[at("order_index")].parse::<u32>().expect("an order");
+    let first_faulty = rows
+        .iter()
+        .filter(|r| r[at("path")] == "write_comment_process")
+        .map(order)
+        .min()
+        .expect("a row of the faulty cell");
+    let last = rows.iter().map(order).max().expect("rows");
+    assert_eq!(
+        last, first_faulty,
+        "a row of a cell that never ran: orders up to {last}"
+    );
 }
 
 /// The cells of a CSV file, header first, in file order.

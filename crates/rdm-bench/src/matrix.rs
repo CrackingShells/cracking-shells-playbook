@@ -1918,6 +1918,48 @@ pub fn is_lab(host: &str) -> bool {
 }
 
 /// The id of a run: the matrix, the session and the position in it.
+/// What a session child printed, split into one block for each cell it got to: the cells that
+/// finished end with `---`; the block of a cell it failed in is the tail, which has no `---`.
+fn split_blocks(text: &str) -> Vec<Block> {
+    let mut parts: Vec<&str> = text.split("\n---\n").collect();
+    let tail = parts.pop().unwrap_or_default();
+    let mut blocks: Vec<Block> = parts
+        .into_iter()
+        .filter(|b| !b.trim().is_empty())
+        .map(|b| Block {
+            text: b.to_owned(),
+            finished: true,
+        })
+        .collect();
+    if !tail.trim().is_empty() && tail.trim() != "---" {
+        blocks.push(Block {
+            text: tail.to_owned(),
+            finished: false,
+        });
+    }
+    blocks
+}
+
+/// One cell's block of a child's output.
+#[derive(Clone, Debug)]
+struct Block {
+    text: String,
+    /// The cell printed its `---`: it ran to its end.
+    finished: bool,
+}
+
+/// How many of the `sent` cells the child got to: all of them when it did not fail, else the cells
+/// that finished, and the one it was in when it failed, which has a block of its own when it printed
+/// anything before it failed and none when it died at once. A child fails only before it prints the
+/// `---` of that cell, so a finished block is never the failed one.
+fn cells_begun(blocks: &[Block], failed: bool, sent: usize) -> usize {
+    if !failed {
+        return sent;
+    }
+    let finished = blocks.iter().filter(|b| b.finished).count();
+    (finished + 1).min(sent)
+}
+
 fn run_id_of(matrix: &str, job: &Job) -> String {
     format!("{matrix}-{:05}-{:02}", job.session, job.pos)
 }
@@ -2181,13 +2223,8 @@ impl Matrix<'_> {
         while next < sent.len() {
             let todo = &sent[next..];
             let (blocks, failed) = self.child(session, todo)?;
-            // Every cell that got a block, and the one the child was in when it failed.
-            let upto = if failed.is_empty() {
-                todo.len()
-            } else {
-                (blocks.len() + 1).min(todo.len())
-            };
-            let mut blocks = blocks.into_iter();
+            let upto = cells_begun(&blocks, !failed.is_empty(), todo.len());
+            let mut blocks = blocks.into_iter().map(|b| b.text);
             for (job, order) in &todo[..upto] {
                 self.write_excluded(&mut excluded, *order)?;
                 let run_id = run_id_of(&args.run_id, job);
@@ -2258,7 +2295,7 @@ impl Matrix<'_> {
     /// Run the session's cells in one child process on the master's working copy, in the order drawn,
     /// and split what it printed into one block a cell. The second value is why the child failed, empty
     /// when it did not; a child that failed leaves fewer blocks than cells.
-    fn child(&self, session: &Session, sent: &[(Job, u32)]) -> io::Result<(Vec<String>, String)> {
+    fn child(&self, session: &Session, sent: &[(Job, u32)]) -> io::Result<(Vec<Block>, String)> {
         let args = self.args;
         let copy = self
             .copies
@@ -2297,11 +2334,7 @@ impl Matrix<'_> {
         }
         let output = command.output()?;
         let text = String::from_utf8_lossy(&output.stdout);
-        let blocks: Vec<String> = text
-            .split("\n---\n")
-            .filter(|b| !b.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
+        let blocks = split_blocks(&text);
         let failed = if output.status.success() && blocks.len() == sent.len() {
             String::new()
         } else {
@@ -2779,6 +2812,29 @@ fn prepare_copies(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_child_is_credited_with_the_cells_that_finished_and_the_one_it_failed_in() {
+        let done = "cell=a\njournal=1\ncell_wall_ns=5\n---\n";
+        // Failed in the second cell after printing part of its block (a restore that errored, or
+        // the copy found dirty): its block is the tail, and the third cell never ran.
+        let partial = format!("{done}cell=b\njournal=1\ncopy_dirty=x\n");
+        let blocks = split_blocks(&partial);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].finished && !blocks[1].finished);
+        assert_eq!(cells_begun(&blocks, true, 3), 2);
+        // Died before printing anything of the second cell.
+        let blocks = split_blocks(done);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(cells_begun(&blocks, true, 3), 2);
+        // No failure: every cell.
+        assert_eq!(cells_begun(&blocks, false, 1), 1);
+        // Never past the cells sent.
+        assert_eq!(
+            cells_begun(&split_blocks(&format!("{done}{done}")), true, 2),
+            2
+        );
+    }
 
     #[test]
     fn a_journaled_path_outside_the_copy_is_an_error() {

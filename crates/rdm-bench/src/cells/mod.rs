@@ -839,6 +839,9 @@ pub struct Series {
     /// How long each write of the writer processes took from the call to its answer, accepted or
     /// refused, in ns: the lock wait and the work behind it. Empty where the writer is not a process.
     pub write_ns: Vec<u64>,
+    /// Slots of the writer processes' schedule (one write a second each) that went by while a write
+    /// was still running, and were dropped rather than made up.
+    pub write_slots_missed: u64,
 }
 
 /// The one struct behind every cell: a row of [`PATHS`] and the state of its run.

@@ -626,9 +626,14 @@ def _expected(expected: "Sequence[Mapping[str, str]] | str | Path | None") -> se
 
 
 def _span_matrix(ds: Dataset) -> tuple[np.ndarray, np.ndarray]:
-    """Stage names and a `(runs, stages)` matrix of the exclusive span time of each kept run."""
+    """Stage names and a `(runs, stages)` matrix of the exclusive span time of each kept run.
+
+    The engine's spans only: a `harness.*` row is the harness's own count or timing of a window
+    (the lock wait of its writer, the writes its writer processes got), a measurement beside the
+    engine's time, and summed in it would count as engine time in a share.
+    """
     stages = ds.stages
-    spans = stages["kind"] == "span"
+    spans = (stages["kind"] == "span") & ~np.char.startswith(stages["stage"].astype(str), "harness.")
     names, which = np.unique(stages["stage"][spans], return_inverse=True)
     exclusive = stages["exclusive_ns"][spans]
     if np.isnan(exclusive).any():

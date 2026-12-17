@@ -77,6 +77,7 @@ HARNESS_STAGES = {
     # after the lock timeout (counts in `hits`), and the latency of a write (`inclusive_ns`).
     "harness.writes_accepted",
     "harness.writes_refused_lock_timeout",
+    "harness.write_slots_missed",
     "harness.write_latency_p50",
     "harness.write_latency_p99",
     "harness.write_latency_max",

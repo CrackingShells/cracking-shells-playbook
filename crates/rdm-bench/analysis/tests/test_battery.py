@@ -276,6 +276,23 @@ def stage_row(run_id, kind, stage, exclusive, inclusive=None):
     }
 
 
+def test_a_harness_row_is_not_engine_time_in_a_share():
+    """The writes of a window and the wait of its writer are the harness's, said in span rows beside the
+    engine's. Known truth: a run of 10 ms engine time (decode 4 ms, stat 6 ms) and a harness row of
+    9 s is made of those two stages, not three."""
+    rows = [run_row(i, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="on") for i in range(2)]
+    stage_rows = []
+    for r in rows:
+        stage_rows += [
+            stage_row(r["run_id"], "span", "decode", 4e6), stage_row(r["run_id"], "span", "load_file.stat", 6e6),
+            stage_row(r["run_id"], "span", "harness.write_latency_p99", 9e9),
+            stage_row(r["run_id"], "span", "harness.writer_lock_wait", 3e9),
+        ]
+    names, matrix = battery._span_matrix(dataset_of(rows, stage_rows))
+    assert names.tolist() == ["decode", "load_file.stat"]
+    np.testing.assert_allclose(matrix.sum(axis=1), [10e6, 10e6])
+
+
 def expected_cells(hosts):
     """cells_expected rows of the toy world: the SQ paths at five sizes, one SQ3 cell, one share cell."""
     rows = [{"host": h, "nodes": n, "history": 1, "path": p, "build_profile": "off"} for h in hosts for p in SQ_PATH_LIST for n in SIZES]

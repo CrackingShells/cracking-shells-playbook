@@ -256,6 +256,7 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
             let asked = u64::try_from(sorted.len()).unwrap_or(u64::MAX);
             println!("writes_accepted={}", asked - series.writes_refused);
             println!("writes_refused={}", series.writes_refused);
+            println!("write_slots_missed={}", series.write_slots_missed);
             for (name, p) in [("p50", 500), ("p99", 990)] {
                 println!("write_{name}_ns={}", csv::percentile_sorted(&sorted, p));
             }
@@ -385,7 +386,7 @@ fn run_session(args: &Args) -> io::Result<()> {
             Some(fault) => fault,
             None => measure(&mut *cell, &fs, &copy, &tuning),
         };
-        let result_failed = result.is_err();
+        let failed = result.is_err();
         println!("cell={name}");
         if let Some(v) = load.avg_1m {
             println!("load_avg_1m={v}");
@@ -407,7 +408,6 @@ fn run_session(args: &Args) -> io::Result<()> {
                 println!("error={e}");
             }
         }
-        let failed = result_failed;
         let touched = fs.take_journal();
         println!("journal={}", touched.len());
         if !is_pure(def) {
@@ -420,8 +420,8 @@ fn run_session(args: &Args) -> io::Result<()> {
             // the copy only when the manifest says it is the master's.
             let diffs = manifest_diff(&manifest(&master)?, &manifest(&copy)?, 5);
             if !diffs.is_empty() {
+                // No `---`: the cell did not finish, and the matrix reads its block as the failed one.
                 println!("copy_dirty={}", diffs.join("; "));
-                println!("---");
                 return Err(io::Error::other(format!(
                     "copy_dirty: after {name} the working copy is not the master: {}",
                     diffs.join("; ")
