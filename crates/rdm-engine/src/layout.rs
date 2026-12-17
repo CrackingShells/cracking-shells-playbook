@@ -22,6 +22,9 @@ pub(crate) const SNAPSHOT_BUILD_PREFIX: &str = "snapshot.new.";
 const BUILDER_LOCK_FILE: &str = "builder.lock";
 const BUILDER_HOLDER_FILE: &str = "builder.json";
 const SNAPSHOT_FILE: &str = "snapshot";
+/// The name of the change journal under `.rdm/` (`journal.rs`): a ring of the records the last
+/// writes changed, so a writer reads what others changed instead of scanning the campaign.
+pub(crate) const JOURNAL_FILE: &str = "journal";
 const GITIGNORE_FILE: &str = ".gitignore";
 const RECORD_EXT: &str = ".json";
 const NODES_DIR: &str = "nodes";
@@ -60,6 +63,11 @@ pub(crate) fn lock_path(root: &Path) -> PathBuf {
 /// deleted at any time.
 pub(crate) fn snapshot_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(SNAPSHOT_FILE)
+}
+
+/// `.rdm/journal`: the change journal, derived data that can be deleted at any time.
+pub(crate) fn journal_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(JOURNAL_FILE)
 }
 
 /// `.rdm/holder.json`: the informational record of who holds the lock.
@@ -138,7 +146,7 @@ pub(crate) fn check_stem(file: &str, stem: &str, held: &str) -> Result<(), Store
 /// The three kinds of record a campaign directory holds. Owns the name of the directory of each
 /// and the `.json` suffix of its files, so no other module spells either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RecordKind {
+pub enum RecordKind {
     Node,
     Comment,
     Amendment,

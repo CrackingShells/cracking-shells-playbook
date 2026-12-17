@@ -27,7 +27,7 @@ use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
-use crate::rev;
+use crate::rev::{self, Revisions};
 use crate::store::{OpIndex, Options, State, Store, io_error};
 use crate::watch::Watch;
 use crate::write::Recovered;
@@ -759,7 +759,7 @@ impl Entries {
             campaign,
             comments,
             amendments,
-            revs,
+            revisions: Revisions { revs },
             file_diags,
             reverse,
             ops,

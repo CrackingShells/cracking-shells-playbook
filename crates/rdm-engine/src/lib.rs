@@ -22,6 +22,7 @@ pub mod fs;
 pub(crate) mod gitstamp;
 pub mod ids;
 pub mod intent;
+pub mod journal;
 pub(crate) mod layout;
 pub mod lock;
 pub mod order;

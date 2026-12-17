@@ -55,7 +55,7 @@ fn write_full(
     txn.meta.heap_end = big(META_LEN);
     let mut recs = Vec::new();
     for node in state.campaign.nodes() {
-        let Some(rev) = state.revs.get(node.id()) else {
+        let Some(rev) = state.revisions.revs.get(node.id()) else {
             continue;
         };
         let bundle = Bundle {

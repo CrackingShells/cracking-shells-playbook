@@ -373,7 +373,7 @@ impl Store {
                 crate::span!(crate::span::COMPUTE, "run.clone");
                 Working {
                     campaign: self.state.campaign.clone(),
-                    disk_revs: self.state.revs.clone(),
+                    disk_revs: self.state.revisions.revs.clone(),
                     created: Vec::new(),
                     changes: Vec::new(),
                     comments: Vec::new(),
@@ -602,7 +602,7 @@ impl Store {
     /// The current revision of a node a replayed write names; a node that is gone cannot be
     /// answered.
     fn written(&self, id: &NodeId) -> Result<OpResult, StoreError> {
-        match self.state.revs.get(id) {
+        match self.state.revisions.revs.get(id) {
             Some(rev) => Ok(OpResult::Written(Written {
                 id: id.clone(),
                 rev: rev.clone(),
@@ -967,7 +967,7 @@ impl Store {
         for n in plan.creates.iter().chain(&plan.puts) {
             let id = n.id().clone();
             let rev = rev::rev(n);
-            st.revs.insert(id.clone(), rev.clone());
+            st.revisions.revs.insert(id.clone(), rev.clone());
             st.reverse
                 .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(n)));
             st.ops.replace_node(&id, Some(n));
@@ -984,7 +984,7 @@ impl Store {
             in_step &= entries.wrote_node(&at, n, &text, rev, diags);
         }
         for id in &plan.deletes {
-            st.revs.remove(id);
+            st.revisions.revs.remove(id);
             st.reverse.replace_record(RecordRef::Node(id.clone()), None);
             st.ops.replace_node(id, None);
             st.file_diags.remove(&RecordKind::Node.logical(id));
