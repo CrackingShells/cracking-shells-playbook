@@ -8,6 +8,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(feature = "delivery")]
+pub mod counting;
+#[cfg(feature = "delivery")]
+pub use counting::CountingFs;
+
 /// Durability tier of a publish (`store.md` §Durability). Chosen by the store when it is opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
