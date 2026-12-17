@@ -313,14 +313,17 @@ impl<F: Fs> Fs for CountingFs<F> {
     }
 
     /// Counted as a `rename` (the one call that publishes a new record, where the platform has the
-    /// exclusive rename) and journaled like it. A platform without it answers `Unsupported`,
-    /// which is still a call.
+    /// exclusive rename) and journaled like it. A platform without it answers `Unsupported`: the
+    /// attempt moved nothing, so it is no `rename` (the hard link that follows is the effect).
     fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.journal.record(from);
         self.journal.record(to);
-        self.counters
-            .rename
-            .time(|| self.inner.rename_new(from, to), |()| 0)
+        let started = Instant::now();
+        let result = self.inner.rename_new(from, to);
+        if !matches!(&result, Err(e) if e.kind() == io::ErrorKind::Unsupported) {
+            self.counters.rename.add(started, 0, 0);
+        }
+        result
     }
 
     fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
@@ -367,5 +370,85 @@ impl<F: Fs> Fs for CountingFs<F> {
 
     fn stat(&self, path: &Path) -> io::Result<FileStat> {
         self.counters.stat.time(|| self.inner.stat(path), |_| 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file system with no exclusive rename, as Windows' is: everything the real one does, and
+    /// `rename_new` as the trait's default, `Unsupported`.
+    struct NoExclusiveRename;
+
+    impl Fs for NoExclusiveRename {
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            RealFs.create_dir_all(path)
+        }
+        fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            RealFs.write_new(path, bytes)
+        }
+        fn sync_file(&self, path: &Path, tier: Durability) -> io::Result<()> {
+            RealFs.sync_file(path, tier)
+        }
+        fn sync_dir(&self, path: &Path, tier: Durability) -> io::Result<()> {
+            RealFs.sync_dir(path, tier)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
+            RealFs.hard_link(original, link)
+        }
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove_file(path)
+        }
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            RealFs.read(path)
+        }
+        fn list_dir(&self, path: &Path) -> io::Result<Vec<String>> {
+            RealFs.list_dir(path)
+        }
+        fn stat(&self, path: &Path) -> io::Result<FileStat> {
+            RealFs.stat(path)
+        }
+    }
+
+    fn renames(fs: &CountingFs<impl Fs>) -> u64 {
+        fs.snapshot()
+            .rows()
+            .iter()
+            .find(|(name, _)| *name == "rename")
+            .map_or(0, |(_, c)| c.calls)
+    }
+
+    /// Guard: an exclusive rename the platform refuses as `Unsupported` performs no effect, so it is
+    /// no `rename` of a signature, on every OS. The hard link that follows is the publish.
+    #[test]
+    fn a_refused_exclusive_rename_is_not_counted_as_a_rename() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"x").expect("a file");
+        let fs = CountingFs::over(NoExclusiveRename);
+        let refused = fs.rename_new(&a, &b).expect_err("no exclusive rename here");
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(renames(&fs), 0, "the refusal is not a rename");
+        assert!(a.exists() && !b.exists(), "and nothing moved");
+    }
+
+    #[test]
+    fn an_exclusive_rename_that_happens_is_one_rename() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"x").expect("a file");
+        let fs = CountingFs::new();
+        match fs.rename_new(&a, &b) {
+            Ok(()) => assert_eq!(renames(&fs), 1),
+            // Windows, or a volume without the flag: no effect, no count.
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+                assert_eq!(renames(&fs), 0);
+            }
+        }
     }
 }

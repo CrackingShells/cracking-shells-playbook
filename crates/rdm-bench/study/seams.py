@@ -53,6 +53,8 @@ import json
 import os
 import random
 import re
+import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -692,14 +694,28 @@ def negative_control(args):
         "over" if "over" in verdicts else "undecided")
     print(f"RESULT {result}")
     if args.clean:
-        subprocess.run(["chmod", "-R", "u+w", str(scratch)])
-        subprocess.run(["rm", "-rf", str(scratch)])
+        remove_tree(scratch)
     else:
         print(f"scratch kept: {scratch} (binaries {off} and {on})")
     return 0 if result == "pass" else 1
 
 
 # --- main --------------------------------------------------------------------------------------
+
+def remove_tree(path):
+    """Delete a directory tree whose files and directories are read-only (masters and their copies are), on every OS."""
+    path = Path(path)
+    if not path.exists():
+        return
+    mode = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
+    for here, dirs, files in os.walk(path):
+        for name in [*dirs, *files]:
+            target = os.path.join(here, name)
+            if not os.path.islink(target):
+                os.chmod(target, mode)
+    os.chmod(path, mode)
+    shutil.rmtree(path)
+
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
