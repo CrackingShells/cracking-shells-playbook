@@ -17,6 +17,7 @@ It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
     reason that is not a fault. The faults are signature_mismatch, copy_dirty, child_failed...,
     and unsupported: ... (a cell that was never measured); ci_budget, memory... and the text given
     to `matrix --skip` are declared. --allow-unsupported accepts the named cells' unsupported rows
+  - a cell whose grid row has a `skip_reason` has only excluded rows carrying exactly that reason
   - an expected cell has fewer kept rows than its `runs` (the role's n of the grid's `runs` column;
     `--runs N` replaces it for every cell; per run location on windows), unless it is declared
     skipped as above
@@ -29,7 +30,7 @@ It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
     cell, and also runner_temp unless its role is ci (role ci_defender: the Defender pass of R01, run on a few
     cells only), or a row from any other location
 
-A kept row of a thread or process cell with a concurrent writer (`_w1`) whose run wrote nothing in
+A kept row of a thread or process cell with a concurrent writer (`_w1`, or `_wN` for N writer processes) whose run wrote nothing in
 throughput.csv is a warning on stderr: a writer that starved is data, and a reader must see it. The
 summary line goes to stdout.
 
@@ -117,6 +118,12 @@ def declared_skip(row, allowed):
     return reason not in FAULTS and not reason.startswith(FAULT_PREFIXES)
 
 
+def is_writer_cell(path):
+    """A window cell with a concurrent writer: `_wN` with N of 1 or more."""
+    _, _, tail = path.rpartition("_w")
+    return path.startswith("conc_") and tail.isdigit() and int(tail) >= 1
+
+
 def starved(throughput_rows):
     """The run ids whose throughput rows show no write at all."""
     writes = {}
@@ -155,6 +162,13 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
                 problems.append(f"run_location {location} is not a pass of this cell: {label}")
         kept = [row for row in rows if row["excluded"] == "0"]
         skipped = all(declared_skip(row, allowed) for row in rows)
+        declared = (cell.get("skip_reason") or "").strip()
+        if declared:
+            # The grid says the cell is not run, and why: its rows must say the same.
+            wrong = sorted({row["exclusion_reason"] for row in rows if row["excluded"] != "1" or row["exclusion_reason"].strip() != declared})
+            if wrong:
+                problems.append(f"the grid declares {label} skipped for {declared!r}, its rows say {', '.join(wrong) or 'measured'}")
+            continue
         if not kept and not skipped:
             reasons = sorted({row["exclusion_reason"] for row in rows})
             problems.append(f"never measured: {label}; its rows are excluded for {', '.join(reasons)}")
@@ -180,7 +194,7 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
             problems.append(f"a kept row with no {column}, the load of {host}: {label}")
     wrote_nothing = starved(throughput_rows)
     for row in mine:
-        if row["excluded"] == "0" and row["path"].endswith("_w1") and row["run_id"] in wrote_nothing:
+        if row["excluded"] == "0" and is_writer_cell(row["path"]) and row["run_id"] in wrote_nothing:
             warnings.append(f"the writer wrote nothing in {row['path']} {row['run_id']}")
     return problems, warnings
 

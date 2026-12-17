@@ -13,6 +13,7 @@
 //! rdm-bench pack     --master DIR --out FILE
 //! rdm-bench unpack   --archive FILE --into DIR
 //! rdm-bench reader   --campaign DIR
+//! rdm-bench writer   --campaign DIR --index I
 //! rdm-bench matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R] [--run-id ID]
 //!                    [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
 //!                    [--run-location L] [--filesystem FS] [--av-state S]
@@ -51,7 +52,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cells::{Measured, PathDef, Tuning, is_pure, measure, reader_main, registry};
+use cells::{Measured, PathDef, Tuning, is_pure, measure, reader_main, registry, writer_main};
 use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
 use matrix::{
@@ -60,7 +61,7 @@ use matrix::{
 };
 
 /// What `--help` prints: the subcommands, and the environment the bench reads.
-const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags]
+const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|writer|matrix> [flags]
 
   generate --nodes N --history H [--seed S] [--dest DIR]
   cells
@@ -74,6 +75,7 @@ const USAGE: &str = "usage: rdm-bench <generate|cells|cell|reader|matrix> [flags
   pack     --master DIR --out FILE
   unpack   --archive FILE --into DIR
   reader   --campaign DIR
+  writer   --campaign DIR --index I
   matrix   --host HOST [--cells CSV] [--cell FILTER] [--nodes N] [--history H] [--runs R]
            [--run-id ID] [--out DIR] [--skip CELL --reason TEXT]... [--origin ORIGIN]
            [--run-location L] [--filesystem FS] [--av-state S]
@@ -106,6 +108,8 @@ struct Args {
     accept_projection: bool,
     cost_table: Option<PathBuf>,
     journal: Option<PathBuf>,
+    /// The place of a `writer` among the writers of its window.
+    index: usize,
     cells_list: Option<String>,
     bin_mimalloc: Option<PathBuf>,
     grid: Option<PathBuf>,
@@ -165,6 +169,7 @@ fn parse(subcommand: &str, flags: &[String]) -> Result<Args, String> {
             "--into" => args.into = Some(PathBuf::from(value)),
             "--master" => args.master = Some(PathBuf::from(value)),
             "--journal" => args.journal = Some(PathBuf::from(value)),
+            "--index" => args.index = value.parse().map_err(number)?,
             "--bin-mimalloc" => args.bin_mimalloc = Some(PathBuf::from(value)),
             "--cells" if subcommand == "session" => args.cells_list = Some(value.clone()),
             "--cells" => args.grid = Some(PathBuf::from(value)),
@@ -515,6 +520,13 @@ fn run(subcommand: &str, args: &Args) -> io::Result<()> {
                 .as_deref()
                 .ok_or_else(|| io::Error::other("reader needs --campaign"))?;
             reader_main(dir)
+        }
+        "writer" => {
+            let dir = args
+                .campaign
+                .as_deref()
+                .ok_or_else(|| io::Error::other("writer needs --campaign"))?;
+            writer_main(dir, args.index)
         }
         "matrix" if args.seed != SEED => Err(io::Error::new(
             io::ErrorKind::InvalidInput,

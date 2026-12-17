@@ -40,6 +40,63 @@ pub const DEFAULT_RUNS: u32 = 10;
 /// The expected cells of every host and build: `check_coverage.py` reads the same file.
 const EXPECTED: &str = include_str!("../study/cells_expected.csv");
 
+/// The grids of the write path, by name (`--cells NAME` in place of a file): written by
+/// `budget.py --emit-grid --grid NAME`, which owns their composition and prices them. The three dataset
+/// versions run one grid: three names for one file, until a leaf makes them differ.
+const NAMED_GRIDS: [(&str, &str); 4] = [
+    (
+        "write_leaf_probe",
+        include_str!("../study/grids/write_leaf_probe.csv"),
+    ),
+    (
+        "write_path_baseline",
+        include_str!("../study/grids/write_path.csv"),
+    ),
+    (
+        "write_path_after_a",
+        include_str!("../study/grids/write_path.csv"),
+    ),
+    (
+        "write_path_after_b",
+        include_str!("../study/grids/write_path.csv"),
+    ),
+];
+
+/// The cells a grid declares skipped, each with the reason in its `skip_reason` column: merged into
+/// `--skip`, so every run of the grid writes the same excluded rows for them.
+fn declared_skips(grid: &str) -> Vec<(String, String)> {
+    let mut lines = grid.lines();
+    let header: Vec<&str> = lines.next().unwrap_or("").split(',').collect();
+    let (Some(path), Some(reason)) = (
+        header.iter().position(|c| *c == "path"),
+        header.iter().position(|c| *c == "skip_reason"),
+    ) else {
+        return Vec::new();
+    };
+    let mut skips: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split(',').collect();
+        if let (Some(p), Some(r)) = (cells.get(path), cells.get(reason))
+            && !r.is_empty()
+            && !skips.iter().any(|(name, _)| name == p)
+        {
+            skips.push(((*p).to_owned(), (*r).to_owned()));
+        }
+    }
+    skips
+}
+
+/// The text of a grid: a named grid of the write path, else the file at the path.
+fn grid_text(grid: &Path) -> io::Result<String> {
+    let named = grid
+        .to_str()
+        .and_then(|g| NAMED_GRIDS.iter().find(|(name, _)| *name == g));
+    match named {
+        Some((_, text)) => Ok((*text).to_owned()),
+        None => std::fs::read_to_string(grid),
+    }
+}
+
 /// What a matrix run was asked for.
 #[derive(Clone, Debug, Default)]
 pub struct MatrixArgs {
@@ -2367,7 +2424,7 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
         }
     }
     let grid = match &args.grid {
-        Some(path) => std::fs::read_to_string(path)?,
+        Some(path) => grid_text(path)?,
         None => EXPECTED.to_owned(),
     };
     let rows: Vec<Expected> = parse_expected(&grid)?
@@ -2402,6 +2459,17 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
 /// child that failed, or whose signature did not hold, is a row and then an error at the end: the
 /// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
+    let mut merged = args.clone();
+    let grid = match &args.grid {
+        Some(path) => grid_text(path)?,
+        None => EXPECTED.to_owned(),
+    };
+    for (name, reason) in declared_skips(&grid) {
+        if !merged.skips.iter().any(|(skipped, _)| *skipped == name) {
+            merged.skips.push((name, reason));
+        }
+    }
+    let args = &merged;
     let rows = selected(args)?;
     let facts = Facts::probe(&args.host);
     if args.origin == "real" {
@@ -2733,14 +2801,39 @@ mod tests {
     }
 
     #[test]
+    fn a_named_grid_of_the_write_path_is_made_of_registered_cells_of_the_lab_hosts() {
+        let names: Vec<&str> = registry().iter().map(|c| c.name()).collect();
+        for (name, _) in NAMED_GRIDS {
+            let rows = parse_expected(&grid_text(Path::new(name)).expect("a named grid"))
+                .expect("it parses");
+            assert!(!rows.is_empty(), "{name}");
+            for row in &rows {
+                assert!(names.contains(&row.path.as_str()), "{name}: {row:?}");
+                assert!(is_lab(&row.host), "{name}: {row:?}");
+                assert!(row.runs > 0 && !row.role.is_empty(), "{name}: {row:?}");
+            }
+        }
+        // The projection waits for `GraphView`: the study's grid declares it skipped, with the reason
+        // `check_coverage.py` reads from the same column.
+        let skips = declared_skips(EXPECTED);
+        assert_eq!(
+            skips,
+            [(
+                "project_outline".to_owned(),
+                crate::cells::NEEDS_GRAPH_VIEW.to_owned()
+            )]
+        );
+    }
+
+    #[test]
     fn the_grid_has_its_cells_per_host_and_build() {
         // The role grid of `budget.py --emit-grid` for the three machines and the CI runners' rows
         // (`budget.py`'s `ci_grid` writes them): the cells CI alone must establish, each with `runs` 9
         // (nine replicate jobs of one dispatch), and on Windows the Defender cells with role `ci_defender`.
         let expected = |host: &str| match host {
-            "mac" => 129,
-            "dlb2" => 131,
-            "bicmsi" => 86,
+            "mac" => 151,
+            "dlb2" => 153,
+            "bicmsi" => 100,
             "ubuntu" | "macos" => 15,
             _ => 17,
         };

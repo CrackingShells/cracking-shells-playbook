@@ -27,7 +27,9 @@ use rdm_schema::error::StoreError;
 
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
 
-pub use concurrency::{end_reader_pool, reader_main};
+pub use concurrency::{end_reader_pool, reader_main, writer_main};
+#[cfg(test)]
+pub(crate) use read::NEEDS_GRAPH_VIEW;
 
 // ---------------------------------------------------------------------------------------------
 // The session's shared handles
@@ -114,8 +116,9 @@ pub(crate) fn give_shared(dir: &Path, tier: Durability, handle: CachedCampaign) 
 }
 
 /// Whether a cell can leave the working copy as it found it, without a restore: its signature
-/// makes no `write_new`, `rename`, `hard_link` or `remove_file`, it has no concurrent writer, and
-/// it is not the one cell that rewrites a file through `std::fs` itself. Registration only: the
+/// makes no `write_new`, `rename`, `hard_link` or `remove_file`, it has no concurrent writer, it is
+/// not a write cell (a refused or a dry-run batch publishes nothing, but its `prepare` wrote the files
+/// it works on), and it is not the one cell that rewrites a file through `std::fs` itself. Registration only: the
 /// restore itself is driven by the journal, and the checkpoint is what proves the registration.
 #[must_use]
 pub fn is_pure(def: &PathDef) -> bool {
@@ -126,6 +129,7 @@ pub fn is_pure(def: &PathDef) -> bool {
     });
     calls.write_new + calls.rename + calls.hard_link + calls.remove_file == 0
         && !def.writer
+        && def.family != Family::Write
         && def.name != "warm_read_after_change"
 }
 
@@ -338,8 +342,10 @@ pub struct PathDef {
     pub threads: u32,
     /// Reader processes with their own handles; 1 outside P4.
     pub processes: u32,
-    /// One concurrent writer (P4).
+    /// A concurrent writer (P4): one thread of the parent, or `writer_procs` processes.
     pub writer: bool,
+    /// Writer processes among `processes` (P4); 0 when the writer, if any, is a thread of the parent.
+    pub writer_procs: u32,
     pub ceiling: Ceiling,
     /// Iterations discarded.
     pub warmup: u32,
@@ -389,6 +395,7 @@ const fn latency(name: &'static str, family: Family, action: Action) -> PathDef 
         threads: 1,
         processes: 1,
         writer: false,
+        writer_procs: 0,
         ceiling: Ceiling::None,
         warmup: 2,
         k: 10,
@@ -432,6 +439,14 @@ const fn window_row(
     }
 }
 
+/// A window of processes of which `writers` are writer processes and the rest readers.
+const fn procs_with_writers(name: &'static str, n: u32, writers: u32) -> PathDef {
+    PathDef {
+        writer_procs: writers,
+        ..procs(name, n, true)
+    }
+}
+
 const fn ceiling_row(
     name: &'static str,
     ceiling: Ceiling,
@@ -461,7 +476,7 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
 }
 
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
-pub static PATHS: [PathDef; 52] = [
+pub static PATHS: [PathDef; 60] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
@@ -477,6 +492,8 @@ pub static PATHS: [PathDef; 52] = [
     latency("single_node_read", Family::Read, read::SINGLE),
     latency("diagnostics", Family::Read, read::DIAGNOSTICS),
     latency("tree_rev", Family::Read, read::TREE_REV),
+    // The projection of C6: excluded until `GraphView` exists (the `skip_reason` column of the grid).
+    latency("project_outline", Family::Read, read::PROJECT),
     // Writes (P2): each kind at the `Process` and `Fsync` tiers.
     write_row(
         "write_create_process",
@@ -550,6 +567,42 @@ pub static PATHS: [PathDef; 52] = [
         Durability::Fsync,
         write::batch_calls,
     ),
+    write_row(
+        "write_move_dir_process",
+        write::Kind::MoveDir,
+        Durability::Process,
+        write::move_dir_calls,
+    ),
+    write_row(
+        "write_rename_dir_process",
+        write::Kind::RenameDir,
+        Durability::Process,
+        write::rename_dir_calls,
+    ),
+    write_row(
+        "write_batch_1_process",
+        write::Kind::Batch1,
+        Durability::Process,
+        write::batch_1_calls,
+    ),
+    write_row(
+        "write_batch_100_process",
+        write::Kind::Batch100,
+        Durability::Process,
+        write::batch_100_calls,
+    ),
+    write_row(
+        "write_refused_batch_10_process",
+        write::Kind::Refused,
+        Durability::Process,
+        write::writes_nothing_calls,
+    ),
+    write_row(
+        "write_dryrun_batch_10_process",
+        write::Kind::DryRun,
+        Durability::Process,
+        write::writes_nothing_calls,
+    ),
     // Concurrency (P4): T threads on one handle, P processes with their own, with and without a writer.
     threads("conc_threads_t1_w0", 1, false),
     threads("conc_threads_t1_w1", 1, true),
@@ -567,6 +620,8 @@ pub static PATHS: [PathDef; 52] = [
     procs("conc_procs_p16_w1", 16, true),
     procs("conc_procs_p30_w0", 30, false),
     procs("conc_procs_p30_w1", 30, true),
+    // C5 and C8 of the write path: 26 readers and 4 writer processes.
+    procs_with_writers("conc_procs_p30_w4", 30, 4),
     // Ceilings (P3): what each option could gain at most.
     ceiling_row(
         "ceiling_list_only",
