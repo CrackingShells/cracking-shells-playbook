@@ -7,8 +7,12 @@ mod common;
 
 use std::path::Path;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use common::after_delivery;
 use common::campaign::*;
+use common::hooked::{At, observing};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
 use rdm_engine::store::Options;
@@ -116,7 +120,10 @@ fn a_removed_node_leaves_every_handle() {
             }
             after_delivery(&mut cache);
             for n in [30, 31, 32] {
-                assert!(listed(&mut cache, n), "{row}: node {n} listed once published");
+                assert!(
+                    listed(&mut cache, n),
+                    "{row}: node {n} listed once published"
+                );
             }
 
             match removed {
@@ -155,4 +162,60 @@ fn a_removed_node_leaves_every_handle() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What the fix must not cost: beside nodes published by hard link, a read after a change the OS
+/// reported (an edit, a node another handle created, the removal of a node written in place, this
+/// handle's own create) rereads the files it was told of and makes no node check, which would list
+/// the directories.
+#[test]
+fn a_notified_refresh_makes_no_node_check_beside_hard_linked_nodes() {
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    publish_by_link(&disk, &family());
+    let lists = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&lists);
+    let fs = observing(move |at, _| {
+        if at == At::List {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut cache = CachedCampaign::open(
+        &disk.root,
+        &name("demo"),
+        Options {
+            fs,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    after_delivery(&mut cache);
+    cache.read().unwrap();
+
+    let own = |n| CreateOp {
+        node: leaf_n(n, "mine", 2, "u"),
+        position: None,
+    };
+    let step = |row: &str, cache: &mut CachedCampaign, act: &dyn Fn(&mut CachedCampaign)| {
+        act(cache);
+        after_delivery(cache);
+        lists.store(0, Ordering::SeqCst);
+        cache.read().unwrap();
+        assert_eq!(lists.load(Ordering::SeqCst), 0, "{row}: a node check ran");
+    };
+    step("an edit in place", &mut cache, &|_| {
+        rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+    });
+    step("a node another handle created", &mut cache, &|_| {
+        publish_by_engine(&disk.root, &[leaf_n(40, "ext", 2, "s")]);
+    });
+    step("a removal the OS reports", &mut cache, &|_| {
+        std::fs::remove_file(disk.root.join(node_file(&nid(40)))).unwrap();
+    });
+    step("its own create", &mut cache, &|c| {
+        c.create(req(Some("own"), None, own(41))).unwrap();
+    });
+    assert!(listed(&mut cache, 41) && !listed(&mut cache, 40));
 }

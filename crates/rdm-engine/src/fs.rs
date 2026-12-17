@@ -60,6 +60,14 @@ pub trait Fs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Create `link` as a hard link to `original`. Fails with `AlreadyExists` if `link` exists.
     fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()>;
+    /// Rename `from` to `to` in one step that never replaces: fails with `AlreadyExists` if `to`
+    /// exists. A file published this way has a name whose later unlink the OS reports (FSEvents
+    /// reports none for a name made by [`Fs::hard_link`]). `Unsupported` when the platform or the
+    /// volume has no such rename, which is what an implementation that does not say gives: the
+    /// caller then publishes by hard link.
+    fn rename_new(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// Unlink a file (with the Windows retry on `RealFs`).
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     /// Read a whole file.
@@ -293,6 +301,21 @@ impl Fs for RealFs {
         std::fs::hard_link(original, link)
     }
 
+    /// `renameatx_np(RENAME_EXCL)` on macOS, `renameat2(RENAME_NOREPLACE)` on Linux. A volume
+    /// that lacks the flag is `Unsupported`.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(()),
+            Err(Errno::NOSYS | Errno::NOTSUP | Errno::INVAL) => {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         with_retry(
             "remove",
@@ -466,6 +489,17 @@ impl<F: Fs> Fs for RecordingFs<F> {
         self.push(Effect::Link {
             original: original_rel,
             link: link_rel,
+        });
+        Ok(())
+    }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (from_rel, to_rel) = (self.rel(from)?, self.rel(to)?);
+        self.inner.rename_new(from, to)?;
+        // The target was free, so replaying it as a plain rename gives the same directory.
+        self.push(Effect::Rename {
+            from: from_rel,
+            to: to_rel,
         });
         Ok(())
     }

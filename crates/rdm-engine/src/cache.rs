@@ -568,6 +568,10 @@ impl Entries {
             reread.and_then(|()| {
                 if moved {
                     self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
+                } else if self.shrunk() {
+                    // A file went that the OS did not report (macOS, a node published by hard
+                    // link): the node check finds it.
+                    self.revalidate_nodes(fs, root)
                 } else {
                     Ok(())
                 }
@@ -581,8 +585,25 @@ impl Entries {
         result
     }
 
+    /// The entries held per record directory: nodes, comments, amendments.
+    fn held(&self) -> [usize; 3] {
+        [
+            self.nodes.rows.len(),
+            self.comments.rows.len(),
+            self.amendments.rows.len(),
+        ]
+    }
+
+    /// Whether a record directory holds fewer files than the cache has entries ([`Watch::shrunk`]).
+    fn shrunk(&self) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|watch| watch.shrunk(self.held()))
+    }
+
     fn walk(&mut self, fs: &dyn Fs, root: &Path, checks: [Check; 3]) -> Result<(), StoreError> {
         crate::span!(crate::span::CALL, "entries.revalidate");
+        let links = self.watch.as_ref().map(|watch| watch.links(root));
         // One instant for the whole pass, taken before the first stat.
         let read_at = SystemTime::now();
         let mut changed = false;
@@ -603,6 +624,14 @@ impl Entries {
         // A failure part-way may have changed entries before it: count them.
         if changed || result.is_err() {
             self.generation += 1;
+        }
+        if result.is_ok()
+            && let Some(links) = links
+        {
+            let held = self.held();
+            if let Some(watch) = self.watch.as_mut() {
+                watch.checked(root, links, held);
+            }
         }
         result
     }
