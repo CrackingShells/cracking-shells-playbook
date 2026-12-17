@@ -20,6 +20,7 @@ graph TD
     oracles[Oracles and the op-cost guard]:::planned
     analysis_truth[Battery and known truth for C1, C2, C6]:::planned
     baseline[Baseline]:::planned
+    watch_removals[Watcher sees every node removal]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -34,6 +35,7 @@ graph TD
 | `oracles.md` | 📄 Leaf Task | ⬜ Planned |
 | `analysis_truth.md` | 📄 Leaf Task | ⬜ Planned |
 | `baseline/` | 📁 Directory | ⬜ Planned |
+| `watch_removals.md` | 📄 Leaf Task | ⬜ Planned |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

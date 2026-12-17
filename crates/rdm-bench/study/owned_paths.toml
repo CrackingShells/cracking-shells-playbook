@@ -70,6 +70,16 @@ globs = [
     "__reports__/rdm_write_path/leaves/oracles/**",
 ]
 
+[owner.watch_removals]
+kind = "leaf"
+level = 1
+globs = [
+    "crates/rdm-engine/src/watch/**",
+    "crates/rdm-engine/src/publish.rs",
+    "crates/rdm-engine/tests/watch_removals.rs",
+    "__reports__/rdm_write_path/leaves/watch_removals/**",
+]
+
 [owner.analysis_truth]
 kind = "leaf"
 level = 1
