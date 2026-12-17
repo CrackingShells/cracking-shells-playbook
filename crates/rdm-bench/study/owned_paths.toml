@@ -53,6 +53,12 @@ globs = [
     "crates/rdm-bench/study/cost_table.csv",
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/study/test_budget.py",
+    # The writer child role, the write grids and the cells' guard (2026-12-18, at merge).
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/generator.rs",
+    "crates/rdm-bench/study/check_coverage.py",
+    "crates/rdm-bench/study/grids/write_*.csv",
+    "crates/rdm-bench/tests/cells.rs",
     "__reports__/rdm_write_path/leaves/bench_cells/**",
 ]
 
