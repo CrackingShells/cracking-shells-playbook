@@ -80,11 +80,24 @@ globs = [
 
 [owner.watch_removals]
 kind = "leaf"
-level = 1
+# Roadmap level 1, integrated as 2 (2026-12-18): the fix publishes by exclusive rename and migrates
+# legacy records once under the writer lock, which reaches into the files oracles owns at level 1.
+# It was rebased onto the oracles merge, and bench_cells rebases onto it, so nothing raced.
+level = 2
 globs = [
     "crates/rdm-engine/src/watch/**",
     "crates/rdm-engine/src/publish.rs",
+    "crates/rdm-engine/src/lock.rs",
+    "crates/rdm-engine/src/layout.rs",
+    "crates/rdm-engine/src/fs.rs",
+    "crates/rdm-engine/src/fs/counting.rs",
+    "crates/rdm-engine/src/store.rs",
+    "crates/rdm-engine/src/write.rs",
     "crates/rdm-engine/tests/watch_removals.rs",
+    "crates/rdm-engine/tests/store.rs",
+    "crates/rdm-engine/tests/common/campaign.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    "__design__/rdm/store.md",
     "__reports__/rdm_write_path/leaves/watch_removals/**",
 ]
 
