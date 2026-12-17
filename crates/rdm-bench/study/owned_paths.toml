@@ -68,6 +68,13 @@ globs = [
     "crates/rdm-engine/src/store.rs",
     "crates/rdm-engine/src/write.rs",
     "crates/rdm-engine/src/cache.rs",
+    # Verifier finding 3 (2026-12-18): one counting filesystem, moved from rdm-bench into the engine.
+    "crates/rdm-engine/src/fs.rs",
+    "crates/rdm-engine/src/fs/counting.rs",
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/study/seams.py",
+    # visit_n, the walk counter every later leaf places on its own loops.
+    "crates/rdm-schema/src/visits.rs",
     "__reports__/rdm_write_path/leaves/oracles/**",
 ]
 
