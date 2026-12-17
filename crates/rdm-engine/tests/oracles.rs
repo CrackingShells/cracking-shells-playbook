@@ -16,20 +16,93 @@ use std::path::Path;
 
 use common::campaign::*;
 use common::ops::*;
-use common::reference::{Derived, reference};
+use common::reference::{Derived, held, reference, scan, tree_read_disagreement};
 use common::soak_cases;
 use proptest::prelude::*;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::rev;
-use rdm_engine::store::{Options, Store};
-use rdm_schema::campaign::{Campaign, Diagnostic};
+use rdm_engine::store::{OpIndex, Options, Store};
+use rdm_schema::campaign::{Campaign, Diagnostic, TreeRead};
+use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
+use rdm_schema::links::Referrer;
 use rdm_schema::links::ReverseIndex;
 use rdm_schema::ops::{BatchOp, CommentOp, CreateOp, DeleteOp, Op, ReplaceOp};
 use rdm_schema::stored::*;
 
 fn open(disk: &Disk) -> CachedCampaign {
     CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a handle holds
+
+/// Everything a handle holds that a cold open of the same files must hold too: the campaign
+/// (its derived `PartialEq` covers every private field, the ones later leaves add among them),
+/// the comments and amendments, the reverse index, every diagnostic (the files' warnings and the
+/// damage between them), the op index, and each node's `rev` and `subtree_rev`.
+#[derive(Debug, PartialEq)]
+struct Held {
+    campaign: Campaign,
+    comments: BTreeMap<CommentId, Comment>,
+    amendments: BTreeMap<AmendmentId, Amendment>,
+    tree_rev: TreeRev,
+    revisions: BTreeMap<NodeId, (Option<Rev>, Option<SubtreeRev>)>,
+    reverse: ReverseIndex,
+    diagnostics: Vec<Diagnostic>,
+    ops: OpIndex,
+}
+
+fn held_by(store: &mut CachedCampaign) -> Held {
+    let s = store.read().unwrap();
+    Held {
+        campaign: s.campaign().clone(),
+        comments: s.comments().clone(),
+        amendments: s.amendments().clone(),
+        tree_rev: s.tree_rev(),
+        revisions: s
+            .campaign()
+            .nodes()
+            .map(|n| {
+                (
+                    n.id().clone(),
+                    (s.rev(n.id()).cloned(), s.subtree_rev(n.id())),
+                )
+            })
+            .collect(),
+        reverse: s.reverse().clone(),
+        diagnostics: s.diagnostics(),
+        ops: s.ops().clone(),
+    }
+}
+
+/// Everything a refused request must leave as it was: the files, the derived files under
+/// `.rdm/`, and what the handle holds.
+#[derive(Debug, PartialEq)]
+struct Observed {
+    files: Files,
+    derived_files: Files,
+    held: Held,
+}
+
+/// The snapshot and the other derived files of `.rdm/`, by name; the lock and the scratch
+/// directories are not state.
+fn derived_files_of(root: &Path) -> Files {
+    let mut out = Files::new();
+    for name in ["snapshot", "journal", ".gitignore"] {
+        if let Ok(bytes) = std::fs::read(root.join(".rdm").join(name)) {
+            out.insert(name.to_owned(), bytes);
+        }
+    }
+    out
+}
+
+fn observe(store: &mut CachedCampaign, root: &Path) -> Observed {
+    Observed {
+        files: files_of(root),
+        derived_files: derived_files_of(root),
+        held: held_by(store),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -115,62 +188,25 @@ proptest! {
         let disk = Disk::with(&nodes.values().cloned().collect::<Vec<_>>());
         let mut store = open(&disk);
         prop_assert_eq!(store_disagrees(&mut store), None, "after open, with {:?}", scenario.damage);
+        prop_assert_eq!(held(&mut store), scan(&disk), "the reverse index after open");
         for step in &scenario.steps {
             let _ = apply(&mut store, step, &mut next);
             prop_assert_eq!(store_disagrees(&mut store), None, "after {:?}", step);
+            prop_assert_eq!(held(&mut store), scan(&disk), "the reverse index after {:?}", step);
         }
-        let cold = open(&disk);
-        let (mut cold, mut warm) = (cold, store);
+        // A cold open derives every table from the files: it is the total oracle of what the
+        // handle that wrote maintained, down to the op index and each node's revisions.
+        let mut cold = open(&disk);
         prop_assert_eq!(
-            warm.read().unwrap().tree_rev(),
-            cold.read().unwrap().tree_rev(),
-            "a cold open agrees with the handle that wrote"
+            held_by(&mut store),
+            held_by(&mut cold),
+            "a cold open does not agree with the handle that wrote"
         );
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // O2: a refusal changes nothing
-
-/// Everything a refused request must leave as it was: the files, the derived files under
-/// `.rdm/`, the campaign and the other tables the store holds.
-#[derive(Debug, PartialEq)]
-struct Observed {
-    files: Files,
-    derived_files: Files,
-    campaign: Campaign,
-    comments: BTreeMap<CommentId, Comment>,
-    amendments: BTreeMap<AmendmentId, Amendment>,
-    tree_rev: TreeRev,
-    reverse: ReverseIndex,
-    diagnostics: Vec<Diagnostic>,
-}
-
-/// The snapshot and the other derived files of `.rdm/`, by name; the lock and the scratch
-/// directories are not state.
-fn derived_files_of(root: &Path) -> Files {
-    let mut out = Files::new();
-    for name in ["snapshot", "journal", ".gitignore"] {
-        if let Ok(bytes) = std::fs::read(root.join(".rdm").join(name)) {
-            out.insert(name.to_owned(), bytes);
-        }
-    }
-    out
-}
-
-fn observe(store: &mut CachedCampaign, root: &Path) -> Observed {
-    let s = store.read().unwrap();
-    Observed {
-        files: files_of(root),
-        derived_files: derived_files_of(root),
-        campaign: s.campaign().clone(),
-        comments: s.comments().clone(),
-        amendments: s.amendments().clone(),
-        tree_rev: s.tree_rev(),
-        reverse: s.reverse().clone(),
-        diagnostics: s.diagnostics(),
-    }
-}
 
 /// An op that is refused whatever the campaign holds, by position among the nodes it does.
 fn failing_op(kind: u8, store: &mut CachedCampaign, pick: u8) -> Op {
@@ -272,7 +308,7 @@ proptest! {
         prop_assert_eq!(&observe(&mut store, &disk.root), &before, "a refused batch changed state");
         prop_assert!(scratch_is_empty(&disk.root), "a refusal left an intent or a temporary file");
         let mut cold = open(&disk);
-        prop_assert_eq!(cold.read().unwrap().tree_rev(), before.tree_rev, "a cold open agrees");
+        prop_assert_eq!(held_by(&mut cold), before.held, "a cold open agrees");
     }
 }
 
@@ -282,12 +318,22 @@ proptest! {
 /// records that held the id, so the duplicate count is lost. Expected red until `campaign_index`
 /// either carries the count or refuses a write on a duplicated id before it mutates.
 #[test]
-#[should_panic(expected = "duplicate")]
+#[should_panic(expected = "the undo lost the duplicate count")]
 fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
     let mut records = start();
     records.push(leaf_n(3, "alpha", 2, "V"));
     let mut campaign = Campaign::open(records, &name("demo")).unwrap().campaign;
     let before = campaign.clone();
+    let duplicated = |c: &Campaign| {
+        c.diagnostics()
+            .filter(|d| d.rule == Rule::DuplicateId)
+            .count()
+    };
+    assert_eq!(
+        duplicated(&before),
+        1,
+        "setup: the campaign opened with one duplicated id"
+    );
 
     let mut edited = leaf_n(3, "alpha", 2, "V");
     if let Node::Leaf(l) = &mut edited {
@@ -305,7 +351,145 @@ fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
         }
     }
     assert_eq!(
+        duplicated(&campaign),
+        1,
+        "the undo lost the duplicate count: the id is no longer reported twice"
+    );
+    assert_eq!(
         campaign, before,
-        "the undone write left the campaign without its duplicate count"
+        "the undone write left the campaign different from what it was"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The `TreeRead` oracle, run once against a model
+
+/// A `TreeRead` over a `Campaign` for what `Campaign` answers today (`get`, `parent`,
+/// `children`) and tables computed here for the rest, which it does not implement yet: a model
+/// the oracle can be run against, so that the oracle is itself seen to answer, and to fail. When
+/// `campaign_index` implements `TreeRead` for `Campaign`, it instantiates
+/// `tree_read_disagreement` on `Campaign` after every op of O1 and this model goes.
+struct Model<'a> {
+    campaign: &'a Campaign,
+    named: BTreeMap<(NodeId, Name), Vec<NodeId>>,
+    parentless: Vec<NodeId>,
+    roots: Vec<NodeId>,
+    referrers: BTreeMap<NodeId, Vec<Referrer>>,
+}
+
+impl<'a> Model<'a> {
+    fn of(campaign: &'a Campaign) -> Self {
+        let mut named: BTreeMap<(NodeId, Name), Vec<NodeId>> = BTreeMap::new();
+        let (mut parentless, mut roots) = (Vec::new(), Vec::new());
+        for n in campaign.nodes() {
+            match n.parent_id() {
+                Some(p) => named
+                    .entry((p.clone(), n.name().clone()))
+                    .or_default()
+                    .push(n.id().clone()),
+                None => {
+                    parentless.push(n.id().clone());
+                    if n.name() == campaign.slug() {
+                        roots.push(n.id().clone());
+                    }
+                }
+            }
+        }
+        let nodes: BTreeMap<NodeId, Node> = campaign
+            .nodes()
+            .map(|n| (n.id().clone(), n.clone()))
+            .collect();
+        let mut referrers: BTreeMap<NodeId, Vec<Referrer>> = BTreeMap::new();
+        for (target, record, at) in common::reference::scan_nodes(&nodes) {
+            let stem = record.strip_prefix("node:").unwrap();
+            referrers
+                .entry(NodeId::parse(&target).unwrap())
+                .or_default()
+                .push(Referrer {
+                    link: 0,
+                    from: rdm_schema::links::RecordRef::Node(NodeId::parse(stem).unwrap()),
+                    at,
+                });
+        }
+        for list in referrers.values_mut() {
+            list.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
+        }
+        Self {
+            campaign,
+            named,
+            parentless,
+            roots,
+            referrers,
+        }
+    }
+}
+
+impl TreeRead for Model<'_> {
+    fn get(&self, id: &NodeId) -> Option<&Node> {
+        self.campaign.get(id)
+    }
+    fn parent(&self, id: &NodeId) -> Option<&NodeId> {
+        self.campaign.parent(id)
+    }
+    fn children(&self, id: &NodeId) -> &[NodeId] {
+        self.campaign.children(id)
+    }
+    fn named(&self, parent: &NodeId, name: &Name) -> &[NodeId] {
+        self.named
+            .get(&(parent.clone(), name.clone()))
+            .map_or(&[], Vec::as_slice)
+    }
+    fn parentless(&self) -> impl Iterator<Item = &NodeId> {
+        self.parentless.iter()
+    }
+    fn named_roots(&self) -> impl Iterator<Item = &NodeId> {
+        self.roots.iter()
+    }
+    fn cycle_of(&self, _: &NodeId) -> Option<&NodeId> {
+        None
+    }
+    fn referrers(&self, target: &NodeId) -> &[Referrer] {
+        self.referrers.get(target).map_or(&[], Vec::as_slice)
+    }
+    fn is_duplicate(&self, _: &NodeId) -> bool {
+        false
+    }
+}
+
+#[test]
+fn the_tree_read_oracle_answers_on_a_model_and_fails_on_a_wrong_one() {
+    let nodes = start();
+    let held: BTreeMap<NodeId, Node> = nodes.iter().map(|n| (n.id().clone(), n.clone())).collect();
+    let campaign = Campaign::open(nodes, &name("demo")).unwrap().campaign;
+    let none = BTreeMap::new();
+    let model = Model::of(&campaign);
+    assert_eq!(
+        tree_read_disagreement(campaign.slug(), &held, &none, &model),
+        None
+    );
+
+    let mut missing_referrer = Model::of(&campaign);
+    missing_referrer.referrers.remove(&nid(3));
+    assert!(
+        tree_read_disagreement(campaign.slug(), &held, &none, &missing_referrer)
+            .is_some_and(|m| m.contains("referrers"))
+    );
+    let mut twin = Model::of(&campaign);
+    twin.named.clear();
+    assert!(
+        tree_read_disagreement(campaign.slug(), &held, &none, &twin)
+            .is_some_and(|m| m.contains("named"))
+    );
+    let mut no_root = Model::of(&campaign);
+    no_root.roots.clear();
+    assert!(
+        tree_read_disagreement(campaign.slug(), &held, &none, &no_root)
+            .is_some_and(|m| m.contains("named_roots"))
+    );
+    let mut duplicated = BTreeMap::new();
+    duplicated.insert(nid(3), 2);
+    assert!(
+        tree_read_disagreement(campaign.slug(), &held, &duplicated, &model)
+            .is_some_and(|m| m.contains("is_duplicate"))
     );
 }

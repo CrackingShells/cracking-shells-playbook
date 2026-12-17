@@ -1,7 +1,7 @@
 //! The shared op generator (R01 8.1): one stream of random steps, written once, that serves the
 //! guards of the write path. A [`Step`] is chosen without looking at a campaign; [`edit_of`]
 //! reads it against a campaign and says what it does ([`Edit`]); [`apply`] sends that through
-//! the store, and [`apply_pure`] through `Campaign`'s own mutators, so that one sequence can be
+//! the store, and [`Pure::apply`] through `Campaign`'s own mutators, so that one sequence can be
 //! run at both interfaces and the results compared.
 //!
 //! Merge damage is a [`Damage`]: what `git merge` leaves in the files (a missing parent, a
@@ -492,17 +492,27 @@ pub fn to_op(store: &mut CachedCampaign, edit: Edit) -> Option<Op> {
     })
 }
 
+/// A new `op_id` for each request, so that the op index of the store is filled and compared:
+/// no request replays another.
+fn fresh_op() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!(
+        "op-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
     match edit {
         Edit::Put { node, new: true } => store
-            .create(req(Some("c"), None, create_op(*node, None)))
+            .create(req(Some("c"), Some(&fresh_op()), create_op(*node, None)))
             .map(drop),
         Edit::Put { node, new: false } => {
             let rev = store.read().unwrap().rev(node.id()).cloned();
             store
                 .replace(req(
                     Some("r"),
-                    None,
+                    Some(&fresh_op()),
                     ReplaceOp {
                         expected_rev: rev,
                         node: *node,
@@ -518,19 +528,23 @@ fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
                 name,
                 position: None,
             };
-            store.move_node(req(Some("m"), None, op)).map(drop)
+            store
+                .move_node(req(Some("m"), Some(&fresh_op()), op))
+                .map(drop)
         }
         Edit::Remove(id) => {
             let op = DeleteOp {
                 expected_subtree_rev: store.read().unwrap().subtree_rev(&id),
                 id,
             };
-            store.delete_subtree(req(Some("d"), None, op)).map(drop)
+            store
+                .delete_subtree(req(Some("d"), Some(&fresh_op()), op))
+                .map(drop)
         }
         Edit::Comment(id) => store
             .comment(req(
                 None,
-                None,
+                Some(&fresh_op()),
                 CommentOp {
                     node_id: id,
                     text: vec!["c".into()],
@@ -545,7 +559,7 @@ fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
             store
                 .batch(req(
                     Some("b"),
-                    None,
+                    Some(&fresh_op()),
                     BatchOp {
                         expected_tree_rev: None,
                         ops,

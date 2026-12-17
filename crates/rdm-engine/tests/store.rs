@@ -15,6 +15,7 @@ use std::time::Duration;
 use common::campaign::*;
 use common::hooked::{frozen_stat, no_hard_links, options_with, race_at_link};
 use common::ops::{create_op, with_reference};
+use common::reference::{held, scan};
 use common::soak_cases;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
@@ -1532,88 +1533,6 @@ fn rebalance_keeps_order_and_length() {
 }
 
 // --- the reverse index against a scan -------------------------------------------------------
-
-/// Every string equal to a node id in every record file, with its record and pointer: what the
-/// index must hold. Skipped: a record's own `id`, and the historical copies (`old`, `new`, the
-/// values of a snapshot); the keys of a snapshot count.
-fn scan(disk: &Disk) -> BTreeSet<(String, String, String)> {
-    fn walk(
-        v: &Value,
-        ptr: String,
-        record: &str,
-        own: bool,
-        out: &mut BTreeSet<(String, String, String)>,
-    ) {
-        match v {
-            Value::String(s) => {
-                if NodeId::parse(s).is_ok() && !own {
-                    out.insert((s.clone(), record.to_owned(), ptr));
-                }
-            }
-            Value::Array(a) => {
-                for (i, x) in a.iter().enumerate() {
-                    walk(x, format!("{ptr}/{i}"), record, false, out);
-                }
-            }
-            Value::Object(m) => {
-                for (k, x) in m {
-                    let p = format!("{ptr}/{k}");
-                    if record.starts_with("amendment:") {
-                        if k == "old" || k == "new" {
-                            continue;
-                        }
-                        if ptr == "/snapshot" {
-                            if NodeId::parse(k).is_ok() {
-                                out.insert((k.clone(), record.to_owned(), p));
-                            }
-                            continue;
-                        }
-                    }
-                    walk(x, p, record, ptr.is_empty() && k == "id", out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = BTreeSet::new();
-    for (dir, kind) in [
-        ("nodes", "node"),
-        ("_comments", "comment"),
-        ("_amendments", "amendment"),
-    ] {
-        let Ok(entries) = std::fs::read_dir(disk.path(dir)) else {
-            continue;
-        };
-        for e in entries {
-            let p = e.unwrap().path();
-            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-            let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-            walk(
-                &v,
-                String::new(),
-                &format!("{kind}:{stem}"),
-                false,
-                &mut out,
-            );
-        }
-    }
-    out
-}
-
-fn held(store: &mut CachedCampaign) -> BTreeSet<(String, String, String)> {
-    let mut out = BTreeSet::new();
-    for (target, referrers) in store.read().unwrap().reverse().entries() {
-        for r in referrers {
-            let from = match &r.from {
-                RecordRef::Node(n) => format!("node:{n}"),
-                RecordRef::Comment(c) => format!("comment:{c}"),
-                RecordRef::Amendment(a) => format!("amendment:{a}"),
-            };
-            out.insert((target.to_string(), from, r.at.clone()));
-        }
-    }
-    out
-}
 
 mod reverse {
     use super::*;

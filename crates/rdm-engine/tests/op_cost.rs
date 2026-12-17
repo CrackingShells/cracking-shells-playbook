@@ -1,49 +1,109 @@
 //! The keystone guard of the write path (R01 8.1, invariant I6): an op's work does not depend on
 //! the size of the campaign it is done in.
 //!
-//! Two campaigns have the same neighbourhood around the nodes the ops act on and differ in size,
-//! 160 and 16 000 nodes, the difference being a separate subtree the ops never touch. Each op is
-//! done in both, after a warm-up, and three counts are taken over it: the calls to the file
-//! system by kind, the elements the campaign's iteration accessors and the engine's loops over
-//! its tables walked (`rdm_schema::visits`), and the allocations of the thread. File system
-//! calls and visits must be equal; allocations may differ by at most [`ALLOCATION_SLACK`], the
-//! room for the splits of a B-tree node.
+//! Two campaigns have the same neighbourhoods around the nodes the ops act on and differ in size,
+//! 160 and 16 000 nodes, the difference being padding the ops never touch. There are two
+//! neighbourhoods, one whose ids sort before all the padding and one whose ids sort after it, and
+//! every op is done in both: a scan that stops at the first hit stops early in one of them and
+//! pays half the campaign in the other. The padding is a wide directory (every pad leaf is a
+//! child of one directory) whose leaves link to one another and, one in eight, carry an unknown
+//! key (a warning of the file); a chain of directories of the same depth in both sizes carries the
+//! ops that walk ancestors. Each op is done in both campaigns, after a warm-up, and these counts
+//! are taken over it: the file system's calls, bytes and listed entries by method, the elements
+//! the campaign's accessors and the engine's loops walked (`rdm_schema::visits`), and the
+//! allocations, the bytes allocated and the peak bytes live of the thread. File system counts and
+//! visits must be equal; allocations may differ by at most [`ALLOCATION_SLACK`], the room for the
+//! splits of a B-tree node, and the bytes by at most [`BYTES_SLACK`].
 //!
 //! [`EXPECTED_OPS`] says what each op does today. `Red` is an op that still costs the campaign:
 //! it must grow, and a `Red` op that does not is as much a failure as a `Green` one that does, so
 //! the leaf that makes an op incremental flips its row and no row is flipped by accident.
 //!
 //! What it cannot see is a scan that allocates nothing, walks no counted loop and touches no
-//! file: `review_a` and `review_b` read every loop of the write path for that.
+//! file; each leaf places a site (`visit` or `visit_n`) on every loop over the containers it owns,
+//! and `review_a` and `review_b` read for the ones missed. The counters are per thread, so
+//! [`no_product_code_spawns_a_thread_outside_the_watcher`] fails when a leaf starts one.
 
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::io;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::after_delivery;
 use common::campaign::*;
-use common::ops::{create_op, start};
+use common::ops::{create_op, start, step_reference};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
-use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
+use rdm_engine::fs::{CountingFs, Fs};
 use rdm_schema::campaign::{Campaign, node_file};
-use rdm_schema::error::Rule;
+use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ops::{BatchOp, CommentOp, DeleteOp, Op, RelocateOp, Request};
 use rdm_schema::stored::*;
 use rdm_schema::visits::{Visits, take};
 
-/// What the allocations of two sizes of campaign may differ by.
+/// What the allocation counts of two sizes of campaign may differ by.
 const ALLOCATION_SLACK: u64 = 64;
+
+/// What the bytes allocated, and the peak bytes live, of two sizes may differ by: a B-tree node
+/// split is a few hundred bytes, and one byte more per extra node (15 840 of them) is over it.
+const BYTES_SLACK: u64 = 16 * 1024;
 
 /// The sizes the ops are measured at.
 const SMALL: u32 = 160;
 const LARGE: u32 = 16_000;
+
+/// The directory of the padding, and the first id of its leaves.
+const PAD: u32 = 20;
+const PAD_FIRST: u32 = 1_000;
+/// The top of the chain of directories, how deep it is (the same at both sizes: a walk up it is
+/// the cost of the depth, not of the campaign), and the id of its bottom.
+const CHAIN: u32 = 50_000;
+const DEPTH: u32 = 40;
+const CHAIN_BOTTOM: u32 = CHAIN + DEPTH;
+
+/// The ids an op acts on, in one of the two neighbourhoods.
+#[derive(Clone, Copy, Debug)]
+struct Site {
+    /// The directory the first leaves are in.
+    dir: u32,
+    /// A leaf to replace, comment on, move.
+    leaf: u32,
+    /// A leaf the outside hand edits.
+    other: u32,
+    /// A directory inside `dir` that a leaf is moved to.
+    inner: u32,
+    /// A directory to move under the chain's bottom.
+    spare: u32,
+    /// The first id of the nodes the ops create.
+    fresh: u32,
+}
+
+/// Ids below every padding id (`start()` and the ops' own are 1 to 45).
+const FRONT: Site = Site {
+    dir: 2,
+    leaf: 3,
+    other: 4,
+    inner: 10,
+    spare: 5,
+    fresh: 30,
+};
+
+/// Ids above every padding id and the chain.
+const BACK: Site = Site {
+    dir: 90_002,
+    leaf: 90_003,
+    other: 90_004,
+    inner: 90_010,
+    spare: 90_005,
+    fresh: 90_030,
+};
+
+const SITES: [(&str, Site); 2] = [("front", FRONT), ("back", BACK)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
@@ -55,8 +115,9 @@ enum Row {
 use Row::{Green, Red};
 
 /// What each op does today, in the order they are done: every op still scans, clones or derives
-/// the whole campaign. A leaf that makes one incremental changes its row to `Green`.
-const EXPECTED_OPS: [(&str, Row); 10] = [
+/// the whole campaign. A leaf that makes one incremental changes its row to `Green`. A row is
+/// `Red` when the op grows in either neighbourhood.
+const EXPECTED_OPS: [(&str, Row); 14] = [
     ("replace", Red),
     ("create", Red),
     ("rename", Red),
@@ -67,6 +128,10 @@ const EXPECTED_OPS: [(&str, Row); 10] = [
     ("refused create", Red),
     ("dry run", Red),
     ("read after an outside change", Red),
+    ("create in a wide directory", Red),
+    ("move into a wide directory", Red),
+    ("create at the bottom of a deep chain", Red),
+    ("move a directory to the bottom of a deep chain", Red),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -74,36 +139,47 @@ const EXPECTED_OPS: [(&str, Row); 10] = [
 
 thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    static BYTES: Cell<u64> = const { Cell::new(0) };
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+    static PEAK: Cell<i64> = const { Cell::new(0) };
 }
 
-/// The system allocator, counting the allocations of each thread (a reallocation is one).
+/// The system allocator, counting for each thread the allocations (a reallocation is one), the
+/// bytes asked for (a reallocation counts its growth) and the peak of the bytes live.
 struct CountingAlloc;
 
-fn allocated() -> u64 {
-    ALLOCATIONS.with(Cell::get)
+fn grew(count: u64, bytes: u64, live: i64) {
+    // `try_with`: a thread that is being torn down has no counters, and is not counted.
+    let _ = ALLOCATIONS.try_with(|c| c.set(c.get() + count));
+    let _ = BYTES.try_with(|c| c.set(c.get() + bytes));
+    let _ = LIVE.try_with(|l| {
+        l.set(l.get() + live);
+        let _ = PEAK.try_with(|p| p.set(p.get().max(l.get())));
+    });
 }
 
-fn count_one() {
-    // `try_with`: a thread that is being torn down has no counter, and is not counted.
-    let _ = ALLOCATIONS.try_with(|c| c.set(c.get() + 1));
+fn signed(size: usize) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
 }
 
-// SAFETY: every call is the system allocator's, with the caller's arguments; the counter is a
-// thread-local cell that needs no allocation to be touched.
+// SAFETY: every call is the system allocator's, with the caller's arguments; the counters are
+// thread-local cells that need no allocation to be touched.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count_one();
+        grew(1, layout.size() as u64, signed(layout.size()));
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count_one();
+        grew(1, layout.size() as u64, signed(layout.size()));
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        grew(0, 0, -signed(layout.size()));
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count_one();
+        let more = new_size.saturating_sub(layout.size()) as u64;
+        grew(1, more, signed(new_size) - signed(layout.size()));
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -111,64 +187,71 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static ALLOCATOR: CountingAlloc = CountingAlloc;
 
-/// The real file system, counting its calls by method. (`rdm-bench`'s `CountingFs` does the same
-/// and more, but the engine's tests cannot depend on the bench crate.)
-#[derive(Default)]
-struct Tally {
-    calls: Mutex<BTreeMap<&'static str, u64>>,
+/// What the allocator of this thread counted since a [`mark`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Allocated {
+    count: u64,
+    bytes: u64,
+    /// The most bytes live above what was live at the mark.
+    peak: u64,
 }
 
-impl Tally {
-    fn count<T>(&self, method: &'static str, result: T) -> T {
-        *self.calls.lock().unwrap().entry(method).or_insert(0) += 1;
-        result
-    }
+struct Mark {
+    count: u64,
+    bytes: u64,
+    live: i64,
+}
 
-    /// The calls since the last take, by method.
-    fn take(&self) -> BTreeMap<&'static str, u64> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+/// Starts a window: counts from here, and the peak from what is live now.
+fn mark() -> Mark {
+    let live = LIVE.with(Cell::get);
+    PEAK.with(|p| p.set(live));
+    Mark {
+        count: ALLOCATIONS.with(Cell::get),
+        bytes: BYTES.with(Cell::get),
+        live,
     }
 }
 
-impl Fs for Tally {
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.count("create_dir_all", RealFs.create_dir_all(path))
+fn since(m: &Mark) -> Allocated {
+    Allocated {
+        count: ALLOCATIONS.with(Cell::get) - m.count,
+        bytes: BYTES.with(Cell::get) - m.bytes,
+        peak: u64::try_from(PEAK.with(Cell::get) - m.live).unwrap_or(0),
     }
-    fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.count("write_new", RealFs.write_new(path, bytes))
-    }
-    fn sync_file(&self, path: &Path, tier: Durability) -> io::Result<()> {
-        self.count("sync_file", RealFs.sync_file(path, tier))
-    }
-    fn sync_dir(&self, path: &Path, tier: Durability) -> io::Result<()> {
-        self.count("sync_dir", RealFs.sync_dir(path, tier))
-    }
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.count("rename", RealFs.rename(from, to))
-    }
-    fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
-        self.count("hard_link", RealFs.hard_link(original, link))
-    }
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.count("remove_file", RealFs.remove_file(path))
-    }
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.count("read", RealFs.read(path))
-    }
-    fn list_dir(&self, path: &Path) -> io::Result<Vec<String>> {
-        self.count("list_dir", RealFs.list_dir(path))
-    }
-    fn stat(&self, path: &Path) -> io::Result<FileStat> {
-        self.count("stat", RealFs.stat(path))
-    }
+}
+
+/// What one method of the file system did: calls, bytes read or written, entries listed.
+type Method = (u64, u64, u64);
+
+fn fs_counts(fs: &CountingFs) -> BTreeMap<&'static str, Method> {
+    fs.snapshot()
+        .rows()
+        .into_iter()
+        .filter(|(_, m)| m.calls > 0)
+        .map(|(name, m)| (name, (m.calls, m.bytes, m.items)))
+        .collect()
 }
 
 /// What one op cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cost {
-    fs: BTreeMap<&'static str, u64>,
+    fs: BTreeMap<&'static str, Method>,
     visits: Visits,
-    allocations: u64,
+    allocated: Allocated,
+}
+
+/// Which of the three counts of a method a column reads.
+type Column = fn(&Method) -> u64;
+
+/// One column of the file system counts, by method.
+fn column(
+    fs: &BTreeMap<&'static str, Method>,
+    of: fn(&Method) -> u64,
+) -> BTreeMap<&'static str, u64> {
+    // A method that moved no byte and listed nothing is the same as one that was not called
+    // for these two columns; the calls column holds the presence.
+    fs.iter().map(|(k, m)| (*k, of(m))).collect()
 }
 
 impl Cost {
@@ -176,14 +259,35 @@ impl Cost {
     /// the op's cost did not grow.
     fn growth(&self, large: &Cost) -> Vec<&'static str> {
         let mut grew = Vec::new();
-        if self.fs != large.fs {
-            grew.push("fs calls");
+        let columns: [(&str, Column); 3] = [
+            ("fs calls", |m| m.0),
+            ("fs bytes", |m| m.1),
+            ("fs entries", |m| m.2),
+        ];
+        for (i, (word, of)) in columns.into_iter().enumerate() {
+            let nonzero = |fs: &BTreeMap<&'static str, Method>| {
+                let mut c = column(fs, of);
+                if i > 0 {
+                    c.retain(|_, v| *v != 0);
+                }
+                c
+            };
+            if nonzero(&self.fs) != nonzero(&large.fs) {
+                grew.push(word);
+            }
         }
         if self.visits != large.visits {
             grew.push("visits");
         }
-        if self.allocations.abs_diff(large.allocations) > ALLOCATION_SLACK {
+        let (a, b) = (self.allocated, large.allocated);
+        if a.count.abs_diff(b.count) > ALLOCATION_SLACK {
             grew.push("allocations");
+        }
+        if a.bytes.abs_diff(b.bytes) > BYTES_SLACK {
+            grew.push("bytes allocated");
+        }
+        if a.peak.abs_diff(b.peak) > BYTES_SLACK {
+            grew.push("peak bytes");
         }
         grew
     }
@@ -192,34 +296,66 @@ impl Cost {
 // ---------------------------------------------------------------------------------------------
 // The campaigns
 
-/// `n` nodes: the neighbourhood the ops act on (`start()`, ids 1 to 10), a directory `pad`, and
-/// as many leaves in it as make `n`. The ops never name the padding.
+/// The neighbourhood at the back: a directory under the root with two leaves, a directory inside
+/// it, and a spare directory, the shape of what `start()` has at the front.
+fn far() -> Vec<Node> {
+    vec![
+        dir_n(BACK.dir, "far", Some(1), "zz"),
+        leaf_n(BACK.leaf, "alpha", BACK.dir, "V"),
+        leaf_n(BACK.other, "beta", BACK.dir, "k"),
+        dir_n(BACK.inner, "inner", Some(BACK.dir), "t"),
+        dir_n(BACK.spare, "spare", Some(1), "zy"),
+    ]
+}
+
+/// `n` nodes: the front neighbourhood (`start()`), the back one, a chain of directories, the
+/// directory `pad` and as many leaves in it as make `n`. The ops never name the padding.
 fn sized(n: u32) -> Vec<Node> {
     let mut nodes = start();
-    nodes.push(dir_n(20, "pad", Some(1), "z"));
+    nodes.extend(far());
+    nodes.push(dir_n(PAD, "pad", Some(1), "z"));
+    nodes.push(dir_n(CHAIN, "chain", Some(1), "y"));
+    for k in 1..=DEPTH {
+        nodes.push(dir_n(CHAIN + k, &format!("c{k}"), Some(CHAIN + k - 1), "V"));
+    }
     let padding = n - u32::try_from(nodes.len()).unwrap();
-    nodes.extend((0..padding).map(|i| leaf_n(1_000 + i, &format!("p{i}"), 20, "V")));
+    nodes.extend((0..padding).map(padded));
     nodes
+}
+
+/// Pad leaf `i`: every second one links to the one before it, every eighth carries a key the
+/// format does not know (a warning of its file).
+fn padded(i: u32) -> Node {
+    let mut leaf = leaf_n(PAD_FIRST + i, &format!("p{i}"), PAD, "V");
+    if i > 0 && i & 1 == 0 {
+        leaf = step_reference(leaf, PAD_FIRST + i - 1);
+    }
+    if let Node::Leaf(l) = &mut leaf
+        && i & 7 == 3
+    {
+        l.extra.insert("zzz".into(), 1.into());
+    }
+    leaf
 }
 
 struct Bench {
     _disk: Disk,
-    root: std::path::PathBuf,
+    root: PathBuf,
     store: CachedCampaign,
-    tally: Arc<Tally>,
+    fs: Arc<CountingFs>,
 }
 
 fn bench(n: u32) -> Bench {
     let disk = Disk::with(&sized(n));
-    let tally = Arc::new(Tally::default());
-    let fs: Arc<dyn Fs + Send + Sync> = Arc::clone(&tally) as Arc<dyn Fs + Send + Sync>;
+    let counting = Arc::new(CountingFs::new());
+    let fs: Arc<dyn Fs + Send + Sync> = Arc::clone(&counting) as Arc<dyn Fs + Send + Sync>;
     let store =
         CachedCampaign::open(&disk.root, &name("demo"), seeded_options(7, Some(fs))).unwrap();
     Bench {
         root: disk.root.clone(),
         _disk: disk,
         store,
-        tally,
+        fs: counting,
     }
 }
 
@@ -228,19 +364,19 @@ impl Bench {
     /// before it is delivered first, outside the count.
     fn measure(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
         after_delivery(&mut self.store);
-        let _ = self.tally.take();
+        self.fs.reset();
         let _ = take();
-        let before = allocated();
+        let started = mark();
         op(&mut self.store);
         Cost {
-            allocations: allocated() - before,
+            allocated: since(&started),
             visits: take(),
-            fs: self.tally.take(),
+            fs: fs_counts(&self.fs),
         }
     }
 }
 
-type OpFn = Box<dyn Fn(&mut Bench) -> Cost>;
+type OpFn = fn(&mut Bench, &Site) -> Cost;
 
 fn note<T>(op: T) -> Request<T> {
     req(Some("n"), None, op)
@@ -268,96 +404,147 @@ fn relocate(
     }
 }
 
-/// The ops, in the order [`EXPECTED_OPS`] names them. Each acts on the neighbourhood only: the
-/// leaves 3 and 30 and the directories 2 and 10.
-fn ops() -> Vec<OpFn> {
-    vec![
-        Box::new(|b| {
-            b.measure(|s| {
-                let op = edit_goal(s.read().unwrap(), 3, "a new goal");
-                s.replace(note(op)).unwrap();
+/// What a create under a directory that does not exist is refused with.
+fn is_missing_parent(e: &StoreError) -> bool {
+    matches!(
+        e,
+        StoreError::Invalid {
+            rule: Rule::ParentMissing,
+            ..
+        }
+    )
+}
+
+/// The ops, in the order [`EXPECTED_OPS`] names them. Each acts on the nodes of one `Site`.
+fn ops() -> [OpFn; 14] {
+    [
+        |b, s| {
+            b.measure(|st| {
+                let op = edit_goal(st.read().unwrap(), s.leaf, "a new goal");
+                st.replace(note(op)).unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                s.create(note(create_op(leaf_n(30, "made", 2, "W"), None)))
+        },
+        |b, s| {
+            b.measure(|st| {
+                st.create(note(create_op(leaf_n(s.fresh, "made", s.dir, "W"), None)))
                     .unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                let op = relocate(s, 30, None, Some("renamed"));
-                s.move_node(note(op)).unwrap();
+        },
+        |b, s| {
+            b.measure(|st| {
+                let op = relocate(st, s.fresh, None, Some("renamed"));
+                st.move_node(note(op)).unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                let op = relocate(s, 30, Some(10), None);
-                s.move_node(note(op)).unwrap();
+        },
+        |b, s| {
+            b.measure(|st| {
+                let op = relocate(st, s.fresh, Some(s.inner), None);
+                st.move_node(note(op)).unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                s.comment(req(None, None, comment_on(3))).unwrap();
+        },
+        |b, s| {
+            b.measure(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
+        },
+        |b, s| {
+            b.measure(|st| {
                 let op = DeleteOp {
-                    id: nid(30),
-                    expected_subtree_rev: s.read().unwrap().subtree_rev(&nid(30)),
+                    id: nid(s.fresh),
+                    expected_subtree_rev: st.read().unwrap().subtree_rev(&nid(s.fresh)),
                 };
-                s.delete_subtree(note(op)).unwrap();
+                st.delete_subtree(note(op)).unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                let mut ops: Vec<Op> = (40..45)
-                    .map(|n| Op::Create(create_op(leaf_n(n, &format!("b{n}"), 2, "W"), None)))
+        },
+        |b, s| {
+            b.measure(|st| {
+                let mut ops: Vec<Op> = (s.fresh + 10..s.fresh + 15)
+                    .map(|n| Op::Create(create_op(leaf_n(n, &format!("b{n}"), s.dir, "W"), None)))
                     .collect();
-                ops.extend((0..5).map(|_| Op::Comment(comment_on(3))));
-                s.batch(note(BatchOp {
+                ops.extend((0..5).map(|_| Op::Comment(comment_on(s.leaf))));
+                st.batch(note(BatchOp {
                     expected_tree_rev: None,
                     ops,
                     dry_run: false,
                 }))
                 .unwrap();
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                // No directory 77: the create is refused after the request is worked out.
-                s.create(note(create_op(leaf_n(31, "lost", 77, "W"), None)))
+        },
+        |b, s| {
+            b.measure(|st| {
+                // No directory 77: the create is refused after the request is worked out, and
+                // for that reason (a lock or an I/O failure would be the same at both sizes).
+                let e = st
+                    .create(note(create_op(leaf_n(s.fresh + 1, "lost", 77, "W"), None)))
                     .unwrap_err();
+                assert!(is_missing_parent(&e), "refused for another reason: {e:?}");
             })
-        }),
-        Box::new(|b| {
-            b.measure(|s| {
-                s.batch(note(BatchOp {
+        },
+        |b, s| {
+            b.measure(|st| {
+                st.batch(note(BatchOp {
                     expected_tree_rev: None,
-                    ops: vec![Op::Create(create_op(leaf_n(32, "dry", 2, "W"), None))],
+                    ops: vec![Op::Create(create_op(
+                        leaf_n(s.fresh + 2, "dry", s.dir, "W"),
+                        None,
+                    ))],
                     dry_run: true,
                 }))
                 .unwrap();
             })
-        }),
-        Box::new(|b| {
+        },
+        |b, s| {
             // Another hand rewrites a node file; the cost is the read that sees it.
-            let mut edited = leaf_of(&mut b.store, 4);
+            let mut edited = leaf_of(&mut b.store, s.other);
             edited.goal = "edited outside".into();
-            let file = b.root.join(node_file(&nid(4)));
+            let file = b.root.join(node_file(&nid(s.other)));
             std::fs::write(file, encode(&Node::Leaf(edited))).unwrap();
-            b.measure(|s| {
-                s.read().unwrap();
+            b.measure(|st| {
+                st.read().unwrap();
             })
-        }),
+        },
+        |b, s| {
+            b.measure(|st| {
+                st.create(note(create_op(
+                    leaf_n(s.fresh + 20, &format!("wide{}", s.fresh), PAD, "W"),
+                    None,
+                )))
+                .unwrap();
+            })
+        },
+        |b, s| {
+            b.measure(|st| {
+                let op = relocate(st, s.leaf, Some(PAD), Some(&format!("m{}", s.leaf)));
+                st.move_node(note(op)).unwrap();
+            })
+        },
+        |b, s| {
+            b.measure(|st| {
+                st.create(note(create_op(
+                    leaf_n(s.fresh + 21, &format!("deep{}", s.fresh), CHAIN_BOTTOM, "W"),
+                    None,
+                )))
+                .unwrap();
+            })
+        },
+        |b, s| {
+            b.measure(|st| {
+                let op = relocate(
+                    st,
+                    s.spare,
+                    Some(CHAIN_BOTTOM),
+                    Some(&format!("s{}", s.spare)),
+                );
+                st.move_node(note(op)).unwrap();
+            })
+        },
     ]
 }
 
 /// A file written less than two seconds before a validation is read again by it, until a read
 /// finds it older (`cache.rs`, `RACY_WINDOW`). The small campaign is validated within
 /// milliseconds of the write and the large one seconds after, so the reads of the two would
-/// differ by the clock and not by the size: each op is followed by a wait that outlasts the
+/// differ by the clock and not by the size: each op is preceded by a wait that outlasts the
 /// window and a read that settles the entries.
 const RACY_WAIT: Duration = Duration::from_millis(2_100);
 
@@ -368,8 +555,8 @@ impl Bench {
     }
 }
 
-/// Every op in both campaigns: its cost at the two sizes.
-fn costs() -> Vec<(Cost, Cost)> {
+/// Every op in both campaigns and both neighbourhoods: its cost at the two sizes, front first.
+fn costs() -> Vec<Vec<(Cost, Cost)>> {
     let (mut small, mut large) = (bench(SMALL), bench(LARGE));
     // The first write of a campaign creates its scratch files and its snapshot: one write and a
     // second, so that neither is in a measured op.
@@ -379,10 +566,14 @@ fn costs() -> Vec<(Cost, Cost)> {
     }
     let mut all = Vec::new();
     for op in ops() {
-        std::thread::sleep(RACY_WAIT);
-        small.settle();
-        large.settle();
-        all.push((op(&mut small), op(&mut large)));
+        let mut both = Vec::new();
+        for (_, site) in SITES {
+            std::thread::sleep(RACY_WAIT);
+            small.settle();
+            large.settle();
+            both.push((op(&mut small, &site), op(&mut large, &site)));
+        }
+        all.push(both);
     }
     all
 }
@@ -399,39 +590,55 @@ fn verdict(label: &str, expected: Row, grew: &[&str]) -> Option<String> {
     }
 }
 
+/// Every word of growth of an op in either neighbourhood, once, in the order they appear.
+fn grown(pairs: &[(Cost, Cost)]) -> Vec<&'static str> {
+    let mut words = Vec::new();
+    for (small, large) in pairs {
+        for w in small.growth(large) {
+            if !words.contains(&w) {
+                words.push(w);
+            }
+        }
+    }
+    words
+}
+
 #[test]
 fn op_cost_does_not_grow_with_the_campaign() {
     let measured = costs();
-    let mut report = String::from("op | small | large | grows in\n");
+    let mut report = String::from("op | site | small | large | grows in\n");
     let mut wrong = Vec::new();
-    for ((label, expected), (small, large)) in EXPECTED_OPS.iter().zip(&measured) {
-        let grew = small.growth(large);
-        report += &format!(
-            "{label} | fs {:?} visits {:?} allocs {} | fs {:?} visits {:?} allocs {} | {}\n",
-            small.fs,
-            small.visits,
-            small.allocations,
-            large.fs,
-            large.visits,
-            large.allocations,
-            if grew.is_empty() {
-                "-".to_owned()
-            } else {
-                grew.join(", ")
-            }
-        );
-        wrong.extend(verdict(label, *expected, &grew));
+    for ((label, expected), pairs) in EXPECTED_OPS.iter().zip(&measured) {
+        for ((site, _), (small, large)) in SITES.iter().zip(pairs) {
+            let (a, b) = (small.allocated, large.allocated);
+            report += &format!(
+                "{label} | {site} | fs {:?} visits {:?} allocs {}/{}B/peak {}B | fs {:?} visits {:?} allocs {}/{}B/peak {}B | {}\n",
+                small.fs,
+                small.visits,
+                a.count,
+                a.bytes,
+                a.peak,
+                large.fs,
+                large.visits,
+                b.count,
+                b.bytes,
+                b.peak,
+                small.growth(large).join(", "),
+            );
+        }
+        wrong.extend(verdict(label, *expected, &grown(pairs)));
     }
     eprintln!("{report}");
     assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
 }
 
 // ---------------------------------------------------------------------------------------------
-// The guard's own guards: what the comparison and the counters must do for the table to mean
-// anything. They run in no time.
+// The guard's own guards: what the comparison, the counters and the campaigns must do for the
+// table to mean anything. They run in no time.
 
 #[test]
 fn the_table_is_strict_in_both_directions() {
+    assert_eq!(EXPECTED_OPS.len(), ops().len());
     assert!(verdict("op", Red, &["visits"]).is_none());
     assert!(verdict("op", Green, &[]).is_none());
     assert!(
@@ -444,13 +651,21 @@ fn the_table_is_strict_in_both_directions() {
     );
 }
 
-#[test]
-fn growth_is_judged_on_each_count_and_the_allocation_slack_is_exact() {
-    let base = Cost {
-        fs: BTreeMap::from([("read", 3)]),
+fn base_cost() -> Cost {
+    Cost {
+        fs: BTreeMap::from([("read", (3, 100, 0)), ("list_dir", (1, 0, 8))]),
         visits: Visits::default(),
-        allocations: 1_000,
-    };
+        allocated: Allocated {
+            count: 1_000,
+            bytes: 100_000,
+            peak: 50_000,
+        },
+    }
+}
+
+#[test]
+fn growth_is_judged_on_each_count_and_the_slacks_are_exact() {
+    let base = base_cost();
     assert!(base.growth(&base.clone()).is_empty());
     let more = |f: &dyn Fn(&mut Cost)| {
         let mut c = base.clone();
@@ -458,24 +673,53 @@ fn growth_is_judged_on_each_count_and_the_allocation_slack_is_exact() {
         base.growth(&c)
     };
     assert_eq!(
-        more(&|c| c.fs = BTreeMap::from([("read", 4)])),
+        more(&|c| {
+            c.fs.insert("read", (4, 100, 0));
+        }),
         ["fs calls"]
     );
     assert_eq!(
-        more(&|c| c.fs = BTreeMap::from([("stat", 3)])),
+        more(&|c| {
+            c.fs.insert("stat", (3, 0, 0));
+        }),
         ["fs calls"]
+    );
+    assert_eq!(
+        more(&|c| {
+            c.fs.insert("read", (3, 100 + 1, 0));
+        }),
+        ["fs bytes"],
+        "one more byte read by the same number of calls is growth"
+    );
+    assert_eq!(
+        more(&|c| {
+            c.fs.insert("list_dir", (1, 0, 9));
+        }),
+        ["fs entries"],
+        "a listing of more names by the same number of calls is growth"
     );
     assert_eq!(more(&|c| c.visits.state = 1), ["visits"]);
     assert_eq!(more(&|c| c.visits.campaign = 1), ["visits"]);
-    assert!(more(&|c| c.allocations += ALLOCATION_SLACK).is_empty());
+    assert!(more(&|c| c.allocated.count += ALLOCATION_SLACK).is_empty());
     assert_eq!(
-        more(&|c| c.allocations += ALLOCATION_SLACK + 1),
+        more(&|c| c.allocated.count += ALLOCATION_SLACK + 1),
         ["allocations"]
     );
     assert_eq!(
-        more(&|c| c.allocations -= ALLOCATION_SLACK + 1),
+        more(&|c| c.allocated.count -= ALLOCATION_SLACK + 1),
         ["allocations"],
         "a campaign that allocates less is a different cost too"
+    );
+    assert!(more(&|c| c.allocated.bytes += BYTES_SLACK).is_empty());
+    assert_eq!(
+        more(&|c| c.allocated.bytes += BYTES_SLACK + 1),
+        ["bytes allocated"],
+        "one buffer as large as the campaign is one allocation and many bytes"
+    );
+    assert!(more(&|c| c.allocated.peak += BYTES_SLACK).is_empty());
+    assert_eq!(
+        more(&|c| c.allocated.peak += BYTES_SLACK + 1),
+        ["peak bytes"]
     );
 }
 
@@ -545,17 +789,196 @@ fn the_counters_see_what_the_accessors_and_loops_walk() {
 }
 
 #[test]
-fn the_allocator_counts_the_allocations_of_this_thread_only() {
-    let before = allocated();
-    let kept: Vec<Box<u64>> = (0..100).map(Box::new).collect();
-    assert!(allocated() - before >= 100);
-    let marker = allocated();
+fn a_create_clones_and_walks_the_whole_campaign_and_the_counters_say_so() {
+    // The clones and the memmoves of the sorted tables are counted by `visit_n`, by length.
+    let disk = Disk::with(&sized(SMALL));
+    let mut store =
+        CachedCampaign::open(&disk.root, &name("demo"), seeded_options(7, None)).unwrap();
+    store.comment(req(None, None, comment_on(3))).unwrap();
+    store.read().unwrap();
+    let _ = take();
+    store
+        .create(note(create_op(leaf_n(2, "twin", 5, "W"), None)))
+        .unwrap_err();
+    let refused = take().state;
+    let _ = take();
+    store
+        .create(note(create_op(leaf_n(31, "made", 2, "W"), None)))
+        .unwrap();
+    let created = take();
+    assert!(
+        created.state >= u64::from(SMALL) && created.campaign >= u64::from(SMALL),
+        "a create walks and clones the whole campaign today, and says so: {created:?}"
+    );
+    assert!(refused > 0);
+}
+
+#[test]
+fn the_allocator_counts_the_allocations_bytes_and_peak_of_this_thread_only() {
+    let m = mark();
+    let one: Vec<u8> = Vec::with_capacity(1 << 20);
+    let a = since(&m);
+    assert_eq!(a.count, 1, "one buffer is one allocation");
+    assert!(a.bytes >= 1 << 20, "and a megabyte: {a:?}");
+    assert!(a.peak >= 1 << 20);
+    drop(one);
+    let m = mark();
+    let mut text = String::new();
+    for i in 0..20_000 {
+        write!(text, "{i}").unwrap();
+    }
+    let grown = since(&m);
+    assert!(
+        grown.count < 40,
+        "a streamed string reallocates only a few times: {grown:?}"
+    );
+    assert!(
+        grown.bytes >= text.len() as u64,
+        "but its bytes are the campaign's: {grown:?}"
+    );
+    drop(text);
+    let m = mark();
+    let spare = vec![0u8; 4096];
+    drop(spare);
+    let freed = since(&m);
+    assert_eq!(freed.peak, 4096, "the peak is what was live at most");
+    let m = mark();
     std::thread::spawn(|| (0..1_000).map(Box::new).collect::<Vec<_>>())
         .join()
         .unwrap();
     assert!(
-        allocated() - marker < 100,
-        "another thread's are not counted"
+        since(&m).count < 100,
+        "another thread's allocations are not counted"
     );
-    drop(kept);
+}
+
+#[test]
+fn the_counting_fs_counts_bytes_and_entries() {
+    let disk = Disk::with(&start());
+    let fs = CountingFs::new();
+    let names = fs.list_dir(&disk.root.join("nodes")).unwrap();
+    let file = disk.root.join(node_file(&nid(3)));
+    let bytes = fs.read(&file).unwrap();
+    let counted = fs_counts(&fs);
+    assert_eq!(counted["list_dir"], (1, 0, names.len() as u64));
+    assert_eq!(counted["read"], (1, bytes.len() as u64, 0));
+    assert!(names.len() > 3);
+}
+
+/// The first and the last id of what a `Site` names.
+fn ids(site: &Site) -> (u32, u32) {
+    let all = [
+        site.dir,
+        site.leaf,
+        site.other,
+        site.inner,
+        site.spare,
+        site.fresh,
+        site.fresh + 21,
+    ];
+    (*all.iter().min().unwrap(), *all.iter().max().unwrap())
+}
+
+#[test]
+fn the_two_neighbourhoods_sit_on_either_side_of_the_padding_at_both_sizes() {
+    let (_, front_last) = ids(&FRONT);
+    let (back_first, _) = ids(&BACK);
+    for n in [SMALL, LARGE] {
+        let nodes = sized(n);
+        assert_eq!(nodes.len(), n as usize);
+        let held: BTreeSet<_> = nodes.iter().map(|x| x.id().clone()).collect();
+        let pad: Vec<u32> = (0..n)
+            .map(|i| PAD_FIRST + i)
+            .filter(|id| held.contains(&nid(*id)))
+            .collect();
+        assert!(pad.len() > 100);
+        assert!(
+            front_last < *pad.first().unwrap(),
+            "the front sites sort first"
+        );
+        assert!(
+            back_first > *pad.last().unwrap() && back_first > CHAIN_BOTTOM,
+            "the back sites sort last"
+        );
+    }
+}
+
+#[test]
+fn a_scan_that_stops_at_its_hit_is_seen_from_the_back_and_not_from_the_front() {
+    let visits_to_find = |n: u32, target: u32| {
+        let campaign = Campaign::open(sized(n), &name("demo")).unwrap().campaign;
+        let _ = take();
+        assert!(campaign.nodes().any(|x| x.id() == &nid(target)));
+        take().campaign
+    };
+    assert_eq!(
+        visits_to_find(SMALL, FRONT.leaf),
+        visits_to_find(LARGE, FRONT.leaf),
+        "a search from the front looks equally cheap at both sizes"
+    );
+    assert!(
+        visits_to_find(LARGE, BACK.leaf) > 100 * visits_to_find(SMALL, FRONT.leaf),
+        "and from the back it pays the campaign"
+    );
+}
+
+/// The sources of the crates the engine's counters live in, outside the watcher, which owns the
+/// one thread the engine starts.
+fn product_sources() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let schema = engine.join("../../rdm-schema/src");
+    let mut files = Vec::new();
+    walk(&engine, &mut files);
+    walk(&schema, &mut files);
+    files.retain(|f| {
+        let name = f.file_name().unwrap().to_string_lossy();
+        !f.components().any(|c| c.as_os_str() == "watch") && name != "watch.rs"
+    });
+    files
+}
+
+/// The first of the words that starts a thread on a line of `source` that is not a comment.
+fn thread_start(source: &str) -> Option<&'static str> {
+    const WORDS: [&str; 4] = ["thread::spawn", "thread::scope", "thread::Builder", "rayon"];
+    // The unit tests at the end of a file may start threads: they are not the product.
+    let product = source
+        .find("#[cfg(test)]")
+        .or_else(|| source.find("#[cfg(all(test"))
+        .map_or(source, |at| &source[..at]);
+    product
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .find_map(|l| WORDS.into_iter().find(|w| l.contains(w)))
+}
+
+/// The counters of this guard are per thread, so work moved to another thread would not be
+/// counted at all. A leaf that needs a thread must change this guard, knowingly.
+#[test]
+fn no_product_code_spawns_a_thread_outside_the_watcher() {
+    let files = product_sources();
+    assert!(files.len() > 20, "the sources were found");
+    for f in files {
+        let source = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(
+            thread_start(&source),
+            None,
+            "{} starts a thread, and the counters would not see its work",
+            f.display()
+        );
+    }
+    assert_eq!(
+        thread_start("std::thread::spawn(|| 1);"),
+        Some("thread::spawn")
+    );
+    assert_eq!(thread_start("// thread::spawn is not used"), None);
 }
