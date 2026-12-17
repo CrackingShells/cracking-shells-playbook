@@ -284,7 +284,7 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
-fn warm_read(_: &PathDef, state: &mut State) -> io::Result<()> {
+pub(super) fn warm_read(_: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Warm(warm) = state else {
         return Err(wrong_state("warm read"));
     };

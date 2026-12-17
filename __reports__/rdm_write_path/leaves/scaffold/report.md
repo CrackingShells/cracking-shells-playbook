@@ -86,18 +86,37 @@ and re-exported by the engine, not copied), `check_default_build.py`'s `tree` an
 | 3 | `uv run crates/rdm-bench/study/check_default_build.py` | PASS, red on both mutants (table above) |
 | 4 | `uv run crates/rdm-bench/study/hygiene.py --check-ownership --roadmap __roadmap__/rdm-write-path` | PASS |
 | 5 | `cargo test -p rdm-engine --features profile --lib span_sites` | PASS (2 tests) |
-| 5 | `uv run crates/rdm-bench/study/seams.py --negative-control --nodes 1600` | NOT RUN, see below |
+| 5 | `uv run crates/rdm-bench/study/seams.py --negative-control --nodes 1600` | UNDECIDED (replace pass, batch interval straddles the line), see below |
 | 6 | frozen interfaces of steps 4 and 5 | [static], for the coordinator |
 
 Also run: `test_hygiene.py` (all ok), `seams.py --self-test` (0 failures), `cargo test -p rdm-schema --features test-support --locked`.
 
-### Why the negative control did not complete
+### The negative control (gate 5), as it now runs
 
-No read-path bench master is on this machine, so the control builds its own 1.6k master, as it is designed to.
-It then died with `ZeroDivisionError` at the pair ratio: the `off` build's `control_overhead` median is 0 on some
-runs (`median_ns` reads 41, 42, 41, 41, 41, 0 on six direct runs of the off binary, also at `--k 2000`). The cell
-is a warm read of about 41 ns on a Mac whose timer ticks at about 41.7 ns, so a sub-tick sample quantises to 0.
-The cell, the binary and the harness are untouched by this leaf; `negative_control` divides without a guard. The
-harness also refused to start several times because other agents' cargo processes ran (its own rule). The fix
-belongs to the leaf that owns the seams harness: guard the zero, or measure the control over a batch of reads so
-one sample spans many ticks.
+First finding, on the warm read: `control_overhead` timed one read of about 8.6 ns, below the 41.7 ns tick of the
+Mac timer, so a sample quantised to 0 and the ratio divided by zero. The cell now times a batch of 10,000 reads and
+reports per read, and refuses a sample under 1,000 ticks (two unit tests, each seen red against a mutant). Measured
+that way, the profile-on warm read costs about 47 ns against 8.7 ns off: the one `cached.read` span is about 39 ns
+(modelled at 44 ns). Profile-on stage times of a warm read are therefore dominated by the span. That is a property of
+a read this cheap, and no profile-off line is read from a profile-on build, so the warm read is kept only as the
+span-cost calibration, reported and not gated.
+
+Ruling of the coordinator: the 3 % line stays, and gates the write cells whose stages this campaign reads from a
+profile-on build. `seams.py --negative-control --control-cells` (default `write_replace_process,write_batch_10_process`;
+`--cells` was already the grid file of the other mode) lists them, so a later leaf adds a cell without editing code.
+Each gated cell prints the measured overhead beside the modelled one (spans per op x span cost / off median).
+
+Run, `uv run crates/rdm-bench/study/seams.py --negative-control --nodes 1600` (load average 12 to 22, other agents'
+builds):
+
+| Cell | Pairs | Measured overhead (median, 95 % interval) | Modelled | Verdict |
+|:--|--:|:--|--:|:--|
+| `write_replace_process` | 12 | -2.87 % [-9.64 %, +1.09 %] | +0.01 % (35 spans, 15.1 ms) | pass |
+| `write_batch_10_process` | 40 | -1.49 % [-7.72 %, +4.76 %] | +0.01 % (107 spans, 58.8 ms) | undecided |
+
+Gate 5 is therefore not yet green: `RESULT undecided`. The batch write ran its 40 pairs (the cap) and its interval
+straddles the line because the per-pair ratios scatter from 0.22 to 1.56 under load, which is noise of the cell on a
+busy host, not overhead: the model puts the overhead at 0.01 %, since 107 spans of 39 ns are 4 microseconds of 59 ms.
+The span that fires most per op is `load_file` and its three children (20 per op each in the batch), which is
+nothing next to the write's own file system work. Nothing was changed to make it decide; a rerun with a higher
+`--max-pairs` or on a quieter host would.

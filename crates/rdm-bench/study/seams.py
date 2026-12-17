@@ -87,6 +87,8 @@ NA = "NA"
 BUILDER_NAMES = ("cargo", "rustc")
 BENCH_NAMES = ("rdm-bench",)
 MIN_PAIRS = 10
+# The warm read, a few ns: it calibrates the cost of one span and is never gated.
+CALIBRATION = "control_overhead"
 
 
 # --- reading ----------------------------------------------------------------------------------
@@ -584,7 +586,7 @@ def one_cell(binary, home, cell, nodes, history, extra):
             spans.append(line[5:].split("|"))
         elif "=" in line and " " not in line.split("=", 1)[0]:
             values.setdefault(line.split("=", 1)[0], line.split("=", 1)[1])
-    return float(values["median_ns"]), float(values["wall_ns"]), spans
+    return float(values["median_ns"]), float(values["wall_ns"]), spans, int(values["k"])
 
 
 def bootstrap(values, resamples=10_000, seed=0):
@@ -605,6 +607,40 @@ def verdict(ratios, line):
     return "undecided", over, lo - 1, hi - 1
 
 
+def run_pairs(cell, off, on, home, args, extra, rng, pairs, max_pairs):
+    """Randomised off/on pairs of one cell: the per-pair ratios, the on build's span rows and the reads (k) they cover."""
+    ratios, walls, off_medians, on_medians, loads = [], [], [], [], []
+    spans, reads, orders = [], args.k, {"off": 0, "on": 0}
+    while len(ratios) < max_pairs:
+        loads.append(load_avg_1m())
+        pair = {}
+        order = [("off", off), ("on", on)]
+        rng.shuffle(order)  # the order of each pair is drawn: no pair is waited for, and none is favoured
+        orders[order[0][0]] += 1
+        for build_name, binary in order:
+            median, wall, rows, k = one_cell(binary, home, cell, args.nodes, args.history, extra)
+            pair[build_name] = (median, wall)
+            if build_name == "on":
+                spans, reads = rows, k  # the cell's own k: the operations the spans were counted over
+        off_medians.append(pair["off"][0])
+        on_medians.append(pair["on"][0])
+        ratios.append(pair["on"][0] / pair["off"][0])
+        walls.append(pair["on"][1] / pair["off"][1])
+        done = len(ratios)
+        if done >= pairs and (done - pairs) % 4 == 0 and verdict(ratios, args.line)[0] != "undecided":
+            break
+    return {"ratios": ratios, "walls": walls, "off": off_medians, "on": on_medians, "loads": loads,
+            "spans": spans, "reads": reads, "orders": orders}
+
+
+def spans_per_op(run):
+    """Span hits per operation of the cell, by (stage, track), and their total."""
+    per_stage = {}
+    for track, stage, _file, _line, hits, *_ in run["spans"]:
+        per_stage[(stage, track)] = per_stage.get((stage, track), 0) + int(hits) / run["reads"]
+    return per_stage, sum(per_stage.values())
+
+
 def negative_control(args):
     refused = refuse_if_builders()
     if refused:
@@ -617,60 +653,50 @@ def negative_control(args):
     off = build(scratch, "off", [])
     on = build(scratch, "on", ["--features", "profile"])
     extra = ["--warmup", str(args.warmup), "--k", str(args.k)]
-    cell = "control_overhead"
-    one_cell(off, home, cell, args.nodes, args.history, extra)  # the master is made once, outside the timing
     rng = random.Random(args.seed)
-    cells, walls, spans, off_medians, loads, i = [], [], [], [], [], 0
-    orders = {"off_first": 0, "on_first": 0}
-    result = ("undecided", 0.0, 0.0, 0.0)
-    while i < args.max_pairs:
-        loads.append(load_avg_1m())
-        pair = {}
-        order = [("off", off), ("on", on)]
-        rng.shuffle(order)  # the order of each pair is drawn: no pair is waited for, and none is favoured
-        orders["off_first" if order[0][0] == "off" else "on_first"] += 1
-        for build_name, binary in order:
-            median, wall, rows = one_cell(binary, home, cell, args.nodes, args.history, extra)
-            pair[build_name] = (median, wall)
-            if build_name == "off":
-                off_medians.append(median)
-            if build_name == "on":
-                spans = rows
-        cells.append(pair["on"][0] / pair["off"][0])
-        walls.append(pair["on"][1] / pair["off"][1])
-        i += 1
-        if i >= args.pairs and (i - args.pairs) % 4 == 0:
-            result = verdict(cells, args.line)
-            if result[0] != "undecided":
-                break
-    result = verdict(cells, args.line)
-    state, over, lo, hi = result
     pct = lambda x: f"{100 * x:+.2f}%"
-    print(f"negative control: {cell} at {args.nodes}x{args.history}, {len(cells)} pairs in randomized order "
-          f"(seed {args.seed}, off first {orders['off_first']}, on first {orders['on_first']}), k={args.k}")
-    seen = [x for x in loads if x is not None]
-    if seen:
-        print(f"load_avg_1m at the start of each pair: min {min(seen):.2f} median {statistics.median(seen):.2f} max {max(seen):.2f}")
-    print(f"median_ns on/off per pair: {' '.join(f'{r:.4f}' for r in cells)}")
-    print(f"overhead of the cell's median_ns: median {pct(over)}, 95% interval [{pct(lo)}, {pct(hi)}], line {pct(args.line)}")
-    print(f"whole-process wall (secondary, no line): median {pct(statistics.median(walls) - 1)}, "
-          f"95% interval [{pct(bootstrap(walls)[0] - 1)}, {pct(bootstrap(walls)[1] - 1)}]")
-    per_stage = {}
-    for track, stage, _file, _line, hits, *_ in spans:
-        per_stage[(stage, track)] = per_stage.get((stage, track), 0) + int(hits)
-    print(f"spans per iteration on the profile-on build (hits / k), with the cost modelled at "
-          f"{args.open_close_ns:.0f} ns per open + close, as a cross-check:")
-    median_off = statistics.median(off_medians)
-    for (stage, track), hits in sorted(per_stage.items(), key=lambda kv: -kv[1]):
-        modelled = hits / args.k * args.open_close_ns
-        print(f"  {stage:28s} track {track}  {hits / args.k:10.1f} per iteration  {modelled:12.0f} ns  "
-              f"{100 * modelled / median_off:5.2f}% of the off median")
-    print(f"RESULT {state}")
+    gated = [c for c in args.control_cells.split(",") if c]
+    for cell in [CALIBRATION, *gated]:
+        one_cell(off, home, cell, args.nodes, args.history, extra)  # the master is made once, outside the timing
+
+    # The calibration: the warm read is a few ns, so the per-span cost is the whole of its overhead. Reported, not gated.
+    cal = run_pairs(CALIBRATION, off, on, home, args, extra, rng, MIN_PAIRS, MIN_PAIRS)
+    _, cal_spans = spans_per_op(cal)
+    off_ns, on_ns = statistics.median(cal["off"]), statistics.median(cal["on"])
+    span_ns = (on_ns - off_ns) / cal_spans
+    print(f"calibration {CALIBRATION} at {args.nodes}x{args.history}: {len(cal['ratios'])} pairs, off {off_ns:.2f} ns, "
+          f"on {on_ns:.2f} ns per read, {cal_spans:.2f} span per read: span cost {span_ns:.1f} ns "
+          f"(not gated; the cross-check models a span at {args.open_close_ns:.0f} ns)")
+    verdicts = []
+    for cell in gated:
+        run = run_pairs(cell, off, on, home, args, extra, rng, args.pairs, args.max_pairs)
+        state, over, lo, hi = verdict(run["ratios"], args.line)
+        verdicts.append(state)
+        seen = [x for x in run["loads"] if x is not None]
+        per_stage, total = spans_per_op(run)
+        off_med = statistics.median(run["off"])
+        modelled = total * span_ns / off_med
+        print(f"negative control: {cell} at {args.nodes}x{args.history}, {len(run['ratios'])} pairs in randomized order "
+              f"(seed {args.seed}, off first {run['orders']['off']}, on first {run['orders']['on']}), k={args.k}")
+        if seen:
+            print(f"  load_avg_1m at the start of each pair: min {min(seen):.2f} median {statistics.median(seen):.2f} max {max(seen):.2f}")
+        print(f"  median_ns on/off per pair: {' '.join(f'{r:.4f}' for r in run['ratios'])}")
+        print(f"  overhead of the cell's median_ns: measured median {pct(over)}, 95% interval [{pct(lo)}, {pct(hi)}], line {pct(args.line)}")
+        print(f"  modelled overhead: {total:.1f} spans per op x {span_ns:.1f} ns / off median {off_med:.0f} ns = {pct(modelled)}")
+        print(f"  whole-process wall (secondary, no line): median {pct(statistics.median(run['walls']) - 1)}")
+        for (stage, track), per_op in sorted(per_stage.items(), key=lambda kv: -kv[1])[:6]:
+            print(f"    {stage:28s} track {track}  {per_op:10.1f} per op  {per_op * span_ns:12.0f} ns  "
+                  f"{100 * per_op * span_ns / off_med:6.2f}% of the off median")
+        print(f"  {cell}: {state}")
+    result = "pass" if verdicts and all(v == "pass" for v in verdicts) else (
+        "over" if "over" in verdicts else "undecided")
+    print(f"RESULT {result}")
     if args.clean:
+        subprocess.run(["chmod", "-R", "u+w", str(scratch)])
         subprocess.run(["rm", "-rf", str(scratch)])
     else:
         print(f"scratch kept: {scratch} (binaries {off} and {on})")
-    return 0 if state == "pass" else 1
+    return 0 if result == "pass" else 1
 
 
 # --- main --------------------------------------------------------------------------------------
@@ -687,6 +713,8 @@ def main(argv=None):
     p.add_argument("--contract", help="study_contract.py (default: STUDY_CONTRACT_PY, then the plugin cache)")
     p.add_argument("--negative-control", action="store_true")
     p.add_argument("--self-test", action="store_true", help="check the refusal on canned process listings")
+    p.add_argument("--control-cells", default="write_replace_process,write_batch_10_process",
+                   help="the cells the negative control gates, comma-separated: the profile-on build is used to split these into stages")
     p.add_argument("--seed", type=int, default=0, help="seed of the pairs' order")
     p.add_argument("--scratch")
     p.add_argument("--pairs", type=int, default=12)
