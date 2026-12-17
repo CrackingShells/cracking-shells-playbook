@@ -11,6 +11,7 @@ pub mod links;
 pub mod moves;
 pub mod ops;
 pub mod read;
+pub mod scope;
 pub mod span;
 pub mod stored;
 pub mod validate;

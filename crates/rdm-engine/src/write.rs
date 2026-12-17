@@ -13,7 +13,7 @@ use rdm_schema::campaign::Campaign;
 use rdm_schema::diff::{diff, is_state};
 use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev, SubtreeRev};
-use rdm_schema::links::{LINKS, OnDelete, RecordRef};
+use rdm_schema::links::{LINKS, OnDelete, Record, RecordRef};
 use rdm_schema::ops::{
     BatchOp, CommentOp, Commented, CreateOp, DeleteOp, Deleted, Header, Op, OpResult, Position,
     Receipt, RelocateOp, ReplaceOp, Request, Written,
@@ -29,7 +29,6 @@ use crate::codec::{decode, encode, json_value};
 use crate::fs::Fs;
 use crate::intent::{self, Intent, IntentEffect, Pending};
 use crate::layout::{self, RecordKind};
-use crate::links::Record;
 use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
@@ -798,7 +797,6 @@ impl Store {
             .state
             .campaign
             .diagnostics()
-            .iter()
             .map(|d| (d.file.as_str(), d.rule))
             .collect();
         // While the campaign has no validated root, renaming a root is the repair of a root

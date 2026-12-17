@@ -23,7 +23,6 @@ pub(crate) mod gitstamp;
 pub mod ids;
 pub mod intent;
 pub(crate) mod layout;
-pub mod links;
 pub mod lock;
 pub mod order;
 pub(crate) mod publish;

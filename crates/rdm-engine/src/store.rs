@@ -19,8 +19,8 @@ use crate::cache::Entries;
 use crate::fs::{Durability, Fs, RealFs};
 use crate::ids::{IdRng, OsRng, UlidMint};
 use crate::layout::RecordKind;
-use crate::links::ReverseIndex;
 use crate::rev;
+use rdm_schema::links::ReverseIndex;
 
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the
 /// file system.
@@ -301,7 +301,7 @@ impl Store {
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         crate::span!(crate::span::COMPUTE, "store.diagnostics");
         let mut all: Vec<Diagnostic> = self.state.file_diags.values().flatten().cloned().collect();
-        all.extend(self.state.campaign.diagnostics().iter().cloned());
+        all.extend(self.state.campaign.diagnostics().cloned());
         all.extend(self.mark_diagnostics());
         all.sort();
         all

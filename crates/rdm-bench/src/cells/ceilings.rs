@@ -50,10 +50,9 @@ use std::os::unix::ffi::OsStrExt;
 
 use rdm_engine::codec::{decode, encode};
 use rdm_engine::fs::Fs;
-use rdm_engine::links::{Record, ReverseIndex};
 use rdm_engine::rev::rev;
 use rdm_schema::campaign::Campaign;
-use rdm_schema::links::RecordRef;
+use rdm_schema::links::{Record, RecordRef, ReverseIndex};
 use rdm_schema::stored::{Amendment, Comment, Directory, Leaf, Node};
 
 use super::{

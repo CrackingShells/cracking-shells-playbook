@@ -331,7 +331,9 @@ fn refresh_files(
     // campaign holds them already. Every other diagnostic is of one file (its unknown keys, its
     // marks), and the files of the plan replace theirs.
     let cross_file = match source {
-        Source::Writer(store) if shaped => Some(store.campaign().diagnostics()),
+        Source::Writer(store) if shaped => {
+            Some(store.campaign().diagnostics().cloned().collect::<Vec<_>>())
+        }
         _ => None,
     };
     if cross_file.is_some() || !edit.drop.is_empty() || !edit.add.is_empty() {
@@ -340,7 +342,7 @@ fn refresh_files(
         let before = list.clone();
         if let Some(campaign) = cross_file {
             list.retain(|d| matches!(d.rule, Rule::UnknownKey | Rule::MarkTarget));
-            list.extend(campaign.iter().cloned());
+            list.extend(campaign);
         }
         list.retain(|d| !edit.drop.iter().any(|(f, r)| *f == d.file && *r == d.rule));
         list.extend(edit.add);
