@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::codec::encode;
+use rdm_schema::campaign::Campaign;
 use rdm_schema::ids::{NodeId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::Node;
 use sha2::{Digest, Sha256};
@@ -68,4 +69,31 @@ pub fn subtree_rev<'a>(
     let mut picked: Vec<(&NodeId, &Rev)> = ids.filter_map(|id| revs.get_key_value(id)).collect();
     picked.sort();
     SubtreeRev::new(lines("rdm-subtree", picked.into_iter()))
+}
+
+/// The revisions of the nodes as read, and the `tree_rev` and `SubtreeRev`s derived from them: the
+/// one owner of both, so that the value a read gives and the value a write presents come from one
+/// place.
+///
+/// Today `tree` and `subtree` scan [`tree_rev`] and [`subtree_rev`]; the `revisions` leaf replaces
+/// the bodies with accumulators kept in step by every write (R01, 4.3), and cost O(1) then.
+/// `subtree` takes the campaign because a cycle component has no accumulator and is walked on
+/// demand.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Revisions {
+    /// The `rev` of every node as read, by id.
+    pub(crate) revs: BTreeMap<NodeId, Rev>,
+}
+
+impl Revisions {
+    /// The `tree_rev` of the nodes as read.
+    pub(crate) fn tree(&self) -> TreeRev {
+        tree_rev(&self.revs)
+    }
+
+    /// The `SubtreeRev` of a node and its descendants; `None` for a node that is not loaded.
+    pub(crate) fn subtree(&self, id: &NodeId, campaign: &Campaign) -> Option<SubtreeRev> {
+        campaign.get(id)?;
+        Some(subtree_rev(campaign.subtree(id), &self.revs))
+    }
 }

@@ -11,8 +11,11 @@ pub mod links;
 pub mod moves;
 pub mod ops;
 pub mod read;
+pub mod scope;
+pub mod span;
 pub mod stored;
 pub mod validate;
+pub mod visits;
 
 /// A `(major, minor, patch)` triple, `0.X.Y` while the major is 0, comparable field by field.
 pub type Version = (u16, u16, u16);

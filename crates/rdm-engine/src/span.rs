@@ -1,4 +1,5 @@
-//! The engine's span wrapper over `stichotrope-rs`, and the three tracks the spans use.
+//! The engine's span wrapper over `stichotrope-rs`. The three tracks and [`NoSpan`] are
+//! `rdm_schema::span`'s, re-exported, so the two crates cannot drift apart.
 //!
 //! With the `profile` feature on, [`span!`](crate::span!) expands to `stichotrope::block!`. With it
 //! off it yields nothing, or a zero-sized [`NoSpan`] whose [`NoSpan::add_bytes`] is empty, so a call
@@ -7,30 +8,13 @@
 //! The macro is exported (hidden from the docs) rather than crate-private: an unused private macro
 //! warns until the first span site exists, and `rdm-bench` names the same tracks.
 
-/// Track of the call surface: `CachedCampaign` entry points and `Store::run`.
-pub const CALL: u8 = 0;
-/// Track of the I/O stages: list, stat, read, fsync, directory sync, lock.
-pub const IO: u8 = 1;
-/// Track of the compute stages: digest, decode, rev, build, plan, encode, `tree_rev`.
-pub const COMPUTE: u8 = 2;
+pub use rdm_schema::span::{CALL, COMPUTE, IO, NoSpan};
 
 /// The profiler crate under the name `span!` expands through, so a macro use needs no dependency
 /// of its own on it.
 #[cfg(feature = "profile")]
 #[doc(hidden)]
 pub use stichotrope as profiler;
-
-/// What `span!(let mut g = ...)` binds when `profile` is off: nothing to close, nothing to count.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoSpan;
-
-impl NoSpan {
-    /// Counts nothing.
-    #[inline(always)]
-    pub fn add_bytes(&mut self, n: usize) {
-        let _ = n;
-    }
-}
 
 /// Time the rest of the enclosing scope as the block `"name"` on a track of [`span`](mod@crate::span).
 ///

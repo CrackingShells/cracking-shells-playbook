@@ -19,8 +19,8 @@ use crate::cache::Entries;
 use crate::fs::{Durability, Fs, RealFs};
 use crate::ids::{IdRng, OsRng, UlidMint};
 use crate::layout::RecordKind;
-use crate::links::ReverseIndex;
-use crate::rev;
+use crate::rev::Revisions;
+use rdm_schema::links::ReverseIndex;
 
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the
 /// file system.
@@ -64,7 +64,7 @@ pub(crate) struct State {
     pub(crate) campaign: Campaign,
     pub(crate) comments: BTreeMap<CommentId, Comment>,
     pub(crate) amendments: BTreeMap<AmendmentId, Amendment>,
-    pub(crate) revs: BTreeMap<NodeId, Rev>,
+    pub(crate) revisions: Revisions,
     /// The warnings of each file the codec read (`unknown_key`), by file.
     pub(crate) file_diags: BTreeMap<String, Vec<Diagnostic>>,
     pub(crate) reverse: ReverseIndex,
@@ -301,7 +301,7 @@ impl Store {
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         crate::span!(crate::span::COMPUTE, "store.diagnostics");
         let mut all: Vec<Diagnostic> = self.state.file_diags.values().flatten().cloned().collect();
-        all.extend(self.state.campaign.diagnostics().iter().cloned());
+        all.extend(self.state.campaign.diagnostics().cloned());
         all.extend(self.mark_diagnostics());
         all.sort();
         all
@@ -345,22 +345,18 @@ impl Store {
     /// The `rev` of a node as read.
     #[must_use]
     pub fn rev(&self, id: &NodeId) -> Option<&Rev> {
-        self.state.revs.get(id)
+        self.state.revisions.revs.get(id)
     }
 
     /// The `tree_rev` of the nodes as read.
     #[must_use]
     pub fn tree_rev(&self) -> TreeRev {
-        rev::tree_rev(&self.state.revs)
+        self.state.revisions.tree()
     }
 
     /// The `SubtreeRev` of a node and its descendants; `None` for a node that is not loaded.
     #[must_use]
     pub fn subtree_rev(&self, id: &NodeId) -> Option<SubtreeRev> {
-        self.state.campaign.get(id)?;
-        Some(rev::subtree_rev(
-            self.state.campaign.subtree(id),
-            &self.state.revs,
-        ))
+        self.state.revisions.subtree(id, &self.state.campaign)
     }
 }

@@ -27,11 +27,11 @@ use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
-use crate::links::ReverseIndex;
-use crate::rev;
+use crate::rev::{self, Revisions};
 use crate::store::{OpIndex, Options, State, Store, io_error};
 use crate::watch::Watch;
 use crate::write::Recovered;
+use rdm_schema::links::ReverseIndex;
 
 /// A file whose modification time is not older than this when it was read is read again on every
 /// validation until a read finds it old enough (git's racily-clean rule). It covers FAT (2 s) and
@@ -759,7 +759,7 @@ impl Entries {
             campaign,
             comments,
             amendments,
-            revs,
+            revisions: Revisions { revs },
             file_diags,
             reverse,
             ops,

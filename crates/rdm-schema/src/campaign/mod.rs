@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Rule, StoreError};
 use crate::ids::{Name, NodeId};
+use crate::links::Referrer;
 use crate::stored::{Node, Reference};
 use crate::validate::check_node;
 
@@ -52,6 +53,39 @@ pub struct Campaign {
     placed: BTreeMap<NodeId, (u32, String)>,
     by_path: BTreeMap<String, NodeId>,
     diagnostics: Vec<Diagnostic>,
+}
+
+/// What a mutator of [`Campaign`] returns so that it can be undone: for each id the mutation
+/// touched, the node it held before (`None`: the id was absent). Replaying it newest first through
+/// `insert` and `remove` restores the campaign, because everything derived is a function of the
+/// nodes.
+pub type Inverse = Vec<(NodeId, Option<Node>)>;
+
+/// The only surface the maintenance functions and the checks of the write path read (R01, W4): the
+/// tree as relations keyed by stored values, never by positions. [`Campaign`] answers from its
+/// in-memory indexes; the snapshot, with a write's pending changes over it, answers from sorted
+/// fixed-width records, so one algorithm serves both containers.
+///
+/// Declared here with no implementation: `campaign_index` implements it for [`Campaign`].
+pub trait TreeRead {
+    /// A loaded node, validated or not.
+    fn get(&self, id: &NodeId) -> Option<&Node>;
+    /// The parent of a node; `None` for a root or an orphan.
+    fn parent(&self, id: &NodeId) -> Option<&NodeId>;
+    /// The children of a node, sorted by `(order, id)`; empty for a leaf.
+    fn children(&self, id: &NodeId) -> &[NodeId];
+    /// The children of `parent` that carry `name`: more than one is a name collision.
+    fn named(&self, parent: &NodeId, name: &Name) -> &[NodeId];
+    /// The nodes with no `parent_id`.
+    fn parentless(&self) -> impl Iterator<Item = &NodeId>;
+    /// The parentless nodes that carry the campaign's slug.
+    fn named_roots(&self) -> impl Iterator<Item = &NodeId>;
+    /// For a member of a `parent_id` cycle, the smallest member of that cycle.
+    fn cycle_of(&self, id: &NodeId) -> Option<&NodeId>;
+    /// Every record that points at `target`, ordered by `(from, at)`.
+    fn referrers(&self, target: &NodeId) -> &[Referrer];
+    /// Whether two or more records held this id when the campaign was opened.
+    fn is_duplicate(&self, id: &NodeId) -> bool;
 }
 
 /// An opened campaign with the diagnostics of its load.
@@ -338,10 +372,11 @@ impl Campaign {
         self.diagnostics = diags;
     }
 
-    /// The diagnostics of the load, kept on the value so every later read can surface them again.
-    #[must_use]
-    pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+    /// The diagnostics of the campaign, in `Diagnostic` order, kept on the value so every later read
+    /// can surface them again. An iterator, so that the incremental campaign can answer without
+    /// holding them in one `Vec`.
+    pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter()
     }
 
     /// The campaign slug `open` was given.
@@ -429,22 +464,26 @@ impl Campaign {
     }
 
     /// Adds a node, or replaces the one with its id, and brings everything derived up to date.
-    /// The result equals a fresh [`Campaign::open`] of the same nodes.
-    pub fn insert(&mut self, node: Node) {
+    /// The result equals a fresh [`Campaign::open`] of the same nodes. Returns the [`Inverse`]: the
+    /// value the id held before.
+    pub fn insert(&mut self, node: Node) -> Inverse {
         self.duplicates.remove(node.id());
-        self.nodes.insert(node.id().clone(), node);
+        let id = node.id().clone();
+        let prior = self.nodes.insert(id.clone(), node);
         self.derive();
+        vec![(id, prior)]
     }
 
     /// Removes a node and every descendant and brings everything derived up to date. Returns the
-    /// removed ids, in pre-order.
-    pub fn remove_subtree(&mut self, id: &NodeId) -> Vec<NodeId> {
+    /// removed ids, in pre-order, and the [`Inverse`]: each removed node as it was.
+    pub fn remove_subtree(&mut self, id: &NodeId) -> (Vec<NodeId>, Inverse) {
         let removed: Vec<NodeId> = self.subtree(id).cloned().collect();
+        let mut inverse = Inverse::with_capacity(removed.len());
         for r in &removed {
-            self.nodes.remove(r);
+            inverse.push((r.clone(), self.nodes.remove(r)));
             self.duplicates.remove(r);
         }
         self.derive();
-        removed
+        (removed, inverse)
     }
 }

@@ -17,6 +17,15 @@ The checks:
      spans into `cargo test --workspace`; `-p` alone cannot see that, this check can.
   5. `rdm-engine` alone has no `delivery` feature on (the marker wait is the bench's and the tests'),
      `--features delivery` turns it on, and `rdm-bench` always builds the engine with it.
+  6. `rdm-schema` follows the same rule as the engine: it lists no `stichotrope-rs` by itself, and lists
+     it with `--features profile`.
+  7. The `rdm-schema` that the product `rdm-engine` links is built without `profile` (a normal
+     dependency on it with `profile` would put the spans in the product), and
+     `rdm-engine --features profile` builds it with `profile` (the forwarding the engine's profile
+     feature owes).
+  8. The same for `test-support`, the visit counter of `rdm-schema/src/visits.rs`: the product
+     `rdm-engine` links `rdm-schema` without it, and `rdm-engine --features test-support` builds
+     it with the feature.
 """
 
 import subprocess
@@ -36,13 +45,17 @@ def tree(*args: str, edges: str = "normal") -> list[str]:
     return [line for line in done.stdout.splitlines() if line.strip()]
 
 
-def engine_features(*args: str) -> set[str]:
-    """The features `cargo tree` says `rdm-engine` is built with, for the packages in `args`."""
+def features_of(crate: str, *args: str) -> set[str]:
+    """The features `cargo tree` says `crate` is built with, for the packages in `args`."""
     for line in tree("--format", "{p}|{f}", *args):
         package, _, features = line.partition("|")
-        if package.startswith("rdm-engine "):
+        if package.startswith(f"{crate} "):
             return set(features.split(","))
-    raise SystemExit(f"G1: no rdm-engine in `cargo tree {' '.join(args)}`")
+    raise SystemExit(f"G1: no {crate} in `cargo tree {' '.join(args)}`")
+
+
+def engine_features(*args: str) -> set[str]:
+    return features_of("rdm-engine", *args)
 
 
 def names(lines: list[str]) -> set[str]:
@@ -63,6 +76,20 @@ def main() -> int:
     dependents = tree("--workspace", "-i", "stichotrope-rs")
     if len(dependents) != 1:
         failures.append(f"workspace-leak: the default workspace build depends on stichotrope-rs: {dependents[1:]}")
+
+    if "stichotrope-rs" in names(tree("-p", "rdm-schema")):
+        failures.append("schema-default: `rdm-schema` lists stichotrope-rs without `profile`")
+    if "stichotrope-rs" not in names(tree("-p", "rdm-schema", "--features", "profile")):
+        failures.append("schema-profile: `rdm-schema --features profile` does not list stichotrope-rs")
+    if "profile" in features_of("rdm-schema", "-p", "rdm-engine"):
+        failures.append("engine-links-schema-profile: the `rdm-schema` of `rdm-engine` is built with `profile` by default")
+    if "profile" not in features_of("rdm-schema", "-p", "rdm-engine", "--features", "profile"):
+        failures.append("engine-forwards-profile: `rdm-engine --features profile` does not build `rdm-schema` with `profile`")
+
+    if "test-support" in features_of("rdm-schema", "-p", "rdm-engine"):
+        failures.append("engine-links-schema-test-support: the `rdm-schema` of `rdm-engine` is built with `test-support` by default")
+    if "test-support" not in features_of("rdm-schema", "-p", "rdm-engine", "--features", "test-support"):
+        failures.append("engine-forwards-test-support: `rdm-engine --features test-support` does not build `rdm-schema` with `test-support`")
 
     if "delivery" in engine_features("-p", "rdm-engine"):
         failures.append("engine-delivery-default: `rdm-engine` has `delivery` on by default")

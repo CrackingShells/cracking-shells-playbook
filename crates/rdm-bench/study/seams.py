@@ -18,7 +18,7 @@ waits (Eliott, 2026-12-07): it is recorded as `load_avg_1m`, and a loaded pair w
 
 What it checks, and what it leaves to a guard that already exists (design note `leaves/seams/00-design.md`):
 
-  check_names          the engine's track constants resolve in `span.rs`, below the profiler's `TRACKS`, and
+  check_names          the engine's track constants resolve in `rdm-schema/src/span.rs`, below the profiler's `TRACKS`, and
                        the data's tracks and files agree with the site list
   check_stage_sites    every span row of `stages.csv` is a site of the engine's list (summed by stage and
                        track), every syscall row an `Fs` method, and nothing else but the dictionary's own rows
@@ -57,7 +57,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 STUDY = Path(__file__).resolve().parent
 sys.path.insert(0, str(STUDY))
@@ -96,7 +96,7 @@ def engine_sites():
     text = (ENGINE_SRC / "span_sites.rs").read_text(encoding="utf-8")
     body = text[text.index("const EXPECTED"):]
     body = body[: body.index("];")]
-    return re.findall(r'\(\s*"([a-z_]+\.rs)",\s*"([^"]+)",\s*"([A-Z]+)"\s*\)', body)
+    return re.findall(r'\(\s*"([a-z_/]+\.rs)",\s*"([^"]+)",\s*"([A-Z]+)"\s*\)', body)
 
 
 def bench_sites():
@@ -109,9 +109,16 @@ def bench_sites():
     return names
 
 
+def file_is(data_file, listed):
+    """Whether the path the profiler recorded (either separator) ends with the listed path of `span_sites.rs`:
+    a bare name for a file of `src/`, `snapshot/<name>` for a file of `src/snapshot/`."""
+    want = PurePosixPath(listed).parts
+    return PureWindowsPath(data_file).parts[-len(want):] == want
+
+
 def engine_tracks():
-    """The track constants of `span.rs`: name to number."""
-    text = (ENGINE_SRC / "span.rs").read_text(encoding="utf-8")
+    """The track constants of `rdm-schema/src/span.rs` (the engine re-exports them): name to number."""
+    text = (CRATES / "rdm-schema" / "src" / "span.rs").read_text(encoding="utf-8")
     return {name: int(number) for name, number in re.findall(r"pub const ([A-Z]+): u8 = (\d+);", text)}
 
 
@@ -147,7 +154,7 @@ def check_names(stage_rows, sites=None, tracks=None):
         problems.append("no site was read from rdm-engine/src/span_sites.rs")
     for file, name, track in sites:
         if track not in tracks:
-            problems.append(f"site {name}: track {track} is not a constant of rdm-engine/src/span.rs")
+            problems.append(f"site {name}: track {track} is not a constant of rdm-schema/src/span.rs")
         elif tracks[track] >= limit:
             problems.append(f"site {name}: track {track} = {tracks[track]} is not below TRACKS = {limit}")
         if not (ENGINE_SRC / file).is_file():
@@ -159,7 +166,7 @@ def check_names(stage_rows, sites=None, tracks=None):
             continue
         if row["track"] != NA and int(row["track"]) != entry[1]:
             problems.append(f"{row['stage']}: the data says track {row['track']}, the list says {entry[1]}")
-        if row["file"] != NA and PureWindowsPath(row["file"]).name != entry[0]:
+        if row["file"] != NA and not file_is(row["file"], entry[0]):
             problems.append(f"{row['stage']}: the data says file {row['file']}, the list says {entry[0]}")
     return sorted(set(problems))
 
