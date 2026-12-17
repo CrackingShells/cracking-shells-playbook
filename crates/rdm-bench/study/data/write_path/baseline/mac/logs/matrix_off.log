@@ -1,0 +1,32 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n160-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.0 s
+projected 16m (123 cells, 369 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 12s and checkpoints 21s (this host: walk 20.2 us a file, copy 34.6 us a file)
+  conc_procs_p30_w4 16000x10: 3 runs, 3m
+  write_replace_process 16000x10: 3 runs, 1m
+  project_outline 16000x10: 3 runs, 1m
+  write_delete_subtree_10_process 16000x10: 3 runs, 31s
+  write_batch_100_process 16000x10: 3 runs, 21s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n500-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.0 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n160-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.1 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n1600-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.1 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n500-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.3 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n5000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.5 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n1600-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 1.3 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n16000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 1.9 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n5000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 3.8 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n16000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 18.0 s
+jobs=369 sessions=39 host=mac build_profile=off failures=0 checkpoints=20 checkpoint_s=9.83
+projected 16m against actual 12m (wall clock, ratio 0.76)
+  concurrency: projected 193.9 s, actual 0.0 s
+  read: projected 120.1 s, actual 0.0 s
+  write: projected 622.5 s, actual 693.5 s
