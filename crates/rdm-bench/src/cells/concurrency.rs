@@ -743,6 +743,38 @@ struct Reading {
     next: usize,
 }
 
+/// A snapshot reader cross-checks the node it read with the rev the engine reports for it on one
+/// read in this many: the check costs two more calls, and a tear is not rarer than the sample.
+const REV_CHECK_EVERY: usize = 16;
+
+/// A torn read: the node returned is not the one asked for.
+fn check_id(asked: &NodeId, node: &Node) -> io::Result<()> {
+    if node.id() == asked {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "torn read: asked for {asked}, got {}",
+            node.id()
+        )))
+    }
+}
+
+/// Why the node read and the rev the engine reports for it disagree, if they do.
+fn rev_mismatch(node: &Node, reported: Option<&Rev>) -> Option<String> {
+    let computed = rdm_engine::rev::rev(node);
+    match reported {
+        Some(r) if *r == computed => None,
+        Some(r) => Some(format!(
+            "node {} has rev {computed:?}, the engine reports {r:?}",
+            node.id()
+        )),
+        None => Some(format!(
+            "node {} was read, and the engine reports no rev",
+            node.id()
+        )),
+    }
+}
+
 /// The most ids a snapshot reader cycles through.
 const SPREAD: usize = 1024;
 
@@ -793,7 +825,29 @@ impl Reading {
             "rev" => drop(black_box(reader.rev(&id).map_err(store_error)?)),
             "amendments_of" => drop(black_box(reader.amendments_of(&id).map_err(store_error)?)),
             "tree_rev" => drop(black_box(reader.tree_rev().map_err(store_error)?)),
-            _ => drop(black_box(reader.node(&id).map_err(store_error)?)),
+            _ => {
+                let node = reader.node(&id).map_err(store_error)?.value;
+                if let Some(node) = &node {
+                    // A node whose file is gone (a writer's, restored away) is no tear; one that
+                    // is there must be the one asked for and, now and then, agree with its rev.
+                    check_id(&id, node)?;
+                    if *next % REV_CHECK_EVERY == 0 {
+                        let reported = reader.rev(&id).map_err(store_error)?.value;
+                        if let Some(mismatch) = rev_mismatch(node, reported.as_ref()) {
+                            // A writer may have replaced the node between the two calls: look
+                            // again, and only a node that still disagrees is torn.
+                            let again = reader.node(&id).map_err(store_error)?.value;
+                            let reported = reader.rev(&id).map_err(store_error)?.value;
+                            if let Some(again) = again.as_ref()
+                                && rev_mismatch(again, reported.as_ref()).is_some()
+                            {
+                                return Err(io::Error::other(format!("torn read: {mismatch}")));
+                            }
+                        }
+                    }
+                }
+                drop(black_box(node));
+            }
         }
         Ok(())
     }
@@ -1131,4 +1185,38 @@ pub(super) fn hold_window(def: &PathDef, counts: &SyscallCounts) -> String {
     .map(|(name, got)| format!("{name}: 0, {got}"))
     .collect::<Vec<_>>()
     .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generator::leaf_node;
+
+    fn leaf(id: &str, name: &str) -> Node {
+        leaf_node(
+            NodeId::parse(id).expect("an id"),
+            name,
+            &NodeId::parse("n_pppppppp").expect("an id"),
+        )
+    }
+
+    #[test]
+    fn a_read_of_another_node_is_a_torn_read() {
+        let (a, b) = (leaf("n_aaaaaaaa", "a"), leaf("n_bbbbbbbb", "b"));
+        assert!(check_id(a.id(), &a).is_ok());
+        let torn = check_id(a.id(), &b).expect_err("another node");
+        assert!(torn.to_string().contains("torn read"), "{torn}");
+    }
+
+    #[test]
+    fn a_node_that_is_not_the_one_the_engine_reports_is_a_torn_read() {
+        let (a, b) = (leaf("n_aaaaaaaa", "a"), leaf("n_aaaaaaaa", "other"));
+        let reported = rdm_engine::rev::rev(&a);
+        assert!(rev_mismatch(&a, Some(&reported)).is_none());
+        assert!(
+            rev_mismatch(&b, Some(&reported)).is_some(),
+            "content differs"
+        );
+        assert!(rev_mismatch(&a, None).is_some(), "read, but no rev");
+    }
 }

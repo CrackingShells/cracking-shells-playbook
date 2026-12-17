@@ -1174,6 +1174,32 @@ fn blocks(output: &Output) -> Vec<BTreeMap<String, String>> {
 /// nanosecond.
 const SMALLEST_MTIME_STEP: Duration = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
 
+/// Guard: two write cells of one session share the handle the first gives back. After a cell that
+/// made a subtree and was restored, the handle must not list the subtree's removed leaves, or the
+/// next cell fails on a node that is gone. The order in a session is random, and the stale listing
+/// appears about one run in two, so the runs make a session in which the pair is met in both orders.
+#[test]
+fn a_handle_kept_across_write_cells_does_not_list_what_a_restore_removed() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("write_move_dir_process", 160, 1),
+        ("write_refused_batch_10_process", 160, 1),
+    ];
+    let grid = write_grid(home.path(), "macos", &cells);
+    let ran = matrix(home.path(), "macos", &grid, &out, &["--runs", "12"]);
+    let rows = read_csv(&out.join("runs.csv"));
+    let failed: Vec<_> = rows
+        .iter()
+        .filter(|r| r["excluded"] != "0")
+        .map(|r| (r["path"].clone(), r["exclusion_reason"].clone()))
+        .collect();
+    assert!(
+        ran.status.success() && failed.is_empty(),
+        "{failed:?}\n{ran:?}"
+    );
+}
+
 #[test]
 fn restore_returns_the_master() {
     let home = Home::new();

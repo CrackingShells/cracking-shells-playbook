@@ -62,10 +62,29 @@ const NAMED_GRIDS: [(&str, &str); 4] = [
     ),
 ];
 
-/// Cells no matrix run starts, each with the reason its excluded rows carry: merged into `--skip`
-/// by every run, so the per-leaf probes of every leaf write the same rows. The leaf that makes the cell
-/// measurable deletes its entry.
-pub const DEFERRED: [(&str, &str); 1] = [("project_outline", crate::cells::NEEDS_GRAPH_VIEW)];
+/// The cells a grid declares skipped, each with the reason in its `skip_reason` column: merged into
+/// `--skip`, so every run of the grid writes the same excluded rows for them.
+fn declared_skips(grid: &str) -> Vec<(String, String)> {
+    let mut lines = grid.lines();
+    let header: Vec<&str> = lines.next().unwrap_or("").split(',').collect();
+    let (Some(path), Some(reason)) = (
+        header.iter().position(|c| *c == "path"),
+        header.iter().position(|c| *c == "skip_reason"),
+    ) else {
+        return Vec::new();
+    };
+    let mut skips: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split(',').collect();
+        if let (Some(p), Some(r)) = (cells.get(path), cells.get(reason))
+            && !r.is_empty()
+            && !skips.iter().any(|(name, _)| name == p)
+        {
+            skips.push(((*p).to_owned(), (*r).to_owned()));
+        }
+    }
+    skips
+}
 
 /// The text of a grid: a named grid of the write path, else the file at the path.
 fn grid_text(grid: &Path) -> io::Result<String> {
@@ -2441,9 +2460,13 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
 /// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
     let mut merged = args.clone();
-    for (name, reason) in DEFERRED {
-        if !merged.skips.iter().any(|(skipped, _)| skipped == name) {
-            merged.skips.push((name.to_owned(), reason.to_owned()));
+    let grid = match &args.grid {
+        Some(path) => grid_text(path)?,
+        None => EXPECTED.to_owned(),
+    };
+    for (name, reason) in declared_skips(&grid) {
+        if !merged.skips.iter().any(|(skipped, _)| *skipped == name) {
+            merged.skips.push((name, reason));
         }
     }
     let args = &merged;
@@ -2790,10 +2813,16 @@ mod tests {
                 assert!(row.runs > 0 && !row.role.is_empty(), "{name}: {row:?}");
             }
         }
-        // The projection waits for `GraphView`: every run excludes it, with the reason `check_coverage.py` accepts.
-        let (cell, reason) = DEFERRED[0];
-        assert!(names.contains(&cell));
-        assert!(!reason.starts_with("unsupported") && reason.contains("GraphView"));
+        // The projection waits for `GraphView`: the study's grid declares it skipped, with the reason
+        // `check_coverage.py` reads from the same column.
+        let skips = declared_skips(EXPECTED);
+        assert_eq!(
+            skips,
+            [(
+                "project_outline".to_owned(),
+                crate::cells::NEEDS_GRAPH_VIEW.to_owned()
+            )]
+        );
     }
 
     #[test]

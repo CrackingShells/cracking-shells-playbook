@@ -201,3 +201,20 @@ def test_a_window_with_writer_processes_is_a_writer_cell():
     """`_w4` is four writer processes, `_w1` a thread of the parent, `_w0` none; every one with a writer is priced as a writer cell."""
     assert [budget.writer_procs(p) for p in ("conc_procs_p30_w4", "conc_procs_p30_w1", "conc_procs_p30_w0", "conc_threads_t4_w1")] == [4, 0, 0, 0]
     assert [budget.has_writer(p) for p in ("conc_procs_p30_w4", "conc_procs_p30_w1", "conc_procs_p30_w0")] == [True, True, False]
+
+
+def test_the_projection_cell_is_declared_skipped_in_the_grid_and_checked_by_coverage():
+    """`project_outline` carries its reason in the grid's `skip_reason` column; coverage accepts exactly that reason and nothing else."""
+    import check_coverage
+    rows = list(csv.DictReader(open(STUDY / "cells_expected.csv", newline="")))
+    declared = {(r["path"], r["skip_reason"]) for r in rows if r["skip_reason"]}
+    assert declared == {("project_outline", "needs GraphView (graph_view)")}
+    cell = next(r for r in rows if r["path"] == "project_outline" and r["host"] == "mac")
+    keys = {k: cell[k] for k in ("host", "nodes", "history", "path", "build_profile")}
+    def run(reason, excluded="1"):
+        row = {c: "NA" for c in check_coverage.RUNS_COLUMNS} | keys | dict(run_id="r1", excluded=excluded, exclusion_reason=reason, signature_ok="1")
+        return check_coverage.check_coverage([cell], [row], "mac")[0]
+    assert run("needs GraphView (graph_view)") == []
+    assert run("child_failed: boom") != []
+    assert run("some other reason") != []
+    assert run("NA", excluded="0") != []

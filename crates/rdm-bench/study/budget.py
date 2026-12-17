@@ -809,7 +809,10 @@ def shares(args):
     for key in sorted({k for d in per.values() for k in d}):
         print(f"| {key[0]} x{key[1]} | " + " | ".join(hms(per[h][key]) for h in HOSTS) + " |")
 
-GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs", "read_setting", "drift_control"]
+GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs", "read_setting", "drift_control", "skip_reason"]
+# Cells the grid lists but no run starts, with the reason their excluded rows carry. The leaf that
+# makes the cell measurable deletes its entry. The harness reads the reason from the grid.
+SKIP_REASONS = {"project_outline": "needs GraphView (graph_view)"}
 TABLE_COLUMNS = ["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"]
 
 def price_grid(args, rows_by_host, out):
@@ -820,6 +823,10 @@ def price_grid(args, rows_by_host, out):
         hours = total / 3600
         out.write(f"| {name} | {len(rows)} | {sum(int(r['runs']) for r in rows)} | {hms(total)} | {CAPS_H[name]:g} h | {'yes' if hours <= CAPS_H[name] else 'NO: to Eliott, priced'} |\n")
 
+def grid_row(r):
+    """One row of a grid file: the row's columns, and the reason its cell is skipped, if it is."""
+    return [SKIP_REASONS.get(r["path"], "") if c == "skip_reason" else r[c] for c in GRID_COLUMNS]
+
 def emit_named_grid(args, fh):
     """A named grid of the write path, on the lab hosts, priced on stderr."""
     w = csv.writer(fh, lineterminator="\n")
@@ -828,7 +835,7 @@ def emit_named_grid(args, fh):
     for name in HOSTS:
         by_host[name] = GRIDS[args.grid](name, args)
         for r in by_host[name]:
-            w.writerow([r[c] for c in GRID_COLUMNS])
+            w.writerow(grid_row(r))
     price_grid(args, by_host, sys.stderr)
 
 def emit_grid(args, fh):
@@ -839,10 +846,10 @@ def emit_grid(args, fh):
     w.writerow(GRID_COLUMNS)
     for name in HOSTS:
         for r in role_grid(name, args):
-            w.writerow([r[c] for c in GRID_COLUMNS])
+            w.writerow(grid_row(r))
     for name in CI_HOSTS:
         for r in ci_grid(name, args.ci_runs):
-            w.writerow([r[c] for c in GRID_COLUMNS])
+            w.writerow(grid_row(r))
 
 def emit_cost_table(args, result, fh):
     """One row per host x build x path x size x history of the grid: iteration cost, warm-up, k, setup, per-run, label."""

@@ -190,10 +190,6 @@ fn prepare(
         let leaves: Vec<(Node, Rev)> = campaign
             .nodes()
             .filter(|n| matches!(n, Node::Leaf(_)))
-            // A handle a previous cell of the session gave back can still list a node that a restore
-            // has since removed (a cell that made a subtree); only a node whose file exists is a
-            // generator leaf this cell can write.
-            .filter(|n| dir.join("nodes").join(format!("{}.json", n.id())).is_file())
             .filter_map(|n| Some((n.clone(), store.rev(n.id())?.clone())))
             .take(want)
             .collect();

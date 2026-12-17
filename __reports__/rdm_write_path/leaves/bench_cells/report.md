@@ -12,7 +12,7 @@ The baseline runs and every phase A probe can now time the six write cells (move
 | `writer` child role, `Writers` set, `spawn_child`/`go`/`collect` helpers in `cells/concurrency.rs` | `ReaderPool`, the line protocol, `Series.peak_rss_bytes`, journal restore |
 | `conc_procs_p30_w4` (`PathDef.writer_procs`) | `procs_window` |
 | `project_outline` (stub, `read::PROJECT`) | `latency()` row builder |
-| `NAMED_GRIDS`, `DEFERRED` in `matrix.rs` | `parse_expected`, `--skip`/`--reason` |
+| `NAMED_GRIDS`, `declared_skips` in `matrix.rs` | `parse_expected`, `--skip`/`--reason` |
 | `budget.py --emit-grid --grid {write_leaf_probe,write_path}`, `price_grid` | `role_grid`, `per_host`, `emit_grid`, `emit_cost_table` |
 
 Rows: `cells_expected.csv` +58 (Mac +22, dlb2 +22, bic-msi +14); `cost_table.csv` +395 (keys not present only; existing rows untouched); grids `write_leaf_probe.csv` 60 rows, `write_path.csv` 369 rows. Registry 52 to 60 cells.
@@ -31,9 +31,17 @@ Rows: `cells_expected.csv` +58 (Mac +22, dlb2 +22, bic-msi +14); `cost_table.csv
 | `cargo test --workspace --features rdm-engine/profile --locked`, `cargo +1.88 check` | NOT RUN here (another worktree was running the profile gate on the same host) |
 | hygiene gate | NOT RUN (the coordinator runs it) |
 
-## Finding: a restored copy can leave a stale shared handle
+## Finding: a restored copy can leave a stale shared handle (engine defect, fixed by `watch_removals`)
 
-The first matrix smoke failed `write_refused_batch_10_process` right after `write_move_dir_process` in one session: `op 2 of the batch failed: not found: node n_...`. The shared handle a previous cell gives back still listed leaves of the subtree the restore had removed, and `prepare` took them as "the first leaves". Isolated `cell` runs and the integration test cannot show it (one cell per process). Fix: `prepare` keeps only leaves whose file exists. The stale listing itself (a removed directory subtree still in a handle's cache after `await_delivery`) is an engine or watcher question, not settled here: worth a look by the leaf that owns the cache, since a read cell could meet it too.
+FSEvents reports no removal for a node file published by hard link, so a long-lived handle lists deleted nodes. The matrix smoke met it as `write_refused_batch_10_process` failing right after `write_move_dir_process` in one session (`op 2 of the batch failed: not found: node n_...`). The workaround filter in `prepare` is removed; the guard `a_handle_kept_across_write_cells_does_not_list_what_a_restore_removed` (tests/cells.rs, 12 runs of the pair at 160 x 1) is red on this branch (4 of 12 runs failed with `child_failed ... not found: node ...`) and goes green on the engine fix.
+
+## Reader tear check
+
+Each snapshot reader of the windows now checks every node it reads is the one asked for, and on one read in 16 cross-checks the node's computed rev with `SnapshotReader::rev` (a mismatch is re-read once, so a writer's replace between the two calls is no tear); a tear fails the child (`torn read: ...`). Red under an injected tear (every leaf read given an extra word in its goal, deleted after): `conc_procs_p30_w4` failed with `torn read: node n_3gks8g6h has rev ..., the engine reports ...`. Unit tests: `a_read_of_another_node_is_a_torn_read`, `a_node_that_is_not_the_one_the_engine_reports_is_a_torn_read`. About 30 clean window runs showed no natural tear. Separately, 2 of about 36 four-writer windows failed on a `.rdm/intent/...json` read (`No such file or directory` / `Invalid argument`), once after an unclean copy; not caused by the check (also seen without it in earlier smokes' neighbours) but not run to ground: a writer-versus-writer intent race worth a look.
+
+## Skip reason in the grid
+
+`cells_expected.csv` and the named grids have a last column `skip_reason`, written by `budget.py` from `SKIP_REASONS` (`project_outline`: `needs GraphView (graph_view)`). `matrix` merges the grid's declared skips into `--skip`; `check_coverage.py` reads the column and requires such a cell's rows to be excluded with exactly that reason. The built-in `DEFERRED` list is gone.
 
 ## Guards seen red
 
@@ -62,7 +70,7 @@ Mutant table.
 - `generator::FANOUT` is `pub(crate)` (the move/rename subtree size).
 - `study/dictionary.json`: additive allowed `path` values.
 - The three dataset names `write_path_baseline`, `write_path_after_a`, `write_path_after_b` map to one file.
-- `project_outline` is excluded by a built-in `DEFERRED` merged into `--skip`; a direct `cell` run reports unsupported with the same reason.
+- `project_outline` is excluded through the grid's `skip_reason` column; a direct `cell` run reports unsupported with the same reason.
 - Writers are spawned per window, not kept in the pool (a restore reverts the revs they hold).
 - A torn read is a child failure (`child_failed`), already reported by `check_coverage.py`; no new column.
 - The writer mix has a sixth step (delete of the created leaf) to keep its scratch directory bounded; ids carry the writer index so two writers never collide (a smoke found `name_collision` on `moved-N`, fixed).
@@ -73,7 +81,6 @@ Mutant table.
 - Step 1 says wait for a go; the brief says proceed.
 - `data/write_path/{baseline,after_a,after_b}/<host>/` and manifests cannot be made without real runs; none was fabricated.
 - The spec's `check_coverage.py` command uses the default `--cells`, the whole study grid; a smoke needs `--cells <tiny grid>`.
-- `cells_expected.csv` has no exclusion-reason column, so the project_outline exclusion is applied at run time.
 - `matrix` refuses to start while any `cargo`/`rustc` runs on the host; with other projects building, a smoke can wait indefinitely.
 
 ## Conflicts with scaffold

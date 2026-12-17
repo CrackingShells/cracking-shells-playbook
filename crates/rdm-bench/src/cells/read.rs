@@ -330,7 +330,7 @@ pub(super) const WARM: Action = Action {
     iterate: warm_read,
 };
 /// Why the projection cell cannot be measured yet: the matrix writes this as the reason of its excluded
-/// rows ([`crate::matrix::DEFERRED`]), so no run starts it. `graph_view` removes the reason and fills the body.
+/// rows (the `skip_reason` column of the grid), so no run starts it. `graph_view` removes the reason and fills the body.
 pub(crate) const NEEDS_GRAPH_VIEW: &str = "needs GraphView (graph_view)";
 
 /// The projection of the outline the consumer handle serves (C6): a stub until `GraphView` exists.

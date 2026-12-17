@@ -28,6 +28,7 @@ use rdm_schema::error::StoreError;
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
 
 pub use concurrency::{end_reader_pool, reader_main, writer_main};
+#[cfg(test)]
 pub(crate) use read::NEEDS_GRAPH_VIEW;
 
 // ---------------------------------------------------------------------------------------------
@@ -491,7 +492,7 @@ pub static PATHS: [PathDef; 60] = [
     latency("single_node_read", Family::Read, read::SINGLE),
     latency("diagnostics", Family::Read, read::DIAGNOSTICS),
     latency("tree_rev", Family::Read, read::TREE_REV),
-    // The projection of C6: excluded until `GraphView` exists (`matrix::DEFERRED`).
+    // The projection of C6: excluded until `GraphView` exists (the `skip_reason` column of the grid).
     latency("project_outline", Family::Read, read::PROJECT),
     // Writes (P2): each kind at the `Process` and `Fsync` tiers.
     write_row(

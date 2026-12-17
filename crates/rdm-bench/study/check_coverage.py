@@ -17,6 +17,7 @@ It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
     reason that is not a fault. The faults are signature_mismatch, copy_dirty, child_failed...,
     and unsupported: ... (a cell that was never measured); ci_budget, memory... and the text given
     to `matrix --skip` are declared. --allow-unsupported accepts the named cells' unsupported rows
+  - a cell whose grid row has a `skip_reason` has only excluded rows carrying exactly that reason
   - an expected cell has fewer kept rows than its `runs` (the role's n of the grid's `runs` column;
     `--runs N` replaces it for every cell; per run location on windows), unless it is declared
     skipped as above
@@ -161,6 +162,13 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
                 problems.append(f"run_location {location} is not a pass of this cell: {label}")
         kept = [row for row in rows if row["excluded"] == "0"]
         skipped = all(declared_skip(row, allowed) for row in rows)
+        declared = (cell.get("skip_reason") or "").strip()
+        if declared:
+            # The grid says the cell is not run, and why: its rows must say the same.
+            wrong = sorted({row["exclusion_reason"] for row in rows if row["excluded"] != "1" or row["exclusion_reason"].strip() != declared})
+            if wrong:
+                problems.append(f"the grid declares {label} skipped for {declared!r}, its rows say {', '.join(wrong) or 'measured'}")
+            continue
         if not kept and not skipped:
             reasons = sorted({row["exclusion_reason"] for row in rows})
             problems.append(f"never measured: {label}; its rows are excluded for {', '.join(reasons)}")
