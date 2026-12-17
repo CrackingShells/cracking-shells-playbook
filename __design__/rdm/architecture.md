@@ -1,7 +1,8 @@
 # rdm — Architecture
 
 The design of `rdm`, the Rust core, MCP server and CLI that replace the `dirtree-rdm` script of the
-`managing-roadmaps` skill. Nothing is built yet. Points marked *provisional* are expected to move
+`managing-roadmaps` skill. Built so far: `rdm-schema` and `rdm-engine` (M1, the store) and the read-path
+redesign (PR #8, merged 2026-12-14); `rdm-mcp`, `rdm-cli` and the view are not. Points marked *provisional* are expected to move
 once code meets real hosts; points marked *suggestion* are left to the milestone that owns them; the
 rest stand unless implementation proves them wrong, and then this document changes together with
 the code. Decisions were taken with the maintainer on 2026-11-11. Amended on 2026-11-16 (A1 of the
@@ -12,7 +13,10 @@ spec-first milestone M0b. M0b settled it on 2026-11-16: status meanings in
 this document and those four differ, they win. Amended on 2026-11-25 (A2 of the meta-roadmap, M1):
 the store is flat and id-addressed, specified in [store.md](store.md), and the contracts M1 freezes
 (ids, campaign model, `MOVES`, operations, errors, links, version chain) are in
-[contracts.md](contracts.md). Where this document and those two differ, they win.
+[contracts.md](contracts.md). Where this document and those two differ, they win. Refreshed on 2026-12-17 against the code
+after the read-path redesign (`__reports__/m2-graph-engine/01-architecture_code_surfaces_v0.md`): §Concurrency
+describes the read path as built, and §Consumer handle states what each consumer process holds, *proposed* in
+`__reports__/m2-graph-engine/02-architecture_consumer_handle_v0.md` and awaiting Eliott's ruling.
 
 ## Executive Summary
 
@@ -75,7 +79,8 @@ graph TD
     ORD[order: waves, ready set, status FSM]
     VAL[validate]
     IO[interchange: markdown export, legacy import]
-    ST[store: canonical JSON, lock, intent record, revisions, cache]
+    ST[store: canonical JSON, lock, intent record, revisions, OS notifications]
+    SN[snapshot: shared derived file, lock-free readers]
   end
   MCP --> OPS
   CLI --> OPS
@@ -85,6 +90,9 @@ graph TD
   OPS --> ST
   IO --> ST
   ST --> FS[__roadmap__/campaign/nodes/*.json]
+  ST -->|publish under the lock| SN
+  MCP --> SN
+  CLI --> SN
 ```
 
 | Decision | Value |
@@ -109,7 +117,8 @@ __roadmap__/<campaign>/
   nodes/<id>.json           one file per node (root, directories, leaves), named by its id
   _amendments/<ulid>.json   one file per amendment, append-only
   _comments/<ulid>.json     one file per comment, append-only
-  .rdm/                     untracked: lock, holder.json, tmp/, intent/, cache/
+  .rdm/                     untracked: lock, holder.json, builder.lock, builder.json, tmp/, intent/,
+                            snapshot, .gitignore
 ```
 
 - **Flat and id-addressed** (Eliott, 2026-11-25). A node file holds its `name`
@@ -123,17 +132,19 @@ __roadmap__/<campaign>/
   collision. Comments and amendments keep ULIDs, which order them. Checks and references have no
   id. References between nodes hold ids, so they survive a rename or a move. Details in
   [store.md](store.md) §Ids and [contracts.md](contracts.md) §Id inventory.
-- **Sibling order** is a fractional key in base 62: an insert writes one file, and a rare rebalance
-  rewrites one parent's children. It is a position, not a dependency.
+- **Sibling order** is a fractional key in base 62, ties broken by id, so siblings sort by `(order, id)`:
+  an insert writes one file, and a rare rebalance rewrites one parent's children. It is a position, not a
+  dependency.
 - **Merge damage is reported, not refused.** A file that cannot be read alone (unparsable, a
   malformed id, a name that differs from its id, a newer format) fails `open`. Damage across files
   that a git merge leaves (an orphan, a cycle, a name collision, a second root) is loaded and
   reported, the nodes that do not trace back to the root are unvalidated, and writes that build on
   them are refused except repairs.
 - **Stored:** node prose, leaf status, steps, progress, per-leaf status history.
-- **Derived on every read, never stored:** directory status, the node table, the mermaid graph,
-  the progress table, waves, the ready set. Derived data cannot go stale, and a status change
-  never writes to an ancestor.
+- **Derived, never stored in a record:** directory status, the node table, the mermaid graph,
+  the progress table, waves, the ready set. A status change never writes to an ancestor. Derived
+  data may be cached in `.rdm/` (the snapshot), which is untracked, disposable and never a source of
+  truth: deleting it costs a rebuild, not a fact.
 - **One file per node and per amendment** keeps task branches in separate worktrees from touching
   the same file, so merges do not conflict.
 - **Canonical form:** fixed field order, two-space indent, LF, trailing newline. Multi-line prose is
@@ -199,8 +210,9 @@ sequenceDiagram
 
 The algorithm and its sources are in [store.md](store.md); in outline:
 
-- **Readers take no lock.** Every file is replaced whole, so a reader sees the old or the new
-  version, never a part.
+- **Readers take no lock to answer.** Every file is replaced whole, so a reader sees the old or the
+  new version, never a part. A snapshot reader takes the writer's lock only to bring the snapshot up to
+  files it found changed, and answers `stale` rather than wait past the lock timeout.
 - **Lock:** one operating-system advisory lock per campaign (`.rdm/lock`, the `fs4` crate), held
   only for the write window. The kernel releases it when a process dies, so there is no stale lock.
   A waiter retries for 5 s, then gets `Locked`, naming the holder from the advisory
@@ -221,17 +233,52 @@ The algorithm and its sources are in [store.md](store.md); in outline:
   automatically.
 - **Retries:** a write may carry an `op_id`; the store keeps an index of the ids its records carry
   and, under the lock, returns the first result instead of writing again.
-- **Hot cache:** a long-lived server keeps the decoded campaign, checks every file's identity,
-  mtime and size on each read (git's racily-clean rule for edits within one tick) and writes
-  through. It is never the source of truth.
+- **The read path** (read-path redesign, approved 2026-12-11; [store.md](store.md) §Cache and §Snapshot).
+  A handle asks the OS which files changed (FSEvents, inotify, `ReadDirectoryChangesW`) and re-reads
+  only those; when the OS may have lost a change it checks the node files instead, and a git operation
+  triggers one verification of the history files. Every write publishes `.rdm/snapshot`, one derived
+  file that other processes answer from with positional reads and no store of their own
+  (`SnapshotReader`). The full walk of every file survives only as `read_verified`, the diagnostics
+  call. On macOS a cached read sees an outside change once FSEvents delivers it, about 12 ms
+  (Eliott, 2026-12-10).
+- **Measured at 16 000 nodes x 10x history:** 30 reader processes serve 4 989 (Windows) to 386 792
+  (Linux) reads/s in 0.3 to 0.5 GB; a full store holds about 1 GB and opens in 4 s (Linux) to 207 s
+  (Windows); a write costs 151 to 652 ms and grows with the campaign. Sources in
+  `__reports__/m2-graph-engine/02-architecture_consumer_handle_v0.md` §1.
 - **Worktrees are separate copies.** A lock in one worktree does not coordinate with another.
   Status written on a task branch reaches the coordinator when that branch merges. The coordinator
   records `ongoing` in its own tree when it dispatches a leaf.
 
+## Consumer handle (*proposed*, 2026-12-17)
+
+Each agent runs its own `rdm-mcp` process, a human its own `rdm` process, and both read and write. The
+read path made readers cheap, but every write still needs a full store, so a server that holds one per
+process would hold about 29 GB for 30 agents at 16 000 x 10x and wait 4 to 207 s for its first answer.
+The proposal, awaiting Eliott's ruling (decisions D1 to D4 of
+`__reports__/m2-graph-engine/02-architecture_consumer_handle_v0.md`):
+
+- **Every consumer process holds a snapshot handle and no store.** Projections, diagnostics and writes
+  are served from `.rdm/snapshot`; a process holds the reader's table and buffer (7.6 to 10.1 MB measured)
+  and, during a write, an overlay of the nodes it touches.
+- **One view, two backings.** Projections and validation are functions over a `GraphView` (node columns,
+  children in `(order, id)`, parent chain, bundles, referrers, op lookup). The snapshot backs it for
+  consumers; a `Store` backs it for the cold build, `read_verified` and the fallback, and is the oracle of
+  the snapshot backing.
+- **Writes over an overlay.** A write keeps the algorithm of [store.md](store.md) (lock, recover, replay,
+  touched files read from disk, revisions, apply, check, plan, intent, effects, publish); its working
+  state is an overlay over the snapshot's columns, not a cloned campaign, and each validation rule
+  declares the scope it reads, so "no write adds a defect" is checked over what the write touched. A
+  batch accumulates its ops in one overlay.
+- **Lines.** No consumer materialises a campaign outside a cold build, a verification or a counted
+  fallback; a write and a projection have no history term; a projection served from the snapshot
+  equals the same projection from a cold store; a store-free write leaves the same files and snapshot
+  as a store write.
+
 ## Graph operations
 
 - **Load and validate** a whole campaign, returning diagnostics with a stable code, a severity, a
-  path and a JSON pointer.
+  path and a JSON pointer. As built by M1 a diagnostic is `{file, rule, detail}`, with the code from
+  `Rule::code()`; M2a adds the severity and the pointer, and the snapshot stores them.
 - **Order.** The wave of a leaf is its depth, shown as `level`. A leaf is ready when it is
   `planned` and every leaf that holds it back is `done` or `cancelled`. The rule is scoped
   (Eliott, 2026-11-16): an unfinished leaf holds back only the deeper leaves under its own
@@ -269,7 +316,9 @@ stateDiagram-v2
   A directory's status is derived from its leaves. **Finished nodes:** a `done` or `cancelled` node
   accepts every edit, with a non-blank reason; each is flagged as a correction and counted. Every content edit to a `planned`, `ongoing` or `paused` node carries an
   amendment description.
-- **Primitives:** add, remove (subtree), set field, rename, move to another parent.
+- **Primitives,** as built by M1: `create`, `replace` (a whole node against its `rev`, which is how a
+  field is set), `move_node` (rename, reorder or move to another parent), `delete_subtree` (against its
+  subtree revision), `comment`, and `batch` of these; `recover` finishes a write left behind.
 - **Composites,** each expanding to primitives: wrap siblings in a new level, unwrap a level, split
   a leaf, merge leaves, promote a leaf to a directory, reorder steps, "run X after Y" (expressed as
   depth edits, with candidate plans ranked by nodes moved).
@@ -281,7 +330,7 @@ stateDiagram-v2
 ## Tool surface (suggestion)
 
 M4 decides the final list. Fixed: a small set in a deterministic order; every call names its
-campaign path; the amendment rule; a text summary plus `structuredContent` with an `outputSchema`
+campaign path; every tool is served by the handle of §Consumer handle; the amendment rule; a text summary plus `structuredContent` with an `outputSchema`
 on every tool; read tools marked read-only; no tool requires user interaction.
 
 | Tool | Kind | Purpose |
@@ -331,11 +380,11 @@ receives the same data as text and structured content.
 | I3 | A write cut at any point leaves a campaign that loads, and recovery takes it to the state before or after the write. No write adds a defect that `open` reports. |
 | I4 | A write based on a stale revision is refused and changes nothing. |
 | I5 | Every content or structure edit produces exactly one amendment with a non-empty description. Status, progress, criterion marks and comments never do. A content edit of a finished node needs a reason and is a correction. |
-| I6 | Derived data is never stored. |
+| I6 | Derived data is never stored in a record. A cache of it lives in `.rdm/`, untracked and disposable. |
 | I7 | A node's `id` never changes; a rename or move rewrites that node's file only, and its descendants' paths change because they are derived. |
 | I8 | The move to `done` is allowed only when every step is done with its commit recorded and every success gate is `met`; the move to `ongoing` needs every pre-condition `met`, an override of the ready set included. Both are checked at the move, and every change of a criterion mark leaves a `mark` record. A directory is `done` only when its leaves are finished and its own gates are met. A stored `done` leaf has every step done (a leaf imported from legacy markdown has no commit SHA, and keeps its legacy count in `progress.commits`). A legacy `done` node with an unmet criterion is imported as it is, and `validate` reports it as an error to reconcile. |
 | I9 | Deleting finished work, or moving ongoing work, needs an explicit acknowledgement. Reopening done work needs a reason and is counted as a correction. |
-| I10 | A cached read returns what a cold read would at that moment; every call names its campaign. |
+| I10 | A cached read returns what a cold read would at that moment, on macOS once FSEvents has delivered the change (about 12 ms); a snapshot answer equals the store's or carries `stale`; every call names its campaign. |
 | I11 | No tool requires user interaction, and no read tool writes. |
 | I12 | A reader never drops a field it does not know, and reports each one as a warning. |
 
@@ -382,6 +431,7 @@ receives the same data as text and structured content.
 | A file rename fails on Windows while another program holds the target open | Retry on sharing violations with backoff; the `replace_while_target_open` guard on a Windows runner |
 | A git merge leaves a cycle, an orphan or a name collision without a conflict | `open` reports each defect with its file and rule; writes on the damaged part are refused except repairs |
 | A consumer grows logic | I2 as a test: the same input through both consumers |
+| A consumer materialises the campaign (about 1 GB and a 4 to 207 s open per process at 16 000 x 10x) | §Consumer handle; a memory cell of 30 processes on three hosts |
 | The graph view grows past a small bundle | M0 measured 279 to 286 KB, about 234 KB of it ext-apps with zod. Size budget in CI; a hand-written bridge if the Apps client library is heavy |
 | A binary is overwritten in place on macOS | The kernel kills it with SIGKILL. Install to a new inode (`rm` then `cp`) |
 | A restructure silently reorders work | Impact analysis and acknowledgements (I9) |
@@ -392,8 +442,8 @@ receives the same data as text and structured content.
 ## Deliberately open
 
 Decided by the milestone that owns it: the exact graph operation set above the store primitives
-and its error codes (M2); whether a cross-worktree claim hint is worth having
-(M2); markdown layout of the export and what the importer does with invalid input (M3); tool names,
+and its error codes (M2); the consumer handle and the snapshot layout that serves it (proposed above,
+M2); whether a cross-worktree claim hint is worth having (M2); markdown layout of the export and what the importer does with invalid input (M3); tool names,
 count and output budgets (M4); CLI verbs and output style (M5); layout and refresh of the view
 (M6); the launch, the release order and binary targets (M7); what the skill says and which
 references survive (M8).
