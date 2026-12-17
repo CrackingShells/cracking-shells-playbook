@@ -11,6 +11,8 @@
 - ⬜ [static] The leaf built only its rows of R01 §4; any other symbol is an entry of R01's deviation log, dated and agreed by the coordinator. The leaf report gives lines added and removed
 - ⬜ [run] The guards of R01 §8.2 listed as unchanged pass unmodified
 - ⬜ [run] O2 still passes, and went red against a mutant that replays the undo log oldest first
+- ⬜ [run] A refused batch leaves no file behind even when the plan fails part-way: a guard where a create collides with a file an external writer made after the lock was taken, red on today's `apply_plan` (found by `refusal_fix`, 2026-12-18), green after; recovery of that intent record is checked in the same guard
+- ⬜ [run] Delete X then create X in one batch stays refused with `duplicate_id` before any file is written (the committed case in `tests/oracles.proptest-regressions` stays green); supporting it instead requires the plan to order the delete first, recorded as a deviation
 - ⬜ [run] O3 (`scoped_equals_whole`) passes, and went red against a mutant that drops one rule from `is_structural`
 - ⬜ [run] The read-set guard passes, and went red against two mutants: validating only the touched files, and recovery not appending to the journal
 - ⬜ [run] The op-cost rows replace, create, rename, move, comment, delete a leaf, batch of 10, refused create and dry run are `Green`

@@ -1003,3 +1003,14 @@ globs = [
     # reason"): the one home of a test helper tests/cells.rs and tests/seams.rs both need.
     "crates/rdm-bench/tests/common/mod.rs",
 ]
+
+[owner.refusal_fix]
+kind = "leaf"
+# Integration fix (2026-12-18): O2 found a refused batch that left files on disk; the cause was in
+# op_create, ahead of the engine_write leaf that later rewrites the refusal path. Integrated after
+# watch_removals, which owns write.rs at level 2.
+level = 3
+globs = [
+    "crates/rdm-engine/src/write.rs",
+    "crates/rdm-engine/tests/oracles.proptest-regressions",
+]
