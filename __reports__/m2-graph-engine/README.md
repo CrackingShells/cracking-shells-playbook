@@ -13,8 +13,12 @@ Planning and close-out reports for M2, the rdm graph engine, built as four slice
 - [02-architecture_consumer_handle_v0.md](02-architecture_consumer_handle_v0.md) (latest, 2026-12-17): what
   each MCP, CLI and view process holds. Writes from every agent would bring back a 1 GB store per process,
   so writes and projections are served from the snapshot with no store (H4), adding one M2 sub-milestone.
-  Proposed, awaiting decisions D1 to D4.
+  Proposed, awaiting decisions D1 to D4. Superseded by v1.
+- [02-architecture_consumer_handle_v1.md](02-architecture_consumer_handle_v1.md) (latest, 2026-12-17): the
+  write path is fixed first (phase A: undo log, maintained indexes, scoped rules, delta revisions, macOS
+  writes validating what they read), then the snapshot-served handle (phase B), both before M2a. The shared
+  server is weighed and not recommended. Awaiting decisions D1 to D5.
 
 ## Status
 
-A3 is applied on `feat/m2-graph-engine` (3943c79e, not pushed). `__design__/rdm/architecture.md` is refreshed against the code (2026-12-17), with the consumer handle marked as proposed. A4 is drafted from 01 and 02 once Eliott rules on D1 to D4; M2a starts after it.
+A3 is applied on `feat/m2-graph-engine` (3943c79e, not pushed). `__design__/rdm/architecture.md` is refreshed against the code (2026-12-17), with the consumer handle marked as proposed. A4 is drafted from 01 and 02 once Eliott rules on D1 to D5 of 02 v1; M2a starts after it.

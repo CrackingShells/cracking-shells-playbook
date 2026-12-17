@@ -16,7 +16,7 @@ the store is flat and id-addressed, specified in [store.md](store.md), and the c
 [contracts.md](contracts.md). Where this document and those two differ, they win. Refreshed on 2026-12-17 against the code
 after the read-path redesign (`__reports__/m2-graph-engine/01-architecture_code_surfaces_v0.md`): §Concurrency
 describes the read path as built, and §Consumer handle states what each consumer process holds, *proposed* in
-`__reports__/m2-graph-engine/02-architecture_consumer_handle_v0.md` and awaiting Eliott's ruling.
+`__reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md` and awaiting Eliott's ruling.
 
 ## Executive Summary
 
@@ -244,7 +244,7 @@ The algorithm and its sources are in [store.md](store.md); in outline:
 - **Measured at 16 000 nodes x 10x history:** 30 reader processes serve 4 989 (Windows) to 386 792
   (Linux) reads/s in 0.3 to 0.5 GB; a full store holds about 1 GB and opens in 4 s (Linux) to 207 s
   (Windows); a write costs 151 to 652 ms and grows with the campaign. Sources in
-  `__reports__/m2-graph-engine/02-architecture_consumer_handle_v0.md` §1.
+  `__reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md` §1.
 - **Worktrees are separate copies.** A lock in one worktree does not coordinate with another.
   Status written on a task branch reaches the coordinator when that branch merges. The coordinator
   records `ongoing` in its own tree when it dispatches a leaf.
@@ -255,8 +255,12 @@ Each agent runs its own `rdm-mcp` process, a human its own `rdm` process, and bo
 read path made readers cheap, but every write still needs a full store, so a server that holds one per
 process would hold about 29 GB for 30 agents at 16 000 x 10x and wait 4 to 207 s for its first answer.
 The proposal, awaiting Eliott's ruling (decisions D1 to D4 of
-`__reports__/m2-graph-engine/02-architecture_consumer_handle_v0.md`):
+`__reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md`):
 
+- **The write path becomes incremental first** (Eliott, 2026-12-17: fixed before M2 goes on). An undo log
+  replaces the clone of the campaign, maintained indexes replace the full re-derivation after each op,
+  each validation rule declares the scope it reads, `tree_rev` and `subtree_rev` are updated by delta,
+  and a macOS write validates the files it read instead of checking every node file.
 - **Every consumer process holds a snapshot handle and no store.** Projections, diagnostics and writes
   are served from `.rdm/snapshot`; a process holds the reader's table and buffer (7.6 to 10.1 MB measured)
   and, during a write, an overlay of the nodes it touches.
