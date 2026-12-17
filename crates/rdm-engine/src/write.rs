@@ -415,7 +415,13 @@ impl Store {
             }
         };
         // 1. Take the lock. 2. Recover. The guard releases the lock on every return.
-        let _lock = self.lock_migrated()?;
+        // A dry run writes nothing, so it takes the plain lock: the migration waits for the first
+        // real write.
+        let _lock = if dry_run {
+            self.lock()?
+        } else {
+            self.lock_migrated()?
+        };
         // The instant the entries this write publishes count as read at (`store.md`, §Cache).
         let began = std::time::SystemTime::now();
         self.ignore_scratch()?;

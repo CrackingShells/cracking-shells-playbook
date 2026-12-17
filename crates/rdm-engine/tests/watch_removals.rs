@@ -378,3 +378,153 @@ fn a_notified_refresh_makes_no_node_check_beside_hard_linked_nodes() {
     });
     assert!(listed(&mut cache, 41) && !listed(&mut cache, 40));
 }
+
+/// The handle that migrates is the one that watches: after its own first write has republished
+/// the legacy records, the removal of one behind it is seen, and a read with nothing to do after
+/// that is right. (Guards `changed_unreported` in `lock_migrated`.)
+#[test]
+fn the_handle_that_migrates_stops_listing_a_legacy_removal() {
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    an_old_engines_rdm(&disk);
+    let nodes = family();
+    publish_by_link(&disk, &nodes);
+    let mut cache = handle(&disk.root);
+    after_delivery(&mut cache);
+    assert!(listed(&mut cache, 31));
+    cache
+        .create(req(
+            Some("migrate"),
+            None,
+            CreateOp {
+                node: leaf_n(50, "migrator", 2, "m"),
+                position: None,
+            },
+        ))
+        .unwrap();
+    after_delivery(&mut cache);
+    for node in &nodes {
+        std::fs::remove_file(disk.root.join(node_file(node.id()))).unwrap();
+    }
+    after_delivery(&mut cache);
+    assert!(
+        [30, 31, 32].iter().all(|&n| !listed(&mut cache, n)),
+        "the migrating handle still lists a removed legacy node"
+    );
+    let mut cold = handle(&disk.root);
+    assert_eq!(
+        cache.read().unwrap().campaign(),
+        cold.read().unwrap().campaign()
+    );
+    assert_eq!(
+        cache.read().unwrap().campaign(),
+        cold.read().unwrap().campaign()
+    );
+}
+
+/// A dry run writes nothing: in a legacy directory it leaves every record's inode and the marker
+/// absent.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_dry_run_migrates_nothing() {
+    use rdm_schema::ops::{BatchOp, Op};
+    use std::os::unix::fs::MetadataExt;
+    let disk = Disk::with(&base());
+    an_old_engines_rdm(&disk);
+    publish_by_link(&disk, &family());
+    let inodes = || -> Vec<u64> {
+        [1, 2, 30, 31, 32]
+            .iter()
+            .map(|&n| {
+                std::fs::metadata(disk.root.join(node_file(&nid(n))))
+                    .unwrap()
+                    .ino()
+            })
+            .collect()
+    };
+    let before = inodes();
+    let mut writer = handle(&disk.root);
+    writer
+        .batch(req(
+            Some("dry"),
+            None,
+            BatchOp {
+                expected_tree_rev: None,
+                ops: vec![Op::Create(CreateOp {
+                    node: leaf_n(61, "dry", 2, "d"),
+                    position: None,
+                })],
+                dry_run: true,
+            },
+        ))
+        .unwrap();
+    assert_eq!(before, inodes(), "a dry run republished a record");
+    assert!(!disk.root.join(".rdm").join("publish-form.2").exists());
+}
+
+/// Crash safety of the migration, through the recording file system: every prefix of its effects
+/// leaves every record with its original bytes, and the marker only once the last was republished.
+#[cfg(target_os = "macos")]
+#[test]
+fn every_prefix_of_a_migration_keeps_every_record_and_marks_only_when_whole() {
+    use rdm_engine::fs::{Effect, RecordingFs, replay_prefix};
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    an_old_engines_rdm(&disk);
+    publish_by_link(&disk, &family());
+    let records = |root: &Path| -> Files {
+        files_of(root)
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with(".rdm"))
+            .collect()
+    };
+    let original = records(&disk.root);
+    let start = tempfile::tempdir().unwrap();
+    copy_tree(&disk.root, &start.path().join("demo"));
+    let rec = Arc::new(RecordingFs::new(&disk.root));
+    let mut writer = CachedCampaign::open(
+        &disk.root,
+        &name("demo"),
+        Options {
+            fs: rec.clone(),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let skip = rec.effects().len();
+    writer
+        .create(req(
+            Some("w"),
+            None,
+            CreateOp {
+                node: leaf_n(70, "w", 2, "w"),
+                position: None,
+            },
+        ))
+        .unwrap();
+    let log = rec.effects()[skip..].to_vec();
+    let marker_at = log
+        .iter()
+        .position(|e| matches!(e, Effect::Rename { to, .. } if to.ends_with("publish-form.2")))
+        .expect("the migration publishes the marker");
+    assert!(
+        marker_at > original.len(),
+        "every record is republished before the marker"
+    );
+    for k in 0..=marker_at + 1 {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("demo");
+        copy_tree(&start.path().join("demo"), &root);
+        replay_prefix(&log, k, &root).unwrap();
+        assert_eq!(records(&root), original, "prefix {k}: a record changed");
+        assert_eq!(
+            root.join(".rdm").join("publish-form.2").exists(),
+            k > marker_at,
+            "prefix {k}: the marker is there only once the migration is whole"
+        );
+    }
+}

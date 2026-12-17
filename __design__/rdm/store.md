@@ -451,7 +451,8 @@ closes it.
   `.rdm/` that was already there. A crash
   leaves no marker and the next writer redoes it. **Bound: readers never write.** A handle that only reads, opened
   before any writer migrated a legacy directory, still misses the removal of a legacy node until it is reopened or a
-  writer has migrated; `read_verified` is exact. **A working directory an old engine wrote whose `.rdm/` was then deleted by hand keeps its legacy
+  writer has migrated; `read_verified` is exact. The migration cannot tell a symlink from a file (`Fs` offers no file type, and none was added): a record file that is a symlink becomes a regular file with the bytes it pointed to.
+  **A working directory an old engine wrote whose `.rdm/` was then deleted by hand keeps its legacy
   names unhealed**: the engine takes the missing `.rdm/` for its own start. Where the exclusive rename is unsupported (Windows, a volume that
   refuses it) a new record still goes by hard link and macOS-style loss does not apply there, because ReadDirectoryChangesW
   and inotify report every unlink; only a macOS volume that refuses `RENAME_EXCL` keeps the loss for the nodes it creates.

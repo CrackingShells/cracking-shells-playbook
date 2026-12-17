@@ -384,6 +384,15 @@ impl Fs for GenFs {
         Ok(())
     }
 
+    /// The exclusive rename, as the engine publishes a new record: the target is learned and the
+    /// staged name forgotten. `Unsupported` where `RealFs` has none, and the engine links.
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename_new(from, to)?;
+        self.learn(to);
+        self.forget(from);
+        Ok(())
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.inner.remove_file(path)?;
         self.forget(path);
