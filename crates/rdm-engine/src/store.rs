@@ -199,6 +199,8 @@ pub struct Store {
     pub(crate) entries: Entries,
     /// What the last recovery did, kept until the next one.
     pub(crate) last_recovered: Option<crate::write::Recovered>,
+    /// The publish-form marker was seen or written: no later lock looks for it again.
+    pub(crate) publish_form_seen: bool,
     /// The pages of the snapshot this handle replaced lately.
     pub(crate) pool: crate::snapshot::Pool,
 }
@@ -236,6 +238,7 @@ impl Store {
             state,
             entries,
             last_recovered: None,
+            publish_form_seen: false,
             pool: crate::snapshot::Pool::default(),
         })
     }

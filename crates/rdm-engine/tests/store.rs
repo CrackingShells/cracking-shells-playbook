@@ -942,7 +942,7 @@ fn new_files(
 fn move_writes_one_file_and_keeps_ids() {
     let mut nodes = base();
     nodes.push(dir_n(10, "inner", Some(2), "t"));
-    let disk = Disk::new().current_form();
+    let disk = Disk::new();
     disk.write_all(&nodes);
     let rec = Arc::new(RecordingFs::new(&disk.root));
     let mut store = CachedCampaign::open(
@@ -1390,7 +1390,7 @@ fn published(effects: &[Effect]) -> Vec<String> {
 fn write_order_follows_the_three_rules() {
     let mut nodes = base();
     nodes.push(leaf_n(6, "child", 5, "V"));
-    let disk = Disk::new().current_form();
+    let disk = Disk::new();
     disk.write_all(&nodes);
     let rec = Arc::new(RecordingFs::new(&disk.root));
     let mut store = CachedCampaign::open(

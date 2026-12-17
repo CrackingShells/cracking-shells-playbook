@@ -70,6 +70,12 @@ fn publish_by_engine(root: &Path, nodes: &[Node]) {
     }
 }
 
+/// What an old engine left in a working directory: `.rdm/` exists, without the marker the engine
+/// writes when it makes `.rdm/` itself. Only such a directory is migrated.
+fn an_old_engines_rdm(disk: &Disk) {
+    std::fs::create_dir_all(disk.root.join(".rdm")).unwrap();
+}
+
 /// A writer's first write in the working directory, which is what migrates legacy nodes: the
 /// handle creates a leaf of its own and is dropped.
 fn a_writer_migrates(root: &Path) {
@@ -117,6 +123,7 @@ fn a_removed_node_leaves_every_handle() {
                 std::fs::create_dir_all(disk.root.join(dir)).unwrap();
             }
             let nodes = family();
+            an_old_engines_rdm(&disk);
             if matches!(published, Published::LinkedBeforeOpen) {
                 publish_by_link(&disk, &nodes);
             }
@@ -187,6 +194,7 @@ fn a_reader_only_handle_misses_a_legacy_removal_until_a_writer_migrates() {
         std::fs::create_dir_all(disk.root.join(dir)).unwrap();
     }
     let nodes = family();
+    an_old_engines_rdm(&disk);
     publish_by_link(&disk, &nodes);
     let mut cache = handle(&disk.root);
     after_delivery(&mut cache);
@@ -214,6 +222,7 @@ fn a_reader_only_handle_misses_a_legacy_removal_until_a_writer_migrates() {
 fn the_first_writer_migrates_once_and_a_missing_marker_is_redone() {
     use std::os::unix::fs::MetadataExt;
     let disk = Disk::with(&base());
+    an_old_engines_rdm(&disk);
     publish_by_link(&disk, &family());
     let inode = |n: u32| {
         std::fs::metadata(disk.root.join(node_file(&nid(n))))
@@ -240,6 +249,50 @@ fn the_first_writer_migrates_once_and_a_missing_marker_is_redone() {
     publish_by_engine(&disk.root, &[leaf_n(52, "redo", 2, "o")]);
     assert_ne!(migrated, inode(31), "no marker, so it is redone");
     assert!(marker.exists());
+}
+
+/// A working directory without `.rdm/` is started by this engine: its first write makes `.rdm/`
+/// and the marker together and republishes nothing, so it costs the renames of the write itself
+/// and no more than the same write in a directory that already has the marker.
+#[test]
+fn a_directory_without_rdm_gets_the_marker_at_its_first_write_and_migrates_nothing() {
+    let renames = |marked: bool| {
+        let disk = Disk::with(&base());
+        publish_by_link(&disk, &family());
+        if marked {
+            std::fs::create_dir_all(disk.root.join(".rdm")).unwrap();
+            std::fs::write(disk.root.join(".rdm").join("publish-form.2"), b"2\n").unwrap();
+        }
+        let counting = Arc::new(CountingFs::new());
+        let fs: Arc<dyn Fs + Send + Sync> = Arc::clone(&counting) as Arc<dyn Fs + Send + Sync>;
+        let mut writer = CachedCampaign::open(
+            &disk.root,
+            &name("demo"),
+            Options {
+                fs,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        writer
+            .create(req(
+                Some("first"),
+                None,
+                CreateOp {
+                    node: leaf_n(60, "first", 2, "w"),
+                    position: None,
+                },
+            ))
+            .unwrap();
+        let marker = disk.root.join(".rdm").join("publish-form.2");
+        assert!(marker.exists(), "the marker is there after the first write");
+        counting.snapshot().rename.calls
+    };
+    assert_eq!(
+        renames(false),
+        renames(true),
+        "the first write of a directory without .rdm/ republished records"
+    );
 }
 
 /// A read that finds nothing changed asks the file system nothing: no stat, no listing, no read.

@@ -161,18 +161,21 @@ impl Store {
     /// reader never sees a torn file. Readers never write, so a reader-only handle opened before
     /// any writer migrated still misses the removal of a legacy node (`store.md`, Notification).
     /// Other platforms report every unlink and need none. Says whether it republished a file.
-    fn migrate_publish_form(&self) -> Result<bool, StoreError> {
+    fn migrate_publish_form(&mut self) -> Result<bool, StoreError> {
         if !cfg!(target_os = "macos") {
             return Ok(false);
         }
         // The lock bypasses `Fs` (`lock.rs`), and so does this check: it is a stat of one name per
         // write, no row of the signature of a write.
-        let marker = layout::publish_form_marker_path(&self.root);
-        if std::fs::symlink_metadata(&marker).is_ok() {
+        if self.publish_form_seen {
             return Ok(false);
         }
-        let fs = self.fs();
-        let tier = self.options.durability;
+        let marker = layout::publish_form_marker_path(&self.root);
+        if std::fs::symlink_metadata(&marker).is_ok() {
+            self.publish_form_seen = true;
+            return Ok(false);
+        }
+        let (fs, tier) = (self.fs(), self.options.durability);
         let tmp = layout::tmp_dir(&self.root);
         let mut republished = false;
         for kind in [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment] {
@@ -218,6 +221,7 @@ impl Store {
         }
         publish::put(fs, &marker, &tmp, b"2\n", tier)
             .map_err(|e| io_error(layout::PUBLISH_FORM_MARKER_NAME, &e))?;
+        self.publish_form_seen = true;
         Ok(republished)
     }
 

@@ -257,16 +257,6 @@ impl Disk {
         Self { _tmp: tmp, root }
     }
 
-    /// Marks the directory as published in the current form (`.rdm/publish-form.2`), so that a
-    /// test that records the effects of a write does not see the one-time migration of its
-    /// fixture, which `watch_removals` is where it is guarded.
-    #[allow(dead_code)]
-    pub fn current_form(self) -> Self {
-        std::fs::create_dir_all(self.root.join(".rdm")).unwrap();
-        std::fs::write(self.root.join(".rdm").join("publish-form.2"), b"2\n").unwrap();
-        self
-    }
-
     pub fn with(nodes: &[Node]) -> Self {
         let disk = Self::new();
         disk.write_all(nodes);

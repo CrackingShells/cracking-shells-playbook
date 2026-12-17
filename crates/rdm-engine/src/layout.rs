@@ -30,8 +30,9 @@ const GITIGNORE_FILE: &str = ".gitignore";
 /// name carries the form, so a later form is another name and a working directory marked with an
 /// older one is migrated again. Form 1 published a new record by hard link, whose later unlink
 /// macOS does not report (`store.md`, §Notification); form 2 is a record that came by rename,
-/// which is reported. The marker is written last, by the first writer that republished every
-/// record file by rename (`write.rs`, `migrate_publish_form`).
+/// which is reported. It is written when the engine makes `.rdm/` ([`make_rdm_dir`]), or, in a
+/// `.rdm/` that was there before, last, by the first writer that republished every record file by
+/// rename (`write.rs`, `migrate_publish_form`).
 pub(crate) const PUBLISH_FORM_MARKER_FILE: &str = "publish-form.2";
 const RECORD_EXT: &str = ".json";
 const NODES_DIR: &str = "nodes";
@@ -49,6 +50,27 @@ pub(crate) const INTENT_NAME: &str = ".rdm/intent";
 /// `.rdm/`, the directory of everything the store writes that is not a campaign record.
 pub(crate) fn rdm_dir(root: &Path) -> PathBuf {
     root.join(RDM_DIR)
+}
+
+/// Makes `.rdm/` if it is missing, the one place the store does, and when it makes it writes the
+/// publish-form marker ([`PUBLISH_FORM_MARKER_FILE`]) at once, before any record is published: a
+/// directory this engine started has no record published by hard link, so a fresh clone, a new
+/// worktree and a copy without `.rdm/` never migrate. Only a `.rdm/` that existed before this
+/// engine, without the marker, does. A crash between the mkdir and the marker costs a harmless
+/// migration later, and so does a marker that cannot be written (it is best effort). A missing
+/// root is an error and creates nothing.
+///
+/// # Errors
+/// The error of the `mkdir`, other than the directory being there.
+pub(crate) fn make_rdm_dir(root: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(rdm_dir(root)) {
+        Ok(()) => {
+            let _ = std::fs::write(publish_form_marker_path(root), b"2\n");
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// `.rdm/tmp/`: where a file is staged before it is published. Outside the directories the loader
