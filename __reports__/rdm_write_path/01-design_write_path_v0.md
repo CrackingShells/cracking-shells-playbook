@@ -6,13 +6,13 @@ topic: rdm_write_path
 date: 2026-12-17
 version: v0
 source: __reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md (D1 to D5 approved 2026-12-17)
-status: proposed
-decision-required: W1 to W6 and the three lines in section 9
+status: approved
+decided: W1 to W6 and the three lines in section 9, approved as proposed by Eliott on 2026-12-17
 ---
 
 ## What this means for the next step
 
-**This report is the single source the `rdm-write-path` campaign is cut from.** Every leaf builds only the rows of the symbol table (section 4) that name it, and its gate includes its deletion list (section 5). If a leaf finds it needs a symbol that is not in the table, it flags it to the coordinator, who records it in the deviation log (section 11). No leaf adds a helper quietly. The roadmap is authored after Eliott approves this report.
+**This report is the single source the `rdm-write-path` campaign is cut from.** Every leaf builds only the rows of the symbol table (section 4) that name it, and its gate includes its deletion list (section 5). If a leaf finds it needs a symbol that is not in the table, it flags it to the coordinator, who records it in the deviation log (section 11). No leaf adds a helper quietly. Eliott approved this report as proposed on 2026-12-17; the roadmap is `__roadmap__/rdm-write-path/`.
 
 **Writing the design against the code turned up four things that report 02 did not say. Each changes what gets built:**
 
@@ -25,7 +25,7 @@ decision-required: W1 to W6 and the three lines in section 9
 
 **Two of report 02's fixes already exist in part.** The reverse and op indexes have delta primitives: `ReverseIndex::replace_record` and `OpIndex::replace_node`, which `write_through` already calls. What is missing is a delta caller on the read-after-change path, where `Entries::build` rebuilds everything. `derived_views` is therefore smaller than planned.
 
-**Decisions for Eliott:** W1 to W6 (section 10), and the three lines marked "agreed" in section 9: the C2 non-inferiority margin, the C5 memory line and the C6 equivalence margin.
+**Decided (2026-12-17):** Eliott approved W1 to W6 (section 10) and the three lines marked "agreed" in section 9 as proposed: C2 δ = 0.10, C5 32 MB per process, C6 ε = ±10 %.
 
 ## 1. Current state, as the code stands at `a77e29eb`
 
@@ -314,7 +314,7 @@ A verifier searches for every symbol listed and expects none on the named path. 
 
 ### 9.2 The battery
 
-Each line is fixed before the data. "Agreed" lines need Eliott's number; the proposal is given.
+Each line is fixed before the data. Lines marked "agreed" were agreed by Eliott on 2026-12-17.
 
 | Question | Hypotheses | Test | Line |
 |:--|:--|:--|:--|
@@ -345,7 +345,7 @@ The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per 
   - a per-leaf progress column at each merge;
   - every outcome shown, nulls included.
 
-## 10. Eliott decides
+## 10. Eliott's decisions (approved as proposed, 2026-12-17)
 
 1. **W1, keyed relations, not slots.** Maintained relations are keyed by stored ids, names and order keys, in memory and in LAYOUT 4. This replaces report 02's "ids as dense indices". Cost: about 0.7 MB more at 16k. What it buys: equality and byte identity across histories.
 2. **W2, paths computed, not stored.** Depth, path and the validated set come from an O(d) ancestor walk, so a directory move or rename has no subtree term. This replaces report 02's DRed row.
@@ -357,28 +357,36 @@ The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per 
 
 ## 11. Roadmap handoff and deviation log
 
-**Tree,** to be authored with `dirtree-rdm` after approval. It is the plan's tree with W6 applied:
+**Tree,** authored with `dirtree-rdm` on 2026-12-17. It is the plan's tree with W6 applied and the two authoring entries of the deviation log below:
 
 ```
 rdm-write-path/
-  scaffold.md                                 L0
-  instruments/{bench_cells, oracles}.md       L1
-    baseline/{run_mac, run_dlb2, run_bicmsi, run_ci}.md      L2
-      findings_baseline/                      L3
-        {campaign_index, revisions, change_journal}.md       L4
-        engine/{engine_write, derived_views}.md              L5
-          rerun_a/{run_mac, run_dlb2, run_bicmsi, run_ci}.md L6
-            close_a/{findings_a, review_a}.md                L7
-              phase_b/{graph_view, snapshot_layout4, fair_lock}.md   L8
-                backing/snapshot_backing.md                  L9
-                  storefree/storefree_write.md               L10
-                    rerun_b/{run_mac, run_dlb2, run_bicmsi, run_ci}.md  L11
-                      final/{findings_report, review_b, knowledge_transfer}.md  L12
+  scaffold.md                                                     L0
+  instruments/{bench_cells, oracles, analysis_truth}.md           L1
+    baseline/{run_mac, run_dlb2, run_bicmsi, run_ci}.md           L2
+      phase_a/findings_baseline.md                                L3
+        build/{campaign_index, revisions, change_journal}.md      L4
+          engine/engine_write.md                                  L5
+            views/derived_views.md                                L6
+              rerun_a/{after_a_mac, after_a_dlb2, after_a_bicmsi, after_a_ci}.md   L7
+                close_a/{findings_a, review_a}.md                 L8
+                  phase_b/{graph_view, snapshot_layout4, fair_lock}.md             L9
+                    backing/snapshot_backing.md                   L10
+                      storefree/storefree_write.md                L11
+                        rerun_b/{after_b_mac, after_b_dlb2, after_b_bicmsi, after_b_ci}.md  L12
+                          final/{findings_report, review_b, knowledge_transfer}.md  L13
 ```
 
 `phase_b/` sits one level below `close_a/`, so phase B starts only after `findings_a` and `review_a` are done and Eliott has read them.
 
-**Deviation log.** Empty at v0. Each entry: date, leaf, symbol, why the table was wrong, who agreed.
+**Deviation log.** Each entry: date, leaf, symbol, why the table was wrong, who agreed.
+
+| Date | Leaf | Change | Why | Agreed |
+|:--|:--|:--|:--|:--|
+| 2026-12-17 | `derived_views` | one level below `engine_write` instead of its sibling | `State::apply` is extracted from `engine_write`'s `Store::commit` (4.6), so as siblings both would edit `store.rs` and `write.rs` and one would build on a function the other has not written | coordinator, at authoring |
+| 2026-12-17 | `analysis_truth` (new instrument leaf) | owns the C2(b) non-inferiority test, the C6(b) TOST and their known truth in `battery.py`, `simulate.py`, `truth.py` | 9.3 requires known truth before any real run, and no instrument leaf owned the analysis | coordinator, at authoring |
+| 2026-12-17 | `scaffold` | freezes `Inverse`, the mutators' signatures, `diagnostics()` as an iterator, `TreeRead`, `Scope`, the `ReverseIndex` move, `State.revisions` and the journal types | so the depth-4 leaves change disjoint files; bodies keep today's behaviour until their leaf | coordinator, at authoring |
+| 2026-12-17 | `change_journal`, `engine_write` | the journal's call sites (`Store::run`, `recover_locked`) move from `change_journal` to `engine_write` | `write.rs` is `engine_write`'s file; `change_journal` builds and tests the module alone | coordinator, at authoring |
 
 ## Evidence
 

@@ -11,9 +11,9 @@ with one PR to `main` when phase B is done.
   campaign is cut from. It holds the symbol table per leaf, the deletion lists, the software test plan (guards,
   probes, confirms culled) and the measurement plan (what the instruments and the baseline answer, the battery
   and its lines). It adds a change journal (macOS phantoms), computed paths, and one algorithm written against
-  `TreeRead` for both phases. Awaiting W1 to W6 and three lines.
+  `TreeRead` for both phases. W1 to W6 and the three lines approved as proposed on 2026-12-17.
 
 ## Status
 
-Proposed. The roadmap `__roadmap__/rdm-write-path/` and amendment A4 are authored after Eliott approves 01.
-No code yet.
+Approved (2026-12-17). The roadmap is `__roadmap__/rdm-write-path/`; amendment A4 to
+`__roadmap__/roadmap-mcp-rework/core/engine/` points M2a at it. No code yet.

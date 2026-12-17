@@ -1,0 +1,22 @@
+# After A run: dlb2
+
+**Goal**: The `after_a` dataset for dlb2 is measured, conforms to the study contract and covers every expected cell.
+**Pre-conditions**:
+- [ ] Every leaf above this level is `done`, and the tag `rdm-write-path-after-a` is cut on `feat/rdm-write-path`
+- [ ] `budget.py --emit-grid` projects this host's grid within its cap (dlb2 1 h); a projection over it went to Eliott, priced, and he agreed
+- [ ] The shipped masters' mtimes are at least 60 s older than the host clock (clock-skew preflight)
+**Success Gates**:
+- ⬜ [run] `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/write_path/after_a/dlb2/manifest.json` prints `RESULT=OK`
+- ⬜ [run] `uv run crates/rdm-bench/study/check_coverage.py --host dlb2 --data crates/rdm-bench/study/data/write_path/after_a/dlb2` finds every cell of `cells_expected.csv` for this host, each exclusion with its reason
+- ⬜ [run] `uv run crates/rdm-bench/study/seams.py --negative-control --host <host> --data <the profile-on dir> --data-off <the profile-off dir>` passes on this dataset
+- ⬜ [static] The run printed its projected duration before it started; projected and actual durations are recorded in the manifest
+- ⬜ [static] The release target dir and run copies this leaf created on the host are deleted; the masters stay for the next version
+**References**: [R01 §9](../../../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — the role of this run, the battery and the protocol; [read-path campaign, Gotchas](../../../../../../../../rdm-read-path/README.md) — hosts, sessions, load as a covariate, masters shipped once
+
+## Step 1: Run the matrix
+**Goal**: The grid runs on dlb2 and its CSVs are back in the repository.
+**Implementation Logic**:
+Role: guard: the confirmatory battery for C1 and C2 at the n agreed at `findings_baseline`. Grid: the C1 and C2 cells profile-off at the agreed n, and the profile-on stage grid. Load is recorded as a covariate, cell order randomized inside sessions, no idle gate; only our own heavy jobs are kept off the host during its matrix. Release build, profile-off for the battery cells and profile-on for the stage grid, both from the tag. A Sonnet subagent runs it over ssh, in a detached session. The matrix runs detached (`setsid nohup ... ; echo $? > run.exit`), so it survives the Mac sleeping; the wait re-arms on the `.exit` file. Every dlb2 command starts with `. ~/.cargo/env;`.
+**Deliverables**: `crates/rdm-bench/study/data/write_path/after_a/dlb2/runs.csv`, `stages.csv`, `throughput.csv`, `manifest.json`
+**Consistency Checks**: `uv run <designing-tests>/scripts/study_contract.py check crates/rdm-bench/study/data/write_path/after_a/dlb2/manifest.json` (expected: PASS)
+**Commit**: `test(rdm-bench): record the after_a write-path run on dlb2`
