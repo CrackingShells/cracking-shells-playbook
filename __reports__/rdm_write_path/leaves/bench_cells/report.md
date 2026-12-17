@@ -27,9 +27,13 @@ Rows: `cells_expected.csv` +58 (Mac +22, dlb2 +22, bic-msi +14); `cost_table.csv
 | `uv run --with pytest pytest crates/rdm-bench/study/test_budget.py` | PASS (11) |
 | `budget.py --emit-grid` reproduces `cells_expected.csv` | PASS (byte for byte, before and after) |
 | Per-cell smoke on the Mac, 160 nodes: the four unseen cells and `conc_procs_p30_w4` | PASS, `signature_ok=1`, writes recorded per second, `peak_rss_bytes` recorded |
-| `matrix` smoke + `check_coverage.py` on a tiny grid | see below |
+| `matrix --host mac --cells <tiny grid> --runs 3` (7 write cells at 160 x 1, plus `project_outline`) then `check_coverage.py --host mac --data <out> --cells <tiny grid>` | PASS: 0 failures over 6 sessions; `host=mac expected=8 rows=24 problems=0 warnings=0`; `project_outline` rows are excluded with `needs GraphView (graph_view)`, a declared skip |
 | `cargo test --workspace --features rdm-engine/profile --locked`, `cargo +1.88 check` | NOT RUN here (another worktree was running the profile gate on the same host) |
 | hygiene gate | NOT RUN (the coordinator runs it) |
+
+## Finding: a restored copy can leave a stale shared handle
+
+The first matrix smoke failed `write_refused_batch_10_process` right after `write_move_dir_process` in one session: `op 2 of the batch failed: not found: node n_...`. The shared handle a previous cell gives back still listed leaves of the subtree the restore had removed, and `prepare` took them as "the first leaves". Isolated `cell` runs and the integration test cannot show it (one cell per process). Fix: `prepare` keeps only leaves whose file exists. The stale listing itself (a removed directory subtree still in a handle's cache after `await_delivery`) is an engine or watcher question, not settled here: worth a look by the leaf that owns the cache, since a read cell could meet it too.
 
 ## Guards seen red
 
@@ -38,6 +42,7 @@ Mutant table.
 | Mutant | Commit | Failing test |
 |:--|:--|:--|
 | `write_batch_100_process` expects 99 puts instead of 100 | working tree, reverted | `cells::signature_of_every_cell_holds_on_a_small_campaign`: `write_batch_100_process: signature differs: create_dir_all: 202, 204; write_new: 101, 102; sync_file ...; rename: 100, 101` |
+| the shared-handle staleness above | found by the matrix smoke | none: no unit or integration test runs two write cells in one session (smoke only) |
 | a refused batch with no effect calls was pure (`is_pure` ignoring `Family::Write`) | found in development | `cells::a_registered_cell_is_pure_unless_it_changes_the_copy` (fix: write cells are never pure) |
 | row counts of the grid after adding cells | found in development | `matrix::the_grid_has_its_cells_per_host_and_build` |
 
