@@ -856,3 +856,193 @@ def test_load_cut_and_reference_are_the_hosts_90th_and_10th_percentiles():
     assert cell.load_slope == pytest.approx(0.1)
     assert cell.load_adj_point == pytest.approx(1e5 * np.exp(0.1 * 0.9))
     assert by_key(result)[("mac", "single_node_read", 1600, "median")].load_n_trimmed == 1
+
+
+# ---------------------------------------------------------------------------------------------
+# The write path: C1, C2, C6 (R01 section 9). Owner: analysis_truth.
+# Noise-free arms make the bootstrap interval a point, so each expected outcome is read off the line
+# by hand: the guard is that a margin is on the right side and the right scale, not the bootstrap.
+# ---------------------------------------------------------------------------------------------
+
+K_RUNS = 6
+
+
+def arm_of(value, n=K_RUNS):
+    """`n` identical runs, one cluster each."""
+    return np.full(n, float(value)), np.arange(n)
+
+
+def ni(test, ref, **kw):
+    return battery.noninferiority_log_ratio(*arm_of(test), *arm_of(ref), B=200, rng=[1], **kw)
+
+
+def tost(a, b, **kw):
+    return battery.tost_log_ratio(*arm_of(a), *arm_of(b), B=200, rng=[1], **kw)
+
+
+@pytest.mark.parametrize("ratio,outcome", [
+    (1.00, "support"), (1.05, "support"), (0.50, "support"),  # a cheaper arm is the good outcome: one-sided
+    (1.12, "evidence_against"), (3.0, "evidence_against"),
+])
+def test_noninferiority_is_one_sided_on_the_margin(ratio, outcome):
+    got = ni(1e6 * ratio, 1e6)
+    assert got.outcome.value == outcome, got
+    assert got.ratio == pytest.approx(ratio)
+    assert got.upper_margin == pytest.approx(1.10)
+
+
+def test_a_ratio_on_the_line_with_noise_is_inconclusive():
+    rng = np.random.default_rng(8)
+    a = 1.1e6 * np.exp(0.1 * rng.standard_normal(40))
+    b = 1e6 * np.exp(0.1 * rng.standard_normal(40))
+    got = battery.noninferiority_log_ratio(a, np.arange(40), b, np.arange(40), B=500, rng=[2])
+    assert got.lo < 1.10 < got.hi and got.outcome is battery.Outcome.INCONCLUSIVE
+
+
+def test_noninferiority_margin_is_delta_on_the_ratio():
+    assert ni(1.15e6, 1e6, delta=0.20).outcome is battery.Outcome.SUPPORT
+    assert ni(1.15e6, 1e6, delta=0.10).outcome is battery.Outcome.EVIDENCE_AGAINST
+
+
+@pytest.mark.parametrize("ratio,outcome", [
+    (1.00, "support"), (1.05, "support"), (0.95, "support"), (0.92, "support"),  # inside 1/1.1 .. 1.1
+    (0.905, "evidence_against"),  # below 1/1.1 = 0.9091: the margin is symmetric on the log scale, not 0.9
+    (1.12, "evidence_against"), (0.50, "evidence_against"),  # a much cheaper arm is not equivalent
+])
+def test_tost_needs_both_sides_inside_the_log_margin(ratio, outcome):
+    got = tost(1e6 * ratio, 1e6)
+    assert got.outcome.value == outcome, got
+    assert got.lower_margin == pytest.approx(1 / 1.10)
+
+
+def test_a_ratio_of_nan_or_too_few_clusters_is_never_a_pass():
+    few = battery.tost_log_ratio(*arm_of(1e6, 2), *arm_of(1e6, 2), B=200, rng=[1])
+    assert few.outcome is battery.Outcome.INCONCLUSIVE and few.n_clusters == 2
+
+
+def test_the_interval_of_a_ratio_holds_the_planted_one_across_noise():
+    rng = np.random.default_rng(5)
+    a = 1e6 * np.exp(0.1 * rng.standard_normal(40))
+    b = 1e6 * np.exp(0.1 * rng.standard_normal(40))
+    est = battery.log_ratio_ci(a, np.arange(40), b, np.arange(40), B=2000, rng=[3])
+    assert est.lo < 0.0 < est.hi and est.hi - est.lo < 0.2  # the arms share one median; 90 % half-width ~ 1.645 * 0.1 * 1.25 * sqrt(2/40)
+
+
+def write_cell(path, nodes, history, value_fn, host="mac", os="macos", n=K_RUNS, start=0):
+    """`n` runs of one cell, `value_fn(files)` ns each."""
+    files = nodes * FILES_PER_NODE[history]
+    return [run_row(start + i, path=path, nodes=nodes, history=history, host=host, os=os, median_ns=value_fn(files)) for i in range(n)]
+
+
+def judged(rows):
+    return battery.judge_write_path(dataset_of(rows), B=300, seed=1)
+
+
+def of(result, contract):
+    return [r for r in result.rows if r.contract == contract]
+
+
+def test_c1_reads_the_slope_against_one_tenth():
+    rows, i = [], 0
+    for exponent in (0.05, 0.2):
+        for nodes in (160, 500, 1600, 5000, 16000):
+            path = "write_replace_process" if exponent == 0.05 else "write_create_process"
+            rows += write_cell(path, nodes, 10, lambda f, e=exponent: 1e6 * (f / 1000.0) ** e, start=i)
+            i += K_RUNS
+    got = {r.cell: r for r in of(judged(rows), "C1")}
+    assert got["write_replace_process"].point == pytest.approx(0.05)
+    assert got["write_replace_process"].outcome is battery.Outcome.SUPPORT
+    assert got["write_create_process"].point == pytest.approx(0.2)
+    assert got["write_create_process"].outcome is battery.Outcome.EVIDENCE_AGAINST
+
+
+def test_c1_on_the_line_is_not_a_pass():
+    rows, i = [], 0
+    for nodes in (160, 500, 1600, 5000, 16000):
+        rows += write_cell("write_replace_process", nodes, 1, lambda f: 1e6 * (f / 1000.0) ** 0.1, start=i)
+        i += K_RUNS
+    (row,) = of(judged(rows), "C1")
+    assert row.point == pytest.approx(0.1) and row.outcome is not battery.Outcome.SUPPORT
+
+
+def test_c2a_reads_the_slope_over_op_count_against_one():
+    rows, i = [], 0
+    for exponent, host, os in ((0.6, "mac", "macos"), (1.3, "dlb2", "linux")):
+        for k in (1, 10, 100):
+            rows += write_cell(f"write_batch_{k}_process", 16000, 10, lambda f, k=k, e=exponent: 1e6 * k ** e, host=host, os=os, start=i)
+            i += K_RUNS
+    got = {r.host: r for r in of(judged(rows), "C2a")}
+    assert got["mac"].point == pytest.approx(0.6) and got["mac"].outcome is battery.Outcome.SUPPORT
+    assert got["dlb2"].point == pytest.approx(1.3) and got["dlb2"].outcome is battery.Outcome.EVIDENCE_AGAINST
+    assert got["mac"].line == 1.0
+
+
+def test_c2b_compares_refusal_and_dry_run_with_the_accepted_batch():
+    rows = []
+    for i, (path, ns) in enumerate((("write_batch_10_process", 1e6), ("write_refused_batch_10_process", 1.05e6), ("write_dryrun_batch_10_process", 1.3e6))):
+        rows += write_cell(path, 16000, 10, lambda f, ns=ns: ns, start=i * K_RUNS)
+    got = {r.cell.split(" ")[0]: r for r in of(judged(rows), "C2b")}
+    assert got["write_refused_batch_10_process"].outcome is battery.Outcome.SUPPORT
+    assert got["write_dryrun_batch_10_process"].outcome is battery.Outcome.EVIDENCE_AGAINST
+    assert got["write_dryrun_batch_10_process"].point == pytest.approx(1.3)
+
+
+def test_c2b_a_missing_arm_is_a_row_not_a_silence():
+    rows = write_cell("write_refused_batch_10_process", 16000, 10, lambda f: 1e6)
+    got = {r.cell.split(" ")[0]: r for r in of(judged(rows), "C2b")}
+    assert got["write_refused_batch_10_process"].outcome is battery.Outcome.INCONCLUSIVE
+    assert "no kept run" in got["write_refused_batch_10_process"].note
+
+
+def test_c6_projection_median_and_history_equivalence():
+    rows, i = [], 0
+    for history, ns in ((1, 2e6), (10, 2.1e6)):  # 5 % apart, inside 10 %; 2 ms under the 5 ms line
+        rows += write_cell("project_outline", 16000, history, lambda f, ns=ns: ns, start=i)
+        i += K_RUNS
+    result = judged(rows)
+    assert [r.outcome for r in of(result, "C6a")] == [battery.Outcome.SUPPORT] * 2
+    (b,) = of(result, "C6b")
+    assert b.point == pytest.approx(1.05) and b.outcome is battery.Outcome.SUPPORT
+    assert b.line == pytest.approx(1.10) and b.line_lo == pytest.approx(1 / 1.10)
+
+
+def test_c6a_line_depends_on_the_os():
+    rows = write_cell("project_outline", 16000, 1, lambda f: 20e6, host="bicmsi", os="windows")
+    rows += write_cell("project_outline", 16000, 1, lambda f: 20e6, host="mac", os="macos", start=K_RUNS)
+    got = {r.host: r for r in of(judged(rows), "C6a")}
+    assert got["bicmsi"].outcome is battery.Outcome.SUPPORT and got["bicmsi"].line == 50e6
+    assert got["mac"].outcome is battery.Outcome.EVIDENCE_AGAINST and got["mac"].line == 5e6
+
+
+def test_intersection_union_over_cells():
+    S, A, I = battery.Outcome.SUPPORT, battery.Outcome.EVIDENCE_AGAINST, battery.Outcome.INCONCLUSIVE
+    assert battery.iut_outcome([S, S, S]) is S
+    assert battery.iut_outcome([S, I, S]) is I
+    assert battery.iut_outcome([S, I, A]) is A
+    assert battery.iut_outcome([]) is I  # no cell is no support
+
+
+def test_a_contract_without_cells_is_inconclusive_in_the_verdicts():
+    result = judged(write_cell("project_outline", 160, 1, lambda f: 1e6))
+    assert result.verdicts()["C1"] is battery.Outcome.INCONCLUSIVE
+
+
+def test_the_judgement_does_not_depend_on_which_other_cells_exist():
+    one = write_cell("write_batch_10_process", 16000, 10, lambda f: 1e6)
+    one += write_cell("write_dryrun_batch_10_process", 16000, 10, lambda f: 1.3e6, start=K_RUNS)
+    extra = one + write_cell("project_outline", 1600, 1, lambda f: 1e6, start=2 * K_RUNS)
+    def pick(result):
+        return [r for r in of(result, "C2b") if "dryrun" in r.cell]
+
+    (a,), (b,) = pick(judged(one)), pick(judged(extra))
+    assert (a.lo, a.hi) == (b.lo, b.hi)
+
+
+def test_a_zero_median_is_an_inconclusive_row_with_a_note_not_a_crash():
+    rows, i = [], 0
+    for nodes in (160, 500, 1600, 5000, 16000):
+        rows += write_cell("write_replace_process", nodes, 1, lambda f: 1e6, start=i)
+        i += K_RUNS
+    rows[0] = {**rows[0], "median_ns": 0.0}
+    (row,) = of(judged(rows), "C1")
+    assert row.outcome is battery.Outcome.INCONCLUSIVE and "non-positive" in row.note

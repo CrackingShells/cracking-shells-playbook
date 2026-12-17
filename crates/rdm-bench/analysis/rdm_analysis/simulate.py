@@ -688,6 +688,106 @@ def simulate_robustness(planted, spread, seed, *, cells=None, runs_per_cell=None
 
 
 # ---------------------------------------------------------------------------------------------
+# The write-path scenarios (analysis_truth): C1, C2 and C6 planted at their lines or at the effect
+# ---------------------------------------------------------------------------------------------
+#
+# The same model as above (`_simulate`), over a grid of its own: the lab hosts, profile off, the cells the
+# write-path battery reads. A scenario plants one truth per contract and holds it in every cell:
+#
+#   C1   every write cell's slope of log cost on log files is `c1_slope` (0.1 is H0's boundary, 0 the effect);
+#   C2a  a batch's cost grows as k ** `c2a_slope` over its op count (1 is the boundary);
+#   C2b  a refusal or a dry run costs `c2b_ratio` x an accepted batch of ten ops (1.10 the boundary, 1 the effect);
+#   C6b  the projection of history 10 costs `c6b_ratio` x history 1 at the same nodes (1.10 the boundary, 1 the effect).
+#
+# History enters the model only through `files` (2 files per node at history 1, 13 at history 10), so the C6b
+# ratio is planted as the slope `ln(ratio) / ln(13 / 2)` of the projection cell. The variances are placeholders:
+# `spread` comes from the read-path data until the write-path baseline replaces it (see `truth.write_spreads`).
+
+WRITE_HOSTS = ("mac", "dlb2", "bicmsi")
+WRITE_SIZES = (160, 500, 1600, 5000, 16000)
+WRITE_C1_PATHS = ("write_replace_process", "write_create_process", "write_batch_10_process")
+WRITE_BASE_NS = 4e6  # an accepted batch of ten ops at the reference size
+WRITE_PROJECTION_NS = 2e6  # under the 5 ms line, so C6(a) is H1 in every scenario (its rate is a power only)
+WRITE_SCENARIO_FILES = "sim_write_null", "sim_write_effect"
+
+
+def write_stage_weights(t):
+    """Stage weights of a replace after a fraction `t` of the way from today's store (0) to the redesign (1).
+
+    A geometric blend, a placeholder for the stages of the versions the write path will measure (baseline, after A,
+    after B): it exists so the stage figures are rendered on the simulations before there is any real stage.
+    """
+    return {k: _WRITE_WEIGHTS_TODAY[k] ** (1.0 - t) * _WRITE_WEIGHTS_REDESIGN[k] ** t for k in _WRITE_WEIGHTS_TODAY}
+
+
+def write_scenario(name, *, c1_slope, c2a_slope, c2b_ratio, c6b_ratio, stage_t=0.0):
+    """One write-path scenario in the shape `_simulate` reads: the lab hosts, latency cells profile off, one
+    profiled cell (`write_replace_process`, 16k, history 10) whose stages are `write_stage_weights(stage_t)`."""
+    per_node = {"1": 2, "10": 13}
+    by_path = {p: c1_slope for p in WRITE_C1_PATHS}
+    base = {p: WRITE_BASE_NS * (0.7 if p == "write_create_process" else 1.0) for p in WRITE_C1_PATHS}
+    for k in (1, 100):
+        by_path[f"write_batch_{k}_process"] = c1_slope
+        base[f"write_batch_{k}_process"] = WRITE_BASE_NS * (k / 10.0) ** c2a_slope
+    for arm in ("write_refused_batch_10_process", "write_dryrun_batch_10_process"):
+        by_path[arm] = c1_slope
+        base[arm] = WRITE_BASE_NS * c2b_ratio
+    by_path["project_outline"] = float(np.log(c6b_ratio) / np.log(per_node["10"] / per_node["1"]))
+    base["project_outline"] = WRITE_PROJECTION_NS
+    return {
+        "origin": "simulated-null" if name == "sim_write_null" else "simulated-effect",
+        "generator": "fitted",
+        "ref_files": 3200,
+        "files_per_node": per_node,
+        "truth": {"C1": c1_slope, "C2a": c2a_slope, "C2b": c2b_ratio, "C6b": c6b_ratio},
+        "noise": {"spread": 0.15, "family": "student_t", "df": 4, "cluster_sd": 0.08},
+        "host_factor": {h: _HOST_FACTOR[h] for h in WRITE_HOSTS},
+        "slope": {"by_path": by_path},
+        "base_ns": base,
+        "profile_overhead": 0.01,
+        "planted_stat_ns": 50000,
+        "reads_per_s": {},
+        "throughput": {"window_s": 10, "writer_rate_per_s": 5.0},
+        "closure": 0.98,
+        "closure_sd": 0.004,
+        "stage_shares": {"write_replace_process": _shares(write_stage_weights(stage_t), 0.98)},
+    }
+
+
+def default_write_planted():
+    """What each simulated write-path dataset carries: the boundary of every H0 (`sim_write_null`), then the effect."""
+    return {
+        "sim_write_null": write_scenario("sim_write_null", c1_slope=0.1, c2a_slope=1.0, c2b_ratio=1.10, c6b_ratio=1.10, stage_t=0.0),
+        "sim_write_effect": write_scenario("sim_write_effect", c1_slope=0.0, c2a_slope=0.5, c2b_ratio=1.0, c6b_ratio=1.0, stage_t=1.0),
+    }
+
+
+def write_cells(runs=16):
+    """The cells of a write-path simulation, as rows of `cells_expected.csv`'s shape (`runs` runs per cell)."""
+    rows = []
+    for host in WRITE_HOSTS:
+        def add(path, nodes, history, build="off", n=runs, host=host):
+            rows.append({"host": host, "nodes": nodes, "history": history, "path": path, "build_profile": build, "runs": n})
+
+        for path in WRITE_C1_PATHS:
+            for history in (1, 10):
+                for nodes in WRITE_SIZES:
+                    add(path, nodes, history)
+        for path in ("write_batch_1_process", "write_batch_100_process", "write_refused_batch_10_process", "write_dryrun_batch_10_process"):
+            add(path, 16000, 10)
+        for nodes in (1600, 16000):
+            for history in (1, 10):
+                add("project_outline", nodes, history)
+        add("write_replace_process", 16000, 10, build="on", n=min(runs, 8))  # the stages' cell
+    return rows
+
+
+def simulate_write(planted, spread, seed, *, runs=16):
+    """The `runs` and `stages` tables of one write-path scenario (throughput is empty and not part of its manifest)."""
+    return _simulate(planted, spread, seed, write_cells(runs), None, 9, 1)
+
+
+# ---------------------------------------------------------------------------------------------
 # The writer and the command line
 # ---------------------------------------------------------------------------------------------
 
@@ -751,6 +851,15 @@ def main(argv=None):
         if manifest.name.startswith("manifest.sim_gain"):
             continue  # the gain pairs are not planted.json scenarios: `gain_truth --write-manifests` writes them
         scenario, origin, seed, declared = _declared(manifest)
+        if scenario in WRITE_SCENARIO_FILES:  # the write-path scenarios are code (`default_write_planted`), not planted.json
+            spec = default_write_planted()[scenario]
+            if spec["origin"] != origin:
+                raise SystemExit(f"{scenario}: the manifest says origin {origin}, the write scenario {spec['origin']}")
+            made = simulate_write(spec, args.spread, seed, runs=args.runs_per_cell or 16)
+            tables = {name: made[name] for name in declared}
+            write_dataset(tables, {name: args.out / declared[name].relative_to(SIMULATED_PREFIX) for name in declared})
+            print(f"{scenario}: {len(tables['runs']['run_id'])} runs -> {args.out / scenario}")
+            continue
         if scenario not in planted["scenarios"]:
             raise SystemExit(f"{manifest.name}: planted.json has no scenario {scenario!r}")
         spec = planted["scenarios"][scenario]

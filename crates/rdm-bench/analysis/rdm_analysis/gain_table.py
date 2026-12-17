@@ -233,6 +233,104 @@ def write_gain_table(rows: Sequence[GainRow], path: str | Path) -> None:
         writer.writerows([_format(getattr(r, name)) for name in HEADER] for r in rows)
 
 
+# ---------------------------------------------------------------------------------------------
+# Per stage: the probe of one leaf (analysis_truth)
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StageGainRow:
+    """One span of one profiled cell: its exclusive time before and after, and the gain with its interval.
+
+    The medians are of the per-run exclusive time of the span (a run's time in a span, summed over its rows);
+    they are kept beside the ratio because a span that vanished (median 0 after) has no ratio and is the finding.
+    """
+
+    os: str
+    host: str
+    path: str
+    nodes: int
+    history: int
+    run_location: str
+    stage: str
+    median_baseline_ns: float
+    median_redesign_ns: float
+    ratio: float
+    lo: float
+    hi: float
+    level: float
+    n_clusters_baseline: int
+    n_clusters_redesign: int
+    low_k: bool
+    note: str
+
+
+STAGE_HEADER = [f.name for f in fields(StageGainRow)]
+
+
+def _stage_cells(ds: Dataset) -> dict[tuple, np.ndarray]:
+    """Cells of `ds` that carry spans: the profiled (`on`) latency cells."""
+    return {k: rows for k, rows in ds.cells().items() if k[4] == "on" and not _is_throughput(k[1])}
+
+
+def stage_gain_rows(baseline: Dataset, redesign: Dataset, *, B: int = 10_000, seed: int = 0) -> list[StageGainRow]:
+    """One row per profiled cell and span of either dataset: the bootstrap of `gain_ci`, per span name.
+
+    The two datasets hold different runs, so each side is resampled on its own, exactly as for a whole run.
+    A span seen on one side only, or with a median of 0 on either, is a row with a note and no ratio.
+    """
+    for ds in (baseline, redesign):
+        if ds.stages is None:
+            raise ValueError(f"{ds.dataset_id}: no stages table: the per-stage gain needs profiled runs")
+    sides = []
+    for ds in (baseline, redesign):
+        names, matrix = battery._span_matrix(ds)
+        sides.append((ds, {str(n): i for i, n in enumerate(names)}, matrix, _stage_cells(ds)))
+    (bds, bidx, bmat, bcells), (rds, ridx, rmat, rcells) = sides
+    os_of: dict[str, str] = {}
+    for ds in (baseline, redesign):
+        for host in np.unique(ds.runs["host"]):
+            os_of.setdefault(str(host), str(ds.runs["os"][ds.runs["host"] == host][0]))
+    rows = []
+    for key in sorted(set(bcells) | set(rcells)):
+        host, path, nodes, history, _, location = key
+        brows, rrows = bcells.get(key), rcells.get(key)
+        for stage in sorted(set(bidx) | set(ridx)):
+            # a cell that exists on a side without this span times it at 0 there: the span did not run
+            vb = (bmat[brows, bidx[stage]] if stage in bidx else np.zeros(brows.size)) if brows is not None else None
+            vr = (rmat[rrows, ridx[stage]] if stage in ridx else np.zeros(rrows.size)) if rrows is not None else None
+            if (vb is None or not np.any(vb)) and (vr is None or not np.any(vr)):
+                continue  # the span is on neither side of this cell
+            nb = int(np.unique(bds.cluster[brows]).size) if brows is not None else 0
+            nr = int(np.unique(rds.cluster[rrows]).size) if rrows is not None else 0
+            mb = float(np.median(vb)) if vb is not None else float("nan")
+            mr = float(np.median(vr)) if vr is not None else float("nan")
+            fixed = {"os": os_of[host], "host": host, "path": path, "nodes": nodes, "history": history, "run_location": location,
+                     "stage": stage, "median_baseline_ns": mb, "median_redesign_ns": mr, "level": LEVEL,
+                     "n_clusters_baseline": nb, "n_clusters_redesign": nr}
+            empty = {"ratio": np.nan, "lo": np.nan, "hi": np.nan, "low_k": True}
+            if brows is None or rrows is None:
+                rows.append(StageGainRow(**fixed, **empty, note="redesign only: no baseline run" if brows is None else "baseline only: no redesign run"))
+            elif min(nb, nr) < battery.MIN_CLUSTERS:
+                rows.append(StageGainRow(**fixed, **empty, note=f"fewer than {battery.MIN_CLUSTERS} clusters on a side"))
+            elif not (mb > 0 and mr > 0):
+                which = "baseline" if not mb > 0 else "redesign"
+                rows.append(StageGainRow(**fixed, **empty, note=f"median 0 in the {which}: the span does not run there, no ratio"))
+            else:
+                stream = [seed, zlib.crc32("|".join(map(str, (*key, stage))).encode())]
+                est = gain_ci(vb, bds.cluster[brows], vr, rds.cluster[rrows], B=B, rng=stream)
+                rows.append(StageGainRow(**fixed, ratio=est.point, lo=est.lo, hi=est.hi, low_k=min(nb, nr) < battery.LOW_K, note=""))
+    return rows
+
+
+def write_stage_table(rows: Sequence[StageGainRow], path: str | Path) -> None:
+    """One CSV row per `StageGainRow`, empty fields where a span has no ratio."""
+    with open(path, "w", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(STAGE_HEADER)
+        writer.writerows([_format(getattr(r, name)) for name in STAGE_HEADER] for r in rows)
+
+
 def main(argv=None) -> int:
     """Write the gain table of a named pair of manifests (baseline first)."""
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.gain_table", description=main.__doc__)
@@ -241,10 +339,20 @@ def main(argv=None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--baseline-arm", default=None, help="read_setting of the baseline runs (default: every run)")
     parser.add_argument("--redesign-arm", default=None, help="read_setting of the redesign runs (default: every run)")
+    parser.add_argument("--per-stage", action="store_true", help="the gain of each span's exclusive time in the profiled cells, from the stages tables, instead of each cell's run time")
     parser.add_argument("--dataset", default="runs")
     parser.add_argument("--B", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.per_stage:
+        base, red = load.load_dataset(args.baseline, args.dataset), load.load_dataset(args.redesign, args.dataset)
+        if args.baseline_arm or args.redesign_arm:
+            parser.error("--per-stage reads the stages table, which an arm's copy of the runs drops: drop --baseline-arm and --redesign-arm")
+        stage_rows = stage_gain_rows(base, red, B=args.B, seed=args.seed)
+        write_stage_table(stage_rows, args.out)
+        made = [r for r in stage_rows if np.isfinite(r.ratio)]
+        print(f"{len(stage_rows)} spans, {len(made)} with a gain, {sum(r.low_k for r in made)} on few clusters -> {args.out}", file=sys.stderr)
+        return 0
     rows = gain_rows(load.load_dataset(args.baseline, args.dataset), load.load_dataset(args.redesign, args.dataset), baseline_arm=args.baseline_arm, redesign_arm=args.redesign_arm, B=args.B, seed=args.seed)
     write_gain_table(rows, args.out)
     made = [r for r in rows if np.isfinite(r.ratio)]

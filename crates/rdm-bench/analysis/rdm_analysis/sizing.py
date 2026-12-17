@@ -12,14 +12,18 @@ size, i.e. clusters per size.
 
 from __future__ import annotations
 
-from math import ceil, pi, sqrt
+import argparse
+import re
+from dataclasses import dataclass
+from math import ceil, log, pi, sqrt
+from pathlib import Path
 from statistics import NormalDist
 from typing import Literal, Sequence
 
 import numpy as np
 from scipy.stats import chi2
 
-from rdm_analysis import load
+from rdm_analysis import battery, load
 
 Kind = Literal["slope", "median", "throughput"]
 
@@ -121,3 +125,160 @@ def sensitivity_curve(
     width = np.array([[half_width(int(n), s, x=x, level=level) for n in runs] for s in spreads])
     floor = np.array([[min_detectable_slope(int(n), s, x=x, line=line, level=level, power=power) for n in runs] for s in spreads])
     return {"spread_ucl": spreads, "n": runs, "half_width": width, "min_detectable_slope": floor}
+
+
+# ---------------------------------------------------------------------------------------------
+# The write path: n per cell from a baseline manifest (R01 section 9.3). Owner: analysis_truth.
+# ---------------------------------------------------------------------------------------------
+#
+# `findings_baseline` runs the pilot, and this reads each cell's spread from it and prints n at the agreed lines.
+# The spread of a contract is the pooled standard deviation of the log per-run median over the cells the contract
+# compares (their variance pooled on `runs - cells` degrees of freedom), taken at its upper 95 % limit. A ratio
+# of two arms is sized as a median at `sqrt(2)` times that spread (two arms of n runs each). Two sizes are
+# printed per expected value: the read-path rule (half-width at most 10 % of the distance to the line) and the
+# n that clears the line with 80 % power at 5 % one-sided, which is the same rule at the fraction
+# z(0.95) / (z(0.95) + z(0.80)) of the distance.
+
+POWER_FRACTION = _z(0.95) / (_z(0.95) + _z(0.80))
+_BATCH = re.compile(r"^write_batch_(\d+)_process$")
+
+
+@dataclass(frozen=True)
+class CellSpread:
+    """One cell's spread: runs, clusters and the standard deviation of the log per-run median."""
+
+    host: str
+    path: str
+    nodes: int
+    history: int
+    runs: int
+    clusters: int
+    sd_log: float
+
+
+@dataclass(frozen=True)
+class Sizing:
+    """n per cell for one contract of one host: the pooled spread and its upper limit, then n per expected value."""
+
+    contract: str
+    host: str
+    group: str
+    cells: int
+    df: int
+    sd: float
+    ucl: float
+    expected: dict[float, tuple[int, int]]  # expected value -> (n at 10 % of the distance, n at 80 % power); a slope, or a log ratio
+
+
+def cell_spreads(ds: load.Dataset) -> list[CellSpread]:
+    """The spread of every profile-off latency cell with at least two kept runs and a positive median."""
+    out = []
+    for (host, path, nodes, history, build, _), rows in sorted(ds.cells().items()):
+        values = ds.runs["median_ns"][rows]
+        values = values[np.isfinite(values) & (values > 0)]
+        if build != "off" or values.size < 2:
+            continue
+        out.append(CellSpread(host, path, nodes, history, values.size, int(np.unique(ds.cluster[rows]).size),
+                              float(np.std(np.log(values), ddof=1))))
+    return out
+
+
+def _pooled(cells: list[CellSpread]) -> tuple[int, float]:
+    df = sum(c.runs - 1 for c in cells)
+    return df, sqrt(sum((c.runs - 1) * c.sd_log**2 for c in cells) / df)
+
+
+def _sized(contract: str, host: str, group: str, cells: list[CellSpread], kind: Kind, expected: dict[float, float], line: float,
+           x: np.ndarray | None = None, arms: int = 1) -> Sizing:
+    """`expected` maps the value printed to the value sized on (the same, but a ratio's is its log)."""
+    df, sd = _pooled(cells)
+    ucl = spread_upper_limit(sd, df) * sqrt(arms)
+    sizes = {}
+    for shown, value in expected.items():
+        sizes[shown] = tuple(
+            size_runs(ucl, value, line, kind=kind, x=x, fraction=fraction) for fraction in (0.10, POWER_FRACTION)
+        )
+    return Sizing(contract, host, group, len(cells), df, sd, ucl, sizes)
+
+
+def size_dataset(ds: load.Dataset, *, c1_expected=(0.0, 0.05), c2a_expected=(0.5, 0.8), ratio_expected=(1.0, 1.05)) -> list[Sizing]:
+    """n per cell for each write-path contract the dataset has cells for, per host: C1, C2(a), C2(b), C6(b)."""
+    cells = cell_spreads(ds)
+    out: list[Sizing] = []
+    hosts = sorted({c.host for c in cells})
+    for host in hosts:
+        mine = [c for c in cells if c.host == host]
+        # C1: per write cell and history, over the sizes (x is log files, as the battery's)
+        files = {}
+        for (h, path, nodes, history, build, _), rows in ds.cells().items():
+            if h == host and build == "off":
+                files[(path, nodes, history)] = float(np.unique(ds.runs["files"][rows])[0])
+        c1 = {}
+        for c in mine:
+            if battery._is_write_cell(c.path) and (not _BATCH.match(c.path) or c.path == battery.BATCH_ACCEPTED):
+                c1.setdefault((c.path, c.history), []).append(c)
+        for (path, history), group in sorted(c1.items()):
+            if len(group) >= 2:
+                x = np.log([files[(path, c.nodes, history)] for c in sorted(group, key=lambda c: c.nodes)])
+                out.append(_sized("C1", host, f"{path} h{history}", group, "slope", {e: e for e in c1_expected}, battery.C1_LINE, x))
+        # C2(a): per size and history, over the op counts
+        sweeps = {}
+        for c in mine:
+            if _BATCH.match(c.path):
+                sweeps.setdefault((c.nodes, c.history), []).append(c)
+        for (nodes, history), group in sorted(sweeps.items()):
+            if len(group) >= 2:
+                x = np.log([int(_BATCH.match(c.path).group(1)) for c in sorted(group, key=lambda c: int(_BATCH.match(c.path).group(1)))])
+                out.append(_sized("C2a", host, f"write_batch_k n{nodes} h{history}", group, "slope", {e: e for e in c2a_expected}, battery.C2A_LINE, x))
+        # C2(b) and C6(b): the arms of a ratio, per size and history (C2b) or per size over histories (C6b)
+        arms = {}
+        for c in mine:
+            if c.path in (battery.BATCH_ACCEPTED, *battery.BATCH_ARMS):
+                arms.setdefault((c.nodes, c.history), []).append(c)
+        for (nodes, history), group in sorted(arms.items()):
+            if len(group) >= 2:
+                logs = {r: log(r) for r in ratio_expected}
+                out.append(_sized("C2b", host, f"batch_10 arms n{nodes} h{history}", group, "median", {r: logs[r] for r in ratio_expected}, log(1 + battery.C2B_DELTA), arms=2))
+        proj = {}
+        for c in mine:
+            if c.path == battery.PROJECTION:
+                proj.setdefault(c.nodes, []).append(c)
+        for nodes, group in sorted(proj.items()):
+            if len(group) >= 2:
+                out.append(_sized("C6b", host, f"{battery.PROJECTION} n{nodes}", group, "median", {r: log(r) for r in ratio_expected}, log(1 + battery.C6B_EPSILON), arms=2))
+    return out
+
+
+def format_sizing(sizings: list[Sizing], spreads_grid=(0.8, 1.0, 1.25, 1.5), ns=(4, 8, 16, 32)) -> str:
+    """The table of n per cell, then the C1 sensitivity curve at the worst pooled spread."""
+    lines = [f"{'contract':<9}{'host':<8}{'group':<44}{'cells':>6}{'df':>5}{'sd':>8}{'ucl':>8}   n per cell: expected -> n(10 % rule) / n(80 % power)"]
+    for s in sizings:
+        sized = "; ".join(f"{e:g} -> {a} / {b}" for e, (a, b) in s.expected.items())
+        lines.append(f"{s.contract:<9}{s.host:<8}{s.group:<44}{s.cells:>6}{s.df:>5}{s.sd:>8.4f}{s.ucl:>8.4f}   {sized}")
+    slopes = [s for s in sizings if s.contract == "C1"]
+    if slopes:
+        worst = max(s.ucl for s in slopes)
+        curve = sensitivity_curve([worst * g for g in spreads_grid], ns)
+        lines += ["", f"C1 sensitivity at the worst upper spread {worst:.4f} (x the factor, rows) and n per size (columns):",
+                  f"{'factor':>8}{'spread':>9}" + "".join(f"  n={n:<3d} hw/mds" for n in curve["n"])]
+        for g, spread, hw, floor in zip(spreads_grid, curve["spread_ucl"], curve["half_width"], curve["min_detectable_slope"]):
+            lines.append(f"{g:>8g}{spread:>9.4f}" + "".join(f"  {h:6.3f}/{f:5.3f}" for h, f in zip(hw, floor)))
+        lines.append("hw = half-width of the 90 % slope interval, mds = the largest true slope the bound still clears 0.1 with 80 % power")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    """Print n per cell for the write-path contracts from one or more baseline manifests (one per host), with the sensitivity curve."""
+    parser = argparse.ArgumentParser(prog="python -m rdm_analysis.sizing", description=main.__doc__)
+    parser.add_argument("--manifest", type=Path, action="append", required=True, help="manifest of a baseline dataset; repeat for each host")
+    parser.add_argument("--dataset", default="runs")
+    args = parser.parse_args(argv)
+    sizings = []
+    for manifest in args.manifest:
+        sizings += size_dataset(load.load_dataset(manifest, args.dataset))
+    print(format_sizing(sizings))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

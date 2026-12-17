@@ -7,7 +7,9 @@ array operations over all resamples at once. Nothing loops over resamples.
 
 from __future__ import annotations
 
+import argparse
 import enum
+import re
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -862,3 +864,360 @@ def _finite(values: np.ndarray, key: tuple) -> np.ndarray:
     if not np.isfinite(values).all():
         raise ValueError(f"{key}: a kept run has no value (NA) for the estimator")
     return values
+
+
+# ---------------------------------------------------------------------------------------------
+# The write path: C1, C2 and C6 of R01 section 9. Owner: analysis_truth.
+# ---------------------------------------------------------------------------------------------
+#
+# Each contract is judged against its own line, per host and cell, and the claim is "every contract holds on
+# every host": an intersection-union test (Berger 1982), so no cell is corrected and every outcome is a row.
+# A bound is one-sided at 5 %, i.e. the end of a two-sided 90 % interval (`WRITE_LEVEL`), the level the SQ2 slope
+# already uses. The two ratio contracts work on the log scale, on the median of each arm's runs, resampling the
+# clusters of each arm on its own (as `gain_table.gain_ci` does: pairing the arms would shrink the interval).
+
+C1_LINE = 0.1  # slope of log write cost on log files
+C2A_LINE = 1.0  # slope of log batch cost on log op count
+C2B_DELTA = 0.10  # a refusal or a dry run may cost at most (1 + delta) x an accepted batch (agreed 2026-12-17)
+C6A_LINE_NS = {"linux": 5e6, "macos": 5e6, "windows": 50e6}  # D4: projection median, per OS
+C6B_EPSILON = 0.10  # history 10 and history 1 projection cost within +-10 % (agreed 2026-12-17)
+WRITE_LEVEL = 0.90  # two-sided; its two ends are the two one-sided 95 % bounds (and the TOST at 5 %)
+CONTRACTS = ("C1", "C2a", "C2b", "C6a", "C6b")
+
+C1_EXCLUDED = ("write_refused_", "write_dryrun_")  # not write costs: their own contract (C2b)
+BATCH_ACCEPTED = "write_batch_10_process"
+BATCH_ARMS = ("write_refused_batch_10_process", "write_dryrun_batch_10_process")
+PROJECTION = "project_outline"
+EXPECTED_HOSTS = ("mac", "dlb2", "bicmsi")  # the lab hosts of the grid; a judgement over fewer is not the contract
+_BATCH_K = re.compile(r"^write_batch_(\d+)_process$")
+
+
+@dataclass(frozen=True)
+class RatioTest:
+    """A ratio of medians (test arm over reference arm), its interval and what it says about the margins.
+
+    `ratio`, `lo` and `hi` are on the ratio scale (the interval is exp of the log-scale percentile interval).
+    """
+
+    ratio: float
+    lo: float
+    hi: float
+    lower_margin: float  # ratio lines: 1 / (1 + eps) for a TOST, 0 for a non-inferiority test
+    upper_margin: float  # 1 + delta or 1 + eps
+    outcome: Outcome
+    n_clusters: int  # the smaller arm's
+    level: float
+
+
+def log_ratio_ci(
+    test: np.ndarray, test_cluster: np.ndarray, ref: np.ndarray, ref_cluster: np.ndarray,
+    *, level: float = WRITE_LEVEL, B: int = 10_000, rng: Sequence[int],
+) -> Estimate:
+    """Log of the ratio of the two arms' medians, with the percentile interval of the log ratio of their draws.
+
+    `rng` is a seed sequence: the test arm takes the stream `[*rng, 0]` and the reference `[*rng, 1]`.
+    """
+    a, b = np.asarray(test, dtype=np.float64), np.asarray(ref, dtype=np.float64)
+    if np.median(a) <= 0 or np.median(b) <= 0:
+        raise ValueError("a median is not positive: the log ratio is undefined")
+    da = cluster_bootstrap(a, test_cluster, _median_statistic, B, [*rng, 0])
+    db = cluster_bootstrap(b, ref_cluster, _median_statistic, B, [*rng, 1])
+    lo, hi = _interval(np.log(da) - np.log(db), (1 - level) / 2, 1 - (1 - level) / 2)
+    clusters = min(int(np.unique(test_cluster).size), int(np.unique(ref_cluster).size))
+    return Estimate(float(np.log(np.median(a) / np.median(b))), float(lo), float(hi), level, clusters, a.size + b.size)
+
+
+def _ratio_test(est: Estimate, lower: float, upper: float, *, lower_bounded: bool) -> RatioTest:
+    """Read a log-ratio interval against the margins `lower` and `upper` (ratios).
+
+    Support needs the interval strictly inside the margins that apply (`upper` always, `lower` when
+    `lower_bounded`); an interval wholly beyond a margin is evidence against; anything else, or too few
+    clusters, is inconclusive and never a pass.
+    """
+    lo, hi = float(est.lo), float(est.hi)
+    log_lower, log_upper = (np.log(lower) if lower_bounded else -np.inf), np.log(upper)
+    if est.n_clusters < MIN_CLUSTERS or not (np.isfinite(lo) and np.isfinite(hi)):
+        outcome = Outcome.INCONCLUSIVE
+    elif hi < log_upper and lo > log_lower:
+        outcome = Outcome.SUPPORT
+    elif lo > log_upper or (lower_bounded and hi < log_lower):
+        outcome = Outcome.EVIDENCE_AGAINST
+    else:
+        outcome = Outcome.INCONCLUSIVE
+    return RatioTest(float(np.exp(est.point)), float(np.exp(lo)), float(np.exp(hi)),
+                     lower if lower_bounded else 0.0, upper, outcome, est.n_clusters, est.level)
+
+
+def noninferiority_log_ratio(
+    test: np.ndarray, test_cluster: np.ndarray, ref: np.ndarray, ref_cluster: np.ndarray,
+    *, delta: float = C2B_DELTA, level: float = WRITE_LEVEL, B: int = 10_000, rng: Sequence[int],
+) -> RatioTest:
+    """C2(b): H0 `test` costs more than (1 + delta) x `ref`; support when the upper bound of the log ratio is below log(1 + delta).
+
+    One-sided: a test arm that is cheaper than the reference is the good outcome, not a failure to match it.
+    """
+    est = log_ratio_ci(test, test_cluster, ref, ref_cluster, level=level, B=B, rng=rng)
+    return _ratio_test(est, 1.0, 1.0 + delta, lower_bounded=False)
+
+
+def tost_log_ratio(
+    a: np.ndarray, a_cluster: np.ndarray, b: np.ndarray, b_cluster: np.ndarray,
+    *, epsilon: float = C6B_EPSILON, level: float = WRITE_LEVEL, B: int = 10_000, rng: Sequence[int],
+) -> RatioTest:
+    """C6(b): H0 the log ratio of `a` over `b` lies outside +-log(1 + epsilon); support when both one-sided tests reject.
+
+    Two one-sided tests at 5 % each are the 90 % interval of the log ratio lying inside the margins
+    (Schuirmann), so `level` stays at 0.90; a 95 % interval would be a test at 2.5 %.
+    """
+    est = log_ratio_ci(a, a_cluster, b, b_cluster, level=level, B=B, rng=rng)
+    return _ratio_test(est, 1.0 / (1.0 + epsilon), 1.0 + epsilon, lower_bounded=True)
+
+
+@dataclass(frozen=True)
+class ContractRow:
+    """One cell of one contract with its estimate, interval, line and outcome.
+
+    `point`, `lo`, `hi` are a slope (C1, C2a), a ratio of medians (C2b, C6b) or a median in ns (C6a). `line` is
+    the bound the interval is read against (for C6b the upper one; `line_lo` the lower one, else NaN).
+    `nodes` is 0 where the row spans sizes (C1) and `history` is 0 where it spans histories (C6b).
+    """
+
+    contract: str
+    host: str
+    os: str
+    cell: str  # the path, or "test_path vs reference_path" for a ratio
+    nodes: int
+    history: int
+    run_location: str
+    kind: str  # slope, ratio, median
+    point: float
+    lo: float
+    hi: float
+    line: float
+    line_lo: float
+    level: float
+    outcome: Outcome
+    n_clusters: int
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class WritePathResult:
+    rows: list[ContractRow]
+    dataset_id: str
+    origin: str
+    seed: int
+    B: int
+
+    def verdicts(self) -> dict[str, Outcome]:
+        """Per contract, the intersection-union reading of its rows (see `iut_outcome`)."""
+        return {c: iut_outcome([r.outcome for r in self.rows if r.contract == c]) for c in CONTRACTS}
+
+
+def iut_outcome(outcomes: Sequence[Outcome]) -> Outcome:
+    """Every cell must support: support only if all do, evidence against if any one is, inconclusive otherwise (also for no cell)."""
+    outcomes = list(outcomes)
+    if outcomes and all(o is Outcome.SUPPORT for o in outcomes):
+        return Outcome.SUPPORT
+    if any(o is Outcome.EVIDENCE_AGAINST for o in outcomes):
+        return Outcome.EVIDENCE_AGAINST
+    return Outcome.INCONCLUSIVE
+
+
+def _stream(*key) -> list:
+    return [zlib.crc32("|".join(map(str, key)).encode())]
+
+
+def _is_write_cell(path: str) -> bool:
+    return path.startswith("write_") and not path.startswith(C1_EXCLUDED)
+
+
+def _slope_of(ds: Dataset, parts: Sequence[np.ndarray], strata: Sequence[float], x: Sequence[float], B: int, rng) -> Estimate | None:
+    """`slope_ci` over cell row-groups `parts`, one per stratum, with the stratum labels and the abscissa `x`; None when a median is not positive."""
+    rows = np.concatenate(parts)
+    values = _finite(ds.runs["median_ns"][rows], ("slope",))
+    if np.any(values <= 0):  # the slope is on the log scale: the timer's floor makes the cell unreadable, never an error
+        return None
+    stratum = np.concatenate([np.full(p.size, s) for p, s in zip(parts, strata)])
+    return slope_ci(values, ds.cluster[rows], stratum, np.asarray(x, dtype=np.float64), level=WRITE_LEVEL, B=B, rng=rng)
+
+
+def judge_write_path(ds: Dataset, *, B: int = 10_000, seed: int = 0) -> WritePathResult:
+    """Every C1, C2, C6 cell that `ds` holds (profile off), each read against its line.
+
+    The cells come from the data: a cell the contract needs and the data lacks is a row only where one of its
+    arms is present (inconclusive, with a note); a contract with no cell at all is inconclusive in `verdicts()`.
+    Each cell draws from `[seed, crc32 of its key]`, so a result depends on neither the order cells are
+    visited nor which other cells exist.
+    """
+    index = {k: v for k, v in ds.cells().items() if k[4] == "off"}
+    os_of = {str(h): str(ds.runs["os"][ds.runs["host"] == h][0]) for h in np.unique(ds.runs["host"])}
+    rows: list[ContractRow] = []
+
+    def add(contract, key, cell, nodes, history, loc, kind, line, outcome, n_clusters, line_lo=float("nan"), **est):
+        host = key[0]
+        rows.append(ContractRow(contract, host, os_of[host], cell, nodes, history, loc, kind,
+                                est.get("point", float("nan")), est.get("lo", float("nan")), est.get("hi", float("nan")),
+                                line, line_lo, est.get("level", WRITE_LEVEL), outcome, n_clusters, est.get("note", "")))
+
+    def rng_of(*key):
+        return [seed, *_stream(*key)]
+
+    # C1: slope of write cost on log files, per host, write cell, history and location
+    groups: dict[tuple, dict[int, np.ndarray]] = {}
+    for (host, path, nodes, history, _, loc), sel in index.items():
+        if (_is_write_cell(path) and not _BATCH_K.match(path)) or path == BATCH_ACCEPTED:
+            groups.setdefault((host, path, history, loc), {})[nodes] = sel
+    for (host, path, history, loc), by_nodes in sorted(groups.items()):
+        levels = sorted(by_nodes)
+        key = (host, path, history, loc)
+        if len(levels) < 2:
+            add("C1", key, path, 0, history, loc, "slope", C1_LINE, Outcome.INCONCLUSIVE, 0, note=f"one size only: {levels}")
+            continue
+        x = []
+        for n in levels:
+            files = np.unique(ds.runs["files"][by_nodes[n]])
+            if files.size != 1:
+                raise ValueError(f"{key}: files is not one value at nodes {n}")
+            x.append(np.log(files[0]))
+        est = _slope_of(ds, [by_nodes[n] for n in levels], levels, x, B, rng_of("C1", *key))
+        if est is None:
+            add("C1", key, path, 0, history, loc, "slope", C1_LINE, Outcome.INCONCLUSIVE, 0, note="non-positive median_ns: no slope")
+            continue
+        add("C1", key, path, 0, history, loc, "slope", C1_LINE, classify(est, C1_LINE, "below"), est.n_clusters,
+            point=est.point, lo=est.lo, hi=est.hi)
+
+    # C2(a): slope of batch cost on log op count, at each size and history
+    sweeps: dict[tuple, dict[int, np.ndarray]] = {}
+    for (host, path, nodes, history, _, loc), sel in index.items():
+        m = _BATCH_K.match(path)
+        if m:
+            sweeps.setdefault((host, nodes, history, loc), {})[int(m.group(1))] = sel
+    for (host, nodes, history, loc), by_k in sorted(sweeps.items()):
+        ks = sorted(by_k)
+        key = (host, nodes, history, loc)
+        if len(ks) < 2:
+            continue  # a batch of one op count is a C1 cell, not a sweep
+        est = _slope_of(ds, [by_k[k] for k in ks], ks, np.log(ks), B, rng_of("C2a", *key))
+        if est is None:
+            add("C2a", key, "write_batch_k_process", nodes, history, loc, "slope", C2A_LINE, Outcome.INCONCLUSIVE, 0, note="non-positive median_ns: no slope")
+            continue
+        add("C2a", key, "write_batch_k_process", nodes, history, loc, "slope", C2A_LINE, classify(est, C2A_LINE, "below"), est.n_clusters,
+            point=est.point, lo=est.lo, hi=est.hi)
+
+    def arm(host, path, nodes, history, loc):
+        sel = index.get((host, path, nodes, history, "off", loc))
+        if sel is None:
+            return None
+        values, cluster = ds.runs["median_ns"][sel], ds.cluster[sel]
+        finite = np.isfinite(values)
+        return (values[finite], cluster[finite]) if finite.any() else None
+
+    def ratio_row(contract, key, name, nodes, history, loc, a, b, line_fn, lower, upper):
+        if a is None or b is None:
+            add(contract, key, name, nodes, history, loc, "ratio", upper, Outcome.INCONCLUSIVE, 0, line_lo=lower, note="an arm has no kept run")
+        elif np.median(a[0]) <= 0 or np.median(b[0]) <= 0:
+            add(contract, key, name, nodes, history, loc, "ratio", upper, Outcome.INCONCLUSIVE, 0, line_lo=lower, note="a median is not positive: no ratio")
+        else:
+            t = line_fn(a[0], a[1], b[0], b[1], B=B, rng=rng_of(contract, *key))
+            add(contract, key, name, nodes, history, loc, "ratio", upper, t.outcome, t.n_clusters, line_lo=lower,
+                point=t.ratio, lo=t.lo, hi=t.hi, level=t.level)
+
+    # C2(b): refusal and dry run against the accepted batch of the same ops, per host, size, history
+    cells_b = {(h, n, hist, loc) for (h, p, n, hist, _, loc) in index if p in BATCH_ARMS}
+    for host, nodes, history, loc in sorted(cells_b):
+        for test_path in BATCH_ARMS:
+            ratio_row("C2b", (host, test_path, nodes, history, loc), f"{test_path} vs {BATCH_ACCEPTED}", nodes, history, loc,
+                      arm(host, test_path, nodes, history, loc), arm(host, BATCH_ACCEPTED, nodes, history, loc),
+                      noninferiority_log_ratio, 0.0, 1.0 + C2B_DELTA)
+
+    # C6: projection cost, per host, size and location
+    cells_p = {(h, n, loc) for (h, p, n, _, _, loc) in index if p == PROJECTION}
+    for host, nodes, loc in sorted(cells_p):
+        for history in sorted({k[3] for k in index if k[:3] == (host, PROJECTION, nodes) and k[5] == loc}):
+            sel = index[(host, PROJECTION, nodes, history, "off", loc)]
+            values, cluster = _finite(ds.runs["median_ns"][sel], (host, nodes, history)), ds.cluster[sel]
+            line = C6A_LINE_NS[os_of[host]]
+            est = median_ci(values, cluster, level=WRITE_LEVEL, B=B, rng=rng_of("C6a", host, nodes, history, loc))
+            add("C6a", (host,), PROJECTION, nodes, history, loc, "median", line, classify(est, line, "below"), est.n_clusters,
+                point=est.point, lo=est.lo, hi=est.hi)
+        ratio_row("C6b", (host, nodes, loc), f"{PROJECTION} history 10 vs 1", nodes, 0, loc,
+                  arm(host, PROJECTION, nodes, 10, loc), arm(host, PROJECTION, nodes, 1, loc),
+                  tost_log_ratio, 1.0 / (1.0 + C6B_EPSILON), 1.0 + C6B_EPSILON)
+    return WritePathResult(rows, ds.dataset_id, str(ds.runs["origin"][0]) if ds.runs["origin"].size else "", seed, B)
+
+
+def require_complete(result: WritePathResult, hosts: Sequence[str] = EXPECTED_HOSTS) -> WritePathResult:
+    """Add an inconclusive row, naming what is missing, for every expected cell a host lacks.
+
+    The expected grid is every (contract, cell, size, history, location) any host holds, on every host in
+    `hosts`: an intersection-union over a subset of the hosts or cells would pass on what it saw. A host
+    with no row at all is missing everywhere. Hosts beyond `hosts` keep their rows and are not required.
+    """
+    grid = {(r.contract, r.cell, r.nodes, r.history, r.run_location, r.kind, r.line, r.line_lo, r.level) for r in result.rows}
+    have = {(r.host, r.contract, r.cell, r.nodes, r.history, r.run_location) for r in result.rows}
+    os_of = {r.host: r.os for r in result.rows}
+    extra = [ContractRow(c, h, os_of.get(h, ""), cell, nodes, hist, loc, kind, float("nan"), float("nan"), float("nan"), line, line_lo, level,
+                         Outcome.INCONCLUSIVE, 0, f"missing: host {h} has no {cell} at nodes {nodes} history {hist}" + ("" if h in os_of else " (host absent)"))
+             for h in hosts for (c, cell, nodes, hist, loc, kind, line, line_lo, level) in sorted(grid, key=repr)
+             if (h, c, cell, nodes, hist, loc) not in have]
+    return WritePathResult([*result.rows, *extra], result.dataset_id, result.origin, result.seed, result.B)
+
+
+def _manifests(target: Path) -> list[Path]:
+    """The manifest of a dataset directory: its own `manifest.json`, else one per host in its subdirectories."""
+    if target.is_file():
+        return [target]
+    own = sorted(target.glob("manifest*.json"))
+    return own or sorted(target.glob("*/manifest*.json"))
+
+
+def judge_directory(target: str | Path, *, B: int = 10_000, seed: int = 0, hosts: Sequence[str] = EXPECTED_HOSTS) -> WritePathResult:
+    """Judge a dataset directory: one result over the manifests found (a host per subdirectory is the shape of `data/write_path/<version>/`)."""
+    target = Path(target)
+    manifests = _manifests(target)
+    if not manifests:
+        raise FileNotFoundError(f"{target}: no manifest*.json here or one level down")
+    rows, origin, ids = [], "", []
+    for manifest in manifests:
+        part = judge_write_path(load.load_dataset(manifest), B=B, seed=seed)
+        rows += part.rows
+        origin, ids = part.origin, ids + [part.dataset_id]
+    return require_complete(WritePathResult(rows, "+".join(sorted(set(ids))), origin, seed, B), hosts)
+
+
+def _fmt(value: float) -> str:
+    return "" if np.isnan(value) else f"{value:.4g}"
+
+
+def format_write_path(result: WritePathResult) -> str:
+    """Every row, then the verdict of each contract: nothing is left out, nulls included."""
+    head = f"{'contract':<9}{'host':<8}{'cell':<62}{'nodes':>6}{'hist':>5}  {'point':>9} {'lo':>9} {'hi':>9}  {'line':>9}  outcome"
+    lines = [head]
+    for r in result.rows:
+        bounds = f"{_fmt(r.line_lo)}..{_fmt(r.line)}" if not np.isnan(r.line_lo) else _fmt(r.line)
+        lines.append(f"{r.contract:<9}{r.host:<8}{r.cell:<62}{r.nodes:>6}{r.history:>5}  {_fmt(r.point):>9} {_fmt(r.lo):>9} {_fmt(r.hi):>9}  "
+                     f"{bounds:>9}  {r.outcome.value}{('  ' + r.note) if r.note else ''}")
+    lines.append("")
+    lines.append(f"dataset {result.dataset_id} ({result.origin}), seed {result.seed}, B {result.B}; a bound is one-sided at 5 % (90 % two-sided interval); every cell must support (intersection-union)")
+    for contract, outcome in result.verdicts().items():
+        count = sum(r.contract == contract for r in result.rows)
+        lines.append(f"{contract:<5}{outcome.value:<18}{count} cells")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    """Judge C1, C2 and C6 of a write-path dataset directory against their lines; exit 0 only when all five contracts support on every expected host and cell."""
+    parser = argparse.ArgumentParser(prog="python -m rdm_analysis.battery", description=main.__doc__)
+    parser.add_argument("--judge", type=Path, required=True, metavar="DIR", help="a dataset directory: a manifest*.json, or one directory per host that holds one")
+    parser.add_argument("--B", type=int, default=10_000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--hosts", default=",".join(EXPECTED_HOSTS), help="the hosts every cell is required on (default: %(default)s)")
+    args = parser.parse_args(argv)
+    result = judge_directory(args.judge, B=args.B, seed=args.seed, hosts=[h for h in args.hosts.split(",") if h])
+    print(format_write_path(result))
+    return 0 if all(o is Outcome.SUPPORT for o in result.verdicts().values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

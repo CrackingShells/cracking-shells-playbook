@@ -454,6 +454,154 @@ def _print_scenario(report: ScenarioReport, out) -> None:
         print(f"{c.kind + ' ' + c.sq + ' ' + c.host + ' ' + c.role:<50}{c.side:<11}{'yes' if c.gated else 'no':>6}{c.covered:>9}{c.n:>8}{c.rate:>8.3f}{c.mc_error:>10.3f}", file=out)
 
 
+# ---------------------------------------------------------------------------------------------
+# The write path: C1, C2 and C6 on known truth (analysis_truth)
+# ---------------------------------------------------------------------------------------------
+#
+# `sim_write_null` plants every contract at the boundary of its H0 (slope 0.1, op-count slope 1, ratios 1.10), so
+# a row that supports is a false pass and its rate should sit at or under the nominal 5 %. `sim_write_effect`
+# plants the effect (slopes 0 and 0.5, ratios 1), so a row that supports is power. Each rate is the share of
+# rows over simulations and carries a Wilson 95 % interval; the rows of one simulation are independent cells
+# except that C2b's two arms share their accepted batch, so the interval is a little optimistic there. The
+# intersection-union rate is the share of simulations whose every row of the contract supports.
+
+WRITE_NOMINAL = 0.05  # one-sided alpha of every test
+WRITE_SCENARIOS = simulate.WRITE_SCENARIO_FILES
+WRITE_RUNS = 16  # runs per cell of the placeholder grid; n is sized at findings_baseline
+
+
+def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float, float]:
+    """Proportion `k / n` with its Wilson interval (`z` = 1.96 for 95 %): well-behaved at 0 and near the nominal 5 %."""
+    if n == 0:
+        return float("nan"), float("nan"), float("nan")
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return float(p), float(centre - half), float(centre + half)
+
+
+@dataclass(frozen=True)
+class WriteRate:
+    """How often a contract supported, over rows and over simulations (its intersection-union)."""
+
+    contract: str
+    rows_per_sim: int
+    row_rate: float
+    row_lo: float
+    row_hi: float
+    iut_rate: float
+    iut_lo: float
+    iut_hi: float
+    sims: int
+
+
+@dataclass(frozen=True)
+class WriteReport:
+    scenario: str
+    spread: float
+    sims: int
+    runs: int
+    B: int
+    rates: list[WriteRate]
+    errors: list[str]
+    seconds: float
+
+
+def write_spreads(sources=("mac", "dlb2", "bicmsi")) -> dict[str, float]:
+    """The placeholder spread of write cells per lab host: the upper 95 % limit of the pooled sd of the log
+    per-run median of the `write_*_process` cells of `data/real_redesign/<host>`, the read-path campaign's
+    redesign run (the only data that has write cells). Replaced at `findings_baseline` by the write-path baseline's."""
+    from rdm_analysis import sizing
+
+    out = {}
+    for host in sources:
+        ds = load.load_dataset(STUDY / "data" / "real_redesign" / host / "manifest.json")
+        cells = [c for c in sizing.cell_spreads(ds) if c.path.startswith("write_") and c.path.endswith("_process")]
+        df, sd = sizing._pooled(cells)
+        out[host] = sizing.spread_upper_limit(sd, df)
+    return out
+
+
+def _one_write_simulation(task):
+    """One simulated write-path dataset through `judge_write_path`: the outcome of each contract's rows, or the error."""
+    spec, spread, seed, runs, B, dictionaries = task
+    try:
+        tables = simulate.simulate_write(spec, spread, seed, runs=runs)
+        ds = load.from_columns({"runs": tables["runs"]}, dictionaries)
+        result = battery.judge_write_path(ds, B=B, seed=seed)
+        return {c: [r.outcome.value for r in result.rows if r.contract == c] for c in battery.CONTRACTS}, None
+    except Exception as error:  # noqa: BLE001 - a simulation the analysis cannot read is a red known-truth run
+        return None, f"{type(error).__name__}: {error}"
+
+
+def run_write_truth(scenario: str, sims: int, spread: float, seed: int, *, runs: int = WRITE_RUNS, B: int = 2000, jobs: int = 1,
+                    planted: dict | None = None) -> WriteReport:
+    """`sims` simulations of one write-path scenario through the battery; `planted` overrides the scenario (for the tests)."""
+    started = time.perf_counter()
+    spec = planted if planted is not None else simulate.default_write_planted()[scenario]
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    seeds = [int(x) for x in np.random.SeedSequence([seed, sum(map(ord, scenario))]).generate_state(sims, dtype=np.uint32)]
+    tasks = [(spec, spread, s, runs, B, dictionaries) for s in seeds]
+    if jobs > 1:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            outputs = list(pool.map(_one_write_simulation, tasks, chunksize=4))
+    else:
+        outputs = [_one_write_simulation(t) for t in tasks]
+    errors = [f"simulation {i} (seed {seeds[i]}): {e}" for i, (_, e) in enumerate(outputs) if e is not None]
+    good = [o for o, e in outputs if e is None]
+    rates = []
+    for contract in battery.CONTRACTS:
+        per_sim = [o[contract] for o in good]
+        rows = [x for sim in per_sim for x in sim]
+        if not rows:
+            continue
+        p, lo, hi = wilson(sum(x == "support" for x in rows), len(rows))
+        ip, ilo, ihi = wilson(sum(bool(sim) and all(x == "support" for x in sim) for sim in per_sim), len(per_sim))
+        rates.append(WriteRate(contract, len(per_sim[0]), p, lo, hi, ip, ilo, ihi, len(per_sim)))
+    return WriteReport(scenario, spread, len(good), runs, B, rates, errors, time.perf_counter() - started)
+
+
+def format_write_report(report: WriteReport) -> str:
+    """`support` is a false pass under the null scenario and power under the effect one."""
+    what = "false-pass rate (nominal <= 0.05)" if report.scenario == "sim_write_null" else "power"
+    lines = [f"{report.scenario}  spread {report.spread:.4f}  {report.sims} sims, {report.runs} runs per cell, B {report.B}, {report.seconds:.0f} s",
+             f"{'contract':<9}{'rows/sim':>9}  {what + ' per row [95 % Wilson]':<56}every row supports [95 %]"]
+    for r in report.rates:
+        lines.append(f"{r.contract:<9}{r.rows_per_sim:>9}  {r.row_rate:>6.3f} [{r.row_lo:.3f}, {r.row_hi:.3f}]{'':<{56 - 16}}{r.iut_rate:>6.3f} [{r.iut_lo:.3f}, {r.iut_hi:.3f}]")
+    lines += [f"  ERROR {e}" for e in report.errors]
+    return "\n".join(lines)
+
+
+NOMINAL_FALSE_PASS = 0.05
+NOT_A_FALSE_PASS = ("C6a",)  # planted under its line in both scenarios: power only
+
+
+def false_pass_breaches(report: WriteReport) -> list[WriteRate]:
+    """The contracts of a null scenario whose false-pass rate is above nominal with confidence (Wilson lower bound over 0.05)."""
+    if report.scenario != "sim_write_null":
+        return []
+    return [r for r in report.rates if r.contract not in NOT_A_FALSE_PASS and r.row_lo > NOMINAL_FALSE_PASS]
+
+
+def write_main(args) -> int:
+    spreads = [float(x) for x in args.spreads.split(",")] if args.spreads else [pilot_spread()]
+    out, failed = [], False
+    for spread in spreads:
+        for scenario in WRITE_SCENARIOS:
+            report = run_write_truth(scenario, args.sims, spread, args.seed, runs=args.runs, B=args.B, jobs=args.jobs)
+            print(format_write_report(report), flush=True)
+            print()
+            failed |= bool(report.errors)
+            for bad in false_pass_breaches(report):
+                print(f"FAIL {scenario} spread {spread}: {bad.contract} false-pass rate {bad.row_rate:.3f}, Wilson lower bound {bad.row_lo:.3f} above the nominal {NOMINAL_FALSE_PASS}", flush=True)
+                failed = True
+            out.append({"scenario": scenario, "spread": spread, "sims": report.sims, "runs": report.runs, "B": report.B, "seconds": report.seconds,
+                        "rates": [r.__dict__ for r in report.rates], "errors": report.errors})
+    if args.write_json is not None:
+        args.write_json.write_text(json.dumps(out, indent=2) + "\n")
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     """Run G7 and print coverage and pattern rates; exit 1 if a gated group fails (coverage + 2 x its Monte Carlo error below the threshold)."""
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.truth", description=main.__doc__)
@@ -466,7 +614,13 @@ def main(argv=None) -> int:
     parser.add_argument("--spread", type=float, default=None, help="log-scale sd of the run noise (default: the pilot's, from the manifest)")
     parser.add_argument("--scenario", action="append", choices=SCENARIOS, default=None, help="run only this scenario (repeatable; default: both). Each scenario is gated on its own and draws from the same seed, so runs split by scenario give the result of one run")
     parser.add_argument("--no-robustness", action="store_true", help="skip the robustness case (run it in one of the split runs only)")
+    parser.add_argument("--write-path", action="store_true", help="run the known truth of the write-path battery (C1, C2, C6) instead of G7")
+    parser.add_argument("--spreads", default=None, help="with --write-path: comma-separated log-scale spreads (default: the pilot's)")
+    parser.add_argument("--runs", type=int, default=WRITE_RUNS, help="with --write-path: runs per cell")
+    parser.add_argument("--write-json", type=Path, default=None, help="with --write-path: write every rate here")
     args = parser.parse_args(argv)
+    if args.write_path:
+        return write_main(args)
     spread = pilot_spread() if args.spread is None else args.spread
     started = time.perf_counter()
     scenarios = tuple(args.scenario) if args.scenario else SCENARIOS
