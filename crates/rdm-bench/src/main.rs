@@ -250,6 +250,17 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
             let writes = series.writes.get(second).copied().unwrap_or(0);
             println!("second={second} reads={reads} writes={writes}");
         }
+        if !series.write_ns.is_empty() {
+            let mut sorted = series.write_ns.clone();
+            sorted.sort_unstable();
+            let asked = u64::try_from(sorted.len()).unwrap_or(u64::MAX);
+            println!("writes_accepted={}", asked - series.writes_refused);
+            println!("writes_refused={}", series.writes_refused);
+            for (name, p) in [("p50", 500), ("p99", 990)] {
+                println!("write_{name}_ns={}", csv::percentile_sorted(&sorted, p));
+            }
+            println!("write_max_ns={}", sorted.last().copied().unwrap_or(0));
+        }
         if let Some(wait) = series.writer_wait_ns {
             println!("writer_wait_ns={wait}");
             println!("writer_locks={}", series.writer_locks);

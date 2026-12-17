@@ -405,6 +405,25 @@ pub const WRITER_LOCK_WAIT: &str = "harness.writer_lock_wait";
 /// harness mutex of [`WRITER_LOCK_WAIT`]. Not a block of the profiler either.
 pub const ENGINE_WRITER_LOCK_WAIT_MAX: &str = "engine.writer_lock_wait_max";
 
+/// The stages of the rows that hold what the writer processes of a window got from the engine's lock
+/// (`conc_procs_*_w4`): the writes it accepted and the writes it refused after its timeout, in
+/// `hits`, and the time from the call to the answer of a write, accepted or refused, at its median,
+/// its 99th percentile and its longest, in `inclusive_ns`. Not blocks of the profiler either.
+pub const WRITES_ACCEPTED: &str = "harness.writes_accepted";
+pub const WRITES_REFUSED: &str = "harness.writes_refused_lock_timeout";
+pub const WRITE_LATENCY: [&str; 3] = [
+    "harness.write_latency_p50",
+    "harness.write_latency_p99",
+    "harness.write_latency_max",
+];
+
+/// The value at the `per_mille`-th thousandth of an ascending list, by the nearest rank.
+#[must_use]
+pub fn percentile_sorted(sorted: &[u64], per_mille: usize) -> u64 {
+    let rank = (sorted.len() * per_mille).div_ceil(1000).max(1);
+    sorted.get(rank - 1).copied().unwrap_or(0)
+}
+
 /// The rows that count what the rebuild path did in a run, in `hits` (`lock-trace` builds), in the
 /// order of `Report::engine_rebuilds`.
 pub const ENGINE_REBUILD_STAGES: [&str; 4] = [
@@ -458,10 +477,21 @@ pub struct Report {
     pub engine_writer_locks: u64,
     /// Reopens, rebuilds installed, dropped and found in progress, in every process of the window.
     pub engine_rebuilds: [u64; 4],
+    /// What the writer processes got from the engine's lock: writes accepted and refused, and the
+    /// latency of a write at p50, p99 and max in ns. `None` where the writers are not processes.
+    pub write_outcomes: Option<WriteOutcomes>,
     /// Every `Fs` method that was called.
     pub syscalls: Vec<SyscallLine>,
     /// The span rows of a profile build, with an empty `run_id`.
     pub spans: Vec<StageRow>,
+}
+
+/// The writes of a window's writer processes, as the cell printed them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteOutcomes {
+    pub accepted: u64,
+    pub refused: u64,
+    pub latency_ns: [u64; 3],
 }
 
 /// The value of a `name=value` token of a line.
@@ -510,6 +540,21 @@ impl Report {
                     report.engine_writer_lock_wait_max_ns = Some(number(value, key)?);
                 }
                 "engine_writer_locks" => report.engine_writer_locks = number(value, key)?,
+                "writes_accepted" => {
+                    report.write_outcomes.get_or_insert_default().accepted = number(value, key)?;
+                }
+                "writes_refused" => {
+                    report.write_outcomes.get_or_insert_default().refused = number(value, key)?;
+                }
+                "write_p50_ns" => {
+                    report.write_outcomes.get_or_insert_default().latency_ns[0] = number(value, key)?;
+                }
+                "write_p99_ns" => {
+                    report.write_outcomes.get_or_insert_default().latency_ns[1] = number(value, key)?;
+                }
+                "write_max_ns" => {
+                    report.write_outcomes.get_or_insert_default().latency_ns[2] = number(value, key)?;
+                }
                 "engine_rebuilds" => {
                     for (slot, n) in report.engine_rebuilds.iter_mut().zip(value.split(',')) {
                         *slot = number(n, key)?;
@@ -577,6 +622,31 @@ impl Report {
                 exclusive_ns: Some(to_f64(wait)),
                 ..StageRow::default()
             });
+        }
+        if let Some(w) = self.write_outcomes {
+            let counts = [(WRITES_ACCEPTED, w.accepted), (WRITES_REFUSED, w.refused)];
+            for (stage, hits) in counts {
+                rows.push(StageRow {
+                    run_id: run_id.to_owned(),
+                    kind: "span".to_owned(),
+                    stage: stage.to_owned(),
+                    hits,
+                    inclusive_ns: 0.0,
+                    exclusive_ns: Some(0.0),
+                    ..StageRow::default()
+                });
+            }
+            for (stage, ns) in WRITE_LATENCY.iter().zip(w.latency_ns) {
+                rows.push(StageRow {
+                    run_id: run_id.to_owned(),
+                    kind: "span".to_owned(),
+                    stage: (*stage).to_owned(),
+                    hits: w.accepted + w.refused,
+                    inclusive_ns: to_f64(ns),
+                    exclusive_ns: Some(to_f64(ns)),
+                    ..StageRow::default()
+                });
+            }
         }
         if let Some(max) = self.engine_writer_lock_wait_max_ns {
             rows.push(StageRow {
@@ -953,6 +1023,29 @@ mod tests {
             Report::parse("second=1 reads=1 writes=0\n").is_err(),
             "seconds come in order"
         );
+    }
+
+    #[test]
+    fn the_writes_of_a_window_with_a_refusal_are_kept_as_outcomes() {
+        let text = "wall_ns=1000\nwrites_accepted=37\nwrites_refused=3\n\
+            write_p50_ns=100\nwrite_p99_ns=5000\nwrite_max_ns=6000\n";
+        let rows = Report::parse(text).expect("parses").stage_rows("r");
+        let of = |stage: &str| rows.iter().find(|r| r.stage == stage).expect(stage);
+        assert_eq!(of(WRITES_ACCEPTED).hits, 37);
+        assert_eq!(of(WRITES_REFUSED).hits, 3);
+        assert!((of(WRITE_LATENCY[1]).inclusive_ns - 5000.0).abs() < f64::EPSILON);
+        assert_eq!(of(WRITE_LATENCY[2]).hits, 40, "the writes asked for");
+        let none = Report::parse("wall_ns=1000\n").expect("parses").stage_rows("r");
+        assert!(none.iter().all(|r| r.stage != WRITES_ACCEPTED));
+    }
+
+    #[test]
+    fn a_percentile_is_the_nearest_rank() {
+        let sorted: Vec<u64> = (1..=100).collect();
+        assert_eq!(percentile_sorted(&sorted, 500), 50);
+        assert_eq!(percentile_sorted(&sorted, 990), 99);
+        assert_eq!(percentile_sorted(&[7], 990), 7);
+        assert_eq!(percentile_sorted(&[], 500), 0);
     }
 
     #[test]

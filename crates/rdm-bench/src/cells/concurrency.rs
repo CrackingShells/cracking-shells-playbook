@@ -27,7 +27,9 @@ use rdm_schema::ops::{
 };
 use rdm_schema::stored::Node;
 
-use super::{Action, PathDef, Series, Shape, State, no_step, read, store_error, wrong_state};
+use super::{
+    Action, PathDef, Series, Shape, State, is_lock_timeout, no_step, read, store_error, wrong_state,
+};
 use crate::countingfs::{CountingFs, SyscallCounts};
 use crate::generator::{SLUG, dir_node, leaf_node, producer_header};
 use crate::matrix::host;
@@ -182,11 +184,12 @@ fn read_loop(
     Ok(counted)
 }
 
-/// One comment a second until the window closes, counting each in the second it completed in.
+/// One write a second until the window closes, counting each accepted write in the second it
+/// completed in. `write_once` says whether the write was accepted: a refused one is not counted.
 fn write_loop(
     start: Instant,
     seconds: usize,
-    mut write_once: impl FnMut(u64) -> io::Result<()>,
+    mut write_once: impl FnMut(u64) -> io::Result<bool>,
 ) -> io::Result<Vec<u64>> {
     let mut counts = vec![0u64; seconds];
     let secs = u64::try_from(seconds).unwrap_or(0);
@@ -198,7 +201,9 @@ fn write_loop(
         if Instant::now() >= start + Duration::from_secs(secs) {
             break;
         }
-        write_once(tick)?;
+        if !write_once(tick)? {
+            continue;
+        }
         if let Some(count) = second_of(start, seconds).and_then(|s| counts.get_mut(s)) {
             *count += 1;
         }
@@ -273,7 +278,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
                     let waited = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     writer_wait_ns.fetch_add(waited, Ordering::Relaxed);
                     writer_locks.fetch_add(1, Ordering::Relaxed);
-                    comment(&mut guard, &node, tick)
+                    comment(&mut guard, &node, tick).map(|()| true)
                 })
             })
         });
@@ -302,6 +307,8 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
         writer_locks: writer_locks.load(Ordering::Relaxed),
         rebuilds: trace_counts(),
+        writes_refused: 0,
+        write_ns: Vec::new(),
     });
     Ok(())
 }
@@ -318,6 +325,9 @@ struct ChildCounted {
     writes: Vec<u64>,
     /// The paths a writer process changed, for the restore.
     touched: Vec<PathBuf>,
+    /// The writes the engine refused for the lock, and the time of every write it was asked for.
+    refused: u64,
+    write_ns: Vec<u64>,
 }
 
 /// One reader process: its handle is open and settled, and it waits for `go <seconds>`.
@@ -370,6 +380,8 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
         rebuilds: [0; 4],
         writes: vec![0u64; seconds],
         touched: Vec::new(),
+        refused: 0,
+        write_ns: Vec::new(),
     };
     loop {
         let mut line = String::new();
@@ -386,6 +398,15 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
         }
         if let Some(rss) = line.strip_prefix("max_rss_bytes=") {
             child_counted.rss = rss.parse().ok();
+            continue;
+        }
+        if let Some(write) = line.strip_prefix("write_ns=") {
+            // `write_ns=<ns>` or `write_ns=<ns> refused`: one line for each write asked for.
+            let (ns, refused) = write
+                .split_once(' ')
+                .map_or((write, false), |(ns, _)| (ns, true));
+            child_counted.write_ns.push(ns.parse().map_err(io::Error::other)?);
+            child_counted.refused += u64::from(refused);
             continue;
         }
         if let Some(path) = line.strip_prefix("touched=") {
@@ -688,7 +709,9 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let node = window.node.clone();
     let writes = std::thread::scope(|scope| {
         let writer = writer_handle.as_mut().map(|handle| {
-            scope.spawn(move || write_loop(start, seconds, |tick| comment(handle, &node, tick)))
+            scope.spawn(move || write_loop(start, seconds, |tick| {
+                comment(handle, &node, tick).map(|()| true)
+            }))
         });
         let started = writers.go(seconds);
         let reads = started.and_then(|()| pool.run(readers, seconds));
@@ -722,6 +745,11 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
             seconds,
         ),
     };
+    let writes_refused = by_process.iter().map(|w| w.refused).sum();
+    let write_ns = by_process
+        .iter()
+        .flat_map(|w| w.write_ns.iter().copied())
+        .collect();
     let rebuilds = reads
         .iter()
         .chain(&by_process)
@@ -743,6 +771,8 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writer_wait_ns: None,
         writer_locks: 0,
         rebuilds,
+        writes_refused,
+        write_ns,
     });
     Ok(())
 }
@@ -1151,11 +1181,12 @@ impl Writing {
 /// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
 /// `go <seconds>` it makes one write a second of the mix of [`Writing::once`] (the call rate of one
 /// agent, as the parent's own writer) and prints `second=<i> writes=<n>`, `max_rss_bytes=<n>`,
-/// `rebuilds=...`, one `touched=<path>` for each file it changed, and `end`; on `quit` it exits.
+/// `write_ns=<ns>` for each write asked for (with ` refused` when the lock timed out), `rebuilds=...`, one `touched=<path>` for each file it changed, and `end`; on `quit` it exits.
 ///
 /// # Errors
 ///
-/// The error of opening the campaign or of a write: a write that fails fails the window.
+/// The error of opening the campaign or of a write: a write that fails fails the window, except
+/// one the engine refused for the lock's timeout, which is counted.
 pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
     let mut writing = Writing::open(dir, index)?;
     let mut out = io::stdout().lock();
@@ -1172,7 +1203,24 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         };
         let seconds: usize = seconds.parse().map_err(io::Error::other)?;
         trace_reset();
-        let counts = write_loop(Instant::now(), seconds, |tick| writing.once(index, tick))?;
+        // The lock is the engine's, and with several writers a write can wait past its timeout:
+        // that is an outcome of the window, kept with how long each write took. Any other error
+        // still fails it.
+        let mut outcomes = Vec::new();
+        let counts = write_loop(Instant::now(), seconds, |tick| {
+            let asked = Instant::now();
+            let result = writing.once(index, tick);
+            let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            match result {
+                Ok(()) => outcomes.push((ns, false)),
+                Err(e) if is_lock_timeout(&e) => outcomes.push((ns, true)),
+                Err(e) => return Err(e),
+            }
+            Ok(matches!(outcomes.last(), Some((_, false))))
+        })?;
+        for (ns, refused) in outcomes {
+            writeln!(out, "write_ns={ns}{}", if refused { " refused" } else { "" })?;
+        }
         for (second, writes) in counts.iter().enumerate() {
             writeln!(out, "second={second} writes={writes}")?;
         }
@@ -1225,6 +1273,20 @@ mod tests {
             name,
             &NodeId::parse("n_pppppppp").expect("an id"),
         )
+    }
+
+    #[test]
+    fn only_a_lock_timeout_is_an_outcome_of_a_write_and_any_other_error_fails_it() {
+        use rdm_schema::error::StoreError;
+        let locked = store_error(StoreError::Locked { holder: None });
+        assert!(is_lock_timeout(&locked));
+        assert!(locked.to_string().contains("locked"), "the text is kept");
+        assert!(!is_lock_timeout(&io::Error::other("campaign locked by pid 1")));
+        let io = store_error(StoreError::Io {
+            file: "f".to_owned(),
+            message: "m".to_owned(),
+        });
+        assert!(!is_lock_timeout(&io));
     }
 
     #[test]

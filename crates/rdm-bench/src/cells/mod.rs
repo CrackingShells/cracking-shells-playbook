@@ -833,6 +833,12 @@ pub struct Series {
     /// snapshot, rebuilds installed, rebuilds dropped, rebuilds that found another in progress.
     /// Zeros in a build without `lock-trace`.
     pub rebuilds: [u64; 4],
+    /// Writes of the writer processes that the engine refused because the campaign's lock was held
+    /// past its timeout. They are in no second of `writes`.
+    pub writes_refused: u64,
+    /// How long each write of the writer processes took from the call to its answer, accepted or
+    /// refused, in ns: the lock wait and the work behind it. Empty where the writer is not a process.
+    pub write_ns: Vec<u64>,
 }
 
 /// The one struct behind every cell: a row of [`PATHS`] and the state of its run.
@@ -938,7 +944,17 @@ pub fn registry() -> Vec<Box<dyn Cell>> {
 
 /// A store error as the I/O error a cell returns.
 pub(crate) fn store_error(e: StoreError) -> io::Error {
-    io::Error::other(e.to_string())
+    // The error itself, not its text, so that a cell can tell a refusal by the lock from a failure.
+    io::Error::other(e)
+}
+
+/// Whether an error of [`store_error`] is the engine refusing a write because another process held
+/// the campaign's lock past the timeout: a measured outcome of a window with several writers, not a
+/// failure of the cell.
+pub(crate) fn is_lock_timeout(e: &io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<StoreError>())
+        .is_some_and(|s| matches!(s, StoreError::Locked { .. }))
 }
 
 /// The error of a step run on the state of another family: a bug of the table, never of the

@@ -73,6 +73,13 @@ ANALYSIS = STUDY.parent / "analysis"
 HARNESS_STAGES = {
     "harness.over_coverage",
     "harness.writer_lock_wait",
+    # What the writer processes of a window got from the engine's lock: writes accepted and refused
+    # after the lock timeout (counts in `hits`), and the latency of a write (`inclusive_ns`).
+    "harness.writes_accepted",
+    "harness.writes_refused_lock_timeout",
+    "harness.write_latency_p50",
+    "harness.write_latency_p99",
+    "harness.write_latency_max",
     # The engine's lock trace (`lock-trace` builds): the writer's longest lock wait, and what the
     # rebuild path did in the run. Counts in `hits`, no site and no track.
     "engine.writer_lock_wait_max",
