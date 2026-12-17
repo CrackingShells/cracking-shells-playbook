@@ -191,9 +191,30 @@ impl Store {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(io_error(&file, &e)),
                 };
-                publish::put(fs, &path, &tmp, &bytes, tier).map_err(|e| io_error(&file, &e))?;
+                // One file at a time, its bytes synced before the rename; the directories are
+                // synced once, below, and not once per file, which is what a `put` would do.
+                let staged = crate::fs::stage(fs, &tmp, &bytes)
+                    .and_then(|staged| {
+                        let renamed = fs
+                            .sync_file(&staged, tier)
+                            .and_then(|()| fs.rename(&staged, &path));
+                        if renamed.is_err() {
+                            let _ = fs.remove_file(&staged);
+                        }
+                        renamed
+                    })
+                    .map_err(|e| io_error(&file, &e));
+                staged?;
                 republished = true;
             }
+            if republished {
+                fs.sync_dir(&dir, tier)
+                    .map_err(|e| io_error(kind.dir(), &e))?;
+            }
+        }
+        if republished {
+            fs.sync_dir(&tmp, tier)
+                .map_err(|e| io_error(layout::TMP_NAME, &e))?;
         }
         publish::put(fs, &marker, &tmp, b"2\n", tier)
             .map_err(|e| io_error(layout::PUBLISH_FORM_MARKER_NAME, &e))?;
