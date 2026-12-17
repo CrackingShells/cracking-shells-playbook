@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b2d3dba9f5b458df64a1e96d513eff79e88db7fc7b3f670ab48d6dd5fa8a6d5a # shrinks to prefix = [Delete { id: 42 }], good = [Create { dir: 0, link: None }, Delete { id: 150 }, Create { dir: 35, link: None }], fail = (26, 233, 10)
