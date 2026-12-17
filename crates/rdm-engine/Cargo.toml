@@ -9,8 +9,9 @@ description = "The rdm store engine: reads a campaign directory, validates it an
 publish = false
 
 [features]
-# The recording file system and its replay, which the crash tests drive the store with.
-test-support = ["delivery"]
+# The recording file system and its replay, which the crash tests drive the store with, and the
+# visit counter of `rdm-schema`.
+test-support = ["delivery", "rdm-schema/test-support"]
 # `await_delivery` on a handle and a reader: wait until the OS has reported a marker file, so that a
 # read starts after what happened before has been delivered. Off by default: the product build has
 # no marker. The bench turns it on, to start its cells delivered.

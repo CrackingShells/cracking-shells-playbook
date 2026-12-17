@@ -23,6 +23,9 @@ The checks:
      dependency on it with `profile` would put the spans in the product), and
      `rdm-engine --features profile` builds it with `profile` (the forwarding the engine's profile
      feature owes).
+  8. The same for `test-support`, the visit counter of `rdm-schema/src/visits.rs`: the product
+     `rdm-engine` links `rdm-schema` without it, and `rdm-engine --features test-support` builds
+     it with the feature.
 """
 
 import subprocess
@@ -82,6 +85,11 @@ def main() -> int:
         failures.append("engine-links-schema-profile: the `rdm-schema` of `rdm-engine` is built with `profile` by default")
     if "profile" not in features_of("rdm-schema", "-p", "rdm-engine", "--features", "profile"):
         failures.append("engine-forwards-profile: `rdm-engine --features profile` does not build `rdm-schema` with `profile`")
+
+    if "test-support" in features_of("rdm-schema", "-p", "rdm-engine"):
+        failures.append("engine-links-schema-test-support: the `rdm-schema` of `rdm-engine` is built with `test-support` by default")
+    if "test-support" not in features_of("rdm-schema", "-p", "rdm-engine", "--features", "test-support"):
+        failures.append("engine-forwards-test-support: `rdm-engine --features test-support` does not build `rdm-schema` with `test-support`")
 
     if "delivery" in engine_features("-p", "rdm-engine"):
         failures.append("engine-delivery-default: `rdm-engine` has `delivery` on by default")

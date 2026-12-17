@@ -12,6 +12,9 @@ publish = false
 # Spans around the campaign's mutators, through `span.rs`. Off by default: the product build has no
 # `stichotrope-rs` (G1). `rdm-engine/profile` forwards it.
 profile = ["dep:stichotrope-rs"]
+# The visit counter of `visits.rs`, which the op-cost guard reads. Off by default: the product build
+# counts nothing (G1). `rdm-engine/test-support` forwards it.
+test-support = []
 
 [dependencies]
 stichotrope-rs = { path = "../stichotrope-rs", optional = true }
