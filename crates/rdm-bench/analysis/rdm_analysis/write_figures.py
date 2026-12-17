@@ -147,7 +147,7 @@ def _simulated(scenario: str, seed: int, spread: float, stage_t: float | None = 
     if stage_t is not None:
         spec = {**spec, "stage_shares": simulate.write_scenario(scenario, c1_slope=0, c2a_slope=0.5, c2b_ratio=1, c6b_ratio=1, stage_t=stage_t)["stage_shares"]}
     tables = simulate.simulate_write(spec, spread, seed)
-    dictionaries = {"runs": load.read_dictionary(load.STUDY / "dictionary.write_path.json"),
+    dictionaries = {"runs": load.read_dictionary(load.STUDY / "dictionary.json"),
                     "stages": load.read_dictionary(load.STUDY / "dictionary.stages.json")}
     return load.from_columns({"runs": tables["runs"], "stages": tables["stages"]}, dictionaries, dataset_id=scenario)
 

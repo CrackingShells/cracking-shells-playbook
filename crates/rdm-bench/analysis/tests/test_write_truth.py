@@ -109,3 +109,76 @@ def test_the_simulated_manifests_load_and_the_command_judges_them(tmp_path, caps
             assert "C1   support" in text
         else:
             assert code == 1 and "C1   support" not in text and "C2b  support" not in text  # a null never passes
+
+
+def _effect(seed=3):
+    from rdm_analysis import write_figures
+
+    ds = write_figures._simulated("sim_write_effect", seed, 0.0944)
+    return battery.judge_write_path(ds, B=300, seed=seed)
+
+
+def test_one_host_alone_is_not_the_contract():
+    """Guard: a single host of the effect scenario supports every line it holds; judged as the contract it must not."""
+    full = _effect()
+    one = replace(full, rows=[r for r in full.rows if r.host == "bicmsi"])
+    assert one.verdicts()["C1"] is battery.Outcome.SUPPORT  # what the old code returned for a lone host
+    checked = battery.require_complete(one)
+    assert all(o is not battery.Outcome.SUPPORT for o in checked.verdicts().values())
+    missing = [r for r in checked.rows if r.note.startswith("missing")]
+    assert {r.host for r in missing} == {"mac", "dlb2"} and all("host" in r.note for r in missing)
+
+
+def test_a_missing_cell_on_one_host_makes_its_contract_inconclusive():
+    full = _effect()
+    dropped = next(r for r in full.rows if r.contract == "C2b" and r.host == "mac")
+    rows = [r for r in full.rows if r is not dropped]
+    checked = battery.require_complete(replace(full, rows=rows))
+    assert checked.verdicts()["C2b"] is not battery.Outcome.SUPPORT
+    assert sum(r.note.startswith("missing") for r in checked.rows) == 1
+
+
+def test_a_complete_grid_gains_no_row_and_a_contract_with_no_row_is_inconclusive():
+    full = _effect()
+    assert battery.require_complete(full).rows == full.rows
+    bare = replace(full, rows=[r for r in full.rows if r.contract != "C6b"])
+    assert battery.require_complete(bare).verdicts()["C6b"] is battery.Outcome.INCONCLUSIVE
+
+
+def test_the_command_fails_when_an_expected_host_is_absent(tmp_path):
+    """The simulated directory holds three hosts: requiring a fourth makes the command exit non-zero."""
+    src = tmp_path / "src"
+    simulate.main(["--out", str(src), "--runs-per-cell", "16", "--dispatches", "2"])
+    manifest = json.loads((load.STUDY / "manifest.sim_write_effect.json").read_text())
+    here = tmp_path / "one"
+    here.mkdir()
+    for entry in manifest["datasets"]:
+        (here / f"{entry['id']}.csv").write_bytes((src / "sim_write_effect" / f"{entry['id']}.csv").read_bytes())
+        entry["path"], entry["dictionary"] = f"{entry['id']}.csv", str(load.STUDY / entry["dictionary"])
+    (here / "manifest.json").write_text(json.dumps(manifest))
+    assert battery.main(["--judge", str(here), "--B", "300", "--hosts", "mac,dlb2,bicmsi,ghost"]) == 1
+
+
+def _rate(contract, lo):
+    return truth.WriteRate(contract, 1, lo + 0.01, lo, lo + 0.02, 0.0, 0.0, 0.01, 10)
+
+
+def _report(scenario, *rates):
+    return truth.WriteReport(scenario, 0.1, 10, 16, 100, list(rates), [], 0.0)
+
+
+def test_the_command_is_itself_a_guard_on_the_false_pass_rate():
+    """Guard: a null whose Wilson lower bound is over 0.05 is a breach; the power-only C6a and the effect scenario never are."""
+    bad = _report("sim_write_null", _rate("C1", 0.06), _rate("C2b", 0.04), _rate("C6a", 0.9))
+    assert [r.contract for r in truth.false_pass_breaches(bad)] == ["C1"]
+    assert truth.false_pass_breaches(_report("sim_write_effect", _rate("C1", 0.9))) == []
+
+
+def test_write_main_exits_non_zero_on_a_breach(monkeypatch, tmp_path):
+    import argparse
+
+    monkeypatch.setattr(truth, "run_write_truth", lambda scenario, *a, **k: _report(scenario, _rate("C1", 0.2)))
+    args = argparse.Namespace(spreads="0.1", sims=1, seed=1, runs=16, B=100, jobs=1, write_json=None)
+    assert truth.write_main(args) == 1
+    monkeypatch.setattr(truth, "run_write_truth", lambda scenario, *a, **k: _report(scenario, _rate("C1", 0.01)))
+    assert truth.write_main(args) == 0

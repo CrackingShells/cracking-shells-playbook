@@ -888,6 +888,7 @@ C1_EXCLUDED = ("write_refused_", "write_dryrun_")  # not write costs: their own 
 BATCH_ACCEPTED = "write_batch_10_process"
 BATCH_ARMS = ("write_refused_batch_10_process", "write_dryrun_batch_10_process")
 PROJECTION = "project_outline"
+EXPECTED_HOSTS = ("mac", "dlb2", "bicmsi")  # the lab hosts of the grid; a judgement over fewer is not the contract
 _BATCH_K = re.compile(r"^write_batch_(\d+)_process$")
 
 
@@ -1146,6 +1147,23 @@ def judge_write_path(ds: Dataset, *, B: int = 10_000, seed: int = 0) -> WritePat
     return WritePathResult(rows, ds.dataset_id, str(ds.runs["origin"][0]) if ds.runs["origin"].size else "", seed, B)
 
 
+def require_complete(result: WritePathResult, hosts: Sequence[str] = EXPECTED_HOSTS) -> WritePathResult:
+    """Add an inconclusive row, naming what is missing, for every expected cell a host lacks.
+
+    The expected grid is every (contract, cell, size, history, location) any host holds, on every host in
+    `hosts`: an intersection-union over a subset of the hosts or cells would pass on what it saw. A host
+    with no row at all is missing everywhere. Hosts beyond `hosts` keep their rows and are not required.
+    """
+    grid = {(r.contract, r.cell, r.nodes, r.history, r.run_location, r.kind, r.line, r.line_lo, r.level) for r in result.rows}
+    have = {(r.host, r.contract, r.cell, r.nodes, r.history, r.run_location) for r in result.rows}
+    os_of = {r.host: r.os for r in result.rows}
+    extra = [ContractRow(c, h, os_of.get(h, ""), cell, nodes, hist, loc, kind, float("nan"), float("nan"), float("nan"), line, line_lo, level,
+                         Outcome.INCONCLUSIVE, 0, f"missing: host {h} has no {cell} at nodes {nodes} history {hist}" + ("" if h in os_of else " (host absent)"))
+             for h in hosts for (c, cell, nodes, hist, loc, kind, line, line_lo, level) in sorted(grid, key=repr)
+             if (h, c, cell, nodes, hist, loc) not in have]
+    return WritePathResult([*result.rows, *extra], result.dataset_id, result.origin, result.seed, result.B)
+
+
 def _manifests(target: Path) -> list[Path]:
     """The manifest of a dataset directory: its own `manifest.json`, else one per host in its subdirectories."""
     if target.is_file():
@@ -1154,7 +1172,7 @@ def _manifests(target: Path) -> list[Path]:
     return own or sorted(target.glob("*/manifest*.json"))
 
 
-def judge_directory(target: str | Path, *, B: int = 10_000, seed: int = 0) -> WritePathResult:
+def judge_directory(target: str | Path, *, B: int = 10_000, seed: int = 0, hosts: Sequence[str] = EXPECTED_HOSTS) -> WritePathResult:
     """Judge a dataset directory: one result over the manifests found (a host per subdirectory is the shape of `data/write_path/<version>/`)."""
     target = Path(target)
     manifests = _manifests(target)
@@ -1165,7 +1183,7 @@ def judge_directory(target: str | Path, *, B: int = 10_000, seed: int = 0) -> Wr
         part = judge_write_path(load.load_dataset(manifest), B=B, seed=seed)
         rows += part.rows
         origin, ids = part.origin, ids + [part.dataset_id]
-    return WritePathResult(rows, "+".join(sorted(set(ids))), origin, seed, B)
+    return require_complete(WritePathResult(rows, "+".join(sorted(set(ids))), origin, seed, B), hosts)
 
 
 def _fmt(value: float) -> str:
@@ -1189,15 +1207,16 @@ def format_write_path(result: WritePathResult) -> str:
 
 
 def main(argv=None) -> int:
-    """Judge C1, C2 and C6 of a write-path dataset directory against their lines; exit 0 when every contract with cells supports."""
+    """Judge C1, C2 and C6 of a write-path dataset directory against their lines; exit 0 only when all five contracts support on every expected host and cell."""
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.battery", description=main.__doc__)
     parser.add_argument("--judge", type=Path, required=True, metavar="DIR", help="a dataset directory: a manifest*.json, or one directory per host that holds one")
     parser.add_argument("--B", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--hosts", default=",".join(EXPECTED_HOSTS), help="the hosts every cell is required on (default: %(default)s)")
     args = parser.parse_args(argv)
-    result = judge_directory(args.judge, B=args.B, seed=args.seed)
+    result = judge_directory(args.judge, B=args.B, seed=args.seed, hosts=[h for h in args.hosts.split(",") if h])
     print(format_write_path(result))
-    return 0 if all(o is Outcome.SUPPORT for c, o in result.verdicts().items() if any(r.contract == c for r in result.rows)) else 1
+    return 0 if all(o is Outcome.SUPPORT for o in result.verdicts().values()) else 1
 
 
 if __name__ == "__main__":

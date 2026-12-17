@@ -17,7 +17,7 @@
       "path": "data/simulated/sim_write_effect/runs.csv",
       "format": "csv",
       "origin": "simulated-effect",
-      "dictionary": "dictionary.write_path.json",
+      "dictionary": "dictionary.json",
       "unit": "run_id",
       "provenance": {
         "code_commit": "893e3aca",

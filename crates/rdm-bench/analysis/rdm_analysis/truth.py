@@ -539,7 +539,7 @@ def run_write_truth(scenario: str, sims: int, spread: float, seed: int, *, runs:
     """`sims` simulations of one write-path scenario through the battery; `planted` overrides the scenario (for the tests)."""
     started = time.perf_counter()
     spec = planted if planted is not None else simulate.default_write_planted()[scenario]
-    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.write_path.json")}
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
     seeds = [int(x) for x in np.random.SeedSequence([seed, sum(map(ord, scenario))]).generate_state(sims, dtype=np.uint32)]
     tasks = [(spec, spread, s, runs, B, dictionaries) for s in seeds]
     if jobs > 1:
@@ -572,6 +572,17 @@ def format_write_report(report: WriteReport) -> str:
     return "\n".join(lines)
 
 
+NOMINAL_FALSE_PASS = 0.05
+NOT_A_FALSE_PASS = ("C6a",)  # planted under its line in both scenarios: power only
+
+
+def false_pass_breaches(report: WriteReport) -> list[WriteRate]:
+    """The contracts of a null scenario whose false-pass rate is above nominal with confidence (Wilson lower bound over 0.05)."""
+    if report.scenario != "sim_write_null":
+        return []
+    return [r for r in report.rates if r.contract not in NOT_A_FALSE_PASS and r.row_lo > NOMINAL_FALSE_PASS]
+
+
 def write_main(args) -> int:
     spreads = [float(x) for x in args.spreads.split(",")] if args.spreads else [pilot_spread()]
     out, failed = [], False
@@ -581,6 +592,9 @@ def write_main(args) -> int:
             print(format_write_report(report), flush=True)
             print()
             failed |= bool(report.errors)
+            for bad in false_pass_breaches(report):
+                print(f"FAIL {scenario} spread {spread}: {bad.contract} false-pass rate {bad.row_rate:.3f}, Wilson lower bound {bad.row_lo:.3f} above the nominal {NOMINAL_FALSE_PASS}", flush=True)
+                failed = True
             out.append({"scenario": scenario, "spread": spread, "sims": report.sims, "runs": report.runs, "B": report.B, "seconds": report.seconds,
                         "rates": [r.__dict__ for r in report.rates], "errors": report.errors})
     if args.write_json is not None:
