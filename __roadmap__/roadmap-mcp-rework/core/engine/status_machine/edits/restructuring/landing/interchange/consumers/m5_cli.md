@@ -9,7 +9,7 @@
 - ⬜ `rdm` and the MCP tools give the same result on the same input, checked by a shared test (I2); before M4 lands the test compares against the core directly
 - ⬜ Every verb has a `--json` output, and a content or structure edit refuses to run without an amendment description (I5)
 - ⬜ `rdm export` prints the markdown of any node, and `rdm` works from any directory given a campaign path
-**References**: [R01 §Proposed State, §Key Flows, §Contracts & Invariants](../../../../../../__design__/rdm/architecture.md) — the consumer rule and the flows a human runs
+**References**: [R01 §Proposed State, §Key Flows, §Contracts & Invariants](../../../../../../../../../../__design__/rdm/architecture.md) — the consumer rule and the flows a human runs
 
 ## Step 1: Plan the milestone
 
@@ -35,6 +35,6 @@ Execute the campaign on `feat/m5-cli`, then land it on `main` through the lane t
 **Goal**: The milestone is recorded.
 **Implementation Logic**:
 Write a knowledge-transfer report under `__reports__/m5-cli/`. Mark this leaf `done`. Propose the reminder reconciliation to Eliott: `skills-rdm-M5` complete; `skills-rdm-M7` startable once their other gates clear. Apply only on his yes, through the scheduling-work writer.
-**Deliverables**: `__reports__/m5-cli/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/interchange/consumers/README.md`
-**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/interchange/consumers/` (expected: PASS)
+**Deliverables**: `__reports__/m5-cli/` knowledge-transfer report; this leaf's status in `__roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/README.md`
+**Consistency Checks**: `bash skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/roadmap-mcp-rework/core/engine/status_machine/edits/restructuring/landing/interchange/consumers/` (expected: PASS)
 **Commit**: `docs(reports): close the m5-cli milestone`
