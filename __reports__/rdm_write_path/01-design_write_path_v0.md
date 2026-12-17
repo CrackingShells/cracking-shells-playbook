@@ -1,0 +1,396 @@
+# The incremental write path and the consumer handle: integration design (v0)
+
+---
+type: architecture
+topic: rdm_write_path
+date: 2026-12-17
+version: v0
+source: __reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md (D1 to D5 approved 2026-12-17)
+status: proposed
+decision-required: W1 to W6 and the three lines in section 9
+---
+
+## What this means for the next step
+
+**This report is the single source the `rdm-write-path` campaign is cut from.** Every leaf builds only the rows of the symbol table (section 4) that name it, and its gate includes its deletion list (section 5). If a leaf finds it needs a symbol that is not in the table, it flags it to the coordinator, who records it in the deviation log (section 11). No leaf adds a helper quietly. The roadmap is authored after Eliott approves this report.
+
+**Writing the design against the code turned up four things that report 02 did not say. Each changes what gets built:**
+
+1. **Read-set validation alone is not exact on macOS (W3).** A write also depends on files it never read. A sibling created by another agent, or a new root, is a *phantom*: it is invisible to a stat of the files the write knows. The textbook gap of optimistic concurrency is phantoms; Kung and Robinson validate read sets, not predicates. Today the macOS node check covers it by statting every file. Thirty agents writing on one Mac make this the common case, not a hand-edit corner.
+   - **Fix:** a small **change journal** that every rdm writer appends to under the lock. It gives the next writer the exact set of files other writers changed. A stat of each record directory catches creations and deletions made outside rdm.
+   - **Cost:** O(changes since this process last looked) plus three stats, on every OS. It needs one new leaf, `change_journal`.
+2. **Paths, depth and the validated set are better computed than stored (W2).** Stored, a rename or move of a directory rewrites every path under it, which is O(subtree). That term would show up in the C1 move cell at 16k. Computed by an ancestor walk, each costs O(depth), the write path loses its subtree term, and report 02's DRed step is not needed.
+3. **Phase B can only reuse phase A's algorithm if phase A is written against an interface (W4).** Phase A writes its maintenance and its checks against a read interface, `TreeRead`, not against `Campaign`'s maps. Phase B then implements `TreeRead` over the snapshot plus a write overlay. Otherwise phase B re-implements the algorithm, and the codebase ends up with two conventions for one concern.
+4. **About 10 to 38 ms of each write is not work at all: it is freeing memory.** `write_through` moves the working campaign into the state and drops the old one, which frees 16k nodes. Applying the write in place (the undo log) removes the clone and this drop together.
+
+**Two of report 02's fixes already exist in part.** The reverse and op indexes have delta primitives: `ReverseIndex::replace_record` and `OpIndex::replace_node`, which `write_through` already calls. What is missing is a delta caller on the read-after-change path, where `Entries::build` rebuilds everything. `derived_views` is therefore smaller than planned.
+
+**Decisions for Eliott:** W1 to W6 (section 10), and the three lines marked "agreed" in section 9: the C2 non-inferiority margin, the C5 memory line and the C6 equivalence margin.
+
+## 1. Current state, as the code stands at `a77e29eb`
+
+```mermaid
+graph TD
+  W[Store::run] --> L[lock] --> R[refresh_for_write]
+  R -->|macOS| RN["revalidate_nodes: stat every node file  ~140 ms?"]
+  R -->|Linux / Windows| RW[watch.poll + reread names]
+  RN & RW --> RB{"entries stale?"} -->|yes| EB["Entries::build: Campaign::open + reverse + ops  O(n)"]
+  RB --> RT[read_touched: force-reread touched, parents, subtree]
+  RT --> TR1["tree_rev recompute O(n) if expected_tree_rev"]
+  TR1 --> CL["Working: clone campaign + revs  O(n)"]
+  CL --> AP["apply_op: Campaign::insert / remove_subtree, each derive()  O(n) per op"]
+  AP --> CW["check_whole: two whole diagnostic sets  O(n)"]
+  CW --> PL["plan: diff every node against state  O(n)"]
+  PL --> AX[apply_plan: intent, effects]
+  AX --> WT["write_through: move campaign in, drop the old one  O(n) free"]
+  WT --> PS["publish_written: snapshot.tree_rev scans all records  O(n)"]
+  PS --> TR3["tree_rev recompute O(n)"]
+```
+
+| Whole-campaign step | Where | Measured at 16k x 10 (Mac / dlb2) |
+|:--|:--|:--|
+| `derive()` per op, inside `insert` and `remove_subtree`; `rebalance` runs one per rewritten sibling | `campaign.rs:125`, `write.rs:1546` | `run.apply` 50 / 76 ms per op |
+| clone of `Campaign` and `revs` | `write.rs:376-377` | `run.clone` 15 / 29 ms |
+| drop of the replaced campaign, and per-node patching | `write.rs:959-1007` | `run.write_through` 10 / 38 ms |
+| diff of every node to find the puts | `write.rs:823` | `run.plan` 5 / 13 ms |
+| `tree_rev` over 16k sorted lines, up to four times per write | `store.rs:353`, `write.rs:363,422,457,598` | `run.tree_rev` 2 / 3 ms each |
+| snapshot `tree_rev`, scanning every node record | `snapshot/publish.rs:352-361` | 74 to 89 % of a create's publish |
+| macOS node check | `store.rs:258` → `cache.rs:474` → `fs.rs:78` (`list_then_stat`) | about 140 ms, inferred; the baseline profiles it |
+| full rebuild after any outside change | `store.rs:276` → `cache.rs:688` | read after a change: 1.1 to 6.3 s |
+| `Store::diagnostics()` runs a mark-diagnostic pass over every node on each call | `store.rs:301-319` | not profiled |
+
+The write's own work (lock, touched reads, intent, effects) costs under 3 ms.
+
+## 2. Proposed state
+
+```mermaid
+graph TD
+  W[Store::run] --> L[lock] --> J["journal.catch_up: reread files other writers changed  O(changes)"]
+  J --> DS["stat nodes/, _comments/, _amendments/ against the journal  3 stats"]
+  DS -->|changed outside rdm| LS["list that directory, names only; apply new / gone"]
+  DS --> RS["validate_reads: stat the read set, reread what moved  O(read set)"]
+  LS --> RS
+  RS --> ETR{"expected_tree_rev given?"} -->|"yes (opt-in)"| NC["node check  O(n)"]
+  ETR -->|no| AP
+  NC --> AP["apply_op in place: Campaign mutators return their inverse; undo log  O(touched + k + d + r)"]
+  AP --> CS["check_scoped: only the diagnostic keys this batch added  O(delta)"]
+  CS -->|refused or dry run| RB["rollback: replay inverses  O(touched)"]
+  CS --> PL["plan from the undo log's touched set  O(touched)"]
+  PL --> AX[apply_plan: intent, effects] --> JA["journal.append under the lock"]
+  JA --> WT["commit: revs, revision accumulators, reverse, ops by delta  O(touched x d)"]
+  WT --> PS["publish_written: tree_rev from the accumulator  O(1)"]
+```
+
+The structure of `Store::run` stays as it is. Every box keeps its name and its place, and only the costs change. A read after an outside change runs the same journal, directory-stat and reread steps. It then applies the changed records to the state through the same commit function, instead of `Entries::build`.
+
+## 3. Contracts and invariants
+
+### 3.1 Notation and cost model
+
+| Symbol | Meaning |
+|:--|:--|
+| n | nodes in the campaign |
+| k | children of a parent (siblings) |
+| d | depth of a node |
+| \|S\| | nodes in a deleted subtree |
+| r | references a change adds or removes |
+| c | files other processes changed since this process last looked |
+| t | nodes an op touches (`touched()` today: the node, its parents, a delete's subtree) |
+
+A write costs **O(t + k + d + r + c)** plus O(\|S\|) for a delete. No term in n. The one exception is a write that presents `expected_tree_rev` on macOS, which pays the node check by Eliott's choice (2026-12-17).
+
+### 3.2 Invariants
+
+| # | Invariant | Guarded by |
+|:--|:--|:--|
+| I1 | After any sequence of mutations, every maintained structure of `Campaign` equals what the reference derivation (today's `derive()`, kept as the test oracle) computes from the same nodes and duplicates | O1 |
+| I2 | A refused batch and a dry run leave `State`, the files and the snapshot byte-equal to before | O2 |
+| I3 | `check_scoped` refuses exactly what `check_whole` refuses | O3 |
+| I4 | The revision accumulators equal a recomputation from `revs`: the tree's, and each directory's over its subtree | O1, revision row |
+| I5 | Every file a write's checks read, and every file another rdm writer changed, is validated against the disk under the lock before the write commits | read-set guard |
+| I6 | An op's work is independent of n, given the same neighbourhood | op-cost guard |
+| I7 | `expected_rev` and `expected_subtree_rev` are checked against the state at the start of the batch, as today. The revision layer is not touched until commit | existing `stale_*` tests |
+
+### 3.3 Error model
+
+Nothing new reaches a consumer. Refusals keep today's `StoreError` variants and their order of checks.
+
+- **A journal that cannot be read** (missing, torn, from another layout, or overrun) is not an error. The write falls back to today's macOS node check, or on other OSes to a full stat pass, and counts the fallback (`lock-trace`-style static, `journal.fallbacks`).
+- **A failure to append to the journal** after the effects are written marks the journal stale: a sequence gap. Every other process then falls back once. A failure never loses a write and never acknowledges one wrongly.
+
+## 4. Module map and symbol table
+
+**Keys are the contract, not the container.** Each maintained relation is an ordered relation keyed by stored values (ids, names, order keys), never by positions. In memory it is a `BTreeMap` or `BTreeSet`; in the phase B snapshot it is a sorted array of fixed-width records with the same key, read by binary search as `NodeRec` is today. Same relation, same order, two containers (W1).
+
+### 4.1 `rdm-schema`: the campaign (leaf `campaign_index`)
+
+`campaign.rs` becomes `campaign/{mod.rs, index.rs, diagnostics.rs}` plus `scope.rs`. The public API keeps its names, and `children()` keeps returning a slice.
+
+| Symbol | Kind | Layout or signature | Algorithm and cost | Reuses |
+|:--|:--|:--|:--|:--|
+| `Campaign` | struct, fields private | `slug`, `nodes: BTreeMap<NodeId,Node>`, `duplicates`, `children: BTreeMap<NodeId,Vec<NodeId>>` (keyed by `parent_id`, a missing parent included, each `Vec` sorted by `(order, id)`), `parentless: BTreeSet<NodeId>`, `named_roots: BTreeSet<NodeId>`, `names: BTreeMap<(NodeId,Name),Vec<NodeId>>`, `cycles: BTreeMap<NodeId,NodeId>` (member → smallest member), `refs: ReverseIndex` (node records only), `diags: BTreeMap<Diagnostic,u32>` | `PartialEq` stays derived. Every field is canonical, so equality is logical | today's fields `nodes`, `duplicates`, `children` |
+| `trait TreeRead` | trait | `get`, `parent`, `children(&NodeId)->&[NodeId]`, `named(&NodeId,&Name)->&[NodeId]`, `parentless()`, `named_roots()`, `cycle_of`, `referrers`, `is_duplicate` | the only surface the maintenance functions and checks read (W4); phase B implements it over the snapshot plus an overlay | none |
+| `Campaign::insert(&mut self, Node) -> Inverse` | mutator | `Inverse = Vec<(NodeId, Option<Node>)>` plus duplicate entries removed | removes the old node's keys, adds the new ones, then recomputes the dirty owners (4.2). O(log n + k + d + r) | — |
+| `Campaign::remove(&mut self, &NodeId) -> Inverse` | mutator, **new** | one node; its children stay, waiting under its id in `children` | needed by the incremental refresh (an outside deletion of one file). O(log n + k + r) | — |
+| `Campaign::remove_subtree(&mut self, &NodeId) -> (Vec<NodeId>, Inverse)` | mutator | deepest first, as today | `remove` per node. O(\|S\| (log n + r)) | `subtree()` |
+| `Campaign::undo(&mut self, Inverse)` | mutator | replays the inverse through `insert` and `remove` | logical undo (ARIES): indexes need no undo of their own. O(t) | — |
+| `Campaign::open` | constructor | unchanged signature | `insert` in id order, so open and write share one code path. O(n (log n + k)) | `check_node` |
+| `is_validated`, `depth`, `path`, `resolve` | accessors | unchanged signatures | ancestor walk to the root, rejecting a hop that is a duplicate, a name collision, a non-directory parent or a cycle member. `resolve` walks names from the root through `names`. O(d log n) (W2) | `names`, `cycles` |
+| `diagnostics(&self) -> impl Iterator<Item=&Diagnostic>` | accessor, **signature changes** from `&[Diagnostic]` | each key repeated `count` times, in `Diagnostic` order, equal to today's sorted `Vec` | the counting algorithm (Gupta, Mumick and Subrahmanian 1993) | — |
+| `diag_delta(&self) -> &DiagDelta` | accessor, **new** | net counts added and removed since `mark()` | read by `check_scoped` | — |
+| `scope::scope_of(Rule) -> Scope` | fn, **new**, beside `MOVES` and `LINKS` | `Scope = File, Node, Siblings, Parent, Children, Ancestors, Subtree, Referrers, RootFamily, OpIndex, Request` | exhaustive `match` over the 41 variants; a variant with no arm is a build error | `Rule` |
+| `scope::is_structural(Rule) -> bool` | fn, **new** | the seven rules `write.rs::structural_rule` lists today | — | replaces `structural_rule` |
+| `ReverseIndex`, `RecordRef`, `Referrer` | **moved** from `rdm-engine/src/links.rs` to `rdm-schema/src/links.rs`, beside `LINKS` | unchanged | `Campaign` keeps one instance for node records; the engine keeps a second for comments and amendments, and `Store::referrers` merges the two. One type, two instances | `replace_record` |
+
+### 4.2 Dirty owners: how one mutation updates the diagnostics
+
+Each structural diagnostic belongs to one **owner**, a small key whose neighbourhood decides it. A mutation of node v marks a bounded set of owners dirty. Each dirty owner's old diagnostics are subtracted from `diags` and its new ones added.
+
+| Rule | Owner | Dirty when | Cost per owner |
+|:--|:--|:--|:--|
+| `DuplicateId` | the id | `open`, or `insert` or `remove` of that id | O(1) |
+| `RootNameMismatch` | each parentless node | v enters or leaves `parentless`, or is renamed | O(1) |
+| `RootCount` | the root family | `named_roots` changes (zero gives the file `nodes/`; two or more give one diagnostic on the smallest) | O(1) |
+| `ParentMissing`, `ParentNotDirectory` | each node | v changes parent; v appears, disappears or changes kind (then its `children(v)` are dirty) | O(1); O(k) for the children |
+| `Cycle` | the cycle, on its smallest id | v changes parent: walk up from the new parent; reaching v makes a cycle. Removing or moving a member breaks its cycle | O(d), or the cycle's length |
+| `NameCollision` | `(parent, name)` group, on the smallest id | v enters or leaves the group | O(log n) |
+| `DanglingReference` | each reference | v's references change; v appears or disappears (then `refs.referrers(v)` are dirty) | O(1); O(r) |
+| `ReferencesEmpty` | the leaf | v's references change | O(1) |
+
+Codec rules (`File` scope) stay in `State.file_diags`, as today. Per-node rules stay in `check_node`. Engine rules (`Request`, `OpIndex`, and the per-op checks in `write.rs`) stay where they are. Their scope rows exist so that a review can see each rule's read set in one table.
+
+### 4.3 `rdm-engine`: revisions (leaf `revisions`)
+
+| Symbol | Kind | Layout or signature | Algorithm and cost |
+|:--|:--|:--|:--|
+| `RevAcc` | type, **new** | fixed width; the representation is settled by the D3 probe (W5) | multiset hash: `add(&NodeId,&Rev)`, `sub(..)`, `finish() -> 16 hex`. Clarke et al. 2003 |
+| `Revisions` | struct, **new**, in `State` | `revs: BTreeMap<NodeId,Rev>` (today's), `tree: RevAcc`, `subtree: BTreeMap<NodeId,RevAcc>` (directories only) | a rev change adds its delta to each ancestor, O(d). A move subtracts the moved node's accumulator along the old path and adds it along the new, O(d). A cycle component gets no accumulator, and its `subtree_rev` is walked on demand (damage only) |
+| `rev::tree_rev`, `rev::subtree_rev` | fns, **bodies replaced** | `Revisions::tree()`, `Revisions::subtree(&NodeId)` | O(1). Values change once (D3) |
+| `publish.rs` writer source | edit | `Source::Writer` takes `store.tree_rev()` | deletes the O(n) scan for writers. The reader source keeps it until phase B (named interim) |
+
+### 4.4 `rdm-engine`: the change journal (leaf `change_journal`, new)
+
+| Symbol | Kind | Layout or signature | Algorithm and cost |
+|:--|:--|:--|:--|
+| `.rdm/journal` | file, **new** | header: magic, layout, `seq: u64`, and the three record directories' stats after the last rdm write (3 x 48 B `FileStat`). Then a ring of `JOURNAL_CAP = 1024` records of 96 B: `seq u64`, `kind u8`, name length u8, name (32 B, as `FileRec`), the file's `FileStat` after the write (48 B) | a write-ahead change log. Under the writer lock, append the files of one plan, then the directory stats. `pwrite` with no fsync (W3) |
+| `Journal::since(seq) -> Since` | fn | `Since = Changes(Vec<(RecordKind,String)>) \| Gap` | O(c). `Gap` when the ring overran, the layout or magic differs, or the record is torn (each record carries its `seq`; a mismatch is torn) |
+| `Journal::append(&Plan, dir_stats)` | fn | called by `Store::run` after `apply_plan`, and by `recover_locked` for redone intents | O(effects) |
+| `layout::JOURNAL_FILE` | const | `journal` | `layout.rs` owns every `.rdm` name |
+
+### 4.5 `rdm-engine`: the write (leaf `engine_write`)
+
+| Symbol | Kind | What changes | Algorithm and cost |
+|:--|:--|:--|:--|
+| `Working` | struct, **reshaped** | drops `campaign` and `disk_revs`; gains `undo: Vec<Inverse>`, `touched: BTreeSet<NodeId>`, `mark` (diagnostic delta origin) | undo logging (ARIES). The batch mutates `self.state.campaign` in place; `revs` are read from `state.revisions`, untouched until commit (I7) |
+| `Store::rollback(&mut self, Working)` | fn, **new** | replays the inverses newest first | O(t) |
+| `Store::check_scoped(&self, &Working, &Header)` | fn, **replaces** `check_whole` | header rules unchanged. For each `(file, rule)` the batch netted in, with `is_structural(rule)`: refuse unless it was present before. "Present before" = `count_now − net_added + net_removed > 0`. Root-family skip as today | O(delta log n). Provably equal to `check_whole`, because after = before − removed + added (O3 guards the implementation) |
+| `Store::read_set(&self, ops) -> BTreeSet<NodeId>` | fn, **replaces** `touched` | today's `touched()` plus, per op and from `scope_of`: siblings under the old and new parent, ancestors of the new parent, `named_roots`, targets of introduced references | O(t + k + d + r) |
+| `Store::validate_reads(&mut self, &read_set)` | fn, **new** | 1. `journal.since(last_seq)` → `entries.reread`. 2. Three directory stats against the journal header; a difference lists that directory by name only and applies new and gone names. 3. Stat each read-set file against its entry; reread what moved (the racy window as today). 4. Git stamp as today. A `Gap` falls back to the node check | O(c + read set), plus O(n) names only when someone outside rdm created or deleted a record file |
+| `refresh_for_write` | fn, **edited** | macOS: watcher poll as on other OSes, then `validate_reads`. The node check (`revalidate_nodes`) runs only for a batch that presents `expected_tree_rev`, or on a journal gap | — |
+| `plan()` | fn, **edited** | puts = `w.touched` whose node differs from the inverse's prior value, instead of a diff of every node | O(t) |
+| `write_through` | fn, **becomes** `Store::commit` | no campaign move. Patches `revisions`, `reverse`, `ops`, `file_diags` per touched record, as today, plus `Revisions` accumulators | O(t x d) |
+| `replay` | fn, **edited** | `tree_rev()` from the accumulator | O(1) |
+| `rebalance` | fn, **unchanged logic** | each rewritten sibling is one `insert` | O(k (log n + k)), not k full derives |
+
+### 4.6 `rdm-engine`: derived views on the read path (leaf `derived_views`)
+
+| Symbol | Kind | What changes | Algorithm and cost |
+|:--|:--|:--|:--|
+| `Entries::changes(&mut self) -> Changes` | fn, **new** | the records whose `Loaded` was `New` or `Gone` since the last settle, collected by `walk`, `reread` and the journal catch-up | O(c) |
+| `State::apply(&mut self, Changes)` | fn, **new** | the one function that applies record changes to `State`: `Campaign::insert` or `remove`, `Revisions`, `reverse.replace_record`, `ops.replace_node` or `add_*`, `file_diags`, mark diagnostics. `Store::commit` calls it too, so a read and a write patch the state through one path | inverted-index maintenance. O(c x (log n + k + d + r)) |
+| `rebuild_if_stale` | fn, **edited** | calls `State::apply(entries.changes())`. `Entries::build` remains only for `Store::open` and when the change set is unknown (verification gap), counted | — |
+| `State::marks` | field, **new** | `BTreeMap<NodeId,Vec<Diagnostic>>` plus `removed: BTreeSet<(String,String)>` from amendments, append-only, as the store never deletes amendments | replaces the per-call `Store::mark_diagnostics` pass. A node or an amendment naming it recomputes that node, O(1) |
+| `Store::diagnostics()` | fn, **edited** | merges `file_diags`, `campaign.diagnostics()` and `marks`: three sorted sources | O(answer) |
+
+### 4.7 Phase B (leaves `graph_view`, `snapshot_layout4`, `fair_lock`, `snapshot_backing`, `storefree_write`)
+
+Phase B is fixed here at the level of relations and contracts. Byte offsets are the first deliverable of `snapshot_layout4`, checked by its verifier against this table and recorded in the deviation log.
+
+| Symbol | Kind | Content |
+|:--|:--|:--|
+| `trait GraphView: TreeRead` | trait, **new**, `graph_view.rs` | adds record answers: `node`, `rev`, `subtree_rev`, `tree_rev`, `amendments_of`, `comments_of`, `diagnostics`, `ops(op_id)`, and outline columns (`title`, `status`, steps done and total, `goal`). Two backings: `Store` (cold build, `read_verified`, fallback, oracle) and `SnapshotReader` |
+| `Overlay<B: TreeRead>` | struct, **new** | a write's pending node changes over a base view. `TreeRead` answers from the overlay first. `storefree_write` runs phase A's maintenance and `check_scoped` on it unchanged |
+| LAYOUT 4 sections | format | one sorted fixed-width record array per relation of 4.1 to 4.6: nodes (today's `NodeRec` plus `name`, `kind`, `status`, steps, and string-area offsets for `order`, `name`, `title` and `goal`, which ends the 24-byte truncation of `order`, a latent defect today); children `(parent, order, id)`; names `(parent, name, id)`; parentless; cycles; reverse `(target, from, link, at)`; ops `(hash(op_id), ref)`, verified against the record; amendment log in ULID order (so an amendment naming only deleted nodes is readable, which it is not today); revision accumulators per directory, the tree's in meta; diagnostics `(file, rule, severity, pointer, detail, count)`. Strings sit in a string area, not padded fields |
+| `fair_lock` | `lock.rs` | FIFO handoff for writers: the lock-queue recipe with sequential waiter files (`.rdm/queue/<seq>-<pid>`), each held with an advisory lock while its process lives; the head of the live queue takes `.rdm/lock`; dead waiters are skipped and removed (Hunt et al. 2010, ZooKeeper's lock recipe). `Patch` keeps its single try. Waits shown by `lock-trace` |
+| finding 12 | `snapshot/txn.rs` | the page pool keyed per process means a new process, a rebuild or alternating writers can still grow the file under sub-grace writes. Persist the retired-page list with its retirement times in the snapshot, so reuse does not depend on which process retired a page |
+
+## 5. Deletion lists
+
+A verifier searches for every symbol listed and expects none on the named path. A line is checked with `colgrep` scoped to the worktree, not taken from the report.
+
+| Leaf | Deleted | Kept, and where |
+|:--|:--|:--|
+| `campaign_index` | `Campaign::derive`; the fields `placed`, `by_path`, `diagnostics: Vec<Diagnostic>`; `engine/src/links.rs::ReverseIndex` (moved) | today's `derive()` body, copied by `oracles` into `rdm-engine/tests/common/reference.rs` as the O1 oracle, compiled only in tests |
+| `revisions` | the sorted-lines bodies of `rev::tree_rev` and `rev::subtree_rev`; the writer-source scan at `publish.rs:352-361` | the reader-source scan, until `snapshot_layout4` |
+| `change_journal` | none | — |
+| `engine_write` | `Working.campaign` and `Working.disk_revs` and their clones (`write.rs:376-377`); `check_whole`; `structural_rule`; `plan()`'s diff of every node; the `revalidate_nodes` call in `refresh_for_write` outside the `expected_tree_rev` and gap paths; the campaign move and drop in `write_through`; the spans `run.clone`, `run.check_whole` | `revalidate_nodes` itself, for the two named paths |
+| `derived_views` | `Entries::build` on the refresh path; `Store::mark_diagnostics` and its per-call pass; `ReverseIndex::build` outside `Store::open` | `Entries::build` for `Store::open` and a counted unknown-change fallback |
+| `snapshot_layout4` | `store.reverse()` in `create_node`; `store.campaign().diagnostics()` in the publish; the reader-source `tree_rev` scan; `Live::children` and `Live::subtree_rev` scans of every record; the padded `order` field | — |
+| `storefree_write` | the `Store` a consumer process opens to write | `Mode::Fallback`, counted |
+
+**Spans,** frozen at the scaffold in `span_sites.rs::EXPECTED`:
+
+- Added: `campaign.insert`, `campaign.remove` (rdm-schema, behind the new `rdm-schema/profile` feature); `run.validate_reads`, `journal.catch_up`, `journal.append`, `run.check_scoped`, `run.rollback`, `run.commit`, `rev.delta`, `refresh.apply`.
+- Removed: `run.clone`, `run.check_whole`, `run.read_touched` (becomes `run.validate_reads`), `run.write_through` (becomes `run.commit`).
+- The scaffold first fixes `source_of` to scan `snapshot/*.rs`, so the existing `snapshot.*` spans are registered and `seams.py` passes on a profile-on run.
+
+## 6. Alternatives considered
+
+| Decision | Options | Chosen, and why |
+|:--|:--|:--|
+| Container for the maintained relations (W1) | (a) ordered maps keyed by ids, persisted as sorted fixed-width arrays with the same keys; (b) dense `u32` slots with columns and a string area, as report 02 said | **(a).** Slots depend on history: the same nodes reached by two sequences get different slots, which breaks O1's equality, C7's byte equality of a store-free write with a store write, and every splice in the snapshot. A `NodeId` is a fixed 10 characters, so keying records by it costs 16 B per key against 4 B, about 0.7 MB more at 16k, and every record stays self-describing and binary-searchable. Making `NodeId` an inline `[u8; 10]` instead of a heap `String` would cut allocation on every path; it is noted as a follow-up, not part of this campaign |
+| Paths, depth, validated set (W2) | (a) computed by ancestor walk; (b) stored, maintained by DRed over the moved subtree | **(a).** (b) makes every directory rename and move O(subtree): `by_path` holds full paths. (a) is O(d log n) per answer, d about 4 at 16k. A whole outline walks once top-down, O(n), so projections lose nothing |
+| macOS exactness (W3) | (a) read-set validation only (report 02); (b) plus a change journal and directory stats; (c) the node check (today) | **(b).** (a) misses phantoms: a sibling, a root or a reference target another agent created after this process's last notification. (c) is the cost Eliott ruled too high. (b) is exact for every rdm write on every OS, and exact for outside creates, deletes and renames through three directory stats. An outside in-place edit of a file outside the read set is caught only by the opt-in node check; that is what `expected_tree_rev` buys (2026-12-17) |
+| One algorithm for both phases (W4) | (a) maintenance written against `TreeRead`; (b) against `Campaign`'s maps, with phase B porting it | **(a).** (b) puts two implementations of every rule's maintenance in the codebase, and C7 would then be guarding a port |
+| Children index | (a) a sorted `Vec` per parent, binary-search insert; (b) one `BTreeSet<(parent, order, id)>`, as report 02 said | **(a).** The same relation and order. It keeps `children() -> &[NodeId]` for every caller, and its O(k) shift is the sibling scope the name-collision check reads anyway |
+| Orphans | a separate waiting table; or reuse `children` | **Reuse.** `children` is already keyed by `parent_id` even when the parent is missing, so the waiting list exists |
+| Undo granularity | (a) logical: node-level inverses replayed through the mutators; (b) physical: every index keeps its own undo | **(a).** One undo path, and each index is tested by O1 instead of by its own undo test |
+| `open` | a bulk builder; or the same `insert` path | **Same path.** O(n (log n + k)) where today is O(n log n). Cold open is dominated by reading files (25.4 s on the Mac), not by derivation |
+
+## 7. Risks and mitigations
+
+| Risk | Mitigation |
+|:--|:--|
+| A rule's dirty-owner row is wrong, so a diagnostic goes stale | O1 compares with the reference `derive()` after every op of random sequences, merge damage included. The mutation check deletes one row at a time and expects red |
+| A directory's mtime does not move on some filesystem or OS for a create, rename or delete (NTFS directory timestamps, coarse granularity) | A probe in `change_journal` answers it on APFS, ext4 and NTFS before the design is built on it. If one fails, that OS keeps listing names on every write: O(n) names, no stats |
+| The journal and the effects disagree after a crash | The journal is appended after `apply_plan`, and `recover_locked` appends the effects it redoes. A process that died between the two leaves a sequence gap, which every other process meets as `Gap` and answers with one node check |
+| Implementers add helpers instead of using the table | Symbol table, deletion lists, `hygiene.py`, and consolidation reviews `review_a` and `review_b` |
+| The op-cost guard misses a scan that neither allocates nor touches the disk | Its limit is stated in 8.1. Consolidation reviews read every loop on the write path |
+| Accumulators drift from `revs` | I4 is part of O1, checked after every op |
+
+## 8. Software test plan (designing-tests, software)
+
+### 8.1 Guards: written first, each seen red, kept
+
+| Guard | Who relies on it | Scope | Red on |
+|:--|:--|:--|:--|
+| **Op cost does not grow with the campaign** (keystone, `rdm-engine/tests/op_cost.rs`) | every M2 to M6 tool; 30 agents | integration through `CachedCampaign`, two campaigns with the same neighbourhood around the target and different sizes (160 and 16k, the difference padded in a separate subtree). Measures three counts per op after a warm-up op: `Fs` calls by kind (the counting `Fs` passed in `Options.fs`), allocations (a counting global allocator in the test binary only), and visits (a counter behind `test-support`, at `Campaign`'s iteration accessors and the engine's loops over state maps). `Fs` calls and visits must be equal. Allocations may differ by at most a constant 64, fixed now, for B-tree node splits | today's code: the macOS node check, the clone, `derive()`, the diff in `plan()`, the `tree_rev` scans. Ops: replace, create, rename, move, comment, delete a leaf, batch of 10, refused create, dry run |
+| **O1: maintained equals derived** | everything that reads `Campaign` | proptest at `Campaign`'s interface over the shared op generator (`tests/common/ops.rs`, from today's `reverse::apply`): inserts, renames, moves, deletes, kind changes, and merge damage (missing parents, cycles, duplicate ids, two roots). After every op, `Campaign`'s view and the `Revisions` accumulators equal the reference | a wrong dirty-owner row; a stale cycle; a missed orphan |
+| **O2: a refusal changes nothing** | agents retrying a refused batch | integration: random batches made to fail at a random op, and dry runs; `State`, the files and the snapshot compared byte for byte | a missing inverse; an inverse replayed out of order |
+| **O3: scoped equals whole** | "no write adds a defect" | integration: the same sequences, `check_whole` kept in the test as a reference | a rule missing from `is_structural`; the root-family skip |
+| **Read-set validation is exact** | agents writing concurrently on one checkout | integration with notifications suppressed (`refuse_watch`, `test-support`), two handles: one changes a read-set file, creates a phantom sibling, or writes through rdm; the other's write must refuse or see it. Also a torn and an overrun journal | validating only touched files; a journal not appended by recovery |
+| **C7: snapshot equals store; a store-free write equals a store write** | consumers of either backing | integration on random campaigns | a relation persisted wrong in LAYOUT 4 |
+
+### 8.2 Existing guards, strengthened rather than duplicated
+
+| Guard | Change |
+|:--|:--|
+| `reverse_index_equals_brute_force_scan` (`tests/store.rs:1815`) | moves onto the shared op generator and becomes part of O1 |
+| `cached_read_equals_cold_read` (`tests/cache.rs:312`) | unchanged; it now exercises `State::apply` |
+| `a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound` | unchanged; finding 12's fix must keep it green, and it gains alternating writer processes |
+| `a_mirrored_and_a_plain_campaign_are_the_same_bytes` | unchanged: master bytes stay identical, since nodes do not change |
+| `structure_rows`, `failed_batch_writes_nothing`, `requests_breaking_a_rule_are_refused`, the `check_nodes.rs` and `notify.rs` files, `crash_prefix.rs`, `crash_kill.rs` | unchanged, and run unmodified by every phase A leaf. A leaf that needs to edit one flags it |
+
+### 8.3 Probes: the answer recorded, the code deleted
+
+| Probe | Question | Decision it feeds |
+|:--|:--|:--|
+| D3 hash (in `revisions`) | Cost per `add` and per `sub` at 16k, and accumulator size, for a 256-bit modular sum of SHA-256 line hashes and for LtHash (1024 x 16-bit lanes, 2 KiB) | W5. Decision rule fixed now: the modular sum, unless Eliott requires revisions to resist a chosen collision. Wagner's attack (2002) on modular sums matters only then. Both are truncated to 64 bits, as revisions are today |
+| Directory stat (in `change_journal`) | Does the stat of `nodes/` change on every create, rename-over and unlink inside it, on APFS, ext4 and NTFS, including two changes within one timestamp tick? | whether W3's directory stats hold on each OS, or that OS lists names every write |
+| FSEvents under load (in `engine_write`) | On the Mac under load, does any injected edit escape `validate_reads` with real notifications? | whether C4 holds outside the deterministic guard |
+| Ancestor depth (in `campaign_index`) | Depth distribution of the repository's `__roadmap__` campaigns and of the generated masters | whether link-cut trees are needed (expected: no, d ≤ 6) |
+| Baseline stages | see 9.1 | the order of the leaves, and n |
+
+**Confirms** are not listed. Implementers write them while building, mark them `// confirm:`, and cull them before the leaf is done. A confirm is promoted only if it encodes a behavior worth guarding, rewritten to guard standards.
+
+**Trust boundaries.** Real filesystems on three hosts. Notifications are suppressed only in the read-set guard. There are no mocks of the store.
+
+**Not tested, and why:**
+
+- per-structure unit tests of index internals: O1 covers them at the interface;
+- timing in the test suite: it belongs to the study;
+- `stichotrope-rs`: unchanged.
+
+## 9. Measurement plan (designing-tests, science)
+
+### 9.1 What each part answers
+
+| Part | Role | Answers | Never does |
+|:--|:--|:--|:--|
+| **Instruments** (`bench_cells`, `oracles`) | software guards of the harness | nothing about the engine. Each cell's `CountingFs` signature matches its definition; `seams.py` (stage times add up to wall time) passes with its negative control; the battery is seen failing on simulated data | produce a finding |
+| **Baseline** | probe: exploratory pilot, `data/write_path/baseline/<host>/` | (1) where a write's time goes per stage and host, including the Mac's unattributed ~140 ms and the first Windows write stages, which decides whether the leaf order of section 4 matches the costs; (2) the variance per cell, which sizes n for the battery | test a hypothesis; its slopes are descriptive "before" values |
+| **Per-leaf Mac runs** | probe: exploratory | did this leaf's stage drop as section 4 says? A stage that did not drop is a finding for the coordinator | carry a claim |
+| **Reruns A and B** | guard: the confirmatory battery, `after_a`, `after_b` | the questions in 9.2 against their lines, on three hosts | |
+
+### 9.2 The battery
+
+Each line is fixed before the data. "Agreed" lines need Eliott's number; the proposal is given.
+
+| Question | Hypotheses | Test | Line |
+|:--|:--|:--|:--|
+| **C1, write cost against size** | H0: slope ≥ 0.1. H1: slope < 0.1 | upper bound of the 95 % interval of the log-log slope over 160, 500, 1.6k, 5k and 16k nodes, history 1 and 10, per host and per write cell (the existing SQ2 estimator in `battery.py`) | 0.1 |
+| **C2, batch cost against op count** | (a) H0: slope over k ∈ {1, 10, 100} > 1. (b) H0: a refusal or a dry run costs more than (1 + δ) x an accepted batch of the same ops | (a) upper bound of the slope ≤ 1; (b) one-sided non-inferiority on the log ratio (a dry run skips the I/O, so equivalence in both directions is the wrong question) | (a) 1; (b) **δ = 0.10, agreed** |
+| **C3, C4** | — | guards O1, O3 and read-set validation, on three hosts | all pass |
+| **C5, memory per process** | H0: peak RSS ≥ line | upper bound of peak RSS per process, 30 processes, 16k x 10 | **32 MB, agreed** (readers measured 7.6 to 10.1 MB) |
+| **C6, projection cost** | (a) H0: median > D4; (b) H0: history 1 and history 10 differ by more than ε | (a) upper bound of the median; (b) TOST on the log ratio | (a) 5 ms on Linux and the Mac, 50 ms on Windows (D4); (b) **ε = ±10 %, agreed** |
+| **C8, 30 agents with writers** | H0: reads/s < 300; any torn read | lower bound of reads/s; count of torn reads | 300/s (SQ3); 0 |
+
+The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per contract: each contract is judged by its own line, and the claim is "every contract holds on every host". This is an intersection-union test, which needs no correction (Berger 1982), and every outcome is shown.
+
+### 9.3 Known truth, protocol, n and budget
+
+- **Known truth.** Before any real run, `simulate.py` and `truth.py` plant a slope of 0.1 (H0) and 0 (the effect) for C1. They plant ratios of 1 + δ and 1 for C2(b), and ε and 0 for C6(b). Each reports the false-pass rate and power with its Monte Carlo interval. Manifests pass `study_contract.py check` with `RESULT=OK` on the simulated datasets first, then on every real one.
+- **Protocol** (from the read-path campaign):
+  - sessions, randomized cell order, `budget_k`;
+  - load recorded as a covariate, with no idle gate;
+  - profile-off for lines, profile-on for stages, tied by `seams.py --negative-control`;
+  - masters generated once and shipped.
+
+  A fix after a tag starts a new dataset version on the touched platforms only.
+- **n.** Sized at `findings_baseline` from the baseline's variance per cell, by simulation at the lines above. Eliott agrees n and its source before rerun A.
+- **Budget.** `budget.py --emit` prices each version's grid per host. The matrix prints its projection and refuses above budget. A host whose projection exceeds its row goes to Eliott, priced, before it runs.
+- **Figures,** pre-specified and first rendered on the simulations:
+  - slope plots against the line, per host and cell;
+  - stacked stages per host for baseline, after A and after B;
+  - a per-leaf progress column at each merge;
+  - every outcome shown, nulls included.
+
+## 10. Eliott decides
+
+1. **W1, keyed relations, not slots.** Maintained relations are keyed by stored ids, names and order keys, in memory and in LAYOUT 4. This replaces report 02's "ids as dense indices". Cost: about 0.7 MB more at 16k. What it buys: equality and byte identity across histories.
+2. **W2, paths computed, not stored.** Depth, path and the validated set come from an O(d) ancestor walk, so a directory move or rename has no subtree term. This replaces report 02's DRed row.
+3. **W3, a change journal.** `.rdm/journal`, appended by every rdm writer under the lock, plus three directory stats. This makes a write exact against other agents' writes and against outside creations and deletions, on every OS, without the node check. It is a new persisted file and a new leaf, `change_journal`.
+4. **W4, one algorithm, two backings.** Phase A is written against `TreeRead`, so phase B reuses it over the snapshot.
+5. **W5, revision hash.** A 256-bit modular sum unless you require chosen-collision resistance. The D3 probe measures both.
+6. **W6, merged leaf.** `campaign_index` owns the indexes and their diagnostics in one leaf, since every mutation updates both. This removes the planned `campaign_diagnostics` leaf and one level. The leaf count stays at ten, because `change_journal` is added.
+7. **The three lines:** C2 δ = 0.10; C5 32 MB per process; C6 ε = ±10 %.
+
+## 11. Roadmap handoff and deviation log
+
+**Tree,** to be authored with `dirtree-rdm` after approval. It is the plan's tree with W6 applied:
+
+```
+rdm-write-path/
+  scaffold.md                                 L0
+  instruments/{bench_cells, oracles}.md       L1
+    baseline/{run_mac, run_dlb2, run_bicmsi, run_ci}.md      L2
+      findings_baseline/                      L3
+        {campaign_index, revisions, change_journal}.md       L4
+        engine/{engine_write, derived_views}.md              L5
+          rerun_a/{run_mac, run_dlb2, run_bicmsi, run_ci}.md L6
+            close_a/{findings_a, review_a}.md                L7
+              phase_b/{graph_view, snapshot_layout4, fair_lock}.md   L8
+                backing/snapshot_backing.md                  L9
+                  storefree/storefree_write.md               L10
+                    rerun_b/{run_mac, run_dlb2, run_bicmsi, run_ci}.md  L11
+                      final/{findings_report, review_b, knowledge_transfer}.md  L12
+```
+
+`phase_b/` sits one level below `close_a/`, so phase B starts only after `findings_a` and `review_a` are done and Eliott has read them.
+
+**Deviation log.** Empty at v0. Each entry: date, leaf, symbol, why the table was wrong, who agreed.
+
+## Evidence
+
+- Code maps, read at `a77e29eb` by three read-only agents on 2026-12-17: `rdm-schema` campaign and rules; `rdm-engine` write, cache and refresh; snapshot, publish and lock. The line numbers above are theirs, spot-checked by the coordinator: `touched()` (`write.rs:469`), `mark_diagnostics` (`store.rs:312`), the generator's `FANOUT = 20`, the move cell renaming a leaf (`cells/write.rs:349`), and `OrderKey` and `Name` having no length bound (`ids.rs`).
+- Measurements: report 02 v1 §1, from `crates/rdm-bench/study/data/real/<host>/stages.csv` and `store_e_snapshot` §3.
+- Algorithms cited:
+  - Mohan et al. 1992 (ARIES);
+  - Gupta, Mumick and Subrahmanian 1993 (counting, DRed);
+  - Kung and Robinson 1981 (optimistic concurrency);
+  - Clarke et al. 2003 (incremental multiset hash);
+  - Bellare and Micciancio 1997 (LtHash);
+  - Wagner 2002 (generalized birthday);
+  - Sleator and Tarjan 1983 (link-cut trees);
+  - Hunt et al. 2010 (ZooKeeper);
+  - Berger 1982 (intersection-union tests).
