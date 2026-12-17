@@ -1423,7 +1423,9 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
     let mut node = op.node.clone();
     stamp(&mut node);
     let id = node.id().clone();
-    if w.campaign.get(&id).is_some() {
+    // An id this batch deleted is still a file on disk, and the plan creates before it deletes:
+    // the create would collide with it after earlier effects were published.
+    if w.campaign.get(&id).is_some() || w.disk_revs.contains_key(&id) {
         return Err(node_fault(
             &id,
             Rule::DuplicateId,
