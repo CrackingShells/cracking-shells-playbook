@@ -184,6 +184,16 @@ impl Fs for Hooked {
         }
         RealFs.hard_link(a, b)
     }
+    /// The exclusive rename, behind the same hook as the link it replaces (`At::Link`, with the
+    /// path of the new name), so the race tests run the engine's real publish. A volume that
+    /// refuses links refuses this too: that is the one explicit test of the fallback.
+    fn rename_new(&self, a: &Path, b: &Path) -> std::io::Result<()> {
+        (self.before)(At::Link, b);
+        if self.refuse_links {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        RealFs.rename_new(a, b)
+    }
     fn remove_file(&self, p: &Path) -> std::io::Result<()> {
         RealFs.remove_file(p)
     }

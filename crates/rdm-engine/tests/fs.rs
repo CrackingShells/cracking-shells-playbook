@@ -165,6 +165,9 @@ impl Fs for Spy {
     fn hard_link(&self, original: &Path, link: &Path) -> std::io::Result<()> {
         RealFs.hard_link(original, link)
     }
+    fn rename_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        RealFs.rename_new(from, to)
+    }
     fn remove_file(&self, path: &Path) -> std::io::Result<()> {
         RealFs.remove_file(path)
     }

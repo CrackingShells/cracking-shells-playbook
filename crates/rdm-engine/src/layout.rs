@@ -26,6 +26,14 @@ const SNAPSHOT_FILE: &str = "snapshot";
 /// writes changed, so a writer reads what others changed instead of scanning the campaign.
 pub(crate) const JOURNAL_FILE: &str = "journal";
 const GITIGNORE_FILE: &str = ".gitignore";
+/// The marker of the publish form of the record files, one link of the layout version chain: the
+/// name carries the form, so a later form is another name and a working directory marked with an
+/// older one is migrated again. Form 1 published a new record by hard link, whose later unlink
+/// macOS does not report (`store.md`, §Notification); form 2 is a record that came by rename,
+/// which is reported. It is written when the engine makes `.rdm/` ([`make_rdm_dir`]), or, in a
+/// `.rdm/` that was there before, last, by the first writer that republished every record file by
+/// rename (`write.rs`, `migrate_publish_form`).
+pub(crate) const PUBLISH_FORM_MARKER_FILE: &str = "publish-form.2";
 const RECORD_EXT: &str = ".json";
 const NODES_DIR: &str = "nodes";
 const COMMENTS_DIR: &str = "_comments";
@@ -35,12 +43,34 @@ const AMENDMENTS_DIR: &str = "_amendments";
 pub(crate) const LOCK_NAME: &str = ".rdm/lock";
 pub(crate) const BUILDER_LOCK_NAME: &str = ".rdm/builder.lock";
 pub(crate) const GITIGNORE_NAME: &str = ".rdm/.gitignore";
+pub(crate) const PUBLISH_FORM_MARKER_NAME: &str = ".rdm/publish-form.2";
 pub(crate) const TMP_NAME: &str = ".rdm/tmp";
 pub(crate) const INTENT_NAME: &str = ".rdm/intent";
 
 /// `.rdm/`, the directory of everything the store writes that is not a campaign record.
 pub(crate) fn rdm_dir(root: &Path) -> PathBuf {
     root.join(RDM_DIR)
+}
+
+/// Makes `.rdm/` if it is missing, the one place the store does, and when it makes it writes the
+/// publish-form marker ([`PUBLISH_FORM_MARKER_FILE`]) at once, before any record is published: a
+/// directory this engine started has no record published by hard link, so a fresh clone, a new
+/// worktree and a copy without `.rdm/` never migrate. Only a `.rdm/` that existed before this
+/// engine, without the marker, does. A crash between the mkdir and the marker costs a harmless
+/// migration later, and so does a marker that cannot be written (it is best effort). A missing
+/// root is an error and creates nothing.
+///
+/// # Errors
+/// The error of the `mkdir`, other than the directory being there.
+pub(crate) fn make_rdm_dir(root: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(rdm_dir(root)) {
+        Ok(()) => {
+            let _ = std::fs::write(publish_form_marker_path(root), b"2\n");
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// `.rdm/tmp/`: where a file is staged before it is published. Outside the directories the loader
@@ -68,6 +98,12 @@ pub(crate) fn snapshot_path(root: &Path) -> PathBuf {
 /// `.rdm/journal`: the change journal, derived data that can be deleted at any time.
 pub(crate) fn journal_path(root: &Path) -> PathBuf {
     rdm_dir(root).join(JOURNAL_FILE)
+}
+
+/// `.rdm/publish-form.2`: present once every record file of the working directory was republished by
+/// rename ([`PUBLISH_FORM_MARKER_FILE`]).
+pub(crate) fn publish_form_marker_path(root: &Path) -> PathBuf {
+    rdm_dir(root).join(PUBLISH_FORM_MARKER_FILE)
 }
 
 /// `.rdm/holder.json`: the informational record of who holds the lock.

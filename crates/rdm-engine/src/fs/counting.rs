@@ -312,6 +312,17 @@ impl<F: Fs> Fs for CountingFs<F> {
             .time(|| self.inner.rename(from, to), |()| 0)
     }
 
+    /// Counted as a `rename` (the one call that publishes a new record, where the platform has the
+    /// exclusive rename) and journaled like it. A platform without it answers `Unsupported`,
+    /// which is still a call.
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.journal.record(from);
+        self.journal.record(to);
+        self.counters
+            .rename
+            .time(|| self.inner.rename_new(from, to), |()| 0)
+    }
+
     fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
         self.journal.record(link);
         self.counters
