@@ -126,7 +126,7 @@ def engine_tracks():
 
 def fs_methods():
     """The names `CountingFs::rows` gives its system-call rows."""
-    text = (STUDY.parent / "src" / "countingfs.rs").read_text(encoding="utf-8")
+    text = (STUDY.parent.parent / "rdm-engine" / "src" / "fs" / "counting.rs").read_text(encoding="utf-8")
     body = text[text.index("pub fn rows"):]
     body = body[: body.index("]\n")]
     return set(re.findall(r'\("([a-z_]+)",', body))
