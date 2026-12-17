@@ -117,3 +117,58 @@ def test_a_v1_table_reads_as_full_and_an_arm_is_picked_by_name():
     assert gain_table.for_arm(ds, "full").runs["run_id"].size == ds.runs["run_id"].size
     with pytest.raises(ValueError, match="'full'"):
         gain_table.for_arm(ds, "a")
+
+
+# ---------------------------------------------------------------------------------------------
+# --per-stage: the probe of one leaf compares each span of the profiled cells (analysis_truth)
+# ---------------------------------------------------------------------------------------------
+
+
+def _sample_tables(runs=6, stage_scale=1.0, extra=None):
+    """The sample's profiled latency run repeated `runs` times (a cluster each), with its span times scaled.
+
+    `extra` names a second span, present with the same time as the sample's first one.
+    """
+    study = gain_truth.STUDY
+    raw_runs = load._read_csv(study / "data/sample/runs.csv")
+    raw_stages = load._read_csv(study / "data/sample/stages.csv")
+    out_runs = {c: np.repeat(v[:1], runs) for c, v in raw_runs.items()}
+    ids = np.array([f"sample-{i:04d}" for i in range(runs)])
+    out_runs["run_id"], out_runs["cluster_id"] = ids, ids
+    stage_rows = {c: np.repeat(v[:1], runs) for c, v in raw_stages.items()}
+    stage_rows["run_id"] = ids
+    for col in ("inclusive_ns", "exclusive_ns"):
+        stage_rows[col] = np.array([str(int(float(v) * stage_scale)) for v in stage_rows[col]])
+    if extra:
+        stage_rows = {c: np.concatenate([v, np.array([extra if c == "stage" else x for x in v])]) for c, v in stage_rows.items()}
+    dictionaries = {"runs": load.read_dictionary(gain_truth.STUDY / "dictionary.json"), "stages": load.read_dictionary(gain_truth.STUDY / "dictionary.stages.json")}
+    return load.from_columns({"runs": out_runs, "stages": stage_rows}, dictionaries)
+
+
+def test_per_stage_recovers_the_ratio_of_each_span():
+    """Sample span times 210000 ns: a redesign at a quarter of the time is a 4x gain on that span; the span only
+    the baseline has is a row with no ratio and its median kept, never a silent drop."""
+    baseline = _sample_tables(extra="run.apply")
+    redesign = _sample_tables(stage_scale=0.25)
+    rows = {r.stage: r for r in gain_table.stage_gain_rows(baseline, redesign, B=200, seed=1)}
+    stat = rows["load_file.stat"]
+    assert stat.ratio == pytest.approx(4.0) and stat.lo == pytest.approx(4.0) and stat.hi == pytest.approx(4.0)
+    assert (stat.median_baseline_ns, stat.median_redesign_ns) == (210000, 52500)
+    gone = rows["run.apply"]
+    assert np.isnan(gone.ratio) and gone.median_redesign_ns == 0 and "does not run there" in gone.note
+
+
+def test_per_stage_on_the_sample_alone_has_too_few_clusters():
+    """The committed sample is one run: a span with fewer than three clusters a side has no ratio, said so."""
+    ds = load.load_dataset(gain_truth.STUDY / "manifest.json")
+    (row,) = gain_table.stage_gain_rows(ds, ds, B=100, seed=0)
+    assert row.stage == "load_file.stat" and np.isnan(row.ratio) and "fewer than 3 clusters" in row.note
+
+
+def test_per_stage_command_writes_the_table(tmp_path, capsys):
+    out = tmp_path / "stages.csv"
+    manifest = gain_truth.STUDY / "manifest.json"
+    assert gain_table.main(["--baseline", str(manifest), "--redesign", str(manifest), "--out", str(out), "--per-stage", "--B", "50"]) == 0
+    header, *body = out.read_text().splitlines()
+    assert header.split(",") == gain_table.STAGE_HEADER and len(body) == 1
+    assert "1 spans, 0 with a gain" in capsys.readouterr().err
