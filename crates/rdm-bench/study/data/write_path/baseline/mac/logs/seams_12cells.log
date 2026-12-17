@@ -1,0 +1,160 @@
+load_avg_1m=2.4423828125
+calibration control_overhead at 500x1: 10 pairs, off 20.64 ns, on 87.74 ns per read, 1.00 span per read: span cost 67.1 ns (not gated; the cross-check models a span at 44 ns)
+negative control: write_replace_process at 500x1, 28 pairs in randomized order (seed 0, off first 15, on first 13), k=20
+  load_avg_1m at the start of each pair: min 3.25 median 3.72 max 4.03
+  median_ns on/off per pair: 1.0590 1.0258 1.0410 0.9585 1.0673 1.0108 0.9867 0.9764 1.0391 0.9919 0.9484 0.9192 0.9903 0.9792 1.1769 0.9861 0.9221 1.0327 1.0067 1.0421 1.0251 1.3267 0.9379 0.9952 1.0474 0.9994 0.9209 1.0167
+  overhead of the cell's median_ns: measured median +0.30%, 95% interval [-1.36%, +2.93%], line +3.00%
+  modelled overhead: 35.0 spans per op x 67.1 ns / off median 3974000 ns = +0.06%
+  whole-process wall (secondary, no line): median +0.89%
+    sync_kind                    track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file                    track 0         2.0 per op           134 ns    0.00% of the off median
+    load_file.stat               track 1         2.0 per op           134 ns    0.00% of the off median
+    load_file.read               track 1         2.0 per op           134 ns    0.00% of the off median
+    load_file.digest             track 2         2.0 per op           134 ns    0.00% of the off median
+    apply_plan.intent            track 1         2.0 per op           134 ns    0.00% of the off median
+  write_replace_process: pass
+negative control: write_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 4, on first 8), k=20
+  load_avg_1m at the start of each pair: min 2.41 median 2.79 max 3.25
+  median_ns on/off per pair: 0.9890 1.0022 0.9684 0.9587 0.9862 0.9848 1.0156 0.9717 1.0084 1.0295 1.0158 0.9914
+  overhead of the cell's median_ns: measured median -0.98%, 95% interval [-2.18%, +1.20%], line +3.00%
+  modelled overhead: 107.2 spans per op x 67.1 ns / off median 15397531 ns = +0.05%
+  whole-process wall (secondary, no line): median +0.95%
+    load_file                    track 0        20.0 per op          1342 ns    0.01% of the off median
+    load_file.stat               track 1        20.0 per op          1342 ns    0.01% of the off median
+    load_file.read               track 1        20.0 per op          1342 ns    0.01% of the off median
+    load_file.digest             track 2        20.0 per op          1342 ns    0.01% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.00% of the off median
+    rev.tree_rev                 track 2         2.1 per op           141 ns    0.00% of the off median
+  write_batch_10_process: pass
+negative control: write_create_process at 500x1, 20 pairs in randomized order (seed 0, off first 9, on first 11), k=20
+  load_avg_1m at the start of each pair: min 2.41 median 2.70 max 3.74
+  median_ns on/off per pair: 0.9562 0.9308 0.9870 0.9206 1.0416 0.9670 1.0928 1.0330 1.0735 0.9858 1.0085 0.9732 1.1032 1.0610 0.9737 0.9994 0.9330 0.9644 0.9589 0.9627
+  overhead of the cell's median_ns: measured median -2.02%, 95% interval [-3.65%, +2.08%], line +3.00%
+  modelled overhead: 79.0 spans per op x 67.1 ns / off median 4118000 ns = +0.13%
+  whole-process wall (secondary, no line): median -2.04%
+    load_file                    track 0        13.5 per op           906 ns    0.02% of the off median
+    load_file.stat               track 1        13.5 per op           906 ns    0.02% of the off median
+    load_file.read               track 1        12.5 per op           839 ns    0.02% of the off median
+    load_file.digest             track 2        12.5 per op           839 ns    0.02% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.00% of the off median
+    apply_plan.intent            track 1         2.0 per op           134 ns    0.00% of the off median
+  write_create_process: pass
+negative control: write_move_process at 500x1, 12 pairs in randomized order (seed 0, off first 7, on first 5), k=20
+  load_avg_1m at the start of each pair: min 2.99 median 3.16 max 3.47
+  median_ns on/off per pair: 1.0064 0.9584 1.0116 1.0340 0.9944 0.9180 0.9851 1.0002 0.9093 1.0673 0.9471 0.8943
+  overhead of the cell's median_ns: measured median -1.03%, 95% interval [-6.75%, +0.90%], line +3.00%
+  modelled overhead: 39.0 spans per op x 67.1 ns / off median 3920270 ns = +0.07%
+  whole-process wall (secondary, no line): median -1.53%
+    sync_kind                    track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file                    track 0         3.0 per op           201 ns    0.01% of the off median
+    load_file.stat               track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file.read               track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file.digest             track 2         3.0 per op           201 ns    0.01% of the off median
+    apply_plan.intent            track 1         2.0 per op           134 ns    0.00% of the off median
+  write_move_process: pass
+negative control: write_comment_process at 500x1, 40 pairs in randomized order (seed 0, off first 11, on first 29), k=20
+  load_avg_1m at the start of each pair: min 2.99 median 4.13 max 5.45
+  median_ns on/off per pair: 0.9053 1.0099 1.0267 1.1419 1.0120 0.9940 0.9656 0.8087 1.2179 1.1713 1.0223 1.1978 1.1285 1.2043 0.8228 1.3499 1.0317 1.0127 1.0398 0.8088 0.9928 1.0493 0.9421 1.0150 1.0082 1.0057 1.0234 0.9945 1.0477 1.0296 1.1740 1.0745 1.1861 1.0681 1.2122 1.1576 0.9842 1.2577 1.0095 1.0018
+  overhead of the cell's median_ns: measured median +2.50%, 95% interval [+0.97%, +5.87%], line +3.00%
+  modelled overhead: 27.0 spans per op x 67.1 ns / off median 2539698 ns = +0.07%
+  whole-process wall (secondary, no line): median +2.01%
+    sync_kind                    track 1         3.0 per op           201 ns    0.01% of the off median
+    entries.revalidate           track 0         1.0 per op            67 ns    0.00% of the off median
+    load_file                    track 0         1.0 per op            67 ns    0.00% of the off median
+    load_file.stat               track 1         1.0 per op            67 ns    0.00% of the off median
+    load_file.read               track 1         1.0 per op            67 ns    0.00% of the off median
+    load_file.digest             track 2         1.0 per op            67 ns    0.00% of the off median
+  write_comment_process: undecided
+negative control: write_delete_subtree_10_process at 500x1, 16 pairs in randomized order (seed 0, off first 8, on first 8), k=20
+  load_avg_1m at the start of each pair: min 3.23 median 5.24 max 6.20
+  median_ns on/off per pair: 1.0757 1.0070 1.0381 0.9850 1.0115 0.9867 1.0423 1.0062 1.0246 1.0054 1.0297 1.0277 0.9666 1.0249 0.9467 0.9963
+  overhead of the cell's median_ns: measured median +0.93%, 95% interval [-0.37%, +2.77%], line +3.00%
+  modelled overhead: 71.1 spans per op x 67.1 ns / off median 5113532 ns = +0.09%
+  whole-process wall (secondary, no line): median -0.09%
+    load_file                    track 0        11.0 per op           738 ns    0.01% of the off median
+    load_file.stat               track 1        11.0 per op           738 ns    0.01% of the off median
+    load_file.read               track 1        11.0 per op           738 ns    0.01% of the off median
+    load_file.digest             track 2        11.0 per op           738 ns    0.01% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.00% of the off median
+    rev.tree_rev                 track 2         2.0 per op           138 ns    0.00% of the off median
+  write_delete_subtree_10_process: pass
+negative control: write_move_dir_process at 500x1, 12 pairs in randomized order (seed 0, off first 4, on first 8), k=20
+  load_avg_1m at the start of each pair: min 4.87 median 5.30 max 5.78
+  median_ns on/off per pair: 1.0029 1.0155 0.9958 0.9982 1.0423 0.9823 0.9811 1.0304 1.0210 0.9766 0.9811 0.9935
+  overhead of the cell's median_ns: measured median -0.30%, 95% interval [-1.83%, +1.82%], line +3.00%
+  modelled overhead: 43.0 spans per op x 67.1 ns / off median 3753771 ns = +0.08%
+  whole-process wall (secondary, no line): median -0.03%
+    load_file                    track 0         4.0 per op           268 ns    0.01% of the off median
+    load_file.stat               track 1         4.0 per op           268 ns    0.01% of the off median
+    load_file.read               track 1         4.0 per op           268 ns    0.01% of the off median
+    load_file.digest             track 2         4.0 per op           268 ns    0.01% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.01% of the off median
+    apply_plan.intent            track 1         2.0 per op           134 ns    0.00% of the off median
+  write_move_dir_process: pass
+negative control: write_rename_dir_process at 500x1, 12 pairs in randomized order (seed 0, off first 8, on first 4), k=20
+  load_avg_1m at the start of each pair: min 4.06 median 4.30 max 4.56
+  median_ns on/off per pair: 1.0146 0.9985 1.0370 0.9588 1.0111 0.9759 1.0351 0.9832 1.0178 0.9971 0.9560 1.0006
+  overhead of the cell's median_ns: measured median -0.04%, 95% interval [-2.05%, +1.62%], line +3.00%
+  modelled overhead: 39.0 spans per op x 67.1 ns / off median 3764604 ns = +0.07%
+  whole-process wall (secondary, no line): median +0.02%
+    sync_kind                    track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file                    track 0         3.0 per op           201 ns    0.01% of the off median
+    load_file.stat               track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file.read               track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file.digest             track 2         3.0 per op           201 ns    0.01% of the off median
+    apply_plan.intent            track 1         2.0 per op           134 ns    0.00% of the off median
+  write_rename_dir_process: pass
+negative control: write_batch_1_process at 500x1, 12 pairs in randomized order (seed 0, off first 8, on first 4), k=20
+  load_avg_1m at the start of each pair: min 3.77 median 4.12 max 4.54
+  median_ns on/off per pair: 1.0250 0.9695 0.9500 0.9854 0.9979 0.9518 0.9548 1.0826 0.9151 0.9343 0.9979 1.0246
+  overhead of the cell's median_ns: measured median -2.25%, 95% interval [-4.91%, +1.12%], line +3.00%
+  modelled overhead: 35.0 spans per op x 67.1 ns / off median 3949219 ns = +0.06%
+  whole-process wall (secondary, no line): median -1.60%
+    sync_kind                    track 1         3.0 per op           201 ns    0.01% of the off median
+    load_file                    track 0         2.0 per op           134 ns    0.00% of the off median
+    load_file.stat               track 1         2.0 per op           134 ns    0.00% of the off median
+    load_file.read               track 1         2.0 per op           134 ns    0.00% of the off median
+    load_file.digest             track 2         2.0 per op           134 ns    0.00% of the off median
+    apply_plan.intent            track 1         2.0 per op           134 ns    0.00% of the off median
+  write_batch_1_process: pass
+negative control: write_batch_100_process at 500x1, 12 pairs in randomized order (seed 0, off first 6, on first 6), k=20
+  load_avg_1m at the start of each pair: min 2.00 median 2.93 max 3.77
+  median_ns on/off per pair: 0.9174 0.9920 0.9966 0.9579 1.0352 1.0215 0.9867 1.0148 0.9780 1.0202 1.0045 0.9993
+  overhead of the cell's median_ns: measured median -0.20%, 95% interval [-1.76%, +1.75%], line +3.00%
+  modelled overhead: 827.7 spans per op x 67.1 ns / off median 273069386 ns = +0.02%
+  whole-process wall (secondary, no line): median -0.63%
+    load_file                    track 0       200.0 per op         13421 ns    0.00% of the off median
+    load_file.stat               track 1       200.0 per op         13421 ns    0.00% of the off median
+    load_file.read               track 1       200.0 per op         13421 ns    0.00% of the off median
+    load_file.digest             track 2       200.0 per op         13421 ns    0.00% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.00% of the off median
+    rev.tree_rev                 track 2         2.4 per op           158 ns    0.00% of the off median
+  write_batch_100_process: pass
+negative control: write_refused_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 6, on first 6), k=20
+  load_avg_1m at the start of each pair: min 2.07 median 2.09 max 3.11
+  median_ns on/off per pair: 0.9966 0.9955 0.9911 0.9980 1.0560 1.0075 0.9990 1.0015 1.0013 0.9913 1.0022 1.0008
+  overhead of the cell's median_ns: measured median -0.01%, 95% interval [-0.39%, +0.19%], line +3.00%
+  modelled overhead: 57.0 spans per op x 67.1 ns / off median 8947031 ns = +0.04%
+  whole-process wall (secondary, no line): median +0.35%
+    load_file                    track 0        12.0 per op           805 ns    0.01% of the off median
+    load_file.stat               track 1        12.0 per op           805 ns    0.01% of the off median
+    load_file.read               track 1        11.0 per op           738 ns    0.01% of the off median
+    load_file.digest             track 2        11.0 per op           738 ns    0.01% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.00% of the off median
+    entries.revalidate           track 0         1.0 per op            67 ns    0.00% of the off median
+  write_refused_batch_10_process: pass
+negative control: write_dryrun_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 6, on first 6), k=20
+  load_avg_1m at the start of each pair: min 3.26 median 3.96 max 5.00
+  median_ns on/off per pair: 0.9509 0.9461 0.9855 1.0024 0.9813 1.0172 1.0027 1.0011 0.9948 0.9645 0.9947 0.9658
+  overhead of the cell's median_ns: measured median -0.99%, 95% interval [-3.48%, +0.18%], line +3.00%
+  modelled overhead: 56.0 spans per op x 67.1 ns / off median 9330468 ns = +0.04%
+  whole-process wall (secondary, no line): median -1.62%
+    load_file                    track 0        10.0 per op           671 ns    0.01% of the off median
+    load_file.stat               track 1        10.0 per op           671 ns    0.01% of the off median
+    load_file.read               track 1        10.0 per op           671 ns    0.01% of the off median
+    load_file.digest             track 2        10.0 per op           671 ns    0.01% of the off median
+    sync_kind                    track 1         3.0 per op           201 ns    0.00% of the off median
+    entries.revalidate           track 0         1.0 per op            67 ns    0.00% of the off median
+  write_dryrun_batch_10_process: pass
+RESULT undecided
+rc=1

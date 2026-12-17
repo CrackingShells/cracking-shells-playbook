@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C1",
+    "C2",
+    "C6"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e6b4f0659015",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-e6b4f0659015-on (profile) and -off built from the tag rdm-write-path-baseline (e6b4f065901561a3b3aff6d9ec5634e32ce0b6bb), origin real, --host mac, grid = write_path at n=3 (budget.py --emit-grid --grid write_path --battery-runs 3, profile off) plus write_leaf_probe at n=3 (budget.py --emit-grid --grid write_leaf_probe --probe-runs 3, profile on, 1600 and 16000 x 10), one grid file (logs/grid_baseline.csv) passed as --cells to both binaries. Two matrices (--run-id on, then --run-id off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order (logs/). Gate-free: load is a covariate. Cell conc_procs_p30_w4 (16000x10) is skipped in the off matrix with --skip and a reason: it fails deterministically on this build (a writer's 5 s lock wait expires) and a failed run stops the matrix; its rows are excluded rows (logs/skip_reason.txt, logs/aborted_matrix_off.log). Masters generated once on the Mac (generator_sha 1e2fdc9d80265a58, seed 20261204; master_hash of every master equals the read-path campaign's) and shipped by pack/unpack where the host is not the Mac. mac: macOS 26.7.3, APFS, Apple M3 Pro, 36 GB; CrowdStrike Falcon IT-managed and untouched, av_state na. --filesystem apfs --av-state na, no --max-hours override. Masters generated here (reused by clonefile working copies). Projected against actual: on matrix 6 min against 4 min (0.73); off matrix (rerun with the skip) 16 min against 12 min (0.76); the first off attempt (full grid) stopped at its first 16000x10 conc_procs_p30_w4 run after 135 of 369 jobs. Priced by the coordinator at 19m59 for the full off grid. throughput.csv is header-only (no cell of this grid writes throughput rows), so the manifest declares runs and stages.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e6b4f0659015",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-e6b4f0659015-on (profile) and -off built from the tag rdm-write-path-baseline (e6b4f065901561a3b3aff6d9ec5634e32ce0b6bb), origin real, --host mac, grid = write_path at n=3 (budget.py --emit-grid --grid write_path --battery-runs 3, profile off) plus write_leaf_probe at n=3 (budget.py --emit-grid --grid write_leaf_probe --probe-runs 3, profile on, 1600 and 16000 x 10), one grid file (logs/grid_baseline.csv) passed as --cells to both binaries. Two matrices (--run-id on, then --run-id off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order (logs/). Gate-free: load is a covariate. Cell conc_procs_p30_w4 (16000x10) is skipped in the off matrix with --skip and a reason: it fails deterministically on this build (a writer's 5 s lock wait expires) and a failed run stops the matrix; its rows are excluded rows (logs/skip_reason.txt, logs/aborted_matrix_off.log). Masters generated once on the Mac (generator_sha 1e2fdc9d80265a58, seed 20261204; master_hash of every master equals the read-path campaign's) and shipped by pack/unpack where the host is not the Mac. mac: macOS 26.7.3, APFS, Apple M3 Pro, 36 GB; CrowdStrike Falcon IT-managed and untouched, av_state na. --filesystem apfs --av-state na, no --max-hours override. Masters generated here (reused by clonefile working copies). Projected against actual: on matrix 6 min against 4 min (0.73); off matrix (rerun with the skip) 16 min against 12 min (0.76); the first off attempt (full grid) stopped at its first 16000x10 conc_procs_p30_w4 run after 135 of 369 jobs. Priced by the coordinator at 19m59 for the full off grid. throughput.csv is header-only (no cell of this grid writes throughput rows), so the manifest declares runs and stages.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: working copy /home/user1/wp-home/work/n160-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.0 s
+projected 8m (123 cells, 369 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 11s and checkpoints 2s (this host: walk 1.7 us a file, copy 31.4 us a file)
+  conc_procs_p30_w4 16000x10: 3 runs, 1m
+  write_replace_process 16000x10: 3 runs, 28s
+  project_outline 16000x10: 3 runs, 23s
+  write_delete_subtree_10_process 16000x10: 3 runs, 20s
+  write_batch_100_process 16000x10: 3 runs, 12s
+rdm-bench: working copy /home/user1/wp-home/work/n500-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.0 s
+rdm-bench: working copy /home/user1/wp-home/work/n160-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.0 s
+rdm-bench: working copy /home/user1/wp-home/work/n1600-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.1 s
+rdm-bench: working copy /home/user1/wp-home/work/n500-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.1 s
+rdm-bench: working copy /home/user1/wp-home/work/n5000-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.1 s
+rdm-bench: working copy /home/user1/wp-home/work/n1600-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.3 s
+rdm-bench: working copy /home/user1/wp-home/work/n16000-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.4 s
+rdm-bench: working copy /home/user1/wp-home/work/n5000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.8 s
+rdm-bench: working copy /home/user1/wp-home/work/n16000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 2.7 s
+jobs=369 sessions=39 host=dlb2 build_profile=off failures=0 checkpoints=20 checkpoint_s=1.49
+projected 8m against actual 11m (wall clock, ratio 1.39)
+  concurrency: projected 66.3 s, actual 0.0 s
+  read: projected 27.9 s, actual 0.0 s
+  write: projected 373.8 s, actual 660.2 s

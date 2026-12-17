@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C1",
+    "C2",
+    "C6"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e6b4f0659015",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-e6b4f0659015-on (profile) and -off built from the tag rdm-write-path-baseline (e6b4f065901561a3b3aff6d9ec5634e32ce0b6bb), origin real, --host bicmsi, grid = write_path at n=3 (budget.py --emit-grid --grid write_path --battery-runs 3, profile off) plus write_leaf_probe at n=3 (budget.py --emit-grid --grid write_leaf_probe --probe-runs 3, profile on, 1600 and 16000 x 10), one grid file (logs/grid_baseline.csv) passed as --cells to both binaries. ONE matrix only (--run-id on, profile-on, 12 write cells at 1600x10): the profile-off matrix was NOT run on this host because 10 of the 12 write cells fail their system-call signature check on Windows on this build (rename count one above the model), so it would have produced no usable rows for them (logs/matrix_on.log). This dataset is not a baseline. Masters generated once on the Mac (generator_sha 1e2fdc9d80265a58, seed 20261204; master_hash of every master equals the read-path campaign's) and shipped by pack/unpack where the host is not the Mac. Host: Windows 11 Pro, Intel i7-12700H, NTFS, CrowdStrike Falcon active (IT-managed, a fixed condition, left as found), Windows Defender real-time protection off (av_state off). Built on the host from the tag with rustc 1.100.1; the machine's stale VCToolsVersion (14.42.34433, removed by the 12/16 Visual Studio update) was overridden for the build process only to 14.44.35207. Masters shipped from the Mac by pack/unpack. Projected 12 min (coordinator 13m05), actual 5 min (ratio 0.42); 30 of 36 runs excluded as signature_mismatch.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "e6b4f0659015",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries rdm-bench-e6b4f0659015-on (profile) and -off built from the tag rdm-write-path-baseline (e6b4f065901561a3b3aff6d9ec5634e32ce0b6bb), origin real, --host bicmsi, grid = write_path at n=3 (budget.py --emit-grid --grid write_path --battery-runs 3, profile off) plus write_leaf_probe at n=3 (budget.py --emit-grid --grid write_leaf_probe --probe-runs 3, profile on, 1600 and 16000 x 10), one grid file (logs/grid_baseline.csv) passed as --cells to both binaries. ONE matrix only (--run-id on, profile-on, 12 write cells at 1600x10): the profile-off matrix was NOT run on this host because 10 of the 12 write cells fail their system-call signature check on Windows on this build (rename count one above the model), so it would have produced no usable rows for them (logs/matrix_on.log). This dataset is not a baseline. Masters generated once on the Mac (generator_sha 1e2fdc9d80265a58, seed 20261204; master_hash of every master equals the read-path campaign's) and shipped by pack/unpack where the host is not the Mac. Host: Windows 11 Pro, Intel i7-12700H, NTFS, CrowdStrike Falcon active (IT-managed, a fixed condition, left as found), Windows Defender real-time protection off (av_state off). Built on the host from the tag with rustc 1.100.1; the machine's stale VCToolsVersion (14.42.34433, removed by the 12/16 Visual Studio update) was overridden for the build process only to 14.44.35207. Masters shipped from the Mac by pack/unpack. Projected 12 min (coordinator 13m05), actual 5 min (ratio 0.42); 30 of 36 runs excluded as signature_mismatch.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    }
+  ]
+}

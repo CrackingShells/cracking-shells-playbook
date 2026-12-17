@@ -1,0 +1,27 @@
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n160-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.0 s
+projected 16m (123 cells, 369 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 7s and checkpoints 21s (this host: walk 20.2 us a file, copy 55.0 us a file)
+  conc_procs_p30_w4 16000x10: 3 runs, 3m
+  write_replace_process 16000x10: 3 runs, 1m
+  project_outline 16000x10: 3 runs, 1m
+  write_delete_subtree_10_process 16000x10: 3 runs, 31s
+  write_batch_100_process 16000x10: 3 runs, 21s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n500-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.0 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n160-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.1 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n1600-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.2 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n500-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.5 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n5000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.8 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n16000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 2.4 s
+rdm-bench: working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n5000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 5.0 s
+rdm-bench: conc_procs_p30_w4 off-00004-00: child_failed: a reader or writer process failed
+rdm-bench: copy_dirty: the working copy /private/tmp/claude-501/s/543988991217/scratchpad/home/work/n16000-h10-s20261204-g1e2fdc9d80265a58 is not the master after 25 runs: extra: _amendments/01MA2VCETMGTABX59YS34W8MXT.json; extra: _amendments/01MA2VCG5JT40FCH90D1ATKMCQ.json; extra: _amendments/01MA2VCHE49QSVDWR131RKB1S3.json; extra: _amendments/01MA2VCJPR7E9PKFJ7P2QE8P1C.json; extra: _amendments/01MA2VCNG2KBXYBW3D6NDSAD6W.json

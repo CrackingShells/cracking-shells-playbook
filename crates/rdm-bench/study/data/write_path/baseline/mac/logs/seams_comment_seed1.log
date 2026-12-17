@@ -1,0 +1,17 @@
+load_avg_1m=2.91455078125
+calibration control_overhead at 500x1: 10 pairs, off 21.57 ns, on 92.51 ns per read, 1.00 span per read: span cost 70.9 ns (not gated; the cross-check models a span at 44 ns)
+negative control: write_comment_process at 500x1, 12 pairs in randomized order (seed 1, off first 6, on first 6), k=20
+  load_avg_1m at the start of each pair: min 3.99 median 4.34 max 4.68
+  median_ns on/off per pair: 0.8966 1.0311 0.7743 0.8640 0.8607 1.0080 0.9820 1.2264 0.8734 1.0054 1.0242 1.0178
+  overhead of the cell's median_ns: measured median -0.63%, 95% interval [-13.13%, +2.10%], line +3.00%
+  modelled overhead: 27.0 spans per op x 70.9 ns / off median 2543198 ns = +0.08%
+  whole-process wall (secondary, no line): median -3.34%
+    sync_kind                    track 1         3.0 per op           213 ns    0.01% of the off median
+    entries.revalidate           track 0         1.0 per op            71 ns    0.00% of the off median
+    load_file                    track 0         1.0 per op            71 ns    0.00% of the off median
+    load_file.stat               track 1         1.0 per op            71 ns    0.00% of the off median
+    load_file.read               track 1         1.0 per op            71 ns    0.00% of the off median
+    load_file.digest             track 2         1.0 per op            71 ns    0.00% of the off median
+  write_comment_process: pass
+RESULT pass
+rc=0
