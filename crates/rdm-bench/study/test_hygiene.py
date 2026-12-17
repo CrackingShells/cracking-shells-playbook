@@ -21,7 +21,12 @@ from pathlib import Path
 HYGIENE = Path(__file__).resolve().parent / "hygiene.py"
 BASE = "feat/rdm-read-path"
 
-OWNED = """\
+OWNED = f"""\
+[campaign]
+base = "{BASE}"
+roadmap = "roadmap"
+shared = ["x/shared.rs"]
+
 [owner.demo]
 kind = "leaf"
 level = 1
@@ -72,8 +77,9 @@ def case_repo(root: Path, base: Path, name: str) -> Path:
     return repo
 
 
-def hygiene(repo: Path, owned: Path, env: dict) -> subprocess.CompletedProcess[str]:
-    return sh(repo, sys.executable, str(HYGIENE), "demo", "--repo", str(repo), "--owned", str(owned), "--base", BASE, env=env)
+def hygiene(repo: Path, owned: Path, env: dict, *base: str) -> subprocess.CompletedProcess[str]:
+    """`base` is `("--base", BASE)` by default; empty, hygiene.py reads it from the header."""
+    return sh(repo, sys.executable, str(HYGIENE), "demo", "--repo", str(repo), "--owned", str(owned), *(base or ("--base", BASE)), env=env)
 
 
 def clean(repo: Path) -> None:
@@ -136,6 +142,36 @@ def ownership_case(root: Path, name: str, owners: dict, leaves: list[str]) -> su
               str(case / "owned.toml"), "--roadmap", str(case / "roadmap"))
 
 
+def header_cases(root: Path, base: Path, owned: Path, env: dict) -> list[str]:
+    """The campaign header serves the base and the roadmap, and a flag overrides it."""
+    problems = []
+    repo = case_repo(root, base, "case-header")
+    clean(repo)
+    runs = [
+        ("base from the header", hygiene(repo, owned, env, "--skip", "clippy"), 0),
+        ("--base overrides the header", hygiene(repo, owned, env, "--base", "no-such-branch"), 1),
+    ]
+    case = root / "own-header"
+    (case / "roadmap").mkdir(parents=True)
+    write(case, "roadmap/a.md", "# leaf\n")
+    write(case, "owned.toml", OWNED.replace("[owner.demo]", "[owner.a]"))
+    ownership = sh(case, sys.executable, str(HYGIENE), "--check-ownership", "--repo", str(case), "--owned", str(case / "owned.toml"))
+    runs.append(("roadmap from the header", ownership, 0))
+    write(case, "other/b.md", "# a leaf the map does not know\n")
+    mismatch = sh(case, sys.executable, str(HYGIENE), "--check-ownership", "--repo", str(case), "--owned", str(case / "owned.toml"), "--roadmap", str(case / "other"))
+    runs.append(("--roadmap overrides the header", mismatch, 1))
+    for file, want, label in [("x/shared.rs", 0, "a shared file the header allows"), ("x/other.rs", 1, "a shared file the header does not allow")]:
+        write(case, "owned.toml", OWNED.replace("[owner.demo]", "[owner.a]").replace('globs = [', f'shared = ["{file}"]\nglobs = [', 1))
+        done = sh(case, sys.executable, str(HYGIENE), "--check-ownership", "--repo", str(case), "--owned", str(case / "owned.toml"))
+        runs.append((label, done, want))
+    for name, done, want in runs:
+        ok = done.returncode == want
+        print(f"{'ok  ' if ok else 'FAIL'} {name} (exit {done.returncode})")
+        if not ok:
+            problems.append(f"{name}: exit {done.returncode}\n{done.stdout}{done.stderr}")
+    return problems
+
+
 def main() -> int:
     problems = []
     with tempfile.TemporaryDirectory(prefix="hygiene-test-") as tmp:
@@ -160,6 +196,7 @@ def main() -> int:
             print(f"{'ok  ' if ok else 'FAIL'} {name} (exit {done.returncode}, expected {target or 'pass'})")
             if not ok:
                 problems.append(f"{name}: exit {done.returncode}\n{done.stdout}{done.stderr}")
+        problems += header_cases(root, base, owned, env)
     for problem in problems:
         sys.stderr.write(problem + "\n")
     return 1 if problems else 0

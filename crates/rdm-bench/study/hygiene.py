@@ -11,8 +11,8 @@
 
 Exit code only: 0 when every check holds, 1 otherwise, each failure naming its check on stderr.
 
-`<leaf>` checks, against the merge base with `--base` (default `feat/rdm-read-path`), over the
-committed diff plus the working tree and untracked files:
+`<leaf>` checks, against the merge base with `--base` (default: `[campaign] base` of
+owned_paths.toml), over the committed diff plus the working tree and untracked files:
 
   ownership     every changed path matches a glob of the leaf
   dependencies  the root workspace's Cargo.lock and every Cargo.toml under it are unchanged
@@ -27,7 +27,14 @@ committed diff plus the working tree and untracked files:
   filenames     no added file named like an attempt or scratch, outside `__reports__/**`
 
 `--check-ownership` checks that the globs of owned_paths.toml are pairwise disjoint within each
-level, and that every leaf of the roadmap directory has an entry.
+level, that every leaf of the roadmap directory (`--roadmap`, default: `[campaign] roadmap`) has an
+entry, and that the only files an entry lists as `shared` are those of `[campaign] shared`.
+
+owned_paths.toml starts with the campaign header, `[campaign]` with `base`, `roadmap` and `shared`,
+so one script serves every campaign. Its `[owner.*]` entries are checked; the `[history.*]` entries
+of an earlier campaign are kept for the record and never read. A leaf lists in `shared` the files
+that several leaves of its level add to by design (a span registry): they are exempt from the
+disjointness check, and the coordinator resolves their conflicts at rebase.
 """
 
 import argparse
@@ -40,9 +47,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-DEFAULT_BASE = "feat/rdm-read-path"
-ROADMAP = "__roadmap__/rdm-read-path"
-
 MARKERS = [
     # Also inside cfg_attr and as expect: a lint silenced only in one build is still silenced.
     r"\b(?:allow|expect)\(\s*dead_code\b",
@@ -99,8 +103,17 @@ def overlap(a: str, b: str, files: list[str]) -> str | None:
 
 # --- the ownership map --------------------------------------------------------------------------
 
+def load_toml(owned: Path) -> dict:
+    return tomllib.loads(owned.read_text(encoding="utf-8"))
+
+
 def load_owned(owned: Path) -> dict[str, dict]:
-    return tomllib.loads(owned.read_text(encoding="utf-8"))["owner"]
+    return load_toml(owned)["owner"]
+
+
+def campaign_header(owned: Path) -> dict:
+    """The `[campaign]` header: `base`, `roadmap` and `shared`."""
+    return load_toml(owned).get("campaign", {})
 
 
 def roadmap_leaves(roadmap: Path) -> list[str]:
@@ -115,10 +128,17 @@ def tracked_files(repo: Path) -> list[str]:
 def check_ownership(owned: Path, roadmap: Path, repo: Path) -> list[str]:
     """Problems of the ownership map: a leaf without an entry, or two overlapping globs in a level."""
     entries = load_owned(owned)
+    allowed = set(campaign_header(owned).get("shared", []))
     problems = [
         f"ownership: leaf {leaf} of {roadmap.name} has no entry in {owned.name}"
         for leaf in roadmap_leaves(roadmap)
         if entries.get(leaf, {}).get("kind") != "leaf"
+    ]
+    problems += [
+        f"ownership: {name} lists `{glob}` as shared, which [campaign] shared does not allow"
+        for name, entry in entries.items()
+        for glob in entry.get("shared", [])
+        if glob not in allowed
     ]
     files = tracked_files(repo)
     by_level: dict[int, list[tuple[str, str]]] = {}
@@ -199,7 +219,7 @@ def check_leaf(name: str, owned: Path, repo: Path, base: str, skip: set[str]) ->
         failures += [
             f"ownership: {path} is outside the globs of {name}"
             for path in sorted(diff.status)
-            if not any(matches(glob, path) for glob in entry["globs"])
+            if not any(matches(glob, path) for glob in entry["globs"] + entry.get("shared", []))
         ]
     if "dependencies" not in skip:
         failures += [
@@ -240,10 +260,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("leaf", nargs="?", help="a leaf or session group of owned_paths.toml")
     parser.add_argument("--check-ownership", action="store_true")
-    parser.add_argument("--base", default=DEFAULT_BASE, help="branch the leaf was cut from (default: %(default)s)")
+    parser.add_argument("--base", help="branch the leaf was cut from (default: [campaign] base)")
     parser.add_argument("--repo", type=Path, default=REPO)
     parser.add_argument("--owned", type=Path, default=HERE / "owned_paths.toml")
-    parser.add_argument("--roadmap", type=Path, help=f"default: <repo>/{ROADMAP}")
+    parser.add_argument("--roadmap", type=Path, help="default: <repo>/[campaign] roadmap")
     parser.add_argument("--skip", default="", help=f"comma-separated checks to skip, from: {', '.join(CHECKS)}")
     args = parser.parse_args(argv)
     skip = {s for s in args.skip.split(",") if s}
@@ -251,10 +271,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown check in --skip: {sorted(skip - set(CHECKS))}")
     if args.check_ownership == bool(args.leaf):
         parser.error("give either a leaf or --check-ownership")
+    header = campaign_header(args.owned)
     if args.check_ownership:
-        failures = check_ownership(args.owned, args.roadmap or args.repo / ROADMAP, args.repo)
+        roadmap = args.roadmap or (args.repo / header["roadmap"] if "roadmap" in header else None)
+        if roadmap is None:
+            parser.error(f"give --roadmap, or a [campaign] roadmap in {args.owned.name}")
+        failures = check_ownership(args.owned, roadmap, args.repo)
     else:
-        failures = check_leaf(args.leaf, args.owned, args.repo, args.base, skip)
+        base = args.base or header.get("base")
+        if base is None:
+            parser.error(f"give --base, or a [campaign] base in {args.owned.name}")
+        failures = check_leaf(args.leaf, args.owned, args.repo, base, skip)
     for failure in failures:
         sys.stderr.write(f"HYGIENE FAIL {failure}\n")
     if not failures:
