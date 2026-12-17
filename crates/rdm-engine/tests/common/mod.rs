@@ -147,3 +147,5 @@ pub fn say(line: &str) {
 
 pub mod campaign;
 pub mod hooked;
+pub mod ops;
+pub mod reference;

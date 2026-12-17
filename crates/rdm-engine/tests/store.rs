@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use common::campaign::*;
 use common::hooked::{frozen_stat, no_hard_links, options_with, race_at_link};
+use common::ops::{create_op, with_reference};
 use common::soak_cases;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
@@ -26,7 +27,7 @@ use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::*;
 use rdm_schema::links::RecordRef;
 use rdm_schema::ops::{
-    BatchOp, CommentOp, CreateOp, DeleteOp, Header, Op, Position, RelocateOp, ReplaceOp, Request,
+    BatchOp, CommentOp, DeleteOp, Header, Op, Position, RelocateOp, ReplaceOp, Request,
 };
 use rdm_schema::stored::*;
 use serde_json::{Value, json};
@@ -900,10 +901,6 @@ fn ids_of(store: &mut CachedCampaign) -> BTreeSet<NodeId> {
         .collect()
 }
 
-fn create_op(node: Node, position: Option<Position>) -> CreateOp {
-    CreateOp { node, position }
-}
-
 fn relocate_op(
     store: &mut CachedCampaign,
     n: u32,
@@ -938,21 +935,6 @@ fn new_files(
         .keys()
         .filter(|k| k.starts_with(dir) && !before.contains_key(*k))
         .count()
-}
-
-fn with_reference(node: Node, target: u32) -> Node {
-    let Node::Leaf(mut l) = node else {
-        panic!("a leaf")
-    };
-    l.references.push(Reference {
-        label: None,
-        title: "ref".into(),
-        target: None,
-        note: None,
-        node_id: Some(nid(target)),
-        extra: Default::default(),
-    });
-    Node::Leaf(l)
 }
 
 #[test]
@@ -1635,195 +1617,21 @@ fn held(store: &mut CachedCampaign) -> BTreeSet<(String, String, String)> {
 
 mod reverse {
     use super::*;
+    use common::ops::{apply, arb_ops, start};
     use proptest::prelude::*;
-
-    fn step_reference(node: Node, target: u32) -> Node {
-        let Node::Leaf(mut l) = node else { return node };
-        l.steps[0].references.push(Reference {
-            label: None,
-            title: "step ref".into(),
-            target: None,
-            note: None,
-            node_id: Some(nid(target)),
-            extra: Default::default(),
-        });
-        Node::Leaf(l)
-    }
-
-    fn dir_reference(node: Node, target: u32) -> Node {
-        let Node::Directory(mut d) = node else {
-            return node;
-        };
-        d.references.push(Reference {
-            label: None,
-            title: "dir ref".into(),
-            target: None,
-            note: None,
-            node_id: Some(nid(target)),
-            extra: Default::default(),
-        });
-        Node::Directory(d)
-    }
-
-    fn apply(store: &mut CachedCampaign, step: (u8, u8, u8), next: &mut u32) {
-        let ids: Vec<NodeId> = ids_of(store).into_iter().collect();
-        let pick = |x: u8| ids[x as usize % ids.len()].clone();
-        let number = |id: &NodeId| (1..400).find(|n| nid(*n) == *id).unwrap_or(0);
-        let (kind, a, b) = step;
-        // One read per step: each read revalidates every file, so a read per candidate made
-        // the case quadratic in the campaign's size.
-        let campaign = store.read().unwrap().campaign().clone();
-        let of = |id: &NodeId| campaign.get(id).cloned();
-        let leaves: Vec<NodeId> = ids
-            .iter()
-            .filter(|i| matches!(of(i), Some(Node::Leaf(_))))
-            .cloned()
-            .collect();
-        let dirs: Vec<NodeId> = ids
-            .iter()
-            .filter(|i| matches!(of(i), Some(Node::Directory(_))))
-            .cloned()
-            .collect();
-        let replace = |store: &mut CachedCampaign, node: Node| {
-            let rev = store.read().unwrap().rev(node.id()).cloned();
-            let _ = store.replace(Request {
-                header: header(Some("r"), None),
-                op: ReplaceOp {
-                    expected_rev: rev,
-                    node,
-                },
-            });
-        };
-        match kind % 10 {
-            0 => {
-                *next += 1;
-                let parent = dirs[a as usize % dirs.len()].clone();
-                let mut node = leaf_n(*next, &format!("x{next}"), number(&parent), "V");
-                if b % 2 == 0 {
-                    node = with_reference(node, number(&pick(b)));
-                }
-                let _ = store.create(req(Some("c"), None, create_op(node, None)));
-            }
-            1 if !leaves.is_empty() => {
-                let id = leaves[a as usize % leaves.len()].clone();
-                let node = with_reference(of(&id).unwrap(), number(&pick(b)));
-                replace(store, node);
-            }
-            2 if !leaves.is_empty() => {
-                let id = leaves[a as usize % leaves.len()].clone();
-                let Some(Node::Leaf(mut l)) = of(&id) else {
-                    return;
-                };
-                l.references.clear();
-                l.steps[0].references.clear();
-                replace(store, Node::Leaf(l));
-            }
-            3 => {
-                let id = pick(a);
-                let parent = dirs[b as usize % dirs.len()].clone();
-                let op = RelocateOp {
-                    id: id.clone(),
-                    expected_rev: store.read().unwrap().rev(&id).cloned(),
-                    parent_id: Some(parent),
-                    name: None,
-                    position: None,
-                };
-                let _ = store.move_node(req(Some("m"), None, op));
-            }
-            4 => {
-                let id = pick(a);
-                let op = DeleteOp {
-                    id: id.clone(),
-                    expected_subtree_rev: store.read().unwrap().subtree_rev(&id),
-                };
-                let _ = store.delete_subtree(req(Some("d"), None, op));
-            }
-            5 => {
-                let _ = store.comment(req(
-                    None,
-                    None,
-                    CommentOp {
-                        node_id: pick(a),
-                        text: vec!["c".into()],
-                    },
-                ));
-            }
-            6 if !leaves.is_empty() => {
-                let id = leaves[a as usize % leaves.len()].clone();
-                let node = step_reference(of(&id).unwrap(), number(&pick(b)));
-                replace(store, node);
-            }
-            7 => {
-                // A batch: a leaf with a step reference, and a comment on a node.
-                *next += 1;
-                let parent = dirs[a as usize % dirs.len()].clone();
-                let node = step_reference(
-                    leaf_n(*next, &format!("x{next}"), number(&parent), "V"),
-                    number(&pick(b)),
-                );
-                let ops = vec![
-                    Op::Create(create_op(node, None)),
-                    Op::Comment(CommentOp {
-                        node_id: pick(b),
-                        text: vec!["c".into()],
-                    }),
-                ];
-                let _ = store.batch(req(
-                    Some("b"),
-                    None,
-                    BatchOp {
-                        expected_tree_rev: None,
-                        ops,
-                        dry_run: false,
-                    },
-                ));
-            }
-            8 => {
-                // A rename only: no parent, no place.
-                *next += 1;
-                let id = pick(a);
-                let op = RelocateOp {
-                    id: id.clone(),
-                    expected_rev: store.read().unwrap().rev(&id).cloned(),
-                    parent_id: None,
-                    name: Some(name(&format!("r{next}"))),
-                    position: None,
-                };
-                let _ = store.move_node(req(Some("m"), None, op));
-            }
-            9 if !dirs.is_empty() => {
-                let id = dirs[a as usize % dirs.len()].clone();
-                let node = dir_reference(of(&id).unwrap(), number(&pick(b)));
-                replace(store, node);
-            }
-            _ => {
-                let _ = store.comment(req(
-                    None,
-                    None,
-                    CommentOp {
-                        node_id: pick(a),
-                        text: vec!["c".into()],
-                    },
-                ));
-            }
-        }
-    }
 
     proptest! {
         #![proptest_config(ProptestConfig { cases: soak_cases(24), ..ProptestConfig::default() })]
         #[test]
-        fn reverse_index_equals_brute_force_scan(steps in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..16)) {
-            let mut nodes = base();
-            nodes.push(step_reference(with_reference(leaf_n(6, "linked", 5, "V"), 3), 4));
-            let disk = Disk::new();
-            disk.write_all(&nodes);
+        fn reverse_index_equals_brute_force_scan(steps in arb_ops(16)) {
+            let disk = Disk::with(&start());
             let mut store = disk.open().unwrap();
             prop_assert_eq!(held(&mut store), scan(&disk));
             let mut next = 100;
-            for step in steps {
-                apply(&mut store, step, &mut next);
+            for step in &steps {
+                let _ = apply(&mut store, step, &mut next);
                 let oracle = scan(&disk);
-                prop_assert_eq!(&held(&mut store), &oracle, "the index kept up with the write");
+                prop_assert_eq!(&held(&mut store), &oracle, "the index kept up with {:?}", step);
                 prop_assert_eq!(&held(&mut disk.open().unwrap()), &oracle, "a cold build agrees");
             }
         }
