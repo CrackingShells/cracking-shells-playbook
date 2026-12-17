@@ -49,7 +49,7 @@ pub(crate) const SLUG: &str = "camp";
 
 /// Children per directory. A parent is always created before its children and no directory comes
 /// near the order-key length that makes the store rebalance its siblings.
-const FANOUT: usize = 20;
+pub(crate) const FANOUT: usize = 20;
 
 /// The three directories of records, in the bytewise order of their names.
 const RECORD_DIRS: [&str; 3] = ["_amendments", "_comments", "nodes"];

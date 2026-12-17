@@ -1,5 +1,8 @@
 //! The write cells (P2): create, replace, move, comment, delete of a subtree of 10 and a batch of
-//! 10, each at the `Process` and `Fsync` tiers.
+//! 10, each at the `Process` and `Fsync` tiers; and the cells the write-path battery adds at the
+//! `Process` tier: a directory of `FANOUT` nodes moved and renamed (C1, the subtree term), batches of
+//! 1, 10 and 100 (C2a, the k sweep), and a batch of 10 refused or run dry (C2b, the cost of a write
+//! that writes nothing).
 //!
 //! One handle writes to the run copy, through `CachedCampaign` and the nodes and header a real
 //! producer writes (the generator's own builders). Every write is one call of the store; the
@@ -21,6 +24,7 @@ use std::time::{Duration, SystemTime};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::ids::{OsRng, mint_id};
+use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{Name, NodeId, Rev, SubtreeRev};
 use rdm_schema::ops::{
     BatchOp, CommentOp, CreateOp, DeleteOp, Op, OpResult, RelocateOp, ReplaceOp, Request,
@@ -29,9 +33,9 @@ use rdm_schema::stored::Node;
 
 use super::{Action, Calls, PathDef, Shape, State, no_step, read, store_error, wrong_state};
 use crate::countingfs::CountingFs;
-use crate::generator::{dir_node, leaf_node, producer_header};
+use crate::generator::{FANOUT, dir_node, leaf_node, producer_header};
 
-/// The six kinds of write of P2.
+/// The kinds of write of P2 and of the write-path battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Create,
@@ -40,6 +44,30 @@ pub enum Kind {
     Comment,
     Delete,
     Batch,
+    /// A batch of 1 replace.
+    Batch1,
+    /// A batch of 100 replaces.
+    Batch100,
+    /// A directory holding a subtree of `FANOUT` nodes moves to another parent.
+    MoveDir,
+    /// The same directory is renamed.
+    RenameDir,
+    /// A batch of 10 whose last op breaks a structural rule: refused, nothing written.
+    Refused,
+    /// A batch of 10 run with `dry_run`: planned, nothing written.
+    DryRun,
+}
+
+impl Kind {
+    /// Replaces in the batch of a kind; 0 for a kind that is no batch.
+    const fn batch_size(self) -> usize {
+        match self {
+            Self::Batch | Self::Refused | Self::DryRun => TEN,
+            Self::Batch1 => 1,
+            Self::Batch100 => 100,
+            _ => 0,
+        }
+    }
 }
 
 /// Leaves a batch replaces, and nodes of a deleted subtree: the "10" of the cell names.
@@ -59,6 +87,10 @@ pub struct Write {
     target: Option<(Node, Rev)>,
     /// The leaves a batch replaces, with their current `rev`.
     leaves: Vec<(Node, Rev)>,
+    /// The directory of `FANOUT` nodes a move or a rename acts on, with its current `rev`, and the two
+    /// parents a move alternates between.
+    moved: Option<(NodeId, Rev)>,
+    parents: [NodeId; 2],
     /// The subtrees of 10 nodes made ready for the deletes, and the next one to delete.
     subtrees: Vec<(NodeId, SubtreeRev)>,
     next: usize,
@@ -154,16 +186,20 @@ fn prepare(
             .root()
             .cloned()
             .ok_or_else(|| io::Error::other("the campaign has no root"))?;
+        let want = kind.batch_size().max(TEN);
         let leaves: Vec<(Node, Rev)> = campaign
             .nodes()
             .filter(|n| matches!(n, Node::Leaf(_)))
             .filter_map(|n| Some((n.clone(), store.rev(n.id())?.clone())))
-            .take(TEN)
+            .take(want)
             .collect();
         (root, leaves)
     };
-    if leaves.len() < TEN {
-        return Err(io::Error::other("the campaign has fewer than 10 leaves"));
+    if leaves.len() < kind.batch_size().max(TEN) {
+        return Err(io::Error::other(format!(
+            "the campaign has fewer than {} leaves",
+            kind.batch_size().max(TEN)
+        )));
     }
     let mut write = Write {
         handle,
@@ -172,11 +208,13 @@ fn prepare(
         writes: 0,
         scratch: fresh_id()?,
         target: leaves.first().cloned(),
-        leaves: if kind == Kind::Batch {
-            leaves
+        leaves: if kind.batch_size() > 0 {
+            leaves.into_iter().take(kind.batch_size()).collect()
         } else {
             Vec::new()
         },
+        moved: None,
+        parents: [fresh_id()?, fresh_id()?],
         subtrees: Vec::new(),
         next: 0,
         fs: Arc::clone(fs),
@@ -196,14 +234,43 @@ fn prepare(
         })
         .map_err(store_error)?;
     let mut roots = Vec::new();
+    if matches!(kind, Kind::MoveDir | Kind::RenameDir) {
+        // The two parents the directory moves between, and the directory itself, FANOUT nodes in all.
+        for (n, id) in write.parents.clone().into_iter().enumerate() {
+            let op = write.op_id("parent");
+            let parent = dir_node(id, &format!("bench-parent-{n}"), Some(&write.scratch));
+            write
+                .handle
+                .create(Request {
+                    header: producer_header(&op, Some("parent")),
+                    op: CreateOp {
+                        node: parent,
+                        position: None,
+                    },
+                })
+                .map_err(store_error)?;
+        }
+        roots.push(subtree(&mut write, 0, FANOUT)?);
+    }
     if kind == Kind::Delete {
         // One subtree for each iteration the run will make, the tuned count and not the row's.
         for i in 0..iterations {
-            roots.push(subtree(&mut write, i)?);
+            roots.push(subtree(&mut write, i, TEN)?);
         }
     }
     settle_aged(&mut write)?;
-    take_subtree_revs(&mut write, roots)?;
+    if kind == Kind::Delete {
+        take_subtree_revs(&mut write, roots)?;
+    } else if let Some(id) = roots.pop() {
+        let rev = write
+            .handle
+            .read()
+            .map_err(store_error)?
+            .rev(&id)
+            .cloned()
+            .ok_or_else(|| io::Error::other("the directory to move has no revision"))?;
+        write.moved = Some((id, rev));
+    }
     Ok((State::Write(Box::new(write)), read::shape_of(dir)?))
 }
 
@@ -241,7 +308,7 @@ pub(super) fn extend(state: &mut State, total: u32) -> io::Result<()> {
     let mark = write.fs.journal_paths().len();
     let mut roots = Vec::new();
     for i in have..total {
-        roots.push(subtree(write, i)?);
+        roots.push(subtree(write, i, TEN)?);
     }
     backdate(write, mark)?;
     // A verified read and one more take the new mtimes into the cache (see `settle_aged`); the file
@@ -252,15 +319,15 @@ pub(super) fn extend(state: &mut State, total: u32) -> io::Result<()> {
     take_subtree_revs(write, roots)
 }
 
-/// Create one directory of [`TEN`] nodes: itself and nine leaves, in one batch. Returns its id.
-fn subtree(write: &mut Write, i: u32) -> io::Result<NodeId> {
+/// Create one directory of `size` nodes: itself and `size - 1` leaves, in one batch. Returns its id.
+fn subtree(write: &mut Write, i: u32, size: usize) -> io::Result<NodeId> {
     let root = fresh_id()?;
     let name = |what: &str, n: usize| format!("{what}-{i}-{n}");
     let mut ops = vec![Op::Create(CreateOp {
         node: dir_node(root.clone(), &name("sub", 0), Some(&write.scratch)),
         position: None,
     })];
-    for n in 1..TEN {
+    for n in 1..size {
         ops.push(Op::Create(CreateOp {
             node: leaf_node(fresh_id()?, &name("leaf", n), &root),
             position: None,
@@ -299,6 +366,12 @@ prepare_kind!(prepare_move, Kind::Move);
 prepare_kind!(prepare_comment, Kind::Comment);
 prepare_kind!(prepare_delete, Kind::Delete);
 prepare_kind!(prepare_batch, Kind::Batch);
+prepare_kind!(prepare_batch_1, Kind::Batch1);
+prepare_kind!(prepare_batch_100, Kind::Batch100);
+prepare_kind!(prepare_move_dir, Kind::MoveDir);
+prepare_kind!(prepare_rename_dir, Kind::RenameDir);
+prepare_kind!(prepare_refused, Kind::Refused);
+prepare_kind!(prepare_dry_run, Kind::DryRun);
 
 fn create(_: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Write(w) = state else {
@@ -423,20 +496,28 @@ fn delete(_: &PathDef, state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
+/// The replaces of a batch: each leaf of the cell gets a goal it has never had.
+fn replaces(w: &mut Write) -> Vec<Op> {
+    let n = w.writes;
+    w.leaves
+        .iter()
+        .map(|(node, rev)| {
+            let mut node = node.clone();
+            edit(&mut node, format!("goal of write {n}"));
+            Op::Replace(ReplaceOp {
+                expected_rev: Some(rev.clone()),
+                node,
+            })
+        })
+        .collect()
+}
+
 fn batch(_: &PathDef, state: &mut State) -> io::Result<()> {
     let State::Write(w) = state else {
         return Err(wrong_state("write batch"));
     };
     let op = w.op_id("batch");
-    let n = w.writes;
-    let mut ops = Vec::with_capacity(TEN);
-    for (node, rev) in &mut w.leaves {
-        edit(node, format!("goal of write {n}"));
-        ops.push(Op::Replace(ReplaceOp {
-            expected_rev: Some(rev.clone()),
-            node: node.clone(),
-        }));
-    }
+    let ops = replaces(w);
     let receipt = w
         .handle
         .batch(Request {
@@ -448,13 +529,134 @@ fn batch(_: &PathDef, state: &mut State) -> io::Result<()> {
             },
         })
         .map_err(store_error)?;
-    for ((_, rev), result) in w.leaves.iter_mut().zip(&receipt.result) {
+    // The cell holds the nodes it wrote, as the store now has them.
+    let n = w.writes;
+    for ((node, rev), result) in w.leaves.iter_mut().zip(&receipt.result) {
         if let OpResult::Written(written) = result {
+            edit(node, format!("goal of write {n}"));
             rev.clone_from(&written.rev);
         }
     }
     black_box(receipt);
     Ok(())
+}
+
+/// A batch of 10 that `dry_run` plans and checks and does not write. The cell's nodes stay as they are.
+fn dry_run(_: &PathDef, state: &mut State) -> io::Result<()> {
+    let State::Write(w) = state else {
+        return Err(wrong_state("write dry run"));
+    };
+    let op = w.op_id("dryrun");
+    let ops = replaces(w);
+    let receipt = w
+        .handle
+        .batch(Request {
+            header: producer_header(&op, Some("dryrun")),
+            op: BatchOp {
+                expected_tree_rev: None,
+                ops,
+                dry_run: true,
+            },
+        })
+        .map_err(store_error)?;
+    black_box(receipt);
+    Ok(())
+}
+
+/// A batch of 10 whose last op creates a node with the name of a sibling: refused as `name_collision`
+/// at op 9, nothing written. Any other outcome is an error of the cell, so a refusal that stopped
+/// refusing, or one that failed for another reason, never gets timed.
+fn refused(_: &PathDef, state: &mut State) -> io::Result<()> {
+    let State::Write(w) = state else {
+        return Err(wrong_state("write refused"));
+    };
+    let op = w.op_id("refused");
+    let mut ops = replaces(w);
+    let (first, _) = w
+        .leaves
+        .first()
+        .ok_or_else(|| io::Error::other("no leaf to collide with"))?;
+    let twin = leaf_node(fresh_id()?, first.name().as_str(), parent_of(first)?);
+    ops.push(Op::Create(CreateOp {
+        node: twin,
+        position: None,
+    }));
+    let last = ops.len() - 1;
+    let outcome = w.handle.batch(Request {
+        header: producer_header(&op, Some("refused")),
+        op: BatchOp {
+            expected_tree_rev: None,
+            ops,
+            dry_run: false,
+        },
+    });
+    match outcome {
+        Err(StoreError::InBatch { index, source })
+            if index == last
+                && matches!(
+                    *source,
+                    StoreError::Invalid {
+                        rule: Rule::NameCollision,
+                        ..
+                    }
+                ) =>
+        {
+            Ok(())
+        }
+        Err(other) => Err(io::Error::other(format!(
+            "the batch was refused for another reason: {other}"
+        ))),
+        Ok(receipt) => {
+            black_box(receipt);
+            Err(io::Error::other(
+                "the batch that must be refused was written",
+            ))
+        }
+    }
+}
+
+fn parent_of(node: &Node) -> io::Result<&NodeId> {
+    node.parent_id()
+        .ok_or_else(|| io::Error::other("the leaf has no parent"))
+}
+
+/// Move the directory to the other of its two parents, or rename it.
+fn relocate_dir(state: &mut State, rename: bool) -> io::Result<()> {
+    let State::Write(w) = state else {
+        return Err(wrong_state("write move of a directory"));
+    };
+    let op = w.op_id("movedir");
+    let n = w.writes;
+    let name = Name::parse(&format!("moved-dir-{n}")).map_err(io::Error::other)?;
+    let parent = w.parents.get(usize::from(n % 2 == 0)).cloned();
+    let (id, rev) = w
+        .moved
+        .as_mut()
+        .ok_or_else(|| io::Error::other("no directory to move"))?;
+    let receipt = w
+        .handle
+        .move_node(Request {
+            header: producer_header(&op, Some("movedir")),
+            op: RelocateOp {
+                id: id.clone(),
+                expected_rev: Some(rev.clone()),
+                parent_id: if rename { None } else { parent },
+                name: rename.then_some(name),
+                position: None,
+            },
+        })
+        .map_err(store_error)?;
+    rev.clone_from(&receipt.result.rev);
+    black_box(receipt);
+    Ok(())
+}
+
+fn move_dir(_: &PathDef, state: &mut State) -> io::Result<()> {
+    relocate_dir(state, false)
+}
+
+fn rename_dir(_: &PathDef, state: &mut State) -> io::Result<()> {
+    relocate_dir(state, true)
 }
 
 /// The row's action for a kind of write.
@@ -466,6 +668,12 @@ pub(super) const fn action(kind: Kind) -> Action {
         Kind::Comment => (prepare_comment, comment),
         Kind::Delete => (prepare_delete, delete),
         Kind::Batch => (prepare_batch, batch),
+        Kind::Batch1 => (prepare_batch_1, batch),
+        Kind::Batch100 => (prepare_batch_100, batch),
+        Kind::MoveDir => (prepare_move_dir, move_dir),
+        Kind::RenameDir => (prepare_rename_dir, rename_dir),
+        Kind::Refused => (prepare_refused, refused),
+        Kind::DryRun => (prepare_dry_run, dry_run),
     };
     Action {
         prepare,
@@ -646,17 +854,79 @@ pub(super) fn delete_calls(shape: &Shape) -> Calls {
     )
 }
 
-/// A batch of 10 edits: 10 nodes are read and put, one amendment is created for all of them.
-pub(super) fn batch_calls(shape: &Shape) -> Calls {
+/// A batch of `k` edits: `k` nodes are read and put, one amendment is created for all of them.
+fn batch_k_calls(shape: &Shape, k: u64) -> Calls {
     write_calls(
         shape,
         &Plan {
-            touched: 10,
+            touched: k,
             missing: 0,
             creates: 1,
-            puts: 10,
+            puts: k,
             dels: 0,
-            stats_after: 11,
+            stats_after: k + 1,
+        },
+    )
+}
+
+/// A batch of 10 edits.
+pub(super) fn batch_calls(shape: &Shape) -> Calls {
+    batch_k_calls(shape, 10)
+}
+
+/// A batch of 1 edit.
+pub(super) fn batch_1_calls(shape: &Shape) -> Calls {
+    batch_k_calls(shape, 1)
+}
+
+/// A batch of 100 edits.
+pub(super) fn batch_100_calls(shape: &Shape) -> Calls {
+    batch_k_calls(shape, 100)
+}
+
+/// A directory moved to another parent: the directory is put and an amendment is created; the
+/// directory and both parents are read.
+pub(super) fn move_dir_calls(shape: &Shape) -> Calls {
+    write_calls(
+        shape,
+        &Plan {
+            touched: 3,
+            missing: 0,
+            creates: 1,
+            puts: 1,
+            dels: 0,
+            stats_after: 2,
+        },
+    )
+}
+
+/// A directory renamed: the same effects; the directory and its parent are read.
+pub(super) fn rename_dir_calls(shape: &Shape) -> Calls {
+    write_calls(
+        shape,
+        &Plan {
+            touched: 2,
+            missing: 0,
+            creates: 1,
+            puts: 1,
+            dels: 0,
+            stats_after: 2,
+        },
+    )
+}
+
+/// A batch of 10 that is refused or run dry: the nodes are read and checked, and nothing is
+/// published: no effect, no intent record, no file to stat afterwards.
+pub(super) fn writes_nothing_calls(shape: &Shape) -> Calls {
+    write_calls(
+        shape,
+        &Plan {
+            touched: 11,
+            missing: 0,
+            creates: 0,
+            puts: 0,
+            dels: 0,
+            stats_after: 0,
         },
     )
 }

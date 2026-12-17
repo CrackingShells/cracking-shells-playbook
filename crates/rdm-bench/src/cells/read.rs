@@ -329,6 +329,27 @@ pub(super) const WARM: Action = Action {
     probe: warm_read,
     iterate: warm_read,
 };
+/// Why the projection cell cannot be measured yet: the matrix writes this as the reason of its excluded
+/// rows ([`crate::matrix::DEFERRED`]), so no run starts it. `graph_view` removes the reason and fills the body.
+pub(crate) const NEEDS_GRAPH_VIEW: &str = "needs GraphView (graph_view)";
+
+/// The projection of the outline the consumer handle serves (C6): a stub until `GraphView` exists.
+/// It never runs: the matrix excludes it, and a run of the cell by name says why it cannot.
+fn prepare_project(
+    _: &PathDef,
+    _: &Path,
+    _: &Arc<CountingFs>,
+    _: u32,
+) -> io::Result<(State, Shape)> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, NEEDS_GRAPH_VIEW))
+}
+
+pub(super) const PROJECT: Action = Action {
+    prepare: prepare_project,
+    arm: no_step,
+    probe: no_step,
+    iterate: no_step,
+};
 pub(super) const CHANGED: Action = Action {
     prepare: prepare_changed,
     arm: arm_change,

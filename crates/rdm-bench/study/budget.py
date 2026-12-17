@@ -299,6 +299,12 @@ class Host:
         base["move"] = base["replace"]                # ASSUMED: one put + one amendment, as replace
         base["delete"] = base["replace"] * 1.5        # ASSUMED: 10 removals more
         base["batch"] = base["replace"] * 1.5         # ASSUMED: 10 puts, one amendment
+        base["rename"] = base["replace"]              # ASSUMED: as move
+        # The write-path cells, priced as the cell they are closest to (an upper bound, labelled A, until the baseline measures them):
+        base["batch1"] = base["replace"]              # one put, one amendment
+        base["batch100"] = base["replace"] * 1.5 * 10 # ASSUMED: ten times the batch of 10 (the k sweep asks whether it is)
+        base["refused"] = base["replace"] * 0.5       # ASSUMED: reads and plans, publishes nothing
+        base["dryrun"] = base["replace"] * 0.5
         return base[kind]
 
     def write_run_s(self):         # the fixed cost of one write run, beyond its restore
@@ -310,14 +316,28 @@ class Host:
 
 def parse_path(path):
     if path.startswith("write_"):
-        kind = {"create": "create", "replace": "replace", "move": "move", "comment": "comment", "delete": "delete", "batch": "batch"}[path.split("_")[1]]
+        word = path.split("_")[1]
+        kind = {"create": "create", "replace": "replace", "move": "move", "comment": "comment", "delete": "delete", "batch": "batch",
+                "rename": "rename", "refused": "refused", "dryrun": "dryrun"}[word]
+        if word == "batch":
+            kind = {"1": "batch1", "100": "batch100"}.get(path.split("_")[2], "batch")
         return "write", kind, path.endswith("fsync")
     return None, None, None
+
+def writer_procs(path):
+    """Writer processes of a window cell: the digit of `_wN` when N > 1; `_w1` is a thread of the parent, `_w0` none."""
+    _, _, tail = path.rpartition("_w")
+    return int(tail) if path.startswith("conc_procs") and tail.isdigit() and int(tail) > 1 else 0
+
+def has_writer(path):
+    _, _, tail = path.rpartition("_w")
+    return path.startswith("conc_") and tail.isdigit() and int(tail) >= 1
 
 FAMILY = {
     "cold_open": "cold_open", "warm_read_nochange": "warm_read", "warm_read_after_change": "after_change",
     "single_node_read": "single_node", "diagnostics": "diagnostics", "tree_rev": "tree_rev",
     "control_closure": "control", "control_overhead": "control", "control_planted_stat": "control",
+    "project_outline": "single_node",
 }
 
 def family_of(path):
@@ -334,6 +354,7 @@ def iteration(host, path, n, h):
     tw, tc = host.t_warm(n, h), host.t_cold(n, h)
     lab = host.label(n, h, path)
     if path == "cold_open": return tc, 0.0, lab
+    if path == "project_outline": return tw, 0.0, lab + "/A"   # excluded until GraphView exists; priced as a warm read
     if path in ("warm_read_nochange", "single_node_read", "tree_rev", "control_closure", "control_overhead"):
         direct = host.m.get((path, n, h))
         return (direct if direct else tw), 0.0, ("M" if direct else lab + ("/A" if path != "warm_read_nochange" else ""))
@@ -430,7 +451,7 @@ def per_host(name, meas, args, expected_rows, today=False):
         n, h, path, bp = int(e["nodes"]), int(e["history"]), e["path"], e["build_profile"]
         fam = family_of(path)
         fam_w, kind, _ = parse_path(path)
-        writer = (fam_w == "write") or path == "warm_read_after_change" or (fam in ("conc_threads", "conc_procs") and path.endswith("w1"))
+        writer = (fam_w == "write") or path == "warm_read_after_change" or (fam in ("conc_threads", "conc_procs") and has_writer(path))
         nruns = int(e.get("runs") or args.runs)
         masters[(n, h)]["runs"] += nruns
         if writer: masters[(n, h)]["writer_runs"] += nruns
@@ -452,6 +473,8 @@ def per_host(name, meas, args, expected_rows, today=False):
             elif fam == "conc_procs":
                 p = int(path.split("_")[2][1:])
                 own += math.ceil(p / CORES[name]) * (tc + tw)    # P readers open and settle in waves on the cores
+            if fam == "conc_procs" and writer_procs(path):
+                own += math.ceil(writer_procs(path) / CORES[name]) * (tc + tw)   # the writer processes open a store each, every window
             cell = dict(iter=window, w=0, k=1, own=own, prep=prep, label=host.label(n, h) + "/A")
         else:
             t, arm, lab = iteration(host, path, n, h)
@@ -560,6 +583,21 @@ BEYOND_PROBE_MAX = {"bicmsi": {16000: ("ceiling_read_unchecked", "ceiling_revers
 WARM_CEILINGS = BEYOND_PROBE_MAX["bicmsi"][16000]
 WARM_OPEN_16K_S = {"mac": 7.84679, "dlb2": 1.80434, "bicmsi": 198.531}
 
+# The cells of the write-path campaign (rdm-write-path, instruments/bench_cells): the write cells at the `Process` tier (today's six
+# kinds and the six that R01 section 9 asks for), the writers among readers, and the projection. A host runs them whether or not
+# the grid file already names them, so the file can be regenerated from nothing.
+WRITE_PATH_WRITES = (
+    "write_create_process", "write_replace_process", "write_move_process", "write_comment_process",
+    "write_delete_subtree_10_process", "write_batch_10_process",
+    "write_move_dir_process", "write_rename_dir_process", "write_batch_1_process", "write_batch_100_process",
+    "write_refused_batch_10_process", "write_dryrun_batch_10_process",
+)
+WRITE_PATH_CONC = "conc_procs_p30_w4"   # C5 (peak RSS of 30 processes) and C8 (30 agents, 4 of them writing)
+WRITE_PATH_PROJECTION = "project_outline"   # C6; excluded at run time until GraphView exists
+WRITE_PATH_CELLS = tuple(WRITE_PATH_WRITES[6:]) + (WRITE_PATH_CONC, WRITE_PATH_PROJECTION)
+# Caps of the hours a grid may take on a host (campaign README, Runtime and spend).
+CAPS_H = {"mac": 1.0, "dlb2": 1.0, "bicmsi": 7.5}
+
 def role_grid(host, args):
     """Cells of the host by role: battery n=10 (profile off); probes n=3 at probe sizes; negative control pairing."""
     rows = []
@@ -567,15 +605,15 @@ def role_grid(host, args):
         drift = "1" if role in DRIFT_ROLES and n == DRIFT_NODES else "0"
         rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile=bp, runs=runs, role=role,
                          read_setting=ANY_SETTING, drift_control=drift))
+    exp = args.paths_by_host[host]   # the host's own cell names: a cell a host cannot run has no row, so no cost
     for p in BATTERY:
         for n in SIZES:
             for h in (1, 10):
                 add(p, n, h, "off", args.battery_runs, "battery")
     add(SQ3_CELL, 16000, 10, "off", args.battery_runs if not args.sq3_runs else args.sq3_runs, "battery")
     psizes = [s for s in (160, 1600, 16000) if s <= args.probe_max.get(host, 16000)]
-    exp = args.paths_by_host[host]   # the host's own cell names: a cell a host cannot run has no row, so no cost
     for n in psizes:
-        for p in PROBE_READ:
+        for p in PROBE_READ + tuple(c for c in (WRITE_PATH_PROJECTION,) if c in exp):
             add(p, n, 10, "on", args.probe_runs, "P1")
         for p in sorted(x for x in exp if x.startswith("write_")):
             add(p, n, 10, "on", args.probe_runs, "P2")
@@ -595,6 +633,33 @@ def role_grid(host, args):
     add("control_closure", 1600, 10, "on", args.probe_runs, "control")
     return rows
 
+def write_leaf_probe_grid(host, args):
+    """The per-leaf probe: every write cell of the campaign with the profile on, at 1.6k and 16k x 10, n = 3 (bic-msi at its probe cap)."""
+    rows = []
+    for n in (s for s in (1600, 16000) if s <= args.probe_max.get(host, 16000)):
+        for p in WRITE_PATH_WRITES:
+            rows.append(dict(host=host, nodes=str(n), history="10", path=p, build_profile="on", runs=args.probe_runs, role="P2",
+                             read_setting=ANY_SETTING, drift_control="0"))
+    return rows
+
+def write_path_grid(host, args):
+    """One dataset version of the battery of R01 section 9: every write cell at the five sizes and both histories (C1, C2), the writers
+    among readers (C5, C8) and the projection (C6) at 16k, profile off, n runs as the battery."""
+    rows = []
+    def add(path, n, h):
+        rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile="off", runs=args.battery_runs, role="battery",
+                         read_setting=ANY_SETTING, drift_control="0"))
+    for p in WRITE_PATH_WRITES:
+        for n in SIZES:
+            for h in (1, 10):
+                add(p, n, h)
+    for h in (1, 10):
+        add(WRITE_PATH_PROJECTION, 16000, h)
+    add(WRITE_PATH_CONC, 16000, 10)
+    return rows
+
+GRIDS = {"write_leaf_probe": write_leaf_probe_grid, "write_path": write_path_grid}
+
 def old_grid(expected, name, args):
     return [dict(r, runs=args.runs) for r in expected if r["host"] == name]
 
@@ -602,7 +667,7 @@ def read_cells(path):
     """The rows of a cells_expected.csv and the set of path names each host runs."""
     with open(path, newline="") as fh:
         rows = list(csv.DictReader(fh))
-    by = {h: {r["path"] for r in rows if r["host"] in HOST_ALIASES[h]} for h in HOSTS}
+    by = {h: {r["path"] for r in rows if r["host"] in HOST_ALIASES[h]} | set(WRITE_PATH_CELLS) for h in HOSTS}
     return rows, by
 
 # What CI alone must establish (Eliott, 2026-12-09: "sized as per the tasks"): the lab hosts carry the battery on
@@ -682,7 +747,7 @@ def pilot_check(args, data=None):
                 masters.add((n, h))
                 if r["path"] == "control_planted_stat":
                     total -= runs * 50e-6 * files_of(n, h)
-                if parse_path(r["path"])[0] == "write" or r["path"].endswith("w1"):
+                if parse_path(r["path"])[0] == "write" or has_writer(r["path"]):
                     restores[(n, h)] += runs
             total += sum((math.ceil(restores[m] / 25) + 1) * WALK_US[name] * 1e-6 * files_of(*m) for m in masters)
             out.append((name, matrix, PILOT_ACTUAL_S[name][matrix], total))
@@ -747,8 +812,29 @@ def shares(args):
 GRID_COLUMNS = ["host", "nodes", "history", "path", "build_profile", "role", "runs", "read_setting", "drift_control"]
 TABLE_COLUMNS = ["host", "build_profile", "path", "nodes", "history", "iter_s", "warmup", "k", "setup_s", "per_run_s", "label"]
 
+def price_grid(args, rows_by_host, out):
+    """Print the hours each host's rows of a grid take, from the model, against the host's cap."""
+    out.write("| host | cells | runs | projected | cap | within |\n|:--|--:|--:|--:|--:|:--|\n")
+    for name, rows in rows_by_host.items():
+        total, priced = total_of(name, args.meas[name], args, rows)
+        hours = total / 3600
+        out.write(f"| {name} | {len(rows)} | {sum(int(r['runs']) for r in rows)} | {hms(total)} | {CAPS_H[name]:g} h | {'yes' if hours <= CAPS_H[name] else 'NO: to Eliott, priced'} |\n")
+
+def emit_named_grid(args, fh):
+    """A named grid of the write path, on the lab hosts, priced on stderr."""
+    w = csv.writer(fh, lineterminator="\n")
+    w.writerow(GRID_COLUMNS)
+    by_host = {}
+    for name in HOSTS:
+        by_host[name] = GRIDS[args.grid](name, args)
+        for r in by_host[name]:
+            w.writerow([r[c] for c in GRID_COLUMNS])
+    price_grid(args, by_host, sys.stderr)
+
 def emit_grid(args, fh):
     """The role-based grid of every host, in a stable order (HOSTS, then the order role_grid builds, then CI_HOSTS)."""
+    if args.grid != "study":
+        return emit_named_grid(args, fh)
     w = csv.writer(fh, lineterminator="\n")
     w.writerow(GRID_COLUMNS)
     for name in HOSTS:
@@ -767,6 +853,15 @@ def emit_cost_table(args, result, fh):
             w.writerow([name, r["build"], r["path"], r["n"], r["h"], f"{r['iter']:.6g}", r["w"], r["k"],
                         f"{r['setup']:.6g}", f"{r['per_run']:.6g}", r["label"]])
 
+def with_write_path_rows(args, result):
+    """The cost rows of the study's grid, then those of the write path's own grid for the keys the study's does not have."""
+    out = {}
+    for name in HOSTS:
+        _, wp_rows, _ = per_host(name, args.meas[name], args, write_path_grid(name, args))
+        have = {(r["build"], r["path"], r["n"], r["h"]) for r in result[name]["rows"]}
+        out[name] = {"rows": result[name]["rows"] + [r for r in wp_rows if (r["build"], r["path"], r["n"], r["h"]) not in have]}
+    return out
+
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cells", default=str(STUDY / "cells_expected.csv"), help="cells_expected.csv: the cell names each host runs")
@@ -775,6 +870,7 @@ def build_parser():
     ap.add_argument("--print-measured", action="store_true", help="print the MEASURED table recomputed from --runs-dir and exit")
     ap.add_argument("--emit-grid", nargs="?", const="-", default=None, metavar="FILE", help="write the role-based grid (stdout if no file) and exit")
 
+    ap.add_argument("--grid", choices=["study", *GRIDS], default="study", help="which grid --emit-grid writes: the study's (cells_expected.csv) or one of the write path's, priced per host on stderr")
     ap.add_argument("--sigma", type=float, default=0.3, help="cap on the per-file-rate growth exponent beyond the last measured size")
     ap.add_argument("--sigma-floor", type=float, default=0.0, help="risk test: force at least this growth exponent beyond the last measured size")
     ap.add_argument("--emit", default=None, help="write the per-cell cost table the matrix includes (host,build,path,nodes,history,...)")
@@ -869,7 +965,7 @@ def main(argv=None):
                         f"{st.mean(x['setup'] for x in rs):.3g} | {st.mean(x['per_run'] for x in rs):.3g} | {hms(sum(x['total'] for x in rs))} | {hms(tmap.get(key, 0.0))} |")
     if args.emit:
         with open(args.emit, "w", newline="") as fh:
-            emit_cost_table(args, result, fh)
+            emit_cost_table(args, with_write_path_rows(args, result), fh)
     fx = fixtures(args)
 
     out = []

@@ -40,6 +40,44 @@ pub const DEFAULT_RUNS: u32 = 10;
 /// The expected cells of every host and build: `check_coverage.py` reads the same file.
 const EXPECTED: &str = include_str!("../study/cells_expected.csv");
 
+/// The grids of the write path, by name (`--cells NAME` in place of a file): written by
+/// `budget.py --emit-grid --grid NAME`, which owns their composition and prices them. The three dataset
+/// versions run one grid: three names for one file, until a leaf makes them differ.
+const NAMED_GRIDS: [(&str, &str); 4] = [
+    (
+        "write_leaf_probe",
+        include_str!("../study/grids/write_leaf_probe.csv"),
+    ),
+    (
+        "write_path_baseline",
+        include_str!("../study/grids/write_path.csv"),
+    ),
+    (
+        "write_path_after_a",
+        include_str!("../study/grids/write_path.csv"),
+    ),
+    (
+        "write_path_after_b",
+        include_str!("../study/grids/write_path.csv"),
+    ),
+];
+
+/// Cells no matrix run starts, each with the reason its excluded rows carry: merged into `--skip`
+/// by every run, so the per-leaf probes of every leaf write the same rows. The leaf that makes the cell
+/// measurable deletes its entry.
+pub const DEFERRED: [(&str, &str); 1] = [("project_outline", crate::cells::NEEDS_GRAPH_VIEW)];
+
+/// The text of a grid: a named grid of the write path, else the file at the path.
+fn grid_text(grid: &Path) -> io::Result<String> {
+    let named = grid
+        .to_str()
+        .and_then(|g| NAMED_GRIDS.iter().find(|(name, _)| *name == g));
+    match named {
+        Some((_, text)) => Ok((*text).to_owned()),
+        None => std::fs::read_to_string(grid),
+    }
+}
+
 /// What a matrix run was asked for.
 #[derive(Clone, Debug, Default)]
 pub struct MatrixArgs {
@@ -2367,7 +2405,7 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
         }
     }
     let grid = match &args.grid {
-        Some(path) => std::fs::read_to_string(path)?,
+        Some(path) => grid_text(path)?,
         None => EXPECTED.to_owned(),
     };
     let rows: Vec<Expected> = parse_expected(&grid)?
@@ -2402,6 +2440,13 @@ fn selected(args: &MatrixArgs) -> io::Result<Vec<Expected>> {
 /// child that failed, or whose signature did not hold, is a row and then an error at the end: the
 /// matrix finishes what it can, and does not call that a success.
 pub fn run_matrix(args: &MatrixArgs) -> io::Result<()> {
+    let mut merged = args.clone();
+    for (name, reason) in DEFERRED {
+        if !merged.skips.iter().any(|(skipped, _)| skipped == name) {
+            merged.skips.push((name.to_owned(), reason.to_owned()));
+        }
+    }
+    let args = &merged;
     let rows = selected(args)?;
     let facts = Facts::probe(&args.host);
     if args.origin == "real" {
@@ -2733,14 +2778,33 @@ mod tests {
     }
 
     #[test]
+    fn a_named_grid_of_the_write_path_is_made_of_registered_cells_of_the_lab_hosts() {
+        let names: Vec<&str> = registry().iter().map(|c| c.name()).collect();
+        for (name, _) in NAMED_GRIDS {
+            let rows = parse_expected(&grid_text(Path::new(name)).expect("a named grid"))
+                .expect("it parses");
+            assert!(!rows.is_empty(), "{name}");
+            for row in &rows {
+                assert!(names.contains(&row.path.as_str()), "{name}: {row:?}");
+                assert!(is_lab(&row.host), "{name}: {row:?}");
+                assert!(row.runs > 0 && !row.role.is_empty(), "{name}: {row:?}");
+            }
+        }
+        // The projection waits for `GraphView`: every run excludes it, with the reason `check_coverage.py` accepts.
+        let (cell, reason) = DEFERRED[0];
+        assert!(names.contains(&cell));
+        assert!(!reason.starts_with("unsupported") && reason.contains("GraphView"));
+    }
+
+    #[test]
     fn the_grid_has_its_cells_per_host_and_build() {
         // The role grid of `budget.py --emit-grid` for the three machines and the CI runners' rows
         // (`budget.py`'s `ci_grid` writes them): the cells CI alone must establish, each with `runs` 9
         // (nine replicate jobs of one dispatch), and on Windows the Defender cells with role `ci_defender`.
         let expected = |host: &str| match host {
-            "mac" => 129,
-            "dlb2" => 131,
-            "bicmsi" => 86,
+            "mac" => 151,
+            "dlb2" => 153,
+            "bicmsi" => 100,
             "ubuntu" | "macos" => 15,
             _ => 17,
         };

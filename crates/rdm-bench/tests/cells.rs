@@ -349,7 +349,7 @@ fn registry_names_equal_cells_expected() {
         "a name is in the registry twice"
     );
     assert_eq!(distinct, expected_paths());
-    assert_eq!(distinct.len(), 52);
+    assert_eq!(distinct.len(), 60);
 }
 
 /// The cells that cannot be measured in this build, and what the reason each gives must name: the
@@ -363,6 +363,8 @@ fn unsupported_here() -> Vec<(&'static str, &'static str)> {
             "profile",
             !cfg!(feature = "profile"),
         ),
+        // Registered, and excluded by the matrix until `graph_view` makes it measurable.
+        ("project_outline", "needs GraphView", true),
         ("ceiling_stat_by_name", "Windows only", !cfg!(windows)),
         (
             "ceiling_list_bulk_attr",
@@ -1304,7 +1306,7 @@ fn pure_cells_leave_the_copy_alone() {
             Some((w.next()?, w.nth(1)? == "pure"))
         })
         .collect();
-    assert_eq!(class.len(), 52);
+    assert_eq!(class.len(), 60);
     let audited: Vec<&str> = class
         .keys()
         .copied()

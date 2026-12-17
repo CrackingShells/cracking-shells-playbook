@@ -167,3 +167,37 @@ def test_emit_grid_reproduces_cells_expected():
     budget.emit_grid(budget.parse_args([]), out)
     with open(STUDY / "cells_expected.csv", newline="") as fh:
         assert out.getvalue() == fh.read()
+
+
+def test_write_path_grids_reproduce_their_files():
+    """Each named grid of the write path is the file the harness embeds, byte for byte, and names only cells the harness registers."""
+    registered = set(budget.WRITE_PATH_WRITES) | {budget.WRITE_PATH_CONC, budget.WRITE_PATH_PROJECTION}
+    for name, file in (("write_leaf_probe", "write_leaf_probe.csv"), ("write_path", "write_path.csv")):
+        args = budget.parse_args(["--grid", name])
+        out = io.StringIO(newline="")
+        budget.emit_named_grid(args, out)
+        with open(STUDY / "grids" / file, newline="") as fh:
+            assert out.getvalue() == fh.read(), name
+        rows = list(csv.DictReader(io.StringIO(out.getvalue())))
+        assert {r["path"] for r in rows} <= registered
+        assert {r["host"] for r in rows} == set(budget.HOSTS)
+
+
+def test_the_write_path_battery_asks_every_write_cell_at_every_size():
+    """C1 and C2 need each write cell at five sizes and both histories, profile off; C5 and C8 the writers among readers at 16k."""
+    args = budget.parse_args([])
+    rows = [r for r in budget.write_path_grid("mac", args)]
+    for cell in budget.WRITE_PATH_WRITES:
+        got = {(int(r["nodes"]), int(r["history"])) for r in rows if r["path"] == cell}
+        assert got == {(n, h) for n in SIZES for h in (1, 10)}, cell
+    assert {r["build_profile"] for r in rows} == {"off"}
+    assert [(r["nodes"], r["history"]) for r in rows if r["path"] == budget.WRITE_PATH_CONC] == [("16000", "10")]
+    probe = budget.write_leaf_probe_grid("mac", args)
+    assert {(r["nodes"], r["history"], r["build_profile"], r["runs"]) for r in probe} == {("1600", "10", "on", 3), ("16000", "10", "on", 3)}
+    assert {r["nodes"] for r in budget.write_leaf_probe_grid("bicmsi", args)} == {"1600"}
+
+
+def test_a_window_with_writer_processes_is_a_writer_cell():
+    """`_w4` is four writer processes, `_w1` a thread of the parent, `_w0` none; every one with a writer is priced as a writer cell."""
+    assert [budget.writer_procs(p) for p in ("conc_procs_p30_w4", "conc_procs_p30_w1", "conc_procs_p30_w0", "conc_threads_t4_w1")] == [4, 0, 0, 0]
+    assert [budget.has_writer(p) for p in ("conc_procs_p30_w4", "conc_procs_p30_w1", "conc_procs_p30_w0")] == [True, True, False]

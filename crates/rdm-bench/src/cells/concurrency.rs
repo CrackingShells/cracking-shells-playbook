@@ -19,13 +19,17 @@ use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::Durability;
+use rdm_engine::ids::{OsRng, mint_id};
 use rdm_engine::snapshot::SnapshotReader;
-use rdm_schema::ids::{Name, NodeId};
-use rdm_schema::ops::{CommentOp, Request};
+use rdm_schema::ids::{Name, NodeId, Rev};
+use rdm_schema::ops::{
+    BatchOp, CommentOp, CreateOp, DeleteOp, Op, OpResult, RelocateOp, ReplaceOp, Request,
+};
+use rdm_schema::stored::Node;
 
 use super::{Action, PathDef, Series, Shape, State, no_step, read, store_error, wrong_state};
 use crate::countingfs::{CountingFs, SyscallCounts};
-use crate::generator::{SLUG, producer_header};
+use crate::generator::{SLUG, dir_node, leaf_node, producer_header};
 use crate::matrix::host;
 
 /// How the readers of a cell share the campaign.
@@ -70,6 +74,9 @@ pub(super) fn window_seconds(nominal: u32, sized: bool, longest_ns: u64) -> u32 
 /// writes for the processes, and the series the window filled.
 pub struct Window {
     dir: PathBuf,
+    /// The counted file system of the cell: the paths its writer processes touched are journaled on
+    /// it, so the restore after the window gives them back.
+    fs: Arc<CountingFs>,
     handle: Option<CachedCampaign>,
     /// A leaf the writer leaves its comments on.
     node: NodeId,
@@ -111,6 +118,7 @@ fn prepare_window(
     let node = read::first_leaf(&mut handle)?;
     let window = Window {
         dir: dir.to_path_buf(),
+        fs: Arc::clone(fs),
         handle: Some(handle),
         node,
         seconds: 0,
@@ -178,8 +186,7 @@ fn read_loop(
 fn write_loop(
     start: Instant,
     seconds: usize,
-    node: &NodeId,
-    mut comment_once: impl FnMut(&NodeId, u64) -> io::Result<()>,
+    mut write_once: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<Vec<u64>> {
     let mut counts = vec![0u64; seconds];
     let secs = u64::try_from(seconds).unwrap_or(0);
@@ -191,7 +198,7 @@ fn write_loop(
         if Instant::now() >= start + Duration::from_secs(secs) {
             break;
         }
-        comment_once(node, tick)?;
+        write_once(tick)?;
         if let Some(count) = second_of(start, seconds).and_then(|s| counts.get_mut(s)) {
             *count += 1;
         }
@@ -260,13 +267,13 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
             .collect();
         let writer = def.writer.then(|| {
             scope.spawn(|| {
-                write_loop(start, seconds, &node, |node, tick| {
+                write_loop(start, seconds, |tick| {
                     let asked = Instant::now();
                     let mut guard = lock();
                     let waited = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     writer_wait_ns.fetch_add(waited, Ordering::Relaxed);
                     writer_locks.fetch_add(1, Ordering::Relaxed);
-                    comment(&mut guard, node, tick)
+                    comment(&mut guard, &node, tick)
                 })
             })
         });
@@ -307,6 +314,10 @@ struct ChildCounted {
     rss: Option<u64>,
     /// What its lock trace counted (see [`trace_counts`]).
     rebuilds: [u64; 4],
+    /// The writes a writer process completed in each second.
+    writes: Vec<u64>,
+    /// The paths a writer process changed, for the restore.
+    touched: Vec<PathBuf>,
 }
 
 /// One reader process: its handle is open and settled, and it waits for `go <seconds>`.
@@ -314,6 +325,152 @@ struct Reader {
     child: Child,
     out: io::BufReader<ChildStdout>,
     stdin: ChildStdin,
+}
+
+/// Start the child of `role` (`reader` or `writer`) on `dir`; a writer is the `index`-th of its window.
+fn spawn_child(exe: &Path, role: &str, dir: &Path, index: usize) -> io::Result<Reader> {
+    let mut child = Command::new(exe)
+        .arg(role)
+        .arg("--campaign")
+        .arg(dir)
+        .arg("--index")
+        .arg(index.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other(format!("a {role} has no stdin")))?;
+    let out = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other(format!("a {role} has no stdout")))?;
+    Ok(Reader {
+        child,
+        out: io::BufReader::new(out),
+        stdin,
+    })
+}
+
+/// Tell a child to run a window of `seconds`.
+fn go(reader: &mut Reader, seconds: usize) -> io::Result<()> {
+    writeln!(reader.stdin, "go {seconds}")?;
+    reader.stdin.flush()
+}
+
+/// What a child printed for its window, until `end`.
+fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
+    let mut child_counted = ChildCounted {
+        counted: Counted {
+            seconds: vec![0u64; seconds],
+            late: 0,
+        },
+        rss: None,
+        rebuilds: [0; 4],
+        writes: vec![0u64; seconds],
+        touched: Vec::new(),
+    };
+    loop {
+        let mut line = String::new();
+        if reader.out.read_line(&mut line)? == 0 {
+            return Err(io::Error::other("a reader or writer process failed"));
+        }
+        let line = line.trim();
+        if line == "end" {
+            return Ok(child_counted);
+        }
+        if let Some(late) = line.strip_prefix("late_reads=") {
+            child_counted.counted.late = late.parse().map_err(io::Error::other)?;
+            continue;
+        }
+        if let Some(rss) = line.strip_prefix("max_rss_bytes=") {
+            child_counted.rss = rss.parse().ok();
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("touched=") {
+            child_counted.touched.push(PathBuf::from(path));
+            continue;
+        }
+        if let Some(counts) = line.strip_prefix("rebuilds=") {
+            for (slot, n) in child_counted.rebuilds.iter_mut().zip(counts.split(',')) {
+                *slot = n.parse().map_err(io::Error::other)?;
+            }
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("second=") else {
+            continue;
+        };
+        let (second, tail) = rest
+            .split_once(' ')
+            .ok_or_else(|| io::Error::other(format!("a reader said {line:?}")))?;
+        let second: usize = second.parse().map_err(io::Error::other)?;
+        let slots = match tail.split_once('=') {
+            Some(("reads", n)) => child_counted
+                .counted
+                .seconds
+                .get_mut(second)
+                .map(|s| (s, n)),
+            Some(("writes", n)) => child_counted.writes.get_mut(second).map(|s| (s, n)),
+            _ => return Err(io::Error::other(format!("a reader said {line:?}"))),
+        };
+        if let Some((slot, n)) = slots {
+            *slot = n.parse().map_err(io::Error::other)?;
+        }
+    }
+}
+
+/// The writer processes of one window: opened for it and gone with it, because a restore gives back
+/// the files whose revisions they hold. A writer still running when the set is dropped is killed.
+struct Writers {
+    writers: Vec<Reader>,
+}
+
+impl Writers {
+    /// Start `count` writers together on `dir` and wait until each says `ready`.
+    fn start(count: u32, dir: &Path) -> io::Result<Self> {
+        let exe = std::env::current_exe()?;
+        let mut set = Self {
+            writers: Vec::new(),
+        };
+        for index in 0..usize::try_from(count).map_err(io::Error::other)? {
+            set.writers.push(spawn_child(&exe, "writer", dir, index)?);
+        }
+        for writer in &mut set.writers {
+            let mut line = String::new();
+            writer.out.read_line(&mut line)?;
+            if !line.trim().starts_with("ready") {
+                return Err(io::Error::other(format!(
+                    "a writer did not get ready: {line:?}"
+                )));
+            }
+        }
+        Ok(set)
+    }
+
+    fn go(&mut self, seconds: usize) -> io::Result<()> {
+        self.writers.iter_mut().try_for_each(|w| go(w, seconds))
+    }
+
+    fn collect(&mut self, seconds: usize) -> io::Result<Vec<ChildCounted>> {
+        self.writers
+            .iter_mut()
+            .map(|w| collect(w, seconds))
+            .collect()
+    }
+}
+
+impl Drop for Writers {
+    fn drop(&mut self) {
+        for writer in &mut self.writers {
+            let _ = writeln!(writer.stdin, "quit");
+            let _ = writer.stdin.flush();
+        }
+        for writer in &mut self.writers {
+            let _ = writer.child.kill();
+            let _ = writer.child.wait();
+        }
+    }
 }
 
 /// The reader processes of a session (or of one window outside a session), each of which opened its
@@ -345,26 +502,7 @@ impl ReaderPool {
         let exe = std::env::current_exe()?;
         let first_new = self.readers.len();
         for _ in have..count {
-            let mut child = Command::new(&exe)
-                .arg("reader")
-                .arg("--campaign")
-                .arg(dir)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| io::Error::other("a reader has no stdin"))?;
-            let out = child
-                .stdout
-                .take()
-                .ok_or_else(|| io::Error::other("a reader has no stdout"))?;
-            self.readers.push(Reader {
-                child,
-                out: io::BufReader::new(out),
-                stdin,
-            });
+            self.readers.push(spawn_child(&exe, "reader", dir, 0)?);
         }
         for reader in self.readers.iter_mut().skip(first_new) {
             let mut line = String::new();
@@ -389,57 +527,13 @@ impl ReaderPool {
     fn run(&mut self, count: u32, seconds: usize) -> io::Result<Vec<ChildCounted>> {
         let count = usize::try_from(count).map_err(io::Error::other)?;
         for reader in self.readers.iter_mut().take(count) {
-            writeln!(reader.stdin, "go {seconds}")?;
-            reader.stdin.flush()?;
+            go(reader, seconds)?;
         }
-        let mut series = Vec::new();
-        for reader in self.readers.iter_mut().take(count) {
-            let mut child_counted = ChildCounted {
-                counted: Counted {
-                    seconds: vec![0u64; seconds],
-                    late: 0,
-                },
-                rss: None,
-                rebuilds: [0; 4],
-            };
-            let counts = &mut child_counted.counted.seconds;
-            loop {
-                let mut line = String::new();
-                if reader.out.read_line(&mut line)? == 0 {
-                    return Err(io::Error::other("a reader failed"));
-                }
-                let line = line.trim();
-                if line == "end" {
-                    break;
-                }
-                if let Some(late) = line.strip_prefix("late_reads=") {
-                    child_counted.counted.late = late.parse().map_err(io::Error::other)?;
-                    continue;
-                }
-                if let Some(rss) = line.strip_prefix("max_rss_bytes=") {
-                    child_counted.rss = rss.parse().ok();
-                    continue;
-                }
-                if let Some(counts) = line.strip_prefix("rebuilds=") {
-                    for (slot, n) in child_counted.rebuilds.iter_mut().zip(counts.split(',')) {
-                        *slot = n.parse().map_err(io::Error::other)?;
-                    }
-                    continue;
-                }
-                let Some(rest) = line.strip_prefix("second=") else {
-                    continue;
-                };
-                let (second, reads) = rest
-                    .split_once(" reads=")
-                    .ok_or_else(|| io::Error::other(format!("a reader said {line:?}")))?;
-                let second: usize = second.parse().map_err(io::Error::other)?;
-                if let Some(count) = counts.get_mut(second) {
-                    *count = reads.parse().map_err(io::Error::other)?;
-                }
-            }
-            series.push(child_counted);
-        }
-        Ok(series)
+        self.readers
+            .iter_mut()
+            .take(count)
+            .map(|reader| collect(reader, seconds))
+            .collect()
     }
 
     /// Ask every reader to wait until its watcher has delivered what happened before now, and wait
@@ -452,7 +546,7 @@ impl ReaderPool {
         for reader in &mut self.readers {
             let mut line = String::new();
             if reader.out.read_line(&mut line)? == 0 {
-                return Err(io::Error::other("a reader failed"));
+                return Err(io::Error::other("a reader or writer process failed"));
             }
             if line.trim() != "delivered" {
                 return Err(io::Error::other(format!("a reader said {:?}", line.trim())));
@@ -537,7 +631,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     // keeps the parent's, and a window without a writer gives it up before the readers open theirs.
     // The check is against the memory available now, and comes before any reader starts.
     // A reader of the snapshot holds no store: only the writer's handle counts against the memory.
-    let handles = u64::from(def.writer);
+    let handles = u64::from(def.writer_procs.max(u32::from(def.writer)));
     if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes())
         && rss.saturating_mul(handles) > available / 100 * MEMORY_SHARE_PERCENT
     {
@@ -550,27 +644,28 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     {
         handle.publish_snapshot().map_err(store_error)?;
     }
-    if !def.writer {
+    // A writer of the parent keeps its handle; writer processes open their own, and a window with
+    // none gives it up.
+    if !def.writer || def.writer_procs > 0 {
         writer_handle = None;
     }
+    let readers = def.processes - def.writer_procs;
+    let mut writers = Writers::start(def.writer_procs, &window.dir)?;
     // The pool of the session, or one made for this window and closed after it.
     let kept = READERS.with(|r| r.borrow_mut().take());
     let in_session = kept.is_some() || super::in_session();
     let mut pool = kept.unwrap_or_default();
-    pool.ensure(def.processes, &window.dir)?;
+    pool.ensure(readers, &window.dir)?;
     let seconds = window_seconds(window.seconds, window.sized, pool.longest_first_read_ns);
     let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
     let start = Instant::now();
     let node = window.node.clone();
     let writes = std::thread::scope(|scope| {
         let writer = writer_handle.as_mut().map(|handle| {
-            scope.spawn(move || {
-                write_loop(start, seconds, &node, |node, tick| {
-                    comment(handle, node, tick)
-                })
-            })
+            scope.spawn(move || write_loop(start, seconds, |tick| comment(handle, &node, tick)))
         });
-        let reads = pool.run(def.processes, seconds);
+        let started = writers.go(seconds);
+        let reads = started.and_then(|()| pool.run(readers, seconds));
         let elapsed = start.elapsed();
         let writes = writer.map(|t| t.join());
         (reads, elapsed, writes)
@@ -582,16 +677,33 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         pool.quit();
     }
     let reads = reads?;
+    // The writer processes' own series: their writes, their files (journaled here for the restore) and
+    // their peak resident size, which is one of the 30 processes' of C5.
+    let by_process = writers.collect(seconds)?;
+    drop(writers);
+    for path in by_process.iter().flat_map(|w| &w.touched) {
+        window.fs.touch(path);
+    }
     let writes = match writes {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
-        None => vec![0; seconds],
+        None if by_process.is_empty() => vec![0; seconds],
+        None => summed(
+            &by_process
+                .iter()
+                .map(|w| w.writes.clone())
+                .collect::<Vec<_>>(),
+            seconds,
+        ),
     };
-    let rebuilds = reads.iter().fold(trace_counts(), |sum, c| {
-        std::array::from_fn(|i| sum[i] + c.rebuilds[i])
-    });
+    let rebuilds = reads
+        .iter()
+        .chain(&by_process)
+        .fold(trace_counts(), |sum, c| {
+            std::array::from_fn(|i| sum[i] + c.rebuilds[i])
+        });
     window.series = Some(Series {
         late_reads: reads.iter().map(|c| c.counted.late).sum(),
-        peak_rss_bytes: reads.iter().filter_map(|c| c.rss).max(),
+        peak_rss_bytes: reads.iter().chain(&by_process).filter_map(|c| c.rss).max(),
         reads: summed(
             &reads
                 .into_iter()
@@ -762,6 +874,238 @@ pub fn reader_main(dir: &Path) -> io::Result<()> {
         let [reopens, swapped, dropped, busy] = trace_counts();
         writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
         handle.report();
+        writeln!(out, "end")?;
+        out.flush()?;
+    }
+}
+
+/// What a writer process writes with: its own handle, a directory of its own to create under, and
+/// the leaves it edits, which no other writer of the window edits.
+struct Writing {
+    handle: CachedCampaign,
+    fs: Arc<CountingFs>,
+    scratch: NodeId,
+    /// Leaves with their current `rev`; the first is the one renamed and commented on.
+    leaves: Vec<(Node, Rev)>,
+    /// The leaf the last create made, deleted by the next delete.
+    created: Option<NodeId>,
+}
+
+/// Leaves each writer edits.
+const WRITER_LEAVES: usize = 10;
+
+impl Writing {
+    fn open(dir: &Path, index: usize) -> io::Result<Self> {
+        let fs = Arc::new(CountingFs::new());
+        let mut handle = read::open(dir, &fs, Durability::default())?;
+        let (root, leaves) = {
+            let store = handle.read().map_err(store_error)?;
+            let campaign = store.campaign();
+            let root = campaign
+                .root()
+                .cloned()
+                .ok_or_else(|| io::Error::other("the campaign has no root"))?;
+            let leaves: Vec<(Node, Rev)> = campaign
+                .nodes()
+                .filter(|n| matches!(n, Node::Leaf(_)))
+                .skip(index * WRITER_LEAVES)
+                .filter_map(|n| Some((n.clone(), store.rev(n.id())?.clone())))
+                .take(WRITER_LEAVES)
+                .collect();
+            (root, leaves)
+        };
+        if leaves.len() < WRITER_LEAVES {
+            return Err(io::Error::other(
+                "the campaign has too few leaves for the writers",
+            ));
+        }
+        let scratch = mint_id(&mut OsRng, |_: &NodeId| false).map_err(io::Error::other)?;
+        let mut writing = Self {
+            handle,
+            fs,
+            scratch: scratch.clone(),
+            leaves,
+            created: None,
+        };
+        let header = producer_header(&format!("bench-w{index}-scratch"), Some("scratch"));
+        writing
+            .handle
+            .create(Request {
+                header,
+                op: CreateOp {
+                    node: dir_node(scratch, &format!("bench-writer-{index}"), Some(&root)),
+                    position: None,
+                },
+            })
+            .map_err(store_error)?;
+        Ok(writing)
+    }
+
+    /// The `tick`-th write of the mix of one agent: a create, a replace, a rename, a comment, a batch
+    /// of replaces and a delete, in turn (the six kinds of `write.rs`).
+    fn once(&mut self, index: usize, tick: u64) -> io::Result<()> {
+        let op = |what: &str| format!("bench-w{index}-{what}-{tick}");
+        let note = |what: &'static str| producer_header(&op(what), Some(what));
+        let goal = format!("goal of write {tick}");
+        match tick % 6 {
+            0 => {
+                let id = mint_id(&mut OsRng, |_: &NodeId| false).map_err(io::Error::other)?;
+                let node = leaf_node(id.clone(), &format!("created-{tick}"), &self.scratch);
+                let receipt = self
+                    .handle
+                    .create(Request {
+                        header: note("create"),
+                        op: CreateOp {
+                            node,
+                            position: None,
+                        },
+                    })
+                    .map_err(store_error)?;
+                black_box(receipt);
+                self.created = Some(id);
+            }
+            1 | 4 => {
+                // One replace, or a batch of replaces of every leaf of the writer.
+                let all = tick % 6 == 4;
+                let count = if all { self.leaves.len() } else { 1 };
+                let mut ops = Vec::with_capacity(count);
+                for (node, rev) in self.leaves.iter_mut().take(count) {
+                    match node {
+                        Node::Directory(d) => d.goal.clone_from(&goal),
+                        Node::Leaf(l) => l.goal.clone_from(&goal),
+                    }
+                    ops.push(Op::Replace(ReplaceOp {
+                        expected_rev: Some(rev.clone()),
+                        node: node.clone(),
+                    }));
+                }
+                let receipt = self
+                    .handle
+                    .batch(Request {
+                        header: note(if all { "batch" } else { "replace" }),
+                        op: BatchOp {
+                            expected_tree_rev: None,
+                            ops,
+                            dry_run: false,
+                        },
+                    })
+                    .map_err(store_error)?;
+                for ((_, rev), result) in self.leaves.iter_mut().zip(&receipt.result) {
+                    if let OpResult::Written(written) = result {
+                        rev.clone_from(&written.rev);
+                    }
+                }
+                black_box(receipt);
+            }
+            2 => {
+                let name =
+                    Name::parse(&format!("moved-w{index}-{tick}")).map_err(io::Error::other)?;
+                let (node, rev) = self
+                    .leaves
+                    .first_mut()
+                    .ok_or_else(|| io::Error::other("no leaf to rename"))?;
+                let receipt = self
+                    .handle
+                    .move_node(Request {
+                        header: note("move"),
+                        op: RelocateOp {
+                            id: node.id().clone(),
+                            expected_rev: Some(rev.clone()),
+                            parent_id: None,
+                            name: Some(name.clone()),
+                            position: None,
+                        },
+                    })
+                    .map_err(store_error)?;
+                if let Node::Leaf(l) = node {
+                    l.name = name;
+                }
+                rev.clone_from(&receipt.result.rev);
+                black_box(receipt);
+            }
+            3 => {
+                let id = self
+                    .leaves
+                    .first()
+                    .map(|(n, _)| n.id().clone())
+                    .ok_or_else(|| io::Error::other("no leaf to comment on"))?;
+                let receipt = self
+                    .handle
+                    .comment(Request {
+                        header: producer_header(&op("comment"), None),
+                        op: CommentOp {
+                            node_id: id,
+                            text: vec![format!("comment {tick}")],
+                        },
+                    })
+                    .map_err(store_error)?;
+                black_box(receipt);
+            }
+            _ => {
+                if let Some(id) = self.created.take() {
+                    let rev = self
+                        .handle
+                        .read()
+                        .map_err(store_error)?
+                        .subtree_rev(&id)
+                        .ok_or_else(|| io::Error::other("the created leaf is gone"))?;
+                    let receipt = self
+                        .handle
+                        .delete_subtree(Request {
+                            header: note("delete"),
+                            op: DeleteOp {
+                                id,
+                                expected_subtree_rev: Some(rev),
+                            },
+                        })
+                        .map_err(store_error)?;
+                    black_box(receipt);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
+/// `go <seconds>` it makes one write a second of the mix of [`Writing::once`] (the call rate of one
+/// agent, as the parent's own writer) and prints `second=<i> writes=<n>`, `max_rss_bytes=<n>`,
+/// `rebuilds=...`, one `touched=<path>` for each file it changed, and `end`; on `quit` it exits.
+///
+/// # Errors
+///
+/// The error of opening the campaign or of a write: a write that fails fails the window.
+pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
+    let mut writing = Writing::open(dir, index)?;
+    let mut out = io::stdout().lock();
+    writeln!(out, "ready")?;
+    out.flush()?;
+    let mut stdin = io::stdin().lock();
+    loop {
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let Some(seconds) = line.trim().strip_prefix("go ") else {
+            return Ok(());
+        };
+        let seconds: usize = seconds.parse().map_err(io::Error::other)?;
+        trace_reset();
+        let counts = write_loop(Instant::now(), seconds, |tick| writing.once(index, tick))?;
+        for (second, writes) in counts.iter().enumerate() {
+            writeln!(out, "second={second} writes={writes}")?;
+        }
+        if let Some(rss) = host::max_rss_bytes() {
+            writeln!(out, "max_rss_bytes={rss}")?;
+        }
+        let [reopens, swapped, dropped, busy] = trace_counts();
+        writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
+        let mut seen = std::collections::BTreeSet::new();
+        for path in writing.fs.take_journal() {
+            if seen.insert(path.clone()) {
+                writeln!(out, "touched={}", path.display())?;
+            }
+        }
         writeln!(out, "end")?;
         out.flush()?;
     }
