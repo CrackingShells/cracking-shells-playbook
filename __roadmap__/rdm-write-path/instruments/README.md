@@ -16,11 +16,11 @@ The instruments measure what R01 says they measure, and are seen failing before 
 ## Status
 ```mermaid
 graph TD
-    bench_cells[Bench cells for the write path]:::planned
-    oracles[Oracles and the op-cost guard]:::planned
-    analysis_truth[Battery and known truth for C1, C2, C6]:::planned
+    bench_cells[Bench cells for the write path]:::done
+    oracles[Oracles and the op-cost guard]:::done
+    analysis_truth[Battery and known truth for C1, C2, C6]:::done
     baseline[Baseline]:::planned
-    watch_removals[Watcher sees every node removal]:::planned
+    watch_removals[Watcher sees every node removal]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,11 +31,11 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `bench_cells.md` | 📄 Leaf Task | ⬜ Planned |
-| `oracles.md` | 📄 Leaf Task | ⬜ Planned |
-| `analysis_truth.md` | 📄 Leaf Task | ⬜ Planned |
+| `bench_cells.md` | 📄 Leaf Task | ✅ Done |
+| `oracles.md` | 📄 Leaf Task | ✅ Done |
+| `analysis_truth.md` | 📄 Leaf Task | ✅ Done |
 | `baseline/` | 📁 Directory | ⬜ Planned |
-| `watch_removals.md` | 📄 Leaf Task | ⬜ Planned |
+| `watch_removals.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
