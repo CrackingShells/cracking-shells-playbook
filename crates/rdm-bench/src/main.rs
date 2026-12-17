@@ -381,7 +381,11 @@ fn run_session(args: &Args) -> io::Result<()> {
         // Read just before the cell, never waited for: a covariate of the run.
         let load = read_load();
         let started = std::time::Instant::now();
-        let result = measure(&mut *cell, &fs, &copy, &tuning);
+        let result = match injected_fault(name, &fs, &copy) {
+            Some(fault) => fault,
+            None => measure(&mut *cell, &fs, &copy, &tuning),
+        };
+        let result_failed = result.is_err();
         println!("cell={name}");
         if let Some(v) = load.avg_1m {
             println!("load_avg_1m={v}");
@@ -403,6 +407,7 @@ fn run_session(args: &Args) -> io::Result<()> {
                 println!("error={e}");
             }
         }
+        let failed = result_failed;
         let touched = fs.take_journal();
         println!("journal={}", touched.len());
         if !is_pure(def) {
@@ -410,12 +415,63 @@ fn run_session(args: &Args) -> io::Result<()> {
             println!("restored={restored}");
             cells::await_delivery()?;
         }
+        if failed && !is_pure(def) {
+            // What a failed cell changed may be more than its journal holds: the next cell is run on
+            // the copy only when the manifest says it is the master's.
+            let diffs = manifest_diff(&manifest(&master)?, &manifest(&copy)?, 5);
+            if !diffs.is_empty() {
+                println!("copy_dirty={}", diffs.join("; "));
+                println!("---");
+                return Err(io::Error::other(format!(
+                    "copy_dirty: after {name} the working copy is not the master: {}",
+                    diffs.join("; ")
+                )));
+            }
+        }
         // The cell's own cost to the matrix: its open, its measurement and its restore.
         println!("cell_wall_ns={}", started.elapsed().as_nanos());
         println!("---");
     }
     cells::end_session();
     Ok(())
+}
+
+/// A failure made on purpose, for the test that holds the matrix to surviving one. The debug build
+/// reads `RDM_BENCH_FAULT=<cell>=<kind>`: the named cell does not run; it leaves `fault.stray` in the
+/// working copy and fails (the kind `window` is the cell's own, see `concurrency.rs`). `journaled` registers the file with the journal, as a cell that failed
+/// after its writers wrote does; `unjournaled` does not, so the restore cannot give it back; `die` ends the child outright. The
+/// release build has no such thing.
+#[cfg(debug_assertions)]
+fn injected_fault(
+    name: &str,
+    fs: &Arc<CountingFs>,
+    copy: &std::path::Path,
+) -> Option<io::Result<cells::Measured>> {
+    let spec = std::env::var("RDM_BENCH_FAULT").ok()?;
+    let (cell, kind) = spec.split_once('=')?;
+    if cell != name || !matches!(kind, "journaled" | "unjournaled" | "die") {
+        return None;
+    }
+    if kind == "die" {
+        eprintln!("rdm-bench: a fault injected by RDM_BENCH_FAULT: the child dies in {name}");
+        std::process::exit(9);
+    }
+    let stray = copy.join("fault.stray");
+    if kind == "journaled" {
+        fs.touch(&stray);
+    }
+    Some(std::fs::write(&stray, b"left by a failed cell").and_then(|()| {
+        Err(io::Error::other("a fault injected by RDM_BENCH_FAULT"))
+    }))
+}
+
+#[cfg(not(debug_assertions))]
+fn injected_fault(
+    _: &str,
+    _: &Arc<CountingFs>,
+    _: &std::path::Path,
+) -> Option<io::Result<cells::Measured>> {
+    None
 }
 
 /// `preflight`: the clock-skew check of a shipped master, by itself.

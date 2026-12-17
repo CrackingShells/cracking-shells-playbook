@@ -730,6 +730,18 @@ fn write_grid(dir: &Path, host: &str, cells: &[(&str, u32, u32)]) -> PathBuf {
 
 /// Run a matrix of the grid at `grid` with the small settings the tests use.
 fn matrix(home: &Path, host: &str, grid: &Path, out: &Path, extra: &[&str]) -> Output {
+    matrix_with(home, host, grid, out, extra, &[])
+}
+
+/// [`matrix`] with `env` set for the matrix and the children it starts.
+fn matrix_with(
+    home: &Path,
+    host: &str,
+    grid: &Path,
+    out: &Path,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> Output {
     let mut args = vec![
         "matrix",
         "--host",
@@ -750,7 +762,12 @@ fn matrix(home: &Path, host: &str, grid: &Path, out: &Path, extra: &[&str]) -> O
         "--ignore-builders",
     ];
     args.extend_from_slice(extra);
-    bench(home, &args)
+    Command::new(env!("CARGO_BIN_EXE_rdm-bench"))
+        .env("RDM_BENCH_HOME", home)
+        .envs(env.iter().copied())
+        .args(&args)
+        .output()
+        .expect("the bench binary runs")
 }
 
 /// The grid of `small_matrix`: one path of each kind that a row can be.
@@ -2261,6 +2278,121 @@ fn small_matrix_is_complete_and_conforms() {
             "study_contract.py is not found; set STUDY_CONTRACT_PY"
         ),
     }
+}
+
+/// The cells that follow a failed one run on a copy the manifest proves is the master's. The window
+/// of 4 writers and 26 readers is made to fail after its writers wrote (`RDM_BENCH_FAULT`, debug
+/// builds), as it does when a reader fails: the restore must hold what the writers changed. The other
+/// cells of the grid, in whichever order the session drew them, still have kept rows, and the failed
+/// one says why in its own. Before the writers' files were journaled whatever failed, this ended the
+/// matrix with `copy_dirty`.
+#[cfg(debug_assertions)]
+#[test]
+fn a_child_that_fails_mid_matrix_leaves_the_following_cells_rows_present_and_valid() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 10),
+        ("conc_procs_p30_w4", 160, 10),
+        ("tree_rev", 160, 10),
+        ("write_replace_process", 160, 10),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "2"],
+        &[("RDM_BENCH_FAULT", "conc_procs_p30_w4=window")],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        !stderr.contains("copy_dirty"),
+        "the restore proves the copy is the master's, so nothing aborts: {stderr}"
+    );
+    assert!(
+        !ran.status.success(),
+        "a failed run still makes the matrix exit non-zero, once every row is written"
+    );
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 8, "4 cells of 2 runs, none lost: {stderr}");
+    for row in &runs {
+        if row["path"] == "conc_procs_p30_w4" {
+            assert_eq!(row["excluded"], "1");
+            assert!(
+                row["exclusion_reason"].starts_with("child_failed: a fault injected"),
+                "{row:?}"
+            );
+        } else {
+            assert_eq!(row["excluded"], "0", "a cell after the failure: {row:?}");
+            assert_eq!(row["signature_ok"], "1", "{row:?}");
+        }
+    }
+}
+
+/// A child that dies in a cell is not the end either: the copy is given back and held to the
+/// manifest, and the cells the child did not reach run in a child of their own.
+#[cfg(debug_assertions)]
+#[test]
+fn a_child_that_dies_in_a_cell_does_not_take_the_cells_after_it() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("write_comment_process", 160, 1),
+        ("tree_rev", 160, 1),
+        ("write_replace_process", 160, 1),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "3"],
+        &[("RDM_BENCH_FAULT", "write_comment_process=die")],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(!stderr.contains("copy_dirty"), "{stderr}");
+    assert!(!ran.status.success());
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 12, "{stderr}");
+    for row in &runs {
+        if row["path"] == "write_comment_process" {
+            assert!(
+                row["exclusion_reason"].starts_with("child_failed: the session ended"),
+                "{row:?}"
+            );
+        } else {
+            assert_eq!(row["excluded"], "0", "{row:?}");
+        }
+    }
+}
+
+/// A failed cell that left a file nobody journaled cannot be given back: the manifest says so and the
+/// matrix ends, as it always did, with the runs since the last good checkpoint marked `copy_dirty`.
+#[cfg(debug_assertions)]
+#[test]
+fn a_copy_the_restore_cannot_prove_is_the_master_ends_the_matrix() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("warm_read_nochange", 160, 1),
+        ("write_comment_process", 160, 1),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "2"],
+        &[("RDM_BENCH_FAULT", "write_comment_process=unjournaled")],
+    );
+    assert!(!ran.status.success());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(stderr.contains("copy_dirty"), "{stderr}");
 }
 
 /// The cells of a CSV file, header first, in file order.

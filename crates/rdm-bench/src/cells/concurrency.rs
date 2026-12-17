@@ -720,6 +720,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         (reads, elapsed, writes)
     });
     let (reads, elapsed, writes) = writes;
+    let reads = window_fault(def, reads);
     // The writer processes' own series: their writes, their files (journaled here for the restore) and
     // their peak resident size, which is one of the 30 processes' of C5. They are reaped first, on
     // every path: closing the pool removes `.rdm`, which a write in flight needs.
@@ -729,11 +730,15 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     } else {
         pool.quit(&Writers::none());
     }
+    // The files the writers changed are journaled first, whatever else failed: a window that fails
+    // still leaves them changed, and the restore after it can only give back what the journal holds.
+    if let Ok(done) = &by_process {
+        for path in done.iter().flat_map(|w| &w.touched) {
+            window.fs.touch(path);
+        }
+    }
     let reads = reads?;
     let by_process = by_process?;
-    for path in by_process.iter().flat_map(|w| &w.touched) {
-        window.fs.touch(path);
-    }
     let writes = match writes {
         Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
         None if by_process.is_empty() => vec![0; seconds],
@@ -775,6 +780,22 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         write_ns,
     });
     Ok(())
+}
+
+/// A reader failure made on purpose, for the test that holds the matrix to surviving a window that
+/// fails after its writers wrote: the debug build reads `RDM_BENCH_FAULT=<cell>=window`.
+#[cfg(debug_assertions)]
+fn window_fault<T>(def: &PathDef, reads: io::Result<T>) -> io::Result<T> {
+    let fault = std::env::var("RDM_BENCH_FAULT").unwrap_or_default();
+    if fault.strip_suffix("=window") == Some(def.name) {
+        return Err(io::Error::other("a fault injected by RDM_BENCH_FAULT"));
+    }
+    reads
+}
+
+#[cfg(not(debug_assertions))]
+fn window_fault<T>(_: &PathDef, reads: io::Result<T>) -> io::Result<T> {
+    reads
 }
 
 /// The row's action for a way of sharing the campaign.

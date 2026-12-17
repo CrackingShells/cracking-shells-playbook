@@ -2174,54 +2174,68 @@ impl Matrix<'_> {
             return self.write_excluded(&mut excluded, u32::MAX);
         }
         let key = session.master;
-        let (blocks, failed) = self.child(session, &sent)?;
-        let mut blocks = blocks.into_iter();
-        for (job, order) in &sent {
-            self.write_excluded(&mut excluded, *order)?;
-            let run_id = run_id_of(&args.run_id, job);
-            let key3 = (job.row.path.clone(), job.row.nodes, job.row.history);
-            let block = blocks.next();
-            let load = block.as_deref().map_or_else(Load::default, load_of);
-            let mut row = self.base_row(job, *order, &run_id, &load);
-            if let (Group::Alloc, Some(sha)) = (session.group, &self.alloc_sha) {
-                row.harness_sha.clone_from(sha);
-            }
-            if let Some(copy) = self.copies.get_mut(&key) {
-                row.master_hash = self.masters.get(&key).map(|(_, m)| m.master_hash.clone());
-                row.copy_method = Some(copy.method.to_owned());
-                copy.since.push(run_id.clone());
-                if block.as_deref().is_some_and(|b| b.contains("restored=")) {
-                    copy.restores += 1;
-                }
-            }
-            if let Some(ns) = block
-                .as_deref()
-                .and_then(|b| b.lines().find_map(|l| l.strip_prefix("cell_wall_ns=")))
-                .and_then(|v| v.parse::<f64>().ok())
-            {
-                *self.actual.entry(family_name(&job.row.path)).or_default() += ns / 1e9;
-            }
-            let outcome = match block {
-                Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
-                    Some(message) => Err(format!("child_failed: {message}")),
-                    None => Report::parse(&text).map_err(|e| format!("child_failed: {e}")),
-                },
-                None => Err(format!(
-                    "child_failed: the session ended before this cell: {failed}"
-                )),
+        // A child that fails does not end the matrix: what it left of the copy is given back from its
+        // journal and held to the master's manifest, and the cells it did not reach run again in a
+        // child of their own. A copy the manifest does not prove is the master's ends it, as before.
+        let mut next = 0;
+        while next < sent.len() {
+            let todo = &sent[next..];
+            let (blocks, failed) = self.child(session, todo)?;
+            // Every cell that got a block, and the one the child was in when it failed.
+            let upto = if failed.is_empty() {
+                todo.len()
+            } else {
+                (blocks.len() + 1).min(todo.len())
             };
-            self.record(row, outcome, &key3)?;
+            let mut blocks = blocks.into_iter();
+            for (job, order) in &todo[..upto] {
+                self.write_excluded(&mut excluded, *order)?;
+                let run_id = run_id_of(&args.run_id, job);
+                let key3 = (job.row.path.clone(), job.row.nodes, job.row.history);
+                let block = blocks.next();
+                let load = block.as_deref().map_or_else(Load::default, load_of);
+                let mut row = self.base_row(job, *order, &run_id, &load);
+                if let (Group::Alloc, Some(sha)) = (session.group, &self.alloc_sha) {
+                    row.harness_sha.clone_from(sha);
+                }
+                if let Some(copy) = self.copies.get_mut(&key) {
+                    row.master_hash = self.masters.get(&key).map(|(_, m)| m.master_hash.clone());
+                    row.copy_method = Some(copy.method.to_owned());
+                    copy.since.push(run_id.clone());
+                    if block.as_deref().is_some_and(|b| b.contains("restored=")) {
+                        copy.restores += 1;
+                    }
+                }
+                if let Some(ns) = block
+                    .as_deref()
+                    .and_then(|b| b.lines().find_map(|l| l.strip_prefix("cell_wall_ns=")))
+                    .and_then(|v| v.parse::<f64>().ok())
+                {
+                    *self.actual.entry(family_name(&job.row.path)).or_default() += ns / 1e9;
+                }
+                let outcome = match block {
+                    Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
+                        Some(message) => Err(format!("child_failed: {message}")),
+                        None => Report::parse(&text).map_err(|e| format!("child_failed: {e}")),
+                    },
+                    None => Err(format!(
+                        "child_failed: the session ended before this cell: {failed}"
+                    )),
+                };
+                self.record(row, outcome, &key3)?;
+            }
+            next += upto;
+            if !failed.is_empty() {
+                let journal = self.journal_path(number);
+                if let (Some(copy), Some((master, _))) =
+                    (self.copies.get(&key), self.masters.get(&key))
+                {
+                    restore(master, &copy.work, &read_journal(&journal)?)?;
+                }
+                self.checkpoint(key)?;
+            }
         }
         self.write_excluded(&mut excluded, u32::MAX)?;
-        if !failed.is_empty() {
-            // The child died, or said it failed: what it left of the copy is given back from the
-            // journal it wrote as it went, so that the next session starts from the master.
-            let journal = self.journal_path(number);
-            if let (Some(copy), Some((master, _))) = (self.copies.get(&key), self.masters.get(&key))
-            {
-                restore(master, &copy.work, &read_journal(&journal)?)?;
-            }
-        }
         // The session ended and the copy is the master's again: its journal has done its work. One
         // that a failed restore left stays, for whoever looks.
         let _ = std::fs::remove_file(self.journal_path(number));
