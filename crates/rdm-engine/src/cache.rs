@@ -22,7 +22,7 @@ use rdm_schema::ops::{
     ReplaceOp, Request, Written,
 };
 use rdm_schema::stored::{Amendment, Comment, Node};
-use rdm_schema::visits::{VisitKind, visit};
+use rdm_schema::visits::{VisitKind, visit, visit_n};
 
 use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
@@ -92,6 +92,14 @@ struct Table<T, A = ()> {
     rows: Vec<(String, Entry<T, A>)>,
 }
 
+/// Calls `f` for each row of `t`, in name order, counting each as a visit.
+fn walk_rows<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u64)) {
+    for (name, e) in &t.rows {
+        visit(VisitKind::State);
+        f(name, &e.stat, e.racy, e.digest);
+    }
+}
+
 impl<T, A> Default for Table<T, A> {
     fn default() -> Self {
         Self { rows: Vec::new() }
@@ -110,12 +118,21 @@ impl<T, A> Table<T, A> {
     fn put(&mut self, name: String, entry: Entry<T, A>) {
         match self.find(&name) {
             Ok(i) => self.rows[i].1 = entry,
-            Err(i) => self.rows.insert(i, (name, entry)),
+            Err(i) => {
+                // The insert shifts every row after `i`: a memmove that allocates nothing.
+                visit_n(VisitKind::State, self.rows.len() - i);
+                self.rows.insert(i, (name, entry));
+            }
         }
     }
 
     fn take(&mut self, name: &str) -> bool {
-        self.find(name).map(|i| self.rows.remove(i)).is_ok()
+        self.find(name)
+            .map(|i| {
+                visit_n(VisitKind::State, self.rows.len() - i);
+                self.rows.remove(i)
+            })
+            .is_ok()
     }
 
     fn values(&self) -> impl Iterator<Item = &Entry<T, A>> {
@@ -333,6 +350,7 @@ fn sync_kind<T: Stored, A>(
             // not the next one held is tested for the id syntax, by the predicate of the filter below,
             // and a stray one (a `.DS_Store`, another writer's temp file) is passed over, so it costs
             // one test and does not send the read through the filter and the merge.
+            visit_n(VisitKind::State, names.len() + table.rows.len());
             let mut held = table.rows.iter().map(|(h, _)| h).peekable();
             let unchanged = names.iter().all(|n| {
                 if held.peek() == Some(&n) {
@@ -358,6 +376,7 @@ fn sync_kind<T: Stored, A>(
         // Entries sorted before this name are no longer listed.
         let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
         if gone > 0 {
+            visit_n(VisitKind::State, table.rows.len() - i);
             table.rows.drain(i..i + gone);
             changed = true;
         }
@@ -390,12 +409,14 @@ fn sync_kind<T: Stored, A>(
         match loaded {
             Err(e) => {
                 if have {
+                    visit_n(VisitKind::State, table.rows.len() - i);
                     table.rows.remove(i);
                 }
                 return Err(e);
             }
             Ok(Loaded::Gone) => {
                 if have {
+                    visit_n(VisitKind::State, table.rows.len() - i);
                     table.rows.remove(i);
                     changed = true;
                 }
@@ -411,6 +432,7 @@ fn sync_kind<T: Stored, A>(
                 if have {
                     table.rows[i].1 = entry;
                 } else {
+                    visit_n(VisitKind::State, table.rows.len() - i);
                     table.rows.insert(i, (name.clone(), entry));
                 }
                 i += 1;
@@ -644,15 +666,10 @@ impl Entries {
         record: RecordKind,
         mut f: impl FnMut(&str, &FileStat, bool, u64),
     ) {
-        fn walk<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u64)) {
-            for (name, e) in &t.rows {
-                f(name, &e.stat, e.racy, e.digest);
-            }
-        }
         match record {
-            RecordKind::Node => walk(&self.nodes, &mut f),
-            RecordKind::Comment => walk(&self.comments, &mut f),
-            RecordKind::Amendment => walk(&self.amendments, &mut f),
+            RecordKind::Node => walk_rows(&self.nodes, &mut f),
+            RecordKind::Comment => walk_rows(&self.comments, &mut f),
+            RecordKind::Amendment => walk_rows(&self.amendments, &mut f),
         }
     }
 
@@ -1088,5 +1105,71 @@ impl CachedCampaign {
     pub fn batch(&mut self, req: Request<BatchOp>) -> Result<Receipt<Vec<OpResult>>, StoreError> {
         crate::span!(crate::span::CALL, "cached.batch");
         self.store.batch(req)
+    }
+}
+
+/// The sites of the sorted tables: a memmove allocates nothing and yields no element, so only its
+/// `visit_n` shows that an insert at the front of a table costs the table.
+#[cfg(all(test, feature = "test-support"))]
+mod sites {
+    use std::time::UNIX_EPOCH;
+
+    use rdm_schema::visits::take as visits_taken;
+
+    use super::{Entry, FileStat, Table};
+
+    fn entry() -> Entry<(), ()> {
+        Entry {
+            record: (),
+            aux: (),
+            stat: FileStat {
+                identity: 0,
+                mtime: UNIX_EPOCH,
+                size: 0,
+                ctime: None,
+            },
+            racy: false,
+            digest: 0,
+            diags: Vec::new(),
+        }
+    }
+
+    fn table(rows: usize) -> Table<(), ()> {
+        let mut t = Table::default();
+        for i in 0..rows {
+            t.put(format!("r{:05}", i + 1), entry());
+        }
+        t
+    }
+
+    #[test]
+    fn an_insert_and_a_remove_at_the_front_count_the_rows_they_shift() {
+        let mut t = table(500);
+        let _ = visits_taken();
+        t.put("a-first".to_owned(), entry());
+        assert_eq!(
+            visits_taken().state,
+            500,
+            "an insert at the front shifts every row"
+        );
+        t.put("z-last".to_owned(), entry());
+        assert_eq!(visits_taken().state, 0, "an insert at the back shifts none");
+        assert!(t.take("a-first"));
+        assert_eq!(
+            visits_taken().state,
+            502,
+            "a remove at the front shifts the others"
+        );
+        assert!(!t.take("absent"));
+        assert_eq!(visits_taken().state, 0);
+    }
+
+    #[test]
+    fn each_file_counts_the_rows_it_walks() {
+        let t = table(40);
+        let _ = visits_taken();
+        let mut seen = 0;
+        super::walk_rows(&t, &mut |_, _, _, _| seen += 1);
+        assert_eq!((seen, visits_taken().state), (40, 40));
     }
 }

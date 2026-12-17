@@ -6,7 +6,8 @@
 //! empty inline function, so a call site costs nothing in the product build and `take` does not
 //! exist (G1 checks that the product `rdm-engine` links `rdm-schema` without the feature).
 //!
-//! This file holds no call site. A site belongs to the code that owns the loop: the accessors of
+//! This file holds no call site. A loop that cannot visit element by element (a memmove, a clone) counts
+//! its length with [`visit_n`]. A site belongs to the code that owns the loop: the accessors of
 //! [`Campaign`](crate::campaign::Campaign) that yield elements, and the loops of the engine over
 //! the maps of its state.
 
@@ -40,13 +41,21 @@ thread_local! {
 }
 
 /// Counts one element walked, on this thread.
-#[cfg(feature = "test-support")]
+#[inline]
 pub fn visit(kind: VisitKind) {
+    visit_n(kind, 1);
+}
+
+/// Counts `n` elements walked or shifted at once, on this thread: the memmove of a sorted `Vec`
+/// insert, a clone of a whole map, a scan that is one call and many elements.
+#[cfg(feature = "test-support")]
+pub fn visit_n(kind: VisitKind, n: usize) {
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
     COUNTS.with(|counts| {
         let mut now = counts.get();
         match kind {
-            VisitKind::Campaign => now.campaign += 1,
-            VisitKind::State => now.state += 1,
+            VisitKind::Campaign => now.campaign += n,
+            VisitKind::State => now.state += n,
         }
         counts.set(now);
     });
@@ -55,8 +64,8 @@ pub fn visit(kind: VisitKind) {
 /// Counts nothing: the product build has no counter.
 #[cfg(not(feature = "test-support"))]
 #[inline(always)]
-pub fn visit(kind: VisitKind) {
-    let _ = kind;
+pub fn visit_n(kind: VisitKind, n: usize) {
+    let _ = (kind, n);
 }
 
 /// The counts of this thread since the last call, which clear them.
@@ -68,7 +77,7 @@ pub fn take() -> Visits {
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
-    use super::{VisitKind, Visits, take, visit};
+    use super::{VisitKind, Visits, take, visit, visit_n};
 
     #[test]
     fn a_visit_is_counted_by_kind_and_take_clears_it() {
@@ -84,6 +93,21 @@ mod tests {
             }
         );
         assert_eq!(take(), Visits::default(), "take clears the counts");
+    }
+
+    #[test]
+    fn visit_n_counts_n_at_once() {
+        let _ = take();
+        visit_n(VisitKind::State, 40);
+        visit_n(VisitKind::Campaign, 0);
+        visit(VisitKind::State);
+        assert_eq!(
+            take(),
+            Visits {
+                campaign: 0,
+                state: 41
+            }
+        );
     }
 
     #[test]

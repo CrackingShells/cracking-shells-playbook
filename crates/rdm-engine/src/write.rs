@@ -20,6 +20,7 @@ use rdm_schema::ops::{
 };
 use rdm_schema::stored::{Amendment, Change, ChangeOp, Comment, Node};
 use rdm_schema::validate::check_node;
+use rdm_schema::visits::{VisitKind, visit_n};
 use rdm_schema::{FORMAT_VERSION, version_string};
 use serde_json::Value;
 
@@ -371,6 +372,11 @@ impl Store {
         let (w, plan) = loop {
             let mut w = {
                 crate::span!(crate::span::COMPUTE, "run.clone");
+                // The two clones copy every node and every revision.
+                visit_n(
+                    VisitKind::State,
+                    self.state.campaign.len() + self.state.revisions.revs.len(),
+                );
                 Working {
                     campaign: self.state.campaign.clone(),
                     disk_revs: self.state.revisions.revs.clone(),
@@ -640,6 +646,7 @@ impl Store {
                 if let Ok(n) = NodeId::parse(&k) {
                     removed.push(n);
                 }
+                visit_n(VisitKind::State, snapshot.len());
                 let mut kids: Vec<&String> = snapshot
                     .keys()
                     .filter(|c| parent_of(c).as_deref() == Some(&k))
@@ -1173,6 +1180,7 @@ impl Store {
                     "the new parent does not trace back to the root",
                 ));
             }
+            visit_n(VisitKind::State, w.campaign.children(parent).len());
             if w.campaign
                 .children(parent)
                 .iter()
@@ -1369,6 +1377,7 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
                     "the parent does not trace back to the root",
                 ));
             }
+            visit_n(VisitKind::State, w.campaign.children(&parent).len());
             if w.campaign
                 .children(&parent)
                 .iter()
@@ -1459,6 +1468,7 @@ fn siblings(
     parent: &NodeId,
     exclude: Option<&NodeId>,
 ) -> Vec<(NodeId, String)> {
+    visit_n(VisitKind::State, campaign.children(parent).len());
     campaign
         .children(parent)
         .iter()

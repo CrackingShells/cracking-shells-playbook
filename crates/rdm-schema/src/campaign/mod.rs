@@ -14,7 +14,7 @@ use crate::ids::{Name, NodeId};
 use crate::links::Referrer;
 use crate::stored::{Node, Reference};
 use crate::validate::check_node;
-use crate::visits::{VisitKind, visit};
+use crate::visits::{VisitKind, visit, visit_n};
 
 /// One warning: a defect the load reports and goes on from. An error is a `StoreError`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -158,6 +158,9 @@ impl Campaign {
     /// Rebuilds everything derived from the table: children, the root, the validated set with
     /// depth and path, and the cross-file diagnostics.
     fn derive(&mut self) {
+        // Every walk below is over the whole of a private map, which no accessor counts: each
+        // counts its own length (the `visit_n`s that follow).
+        visit_n(VisitKind::Campaign, self.nodes.len());
         let mut children: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
         for (id, node) in &self.nodes {
             if let Some(p) = node.parent_id() {
@@ -171,6 +174,7 @@ impl Campaign {
         }
         let mut diags = Vec::new();
 
+        visit_n(VisitKind::Campaign, self.duplicates.len());
         for (id, n) in &self.duplicates {
             diags.push(diag(
                 id,
@@ -228,6 +232,7 @@ impl Campaign {
         }
 
         // A parent that is missing or is a leaf.
+        visit_n(VisitKind::Campaign, self.nodes.len());
         for (id, node) in &self.nodes {
             let Some(p) = node.parent_id() else { continue };
             match self.nodes.get(p) {
@@ -249,6 +254,7 @@ impl Campaign {
 
         // Cycles in the `parent_id` chain: one diagnostic per cycle.
         let mut settled: BTreeSet<&NodeId> = BTreeSet::new();
+        visit_n(VisitKind::Campaign, self.nodes.len());
         for start in self.nodes.keys() {
             let mut path: Vec<&NodeId> = Vec::new();
             let mut at = Some(start);
@@ -279,6 +285,7 @@ impl Campaign {
 
         // Two siblings with one name.
         let mut colliding: BTreeSet<NodeId> = BTreeSet::new();
+        visit_n(VisitKind::Campaign, children.len());
         for (parent, list) in &children {
             if !self.nodes.contains_key(parent) {
                 continue;
@@ -313,6 +320,7 @@ impl Campaign {
             by_path.insert(String::new(), r.clone());
             let mut queue = vec![r.clone()];
             while let Some(d) = queue.pop() {
+                visit(VisitKind::Campaign);
                 if !matches!(self.nodes[&d], Node::Directory(_)) {
                     continue;
                 }
@@ -338,6 +346,7 @@ impl Campaign {
         }
 
         // The warnings the link table gives.
+        visit_n(VisitKind::Campaign, self.nodes.len());
         for (id, node) in &self.nodes {
             let mut check = |pointer: String, r: &Reference| {
                 if let Some(target) = r.node_id.as_ref().filter(|t| !self.nodes.contains_key(*t)) {
@@ -377,7 +386,9 @@ impl Campaign {
     /// can surface them again. An iterator, so that the incremental campaign can answer without
     /// holding them in one `Vec`.
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.diagnostics.iter().inspect(|_| visit(VisitKind::Campaign))
+        self.diagnostics
+            .iter()
+            .inspect(|_| visit(VisitKind::Campaign))
     }
 
     /// The campaign slug `open` was given.
@@ -403,6 +414,18 @@ impl Campaign {
     #[must_use]
     pub fn get(&self, id: &NodeId) -> Option<&Node> {
         self.nodes.get(id)
+    }
+
+    /// How many nodes the table holds, validated or not.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether the table holds no node.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     /// Every loaded node by `NodeId`, validated or not.
