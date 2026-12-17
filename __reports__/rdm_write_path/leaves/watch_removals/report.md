@@ -73,3 +73,9 @@ Migration cost at 16k x 10 on this Mac (APFS, loaded, a clone of the master, the
 - Files outside the leaf's globs: `src/write.rs` (the migration), `src/layout.rs` (the marker), `src/fs.rs` and `src/fs/counting.rs` (`rename_new`, forwarded in `CountingFs`, counted as a `rename` and journaled like it), `crates/rdm-bench/src/cells/write.rs` (`CREATE_EFFECT` is one `rename` on macOS and Linux, the link form elsewhere), `__design__/rdm/store.md`.
 - Spec defect: step 2 of the leaf assumed `classify` could map the events of a legacy hard-link name to the names they carry. There are none.
 - `cargo test -p rdm-bench` keeps the known `the_dictionary_enumerates_every_path_and_ceiling_mode` failure of the integration order and nothing else.
+
+## Last round (coordinator ruling)
+- `.rdm/` is made in one place, `layout::make_rdm_dir`, called by `lock.rs` (it was a bare `create_dir` there; every other path under `.rdm/` is made after the lock). When it makes the directory it writes `.rdm/publish-form.2` at once, so a fresh clone, a new worktree or a bench copy without `.rdm/` never migrates. Only a `.rdm/` that existed without the marker is migrated. Bound (in `store.md`): an old engine's directory whose `.rdm/` was deleted by hand keeps its legacy names unhealed.
+- The check is cached in the handle (`Store::publish_form_seen`): once seen or written, `lock_migrated` makes no stat.
+- Masters: the generator and `restore` remove `.rdm/`, so a master and its clonefile copies carry none; no master needed a fix, none was regenerated. `prepare` of `write_create_process` at 16k: the cell's write phase took 53.6 s (3 runs, was 433 s with the migration, 55.6 s on the base).
+- Mutants: marker not written at creation turns `a_directory_without_rdm_gets_the_marker_at_its_first_write_and_migrates_nothing` red (the first write then migrates, so it renames more); `publish_new` skipping `rename_new` turns the engine rows of `a_removed_node_leaves_every_handle` red.
