@@ -442,12 +442,17 @@ closes it.
 - *macOS reports no unlink of a name made by hard link* (`__reports__/rdm_write_path/leaves/watch_removals/`, probed with
   `kFSEventStreamCreateFlagFileEvents` on APFS: the unlink of such a name gives no event on any path, and none of the
   flags of its creation can tell the unlink later; the unlink of a name made by rename, or by a replace, is a `Removed`).
-  So the engine publishes a new record by the exclusive rename, and the first writer of a working directory that has no
-  `.rdm/publish-form.2` (macOS only; the marker is one link of the layout version chain) republishes every node, comment
-  and amendment file by replace-by-rename of its own bytes, under the writer lock, and writes the marker last. A crash
+  So the engine publishes a new record by the exclusive rename, and the first writer of a working directory whose `.rdm/` existed before this engine
+  and has no `.rdm/publish-form.2` (macOS only; the marker is one link of the layout version chain) republishes every node,
+  comment and amendment file (git operations remove comments and amendments too) by replace-by-rename of its own bytes,
+  under the writer lock, and writes the marker last. When the engine makes `.rdm/` itself (one function, `layout::make_rdm_dir`,
+  called by the lock) it writes the marker at once, so a fresh clone, a new worktree and a copy without `.rdm/` never migrate:
+  `.rdm/` is local state that every write of an older engine created, so a record published by hard link exists only beside a
+  `.rdm/` that was already there. A crash
   leaves no marker and the next writer redoes it. **Bound: readers never write.** A handle that only reads, opened
   before any writer migrated a legacy directory, still misses the removal of a legacy node until it is reopened or a
-  writer has migrated; `read_verified` is exact. Where the exclusive rename is unsupported (Windows, a volume that
+  writer has migrated; `read_verified` is exact. **A working directory an old engine wrote whose `.rdm/` was then deleted by hand keeps its legacy
+  names unhealed**: the engine takes the missing `.rdm/` for its own start. Where the exclusive rename is unsupported (Windows, a volume that
   refuses it) a new record still goes by hard link and macOS-style loss does not apply there, because ReadDirectoryChangesW
   and inotify report every unlink; only a macOS volume that refuses `RENAME_EXCL` keeps the loss for the nodes it creates.
 - *The git stamp and the history guard.* The stamp is read on every read. A stamp move with a healthy watcher runs the node walk
