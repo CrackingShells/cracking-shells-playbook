@@ -157,6 +157,37 @@ pub fn arb_scenario(max: usize) -> impl Strategy<Value = Scenario> {
         })
 }
 
+/// The nodes of [`start`] with `damage` written over them, by id: what a merge leaves in the files
+/// a campaign is opened from.
+pub fn damaged_start(damage: &[Damage], next: &mut u32) -> BTreeMap<NodeId, Node> {
+    let mut nodes: BTreeMap<NodeId, Node> =
+        start().into_iter().map(|n| (n.id().clone(), n)).collect();
+    for d in damage {
+        let sound = Campaign::open(nodes.values().cloned(), &name("demo"))
+            .expect("records that pass their own rules")
+            .campaign;
+        for n in damage_nodes(d, &sound, next) {
+            nodes.insert(n.id().clone(), n);
+        }
+    }
+    nodes
+}
+
+/// The records of `nodes` and a second record, under another title, for each node `duplicates`
+/// picks: an id that two records held.
+pub fn with_duplicates(nodes: &BTreeMap<NodeId, Node>, duplicates: &[u8]) -> Vec<Node> {
+    let mut records: Vec<Node> = nodes.values().cloned().collect();
+    for d in duplicates {
+        let mut twin = records[*d as usize % nodes.len()].clone();
+        match &mut twin {
+            Node::Leaf(l) => l.title.push_str(" (again)"),
+            Node::Directory(dir) => dir.title.push_str(" (again)"),
+        }
+        records.push(twin);
+    }
+    records
+}
+
 /// What a step does once it is read against a campaign.
 #[derive(Debug, Clone)]
 pub enum Edit {
@@ -424,6 +455,34 @@ pub fn apply(
     Some(send(store, edit))
 }
 
+/// The op of one edit, with the revisions the store holds now; `None` for damage and for a
+/// nested batch. Several of these make one batch.
+pub fn to_op(store: &mut CachedCampaign, edit: Edit) -> Option<Op> {
+    Some(match edit {
+        Edit::Put { node, new: true } => Op::Create(create_op(node, None)),
+        Edit::Put { node, new: false } => Op::Replace(ReplaceOp {
+            expected_rev: store.read().unwrap().rev(node.id()).cloned(),
+            node,
+        }),
+        Edit::Move { id, parent, name } => Op::Relocate(RelocateOp {
+            expected_rev: store.read().unwrap().rev(&id).cloned(),
+            id,
+            parent_id: parent,
+            name,
+            position: None,
+        }),
+        Edit::Remove(id) => Op::Delete(DeleteOp {
+            expected_subtree_rev: store.read().unwrap().subtree_rev(&id),
+            id,
+        }),
+        Edit::Comment(node_id) => Op::Comment(CommentOp {
+            node_id,
+            text: vec!["c".into()],
+        }),
+        Edit::Batch(_) | Edit::Outside(_) => return None,
+    })
+}
+
 fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
     match edit {
         Edit::Put { node, new: true } => store
@@ -472,14 +531,7 @@ fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
         Edit::Batch(edits) => {
             let ops = edits
                 .into_iter()
-                .map(|e| match e {
-                    Edit::Put { node, .. } => Op::Create(create_op(node, None)),
-                    Edit::Comment(id) => Op::Comment(CommentOp {
-                        node_id: id,
-                        text: vec!["c".into()],
-                    }),
-                    other => panic!("a batch holds creates and comments, not {other:?}"),
-                })
+                .map(|e| to_op(store, e).expect("a batch holds ops, not damage"))
                 .collect();
             store
                 .batch(req(
