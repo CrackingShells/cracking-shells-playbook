@@ -14,6 +14,7 @@ use crate::ids::{Name, NodeId};
 use crate::links::Referrer;
 use crate::stored::{Node, Reference};
 use crate::validate::check_node;
+use crate::visits::{VisitKind, visit};
 
 /// One warning: a defect the load reports and goes on from. An error is a `StoreError`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -376,7 +377,7 @@ impl Campaign {
     /// can surface them again. An iterator, so that the incremental campaign can answer without
     /// holding them in one `Vec`.
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.diagnostics.iter()
+        self.diagnostics.iter().inspect(|_| visit(VisitKind::Campaign))
     }
 
     /// The campaign slug `open` was given.
@@ -406,7 +407,7 @@ impl Campaign {
 
     /// Every loaded node by `NodeId`, validated or not.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
-        self.nodes.values()
+        self.nodes.values().inspect(|_| visit(VisitKind::Campaign))
     }
 
     /// The parent of a node; `None` for a root or an orphan.
@@ -456,6 +457,7 @@ impl Campaign {
                 if !seen.insert(n) {
                     continue;
                 }
+                visit(VisitKind::Campaign);
                 out.push(n);
                 stack.extend(self.children(n).iter().rev());
             }

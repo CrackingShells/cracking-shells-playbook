@@ -193,7 +193,7 @@ pub fn with_duplicates(nodes: &BTreeMap<NodeId, Node>, duplicates: &[u8]) -> Vec
 pub enum Edit {
     /// A node written: new (a create) or an existing id (a replace).
     Put {
-        node: Node,
+        node: Box<Node>,
         new: bool,
     },
     /// A node's parent or name changed, nothing else.
@@ -345,7 +345,10 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
             if let Some(l) = link {
                 node = link_to(node, pick(*l));
             }
-            Some(Edit::Put { node, new: true })
+            Some(Edit::Put {
+                node: Box::new(node),
+                new: true,
+            })
         }
         Step::Link {
             leaf,
@@ -358,7 +361,10 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
             } else {
                 link_to(node, pick(*target))
             };
-            Some(Edit::Put { node, new: false })
+            Some(Edit::Put {
+                node: Box::new(node),
+                new: false,
+            })
         }
         Step::Unlink { leaf } => {
             let Node::Leaf(mut l) = held(&nth(&leaves, *leaf)?)? else {
@@ -367,7 +373,7 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
             l.references.clear();
             l.steps[0].references.clear();
             Some(Edit::Put {
-                node: Node::Leaf(l),
+                node: Box::new(Node::Leaf(l)),
                 new: false,
             })
         }
@@ -377,7 +383,7 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
             };
             d.references.push(reference_to(pick(*target)));
             Some(Edit::Put {
-                node: Node::Directory(d),
+                node: Box::new(Node::Directory(d)),
                 new: false,
             })
         }
@@ -406,7 +412,7 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
                 dir_node(node.id().clone(), &nm, Some(parent), &order)
             };
             Some(Edit::Put {
-                node: changed,
+                node: Box::new(changed),
                 new: false,
             })
         }
@@ -419,7 +425,10 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
                 pick(*link),
             );
             Some(Edit::Batch(vec![
-                Edit::Put { node, new: true },
+                Edit::Put {
+                    node: Box::new(node),
+                    new: true,
+                },
                 Edit::Comment(pick(*on)),
             ]))
         }
@@ -459,10 +468,10 @@ pub fn apply(
 /// nested batch. Several of these make one batch.
 pub fn to_op(store: &mut CachedCampaign, edit: Edit) -> Option<Op> {
     Some(match edit {
-        Edit::Put { node, new: true } => Op::Create(create_op(node, None)),
+        Edit::Put { node, new: true } => Op::Create(create_op(*node, None)),
         Edit::Put { node, new: false } => Op::Replace(ReplaceOp {
             expected_rev: store.read().unwrap().rev(node.id()).cloned(),
-            node,
+            node: *node,
         }),
         Edit::Move { id, parent, name } => Op::Relocate(RelocateOp {
             expected_rev: store.read().unwrap().rev(&id).cloned(),
@@ -486,7 +495,7 @@ pub fn to_op(store: &mut CachedCampaign, edit: Edit) -> Option<Op> {
 fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
     match edit {
         Edit::Put { node, new: true } => store
-            .create(req(Some("c"), None, create_op(node, None)))
+            .create(req(Some("c"), None, create_op(*node, None)))
             .map(drop),
         Edit::Put { node, new: false } => {
             let rev = store.read().unwrap().rev(node.id()).cloned();
@@ -496,7 +505,7 @@ fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
                     None,
                     ReplaceOp {
                         expected_rev: rev,
-                        node,
+                        node: *node,
                     },
                 ))
                 .map(drop)
@@ -600,7 +609,7 @@ impl Pure {
     /// by two records.
     pub fn apply(&mut self, edit: &Edit) {
         match edit {
-            Edit::Put { node, .. } => self.put(node.clone()),
+            Edit::Put { node, .. } => self.put((**node).clone()),
             Edit::Move { id, parent, name } => {
                 if let Some(n) = self.nodes.get(id) {
                     let moved = relocated(n, parent.as_ref(), name.as_ref());

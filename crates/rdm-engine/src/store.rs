@@ -14,6 +14,7 @@ use rdm_schema::campaign::{Campaign, Diagnostic};
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::{Amendment, ChangeOp, Comment, Node};
+use rdm_schema::visits::{VisitKind, visit};
 
 use crate::cache::Entries;
 use crate::fs::{Durability, Fs, RealFs};
@@ -144,6 +145,7 @@ pub(crate) fn removed_items<'a>(
     amendments: impl Iterator<Item = &'a Amendment>,
 ) -> BTreeSet<(String, String)> {
     amendments
+        .inspect(|_| visit(VisitKind::State))
         .flat_map(|a| &a.changes)
         .filter(|c| c.op == ChangeOp::Remove)
         .filter_map(|c| {
@@ -300,7 +302,14 @@ impl Store {
     #[must_use]
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         crate::span!(crate::span::COMPUTE, "store.diagnostics");
-        let mut all: Vec<Diagnostic> = self.state.file_diags.values().flatten().cloned().collect();
+        let mut all: Vec<Diagnostic> = self
+            .state
+            .file_diags
+            .values()
+            .flatten()
+            .inspect(|_| visit(VisitKind::State))
+            .cloned()
+            .collect();
         all.extend(self.state.campaign.diagnostics().cloned());
         all.extend(self.mark_diagnostics());
         all.sort();

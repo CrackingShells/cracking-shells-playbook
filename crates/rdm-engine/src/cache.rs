@@ -22,6 +22,7 @@ use rdm_schema::ops::{
     ReplaceOp, Request, Written,
 };
 use rdm_schema::stored::{Amendment, Comment, Node};
+use rdm_schema::visits::{VisitKind, visit};
 
 use crate::codec::{Stored, decode};
 use crate::fs::{FileStat, Fs};
@@ -118,7 +119,10 @@ impl<T, A> Table<T, A> {
     }
 
     fn values(&self) -> impl Iterator<Item = &Entry<T, A>> {
-        self.rows.iter().map(|(_, e)| e)
+        self.rows.iter().map(|(_, e)| {
+            visit(VisitKind::State);
+            e
+        })
     }
 }
 
@@ -350,6 +354,7 @@ fn sync_kind<T: Stored, A>(
     let mut changed = false;
     let mut i = 0;
     for (at, name) in names.iter().enumerate() {
+        visit(VisitKind::State);
         // Entries sorted before this name are no longer listed.
         let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
         if gone > 0 {
