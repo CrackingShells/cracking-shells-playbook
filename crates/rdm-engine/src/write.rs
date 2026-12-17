@@ -140,6 +140,66 @@ impl Store {
         )
     }
 
+    /// [`Store::lock`], then the migration to the current publish form if the working directory
+    /// has not got it. Every writer takes the lock through here.
+    fn lock_migrated(&mut self) -> Result<Lock, StoreError> {
+        let lock = self.lock()?;
+        if self.migrate_publish_form()? {
+            // The files changed identity under this handle's watcher, which reports it later.
+            self.entries.changed_unreported();
+        }
+        Ok(lock)
+    }
+
+    /// The one-time migration of a working directory to the publish form 2
+    /// ([`layout::PUBLISH_FORM_MARKER_FILE`]), under the writer lock just taken. macOS reports
+    /// the unlink of a file only if it came by rename (an `Fs::rename_new`, or a replace), and a
+    /// record published by hard link by an older engine is not: a handle opened before its removal
+    /// would list it forever. So every record file is republished by replace-by-rename of its own
+    /// bytes, which gives it a new inode, and the marker is written last. A crash leaves no marker
+    /// and the next writer redoes it, each replace being atomic and of identical content, so a
+    /// reader never sees a torn file. Readers never write, so a reader-only handle opened before
+    /// any writer migrated still misses the removal of a legacy node (`store.md`, Notification).
+    /// Other platforms report every unlink and need none. Says whether it republished a file.
+    fn migrate_publish_form(&self) -> Result<bool, StoreError> {
+        if !cfg!(target_os = "macos") {
+            return Ok(false);
+        }
+        // The lock bypasses `Fs` (`lock.rs`), and so does this check: it is a stat of one name per
+        // write, no row of the signature of a write.
+        let marker = layout::publish_form_marker_path(&self.root);
+        if std::fs::symlink_metadata(&marker).is_ok() {
+            return Ok(false);
+        }
+        let fs = self.fs();
+        let tier = self.options.durability;
+        let tmp = layout::tmp_dir(&self.root);
+        let mut republished = false;
+        for kind in [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment] {
+            let dir = kind.dir_path(&self.root);
+            let names = match fs.list_dir(&dir) {
+                Ok(names) => names,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io_error(kind.dir(), &e)),
+            };
+            for name in names.iter().filter(|n| kind.is_record_file(n)) {
+                let file = kind.logical_of_file(name);
+                let path = dir.join(name);
+                let bytes = match fs.read(&path) {
+                    Ok(bytes) => bytes,
+                    // Gone since the listing: an external removal.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(io_error(&file, &e)),
+                };
+                publish::put(fs, &path, &tmp, &bytes, tier).map_err(|e| io_error(&file, &e))?;
+                republished = true;
+            }
+        }
+        publish::put(fs, &marker, &tmp, b"2\n", tier)
+            .map_err(|e| io_error(layout::PUBLISH_FORM_MARKER_NAME, &e))?;
+        Ok(republished)
+    }
+
     /// Brings `.rdm/snapshot` up to the files of this write: after
     /// `write_through`, with the lock still held. The snapshot is derived data and the write is
     /// already on disk, so a failure here is not the write's: a reader finds the files it did not
@@ -157,7 +217,7 @@ impl Store {
     /// Publishes the whole store to `.rdm/snapshot` under the writer lock, after revalidating it:
     /// the first snapshot of a campaign.
     pub(crate) fn publish_snapshot(&mut self) -> Result<(), StoreError> {
-        let _lock = self.lock()?;
+        let _lock = self.lock_migrated()?;
         self.publish_snapshot_to(
             &layout::snapshot_path(&self.root),
             crate::clock::unix_ms(SystemTime::now()),
@@ -328,7 +388,7 @@ impl Store {
             }
         };
         // 1. Take the lock. 2. Recover. The guard releases the lock on every return.
-        let _lock = self.lock()?;
+        let _lock = self.lock_migrated()?;
         // The instant the entries this write publishes count as read at (`store.md`, §Cache).
         let began = std::time::SystemTime::now();
         self.ignore_scratch()?;
@@ -1027,7 +1087,7 @@ impl Store {
 
     /// See [`crate::cache::CachedCampaign::recover`].
     pub(crate) fn recover(&mut self) -> Result<Recovered, StoreError> {
-        let _lock = self.lock()?;
+        let _lock = self.lock_migrated()?;
         self.ignore_scratch()?;
         let report = self.recover_locked()?;
         if !report.redone.is_empty() {

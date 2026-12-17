@@ -188,84 +188,6 @@ impl Reported {
     }
 }
 
-/// How many entries each record directory (nodes, comments, amendments) holds, as the link count
-/// of the directory says. On macOS, where the unlink of a file made by hard link is reported
-/// neither as a `Remove` nor in any other event (the probe in `__reports__/rdm_write_path/leaves/
-/// watch_removals/`), it is the one sign a node published that way before `Fs::rename_new` was
-/// used is gone: a directory on APFS and HFS+ has one link per entry and two of its own. Reading it
-/// is one `stat` per directory. Nothing elsewhere: inotify and `ReadDirectoryChangesW` report every
-/// unlink.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Links {
-    entries: [Option<u64>; 3],
-}
-
-impl Links {
-    /// The links of the record directories of the campaign at `root` now.
-    pub(crate) fn of(root: &Path) -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let kinds = [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment];
-            Self {
-                entries: kinds.map(|kind| {
-                    std::fs::metadata(kind.dir_path(root))
-                        .ok()
-                        .map(|m| m.nlink().saturating_sub(2))
-                }),
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = root;
-            Self::default()
-        }
-    }
-}
-
-/// The record directories held open, so that a read asks their link count with `fstat` (a few
-/// hundred ns for the three) and not by path (about 1 us each, measured on the 16 000-node
-/// master: the cost of the read with nothing to do, 84 ns, is what this must not undo). Opened at
-/// each check, which is where a directory that was missing appears (a [`Gap::Directory`]).
-#[derive(Debug, Default)]
-struct Open {
-    #[cfg(target_os = "macos")]
-    dirs: [Option<std::fs::File>; 3],
-}
-
-impl Open {
-    fn of(root: &Path) -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            let kinds = [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment];
-            Self {
-                dirs: kinds.map(|kind| std::fs::File::open(kind.dir_path(root)).ok()),
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = root;
-            Self::default()
-        }
-    }
-
-    fn links(&self) -> Links {
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Links {
-                entries: self.dirs.each_ref().map(|dir| {
-                    dir.as_ref()
-                        .and_then(|d| d.metadata().ok())
-                        .map(|m| m.nlink().saturating_sub(2))
-                }),
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        Links::default()
-    }
-}
-
 /// What a read is told.
 #[derive(Debug, Default)]
 pub(crate) struct Polled {
@@ -285,10 +207,6 @@ pub(crate) struct Watch {
     reported: Reported,
     /// A check or a reread failed after the gap was cleared: the next read runs the node check again.
     unsettled: bool,
-    /// Per record directory, how many entries it held beyond the ones the cache held when the
-    /// last check ran (a stray file); `None` when that is not known to be the link count.
-    strays: [Option<u64>; 3],
-    open: Open,
 }
 
 impl std::fmt::Debug for Watch {
@@ -309,57 +227,7 @@ impl Watch {
             backend: arm(root).ok(),
             reported: Reported::default(),
             unsettled: false,
-            strays: [None; 3],
-            open: Open::default(),
         }
-    }
-
-    /// Takes the entry counts a check of the directories is about to be made against, which
-    /// [`Watch::checked`] then compares with what the check found.
-    pub(crate) fn links(&self, root: &Path) -> Links {
-        if cfg!(target_os = "macos") && self.backend.is_some() {
-            Links::of(root)
-        } else {
-            Links::default()
-        }
-    }
-
-    /// A check of the directories ran and left the cache holding `held` entries per directory
-    /// (nodes, comments, amendments); `before` is the [`Links`] taken before it. A directory
-    /// whose link count did not move during the check and holds at least as many entries as the
-    /// cache is one where [`Watch::shrunk`] can tell later that files went; any other is not
-    /// followed until the next check, which keeps a volume with another link count (exFAT, SMB)
-    /// from ever raising it.
-    pub(crate) fn checked(&mut self, root: &Path, before: Links, held: [usize; 3]) {
-        if !cfg!(target_os = "macos") {
-            return;
-        }
-        self.open = Open::of(root);
-        let after = self.open.links();
-        for (i, held) in held.into_iter().enumerate() {
-            self.strays[i] = match (before.entries[i], after.entries[i]) {
-                (Some(b), Some(a)) if b == a => {
-                    u64::try_from(held).ok().and_then(|h| a.checked_sub(h))
-                }
-                _ => None,
-            };
-        }
-    }
-
-    /// Whether a record directory holds fewer entries than the cache does, plus the strays it had:
-    /// a file went that the OS did not report. A file that came and was not read yet is the other
-    /// way round and is no sign, because the OS reports it.
-    pub(crate) fn shrunk(&self, held: [usize; 3]) -> bool {
-        if self.backend.is_none() || self.strays.iter().all(Option::is_none) {
-            return false;
-        }
-        let now = self.open.links();
-        (0..3).any(|i| match (self.strays[i], now.entries[i]) {
-            (Some(strays), Some(entries)) => {
-                u64::try_from(held[i]).is_ok_and(|h| entries < h.saturating_add(strays))
-            }
-            _ => false,
-        })
     }
 
     /// Drains the backend and says what the read must do. Every gap is cleared here, before the

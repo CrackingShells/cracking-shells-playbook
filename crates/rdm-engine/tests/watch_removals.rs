@@ -1,6 +1,8 @@
 //! Guard of the watcher's removals: a handle opened before a node file is removed stops listing
 //! the node, whoever removed it and however the file was published. FSEvents reports no `Remove`
-//! for the unlink of a name made by `write tmp; hard_link(tmp, final); remove_file(tmp)`, so this
+//! for the unlink of a name made by `write tmp; hard_link(tmp, final); remove_file(tmp)`, so the
+//! engine publishes a new node by an exclusive rename, and the first writer of a working
+//! directory republishes the legacy nodes by rename (`write.rs`, `migrate_publish_form`). This
 //! holds the whole path through the public handle API on a real filesystem, with no mock.
 
 mod common;
@@ -15,6 +17,7 @@ use common::campaign::*;
 use common::hooked::{At, observing};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
+use rdm_engine::fs::{CountingFs, Fs};
 use rdm_engine::store::Options;
 use rdm_schema::campaign::node_file;
 use rdm_schema::ops::CreateOp;
@@ -67,6 +70,12 @@ fn publish_by_engine(root: &Path, nodes: &[Node]) {
     }
 }
 
+/// A writer's first write in the working directory, which is what migrates legacy nodes: the
+/// handle creates a leaf of its own and is dropped.
+fn a_writer_migrates(root: &Path) {
+    publish_by_engine(root, &[leaf_n(50, "migrator", 2, "m")]);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Published {
     /// By hard link, before the handle opened: files that are already on disk.
@@ -86,7 +95,7 @@ enum Removed {
 
 /// A handle opened before the removal stops listing the nodes removed by another handle's
 /// `delete_subtree`, by `std::fs::remove_file` and by a restore, for nodes published by the
-/// hard-link path and by the engine's `create`.
+/// hard-link path (legacy, once a writer has migrated the directory) and by the engine's `create`.
 #[test]
 fn a_removed_node_leaves_every_handle() {
     let mut failures = Vec::new();
@@ -117,6 +126,10 @@ fn a_removed_node_leaves_every_handle() {
                 Published::LinkedBeforeOpen => {}
                 Published::LinkedAfterOpen => publish_by_link(&disk, &nodes),
                 Published::ByEngine => publish_by_engine(&disk.root, &nodes),
+            }
+            if !matches!(published, Published::ByEngine) {
+                // Legacy nodes: the first writer of the directory migrates them.
+                a_writer_migrates(&disk.root);
             }
             after_delivery(&mut cache);
             for n in [30, 31, 32] {
@@ -164,7 +177,100 @@ fn a_removed_node_leaves_every_handle() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// What the fix must not cost: beside nodes published by hard link, a read after a change the OS
+/// The bound of the migration: readers never write, so a handle that only reads, opened before any
+/// writer migrated the directory, still misses the removal of a node published by hard link where
+/// the OS does not report it (macOS), and heals where it does.
+#[test]
+fn a_reader_only_handle_misses_a_legacy_removal_until_a_writer_migrates() {
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    let nodes = family();
+    publish_by_link(&disk, &nodes);
+    let mut cache = handle(&disk.root);
+    after_delivery(&mut cache);
+    assert!(listed(&mut cache, 30));
+    for node in &nodes {
+        std::fs::remove_file(disk.root.join(node_file(node.id()))).unwrap();
+    }
+    after_delivery(&mut cache);
+    assert_eq!(
+        listed(&mut cache, 30),
+        cfg!(target_os = "macos"),
+        "the unlink of a legacy node is reported on every platform but macOS"
+    );
+    assert!(
+        !disk.root.join(".rdm").join("publish-form.2").exists(),
+        "a reader wrote the marker"
+    );
+}
+
+/// A working directory without the marker is migrated by its first writer once: every record
+/// file is republished (a new inode on macOS), the marker is written last, a second writer does
+/// nothing, and a crash before the marker (the marker missing again) is redone.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_first_writer_migrates_once_and_a_missing_marker_is_redone() {
+    use std::os::unix::fs::MetadataExt;
+    let disk = Disk::with(&base());
+    publish_by_link(&disk, &family());
+    let inode = |n: u32| {
+        std::fs::metadata(disk.root.join(node_file(&nid(n))))
+            .unwrap()
+            .ino()
+    };
+    let marker = disk.root.join(".rdm").join("publish-form.2");
+    let (legacy, bytes) = (
+        inode(31),
+        std::fs::read(disk.root.join(node_file(&nid(31)))).unwrap(),
+    );
+    a_writer_migrates(&disk.root);
+    let migrated = inode(31);
+    assert!(marker.exists(), "the marker is written");
+    assert_ne!(legacy, migrated, "the legacy node was republished");
+    assert_eq!(
+        bytes,
+        std::fs::read(disk.root.join(node_file(&nid(31)))).unwrap(),
+        "with its own bytes"
+    );
+    publish_by_engine(&disk.root, &[leaf_n(51, "again", 2, "n")]);
+    assert_eq!(migrated, inode(31), "a second writer does not migrate");
+    std::fs::remove_file(&marker).unwrap();
+    publish_by_engine(&disk.root, &[leaf_n(52, "redo", 2, "o")]);
+    assert_ne!(migrated, inode(31), "no marker, so it is redone");
+    assert!(marker.exists());
+}
+
+/// A read that finds nothing changed asks the file system nothing: no stat, no listing, no read.
+#[test]
+fn a_read_with_no_change_makes_no_file_system_call() {
+    let disk = Disk::with(&base());
+    publish_by_link(&disk, &family());
+    let counting = Arc::new(CountingFs::new());
+    let fs: Arc<dyn Fs + Send + Sync> = Arc::clone(&counting) as Arc<dyn Fs + Send + Sync>;
+    let mut cache = CachedCampaign::open(
+        &disk.root,
+        &name("demo"),
+        Options {
+            fs,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    after_delivery(&mut cache);
+    cache.read().unwrap();
+    counting.reset();
+    cache.read().unwrap();
+    let c = counting.snapshot();
+    assert_eq!(
+        (c.stat.calls, c.list_dir.calls, c.read.calls),
+        (0, 0, 0),
+        "a no-change read touched the file system"
+    );
+}
+
+/// What the migration must not cost: beside nodes published by hard link, a read after a change the OS
 /// reported (an edit, a node another handle created, the removal of a node written in place, this
 /// handle's own create) rereads the files it was told of and makes no node check, which would list
 /// the directories.

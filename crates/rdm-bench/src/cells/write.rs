@@ -484,16 +484,29 @@ const PROLOGUE: Calls = Calls {
     list_dir: 5,
     ..Calls::NONE
 };
-/// `publish::create`: the parent and the temporary directory are made, the bytes are staged,
-/// synced, hard-linked into place, the temporary name is unlinked, and both directories synced.
-const CREATE_EFFECT: Calls = Calls {
-    create_dir_all: 2,
-    write_new: 1,
-    sync_file: 1,
-    hard_link: 1,
-    remove_file: 1,
-    sync_dir: 2,
-    ..Calls::NONE
+/// `publish::create`: the parent and the temporary directory are made, the bytes are staged and
+/// synced, then published by the exclusive rename (`Fs::rename_new`: one `rename`, the temporary
+/// name goes with it) where the platform has it, macOS and Linux, and elsewhere by hard link
+/// followed by the unlink of the temporary name; both directories are synced.
+const CREATE_EFFECT: Calls = if cfg!(any(target_os = "macos", target_os = "linux")) {
+    Calls {
+        create_dir_all: 2,
+        write_new: 1,
+        sync_file: 1,
+        rename: 1,
+        sync_dir: 2,
+        ..Calls::NONE
+    }
+} else {
+    Calls {
+        create_dir_all: 2,
+        write_new: 1,
+        sync_file: 1,
+        hard_link: 1,
+        remove_file: 1,
+        sync_dir: 2,
+        ..Calls::NONE
+    }
 };
 /// `publish::put`: staged, synced, renamed over the target, both directories synced.
 const PUT_EFFECT: Calls = Calls {
