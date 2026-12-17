@@ -1,0 +1,9 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /Users/hacker/Documents/src/CrackingShells/cracking-shells-playbook/.rdm-bench/work/n1600-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 1.2 s
+projected 13s (2 cells, 6 runs; 0% of the seconds from E rows, 0% from A rows; 2 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 12s and checkpoints 1s (this host: walk 3.0 us a file, copy 58.5 us a file)
+  2 cells have no row in the table and are not in the figure
+rdm-bench: working copy /Users/hacker/Documents/src/CrackingShells/cracking-shells-playbook/.rdm-bench/work/n16000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 15.7 s
+jobs=6 sessions=6 host=mac build_profile=on failures=0 checkpoints=2 checkpoint_s=0.70
+projected 13s against actual 6m (wall clock, ratio 28.93)

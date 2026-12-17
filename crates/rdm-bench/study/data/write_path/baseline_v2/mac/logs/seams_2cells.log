@@ -1,0 +1,31 @@
+load_avg_1m=1.66650390625
+calibration control_overhead at 500x1: 10 pairs, off 20.75 ns, on 89.79 ns per read, 1.00 span per read: span cost 69.0 ns (not gated; the cross-check models a span at 44 ns)
+negative control: write_replace_process at 500x1, 12 pairs in randomized order (seed 0, off first 5, on first 7), k=20
+  load_avg_1m at the start of each pair: min 3.99 median 4.16 max 4.74
+  median_ns on/off per pair: 1.0642 0.8489 1.1307 1.0432 1.0164 1.0020 0.9956 1.0051 1.0025 0.8967 0.9821 0.9828
+  overhead of the cell's median_ns: measured median +0.23%, 95% interval [-1.76%, +2.98%], line +3.00%
+  modelled overhead: 35.0 spans per op x 69.0 ns / off median 3954479 ns = +0.06%
+  whole-process wall (secondary, no line): median +0.27%
+    sync_kind                    track 1         3.0 per op           207 ns    0.01% of the off median
+    load_file                    track 0         2.0 per op           138 ns    0.00% of the off median
+    load_file.stat               track 1         2.0 per op           138 ns    0.00% of the off median
+    load_file.read               track 1         2.0 per op           138 ns    0.00% of the off median
+    load_file.digest             track 2         2.0 per op           138 ns    0.00% of the off median
+    apply_plan.intent            track 1         2.0 per op           138 ns    0.00% of the off median
+  write_replace_process: pass
+negative control: write_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 7, on first 5), k=20
+  load_avg_1m at the start of each pair: min 3.17 median 3.39 max 3.91
+  median_ns on/off per pair: 1.0218 0.9794 0.9919 1.0063 0.9836 1.0148 0.9624 1.0030 1.0035 0.9849 0.9825 0.9820
+  overhead of the cell's median_ns: measured median -1.16%, 95% interval [-1.78%, +0.49%], line +3.00%
+  modelled overhead: 107.2 spans per op x 69.0 ns / off median 15223042 ns = +0.05%
+  whole-process wall (secondary, no line): median -0.51%
+    load_file                    track 0        20.0 per op          1381 ns    0.01% of the off median
+    load_file.stat               track 1        20.0 per op          1381 ns    0.01% of the off median
+    load_file.read               track 1        20.0 per op          1381 ns    0.01% of the off median
+    load_file.digest             track 2        20.0 per op          1381 ns    0.01% of the off median
+    sync_kind                    track 1         3.0 per op           207 ns    0.00% of the off median
+    rev.tree_rev                 track 2         2.1 per op           145 ns    0.00% of the off median
+  write_batch_10_process: pass
+RESULT pass
+scratch kept: /private/tmp/claude-501/s/543988991217/scratchpad/seams_mac (binaries /private/tmp/claude-501/s/543988991217/scratchpad/seams_mac/target_off/release/rdm-bench and /private/tmp/claude-501/s/543988991217/scratchpad/seams_mac/target_on/release/rdm-bench)
+rc=0
