@@ -452,11 +452,24 @@ impl Writers {
         self.writers.iter_mut().try_for_each(|w| go(w, seconds))
     }
 
-    fn collect(&mut self, seconds: usize) -> io::Result<Vec<ChildCounted>> {
-        self.writers
+    /// No writer child is alive: a set that was never started, or one `finish` has reaped.
+    const fn none() -> Self {
+        Self {
+            writers: Vec::new(),
+        }
+    }
+
+    /// Read what every writer says, then end and reap every one of them, whatever the reading
+    /// found. The set is consumed: only a set with no child left can be handed to
+    /// [`ReaderPool::quit`], which removes `.rdm` under the writers' feet otherwise.
+    fn finish(mut self, seconds: usize) -> io::Result<Vec<ChildCounted>> {
+        let counted = self
+            .writers
             .iter_mut()
             .map(|w| collect(w, seconds))
-            .collect()
+            .collect();
+        drop(self);
+        counted
     }
 }
 
@@ -494,7 +507,8 @@ impl ReaderPool {
     /// each says `ready`.
     fn ensure(&mut self, count: u32, dir: &Path) -> io::Result<()> {
         if self.dir != dir {
-            self.quit();
+            // A window starts its writers after its pool is ensured: none lives here.
+            self.quit(&Writers::none());
             dir.clone_into(&mut self.dir);
             self.longest_first_read_ns = 0;
         }
@@ -555,8 +569,19 @@ impl ReaderPool {
         Ok(())
     }
 
-    /// Tell every reader to quit and wait for it.
-    fn quit(&mut self) {
+    /// Tell every reader to quit and wait for it, then remove the snapshot they shared. The `.rdm`
+    /// goes with it, so no writer of the window may be alive: a write in flight would find its
+    /// intent, its `tmp/` or its lock gone, and the next lock would be a new file beside the old.
+    ///
+    /// # Panics
+    ///
+    /// When `writers` still has a child: the order (finish the writers, then quit the pool) is the
+    /// contract, and a window that breaks it must fail loudly, not corrupt its own run.
+    fn quit(&mut self, writers: &Writers) {
+        assert!(
+            writers.writers.is_empty(),
+            "the reader pool is closed while writer processes still run on its campaign"
+        );
         for reader in &mut self.readers {
             let _ = writeln!(reader.stdin, "quit");
             let _ = reader.stdin.flush();
@@ -597,7 +622,8 @@ pub fn await_reader_delivery() -> io::Result<()> {
 /// Close the session's reader pool: every reader is told to quit and waited for.
 pub fn end_reader_pool() {
     if let Some(mut pool) = READERS.with(|r| r.borrow_mut().take()) {
-        pool.quit();
+        // Writer processes live for one window and are reaped inside it.
+        pool.quit(&Writers::none());
     }
 }
 
@@ -650,12 +676,12 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writer_handle = None;
     }
     let readers = def.processes - def.writer_procs;
-    let mut writers = Writers::start(def.writer_procs, &window.dir)?;
     // The pool of the session, or one made for this window and closed after it.
     let kept = READERS.with(|r| r.borrow_mut().take());
     let in_session = kept.is_some() || super::in_session();
     let mut pool = kept.unwrap_or_default();
     pool.ensure(readers, &window.dir)?;
+    let mut writers = Writers::start(def.writer_procs, &window.dir)?;
     let seconds = window_seconds(window.seconds, window.sized, pool.longest_first_read_ns);
     let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
     let start = Instant::now();
@@ -671,16 +697,17 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         (reads, elapsed, writes)
     });
     let (reads, elapsed, writes) = writes;
+    // The writer processes' own series: their writes, their files (journaled here for the restore) and
+    // their peak resident size, which is one of the 30 processes' of C5. They are reaped first, on
+    // every path: closing the pool removes `.rdm`, which a write in flight needs.
+    let by_process = writers.finish(seconds);
     if in_session && reads.is_ok() {
         READERS.with(|r| *r.borrow_mut() = Some(pool));
     } else {
-        pool.quit();
+        pool.quit(&Writers::none());
     }
     let reads = reads?;
-    // The writer processes' own series: their writes, their files (journaled here for the restore) and
-    // their peak resident size, which is one of the 30 processes' of C5.
-    let by_process = writers.collect(seconds)?;
-    drop(writers);
+    let by_process = by_process?;
     for path in by_process.iter().flat_map(|w| &w.touched) {
         window.fs.touch(path);
     }
