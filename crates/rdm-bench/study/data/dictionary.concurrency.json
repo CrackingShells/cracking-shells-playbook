@@ -404,7 +404,7 @@
       "name": "median_ns",
       "type": "number",
       "role": "covariate",
-      "description": "Median of the k iterations' latency; NA in every row of a dataset of concurrency cells only (a window has no per-iteration latency: its outcomes are wall_ns, reads_per_s and the harness.write_latency stages). Role covariate only because the checker rejects an outcome that is NA in a whole file, as for reads_per_s in dictionary.json; this dictionary is for such datasets (baseline_v2) and is dictionary.json in everything else.",
+      "description": "Median of the k iterations' latency; NA in every row of a dataset of concurrency cells only (a window has no per-iteration latency: what it measures is wall_ns (the one outcome), reads_per_s and peak_rss_bytes (covariates) and the harness.write_latency stages). Role covariate only because the checker rejects an outcome that is NA in a whole file, as for reads_per_s in dictionary.json; this dictionary is for such datasets (baseline_v2) and is dictionary.json in everything else.",
       "units": "ns",
       "range": [
         0,
@@ -418,7 +418,7 @@
       "name": "p95_ns",
       "type": "number",
       "role": "covariate",
-      "description": "95th percentile of the k iterations' latency; NA in every row of a dataset of concurrency cells only (a window has no per-iteration latency: its outcomes are wall_ns, reads_per_s and the harness.write_latency stages). Role covariate only because the checker rejects an outcome that is NA in a whole file, as for reads_per_s in dictionary.json; this dictionary is for such datasets (baseline_v2) and is dictionary.json in everything else.",
+      "description": "95th percentile of the k iterations' latency; NA in every row of a dataset of concurrency cells only (a window has no per-iteration latency: what it measures is wall_ns (the one outcome), reads_per_s and peak_rss_bytes (covariates) and the harness.write_latency stages). Role covariate only because the checker rejects an outcome that is NA in a whole file, as for reads_per_s in dictionary.json; this dictionary is for such datasets (baseline_v2) and is dictionary.json in everything else.",
       "units": "ns",
       "range": [
         0,

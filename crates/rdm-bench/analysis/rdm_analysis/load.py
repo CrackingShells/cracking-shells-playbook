@@ -129,13 +129,13 @@ def from_columns(
     for column, value in V1_RUN_DEFAULTS.items():
         runs_all.setdefault(column, np.full(runs_all["run_id"].size, value))
     kept = _kept_mask(runs_all["excluded"], runs_all["signature_ok"])
-    _check_kept(runs_all, kept)
+    stages_all = _typed(tables["stages"], dictionaries["stages"], "stages") if "stages" in tables else None
+    _check_kept(runs_all, kept, _window_overrun(runs_all["run_id"], stages_all))
     runs = {name: col[kept] for name, col in runs_all.items()}
 
     stages = stage_run = series = series_run = None
-    if "stages" in tables:
-        table = _typed(tables["stages"], dictionaries["stages"], "stages")
-        stages, stage_run = _restrict(table, runs_all["run_id"], runs["run_id"], "stages")
+    if stages_all is not None:
+        stages, stage_run = _restrict(stages_all, runs_all["run_id"], runs["run_id"], "stages")
     if "throughput" in tables:
         table = _typed(tables["throughput"], dictionaries["throughput"], "throughput")
         series, series_run = _restrict(table, runs_all["run_id"], runs["run_id"], "throughput")
@@ -168,15 +168,31 @@ def _kept_mask(excluded: np.ndarray, signature_ok: np.ndarray) -> np.ndarray:
     return survives & (signature_ok != 0)
 
 
-def _check_kept(runs: dict[str, np.ndarray], kept: np.ndarray) -> None:
-    """Fail loudly on a kept row whose numbers contradict each other; never drop it."""
+def _window_overrun(run_id: np.ndarray, stages: dict[str, np.ndarray] | None) -> np.ndarray:
+    """Per run, the ns its window ran past the nominal length: the stage row `harness.window_overrun`, 0 where it has none."""
+    overrun = np.zeros(run_id.size)
+    if stages is not None:
+        rows = stages["stage"] == "harness.window_overrun"
+        position = {name: i for i, name in enumerate(run_id)}
+        for name, ns in zip(stages["run_id"][rows], stages["exclusive_ns"][rows]):
+            if name in position and np.isfinite(ns):
+                overrun[position[name]] += ns
+    return overrun
+
+
+def _check_kept(runs: dict[str, np.ndarray], kept: np.ndarray, overrun: np.ndarray) -> None:
+    """Fail loudly on a kept row whose numbers contradict each other; never drop it.
+
+    A window's rate is the reads completed over its nominal length: `window_ns` as it ran less the stage row
+    `harness.window_overrun` (harness eb65fd10 on; a run with no such row ran to its nominal length, as every
+    earlier harness's rate says over `window_ns`)."""
     median, k = runs["median_ns"][kept], runs["k"][kept]
     if np.any(np.isfinite(median) & ~(k > 0)):
         raise ValueError("runs: a kept row has a median_ns but k is not positive")
     rps, done, window = (runs[name][kept] for name in ("reads_per_s", "reads_completed", "window_ns"))
     have = np.isfinite(rps) & np.isfinite(done) & np.isfinite(window)
     if np.any(have):
-        expect = done[have] / (window[have] / 1e9)
+        expect = done[have] / ((window[have] - overrun[kept][have]) / 1e9)
         if np.any(np.abs(rps[have] - expect) > 1e-6 * np.maximum(np.abs(expect), 1e-12)):
             raise ValueError("runs: reads_per_s differs from reads_completed over window_ns")
 
