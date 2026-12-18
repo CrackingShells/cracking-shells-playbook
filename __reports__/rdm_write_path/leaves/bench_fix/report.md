@@ -73,6 +73,36 @@ The CountingFs counting of `rename_new` (round 1, point 1) changes the call coun
 
 The campaign-shared `dictionary.stages.json` has extended description text for the `stage` column; no column was added.
 
+## Probe: what a write holds the lock for
+
+Question: what does an accepted write spend while it holds the lock, with 4 writers against 1. Setup: dlb2 only, `conc_procs_p30_w4` and `conc_procs_p30_w1` at 16000 x 10, profile build, n = 3 each (one matrix per run, so each run has its own span files), probe binary labelled `probe-w4spans` (not a baseline run: nothing of it is in `baseline_v2`). To read the writer processes' spans, a 20-line `#[cfg(feature = "profile")]` addition to `writer_main` resets the profiler at `go` and, when `RDM_BENCH_WRITER_SPANS=<dir>` is set, writes the spans of the window to `<dir>/writer-<i>.spans` after the loop (the profile build records them in every writer already and used to drop them; nothing is printed to the parent, the write loop and the throughput build are untouched, no row moves). I did not keep it in the harness: committing it changes the harness SHA that the round-4 manifests name. It can be added in one small commit if you want it.
+
+Caveat on the comparison: the single writer of `conc_procs_p30_w1` is the parent's own and writes comments only; the writer processes of `_w4` write the six-kind mix (create, delete, move, batch, replace, comment). So the w1 column is the cost of a comment with nothing foreign to rebuild; the `run.refresh` row is comparable, the apply rows are not.
+
+Per accepted write, ms, summed over the 3 runs (w1: 105 accepted; w4: 38 accepted and 38 refused; the refused attempts spend their time in `lock.acquire` and nothing else, so everything but `lock.acquire` and `store.run` is the work of accepted writes):
+
+| span | w1 hits | w1 ms | w4 hits | w4 ms |
+|:--|--:|--:|--:|--:|
+| `store.run` (lock wait + work under the lock) | 1.00 | 230.0 | 2.00 | 9831.2 |
+| `lock.acquire` (wait for the lock; includes the 5 s of each refusal) | 1.03 | 0.3 | 2.00 | 6862.8 |
+| held: `store.run` less `lock.acquire` | | 229.7 | | 2968.4 |
+| `run.refresh` | 1.00 | 0.1 | 1.00 | 2430.1 |
+| of which `entries.build` (a full rebuild) | 0.00 | 0.0 | 1.03 | 2255.5 |
+| of which `entries.build.reverse` | 0.00 | 0.0 | 1.03 | 1656.2 |
+| `entries.build.amendments` / `.campaign` / `.ops` / `.comments` | | 0.0 | | 224 / 219 / 125 / 21 |
+| `run.apply` | 1.00 | 0.0 | 1.00 | 392.1 |
+| `run.clone` | 1.00 | 95.1 | 1.00 | 46.8 |
+| `run.write_through` | 1.00 | 52.8 | 1.00 | 45.7 |
+| `run.publish_snapshot` | 1.00 | 31.7 | 1.00 | 21.3 |
+| `run.plan` / `run.apply_plan` / `run.tree_rev` | 1.00 each | 24 / 10 / 13 | 1.00 each | 15 / 8 / 6 |
+
+What it says:
+
+1. **The hypothesis holds on dlb2.** Every accepted write of the 4-writer window runs `entries.build` once (1.03 a write): a full rebuild of the derived state, under the lock, because another writer changed the files since this process last looked. With one writer `run.refresh` costs 0.1 ms and never builds.
+2. **That rebuild is 2.3 s of the 3.0 s the lock is held** (76 %; `run.refresh` 2.4 s, 82 %), and `entries.build.reverse` alone is 1.7 s (56 %). Everything the write itself does (apply, clone, write-through, publish, plan) is about 0.5 s.
+3. **The lock is serialised by that hold, not by the polling.** 13 accepted writes in 35 s at 3.0 s held each is 38 s: the lock is held for the whole window. The 5 s refusals are the others waiting behind it (`lock.acquire` 6.9 s per accepted write, 5 s of it the refusals' own).
+4. So for the decision: `rebuild_if_stale` applying only the changes (`derived_views`) removes the part that is 76 to 82 % of the hold, and should lift the 4-writer throughput roughly in proportion (about 5 times the accepted writes if the hold falls to 0.5 to 0.6 s, a prediction, not measured here) and shorten the waits under the 5 s timeout, which is what the refusals are. The fairness of the polling is second-order until the hold is short. It supports keeping the order of phase A (`derived_views` first), not moving `fair_lock` earlier. Not measured: the Mac (`revalidate_nodes` comes on top there; its 5.8 s an accepted write is bigger than dlb2's 2.7 s), a writer with the six-kind mix alone, 1600 x 10.
+
 ## The probe (point 3)
 
 A `lock-trace` build at 1600 x 10 (removed, not committed). The four writers queue on their first write (1.3, 2.3, 3.3 and 4.5 s), so the lock is served in series; each write holds the Writer lock once (longest hold 0.89 s); readers never take the Writer lock. One writer was refused after exactly 5.003 s while three others were served repeatedly: unfair try-lock polling with backoff in the engine (`lock.rs`, `acquire_as`). It is not a bench artifact.
