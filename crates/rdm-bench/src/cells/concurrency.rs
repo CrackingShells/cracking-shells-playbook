@@ -267,6 +267,15 @@ fn write_loop_at(
 
 /// One `comment()` of the writer, with a retry key no other write of the run has.
 fn comment(handle: &mut CachedCampaign, node: &NodeId, tick: u64) -> io::Result<()> {
+    // The engine's lock timeout, made on purpose after the first write: a debug build reads
+    // `RDM_BENCH_FAULT_WRITER=parent:timeout`, for the test that holds the window's own writers to
+    // counting a refusal and going on.
+    #[cfg(debug_assertions)]
+    if tick >= 1 && std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == "parent:timeout") {
+        return Err(store_error(rdm_schema::error::StoreError::Locked {
+            holder: None,
+        }));
+    }
     let receipt = handle
         .comment(Request {
             header: producer_header(&format!("bench-window-{tick}"), None),
@@ -1279,6 +1288,8 @@ impl Writing {
                     writing.open_retries += 1;
                     writing.open_retry_ns =
                         u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    #[cfg(test)]
+                    tests::opening_retried();
                 }
                 Err(e) => return Err(e),
             }
@@ -1468,7 +1479,29 @@ fn open_or_fault(dir: &Path, index: usize) -> io::Result<Writing> {
             "a fault injected by RDM_BENCH_FAULT_WRITER",
         ));
     }
+    // Gone with its directory made and nothing said: the parent reads the end of the pipe while it
+    // waits for `ready`. A debug build reads `RDM_BENCH_FAULT_WRITER=<index>:eof`.
+    #[cfg(debug_assertions)]
+    {
+        let writing = Writing::open(dir, index)?;
+        if std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:eof")) {
+            std::process::exit(9);
+        }
+        Ok(writing)
+    }
+    #[cfg(not(debug_assertions))]
     Writing::open(dir, index)
+}
+
+/// What a writer says of its opening retries: `<n>,<ns>`, or in a debug build asked by
+/// `RDM_BENCH_FAULT_WRITER=<index>:badretries`, a count that is not one, for the test that holds the
+/// parent to refusing it.
+#[cfg(debug_assertions)]
+fn retries_said(index: usize, writing: &Writing) -> String {
+    if std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:badretries")) {
+        return "many".to_owned();
+    }
+    format!("{},{}", writing.open_retries, writing.open_retry_ns)
 }
 
 /// One `touched=<path>` line for each file the writer changed since it last said.
@@ -1495,15 +1528,21 @@ fn writer_fault(index: usize, tick: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// A death made on purpose: a debug build reads `RDM_BENCH_FAULT_WRITER=<index>:die` and ends that
-/// writer's process, with nothing said, as soon as one of its writes was accepted (the copy has
-/// changed and nobody was told), as a process the OS killed would.
+/// An end made on purpose, as soon as one write of the writer was accepted (the copy has changed and
+/// nobody was told): a debug build reads `RDM_BENCH_FAULT_WRITER=<index>:die` and ends that writer's
+/// process with nothing said, as a process the OS killed would, or `<index>:panic` and makes it
+/// panic, which the writer catches and says.
 #[cfg(debug_assertions)]
 fn writer_dies(index: usize, outcomes: &[(u64, bool)]) {
-    if outcomes.iter().any(|(_, refused)| !refused)
-        && std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:die"))
-    {
-        std::process::exit(9);
+    if outcomes.iter().any(|(_, refused)| !refused) {
+        let fault = std::env::var("RDM_BENCH_FAULT_WRITER").unwrap_or_default();
+        if fault == format!("{index}:die") {
+            std::process::exit(9);
+        }
+        assert!(
+            fault != format!("{index}:panic"),
+            "a fault injected into a write"
+        );
     }
 }
 
@@ -1537,6 +1576,9 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         }
     };
     print_touched(&mut out, &mut writing)?;
+    #[cfg(debug_assertions)]
+    writeln!(out, "open_lock_retries={}", retries_said(index, &writing))?;
+    #[cfg(not(debug_assertions))]
     writeln!(
         out,
         "open_lock_retries={},{}",
@@ -1715,6 +1757,21 @@ mod tests {
         assert_eq!(leaves(&mut w), before + 1);
     }
 
+    thread_local! {
+        /// What the opening of a writer on this thread does when the lock refused it and it tries again.
+        static ON_OPENING_RETRY: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Called by [`Writing::open_with`] at each retry, in tests only.
+    pub(super) fn opening_retried() {
+        ON_OPENING_RETRY.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
+    }
+
     #[test]
     fn an_opening_the_lock_refused_counts_its_retries_and_the_time_they_took() {
         let root = tempfile::tempdir().expect("a scratch directory");
@@ -1727,14 +1784,27 @@ mod tests {
         crate::generator::generate(&spec, &dir).expect("a campaign");
         std::thread::sleep(Duration::from_secs(3));
         let lock = held(&dir);
-        // The writer loads the campaign before it asks for the lock, and on a loaded Windows host that
-        // took longer than 700 ms: the lock was gone by the first attempt and nothing was retried.
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(4000));
-            lock.release();
+        // The lock is let go when the opening has been refused once, not after a time: however long
+        // the campaign takes to load, and on a loaded host that was over any time chosen, the opening
+        // retries at least once. The cap only ends a test whose hook never fired.
+        let (retried, refused) = std::sync::mpsc::channel();
+        ON_OPENING_RETRY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let _ = retried.send(());
+            }));
         });
-        let w = Writing::open_with(&dir, 0, Duration::from_millis(150)).expect("a writer");
-        release.join().expect("the release");
+        let release = std::thread::spawn(move || {
+            let seen = refused.recv_timeout(Duration::from_secs(60)).is_ok();
+            lock.release();
+            seen
+        });
+        let w = Writing::open_with(&dir, 0, Duration::from_millis(150));
+        ON_OPENING_RETRY.with(|hook| *hook.borrow_mut() = None);
+        assert!(
+            release.join().expect("the release"),
+            "the opening was not refused and tried again within 60 s"
+        );
+        let w = w.expect("a writer");
         assert!(w.open_retries >= 1, "{}", w.open_retries);
         assert!(w.open_retry_ns >= 150_000_000, "{}", w.open_retry_ns);
         let quiet = Writing::open_with(&dir, 1, Duration::from_millis(150)).expect("a writer");

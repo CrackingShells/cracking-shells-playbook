@@ -2420,18 +2420,119 @@ fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
     }
 }
 
-/// A writer that ends without a word (killed, or its pipe broken) cannot say what it changed: the
-/// copy is brought back from the master itself, said in the failed run's reason, and the cells after
-/// it run on a copy that is the master's.
+/// A writer that ends without a word (killed, its pipe broken, or gone while it opened) cannot say
+/// what it changed: the copy is brought back from the master itself, said in the failed run's
+/// reason, and the cells after it run on a copy that is the master's. A writer that panics says so
+/// itself, and what it changed, and needs no resync. One run of the same matrix for each way a
+/// writer can end (`RDM_BENCH_FAULT_WRITER=1:die`, `1:panic`, `1:eof`, debug builds).
 #[cfg(debug_assertions)]
 #[test]
-fn a_writer_that_dies_mid_window_gives_the_copy_back_from_the_master_and_the_matrix_goes_on() {
+fn a_writer_that_ends_mid_window_or_in_opening_gives_the_copy_back_and_the_matrix_goes_on() {
+    // (the fault, what the failed run's reason must say, and whether it says the copy was resynced)
+    let ways = [
+        ("1:die", "harness.copy_resynced=", true),
+        ("1:eof", "harness.copy_resynced=", true),
+        ("1:panic", "the writer panicked", false),
+    ];
+    for (fault, says, resynced) in ways {
+        let home = Home::new();
+        let out = home.path().join("out");
+        let cells = [
+            ("conc_procs_p30_w4", 160, 10),
+            ("tree_rev", 160, 10),
+            ("write_replace_process", 160, 10),
+        ];
+        let grid = write_grid(home.path(), this_host(), &cells);
+        let ran = matrix_with(
+            home.path(),
+            this_host(),
+            &grid,
+            &out,
+            &["--runs", "1", "--window-s", "8"],
+            &[("RDM_BENCH_FAULT_WRITER", fault)],
+        );
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(!stderr.contains("copy_dirty"), "{fault}: {stderr}");
+        let runs = read_csv(&out.join("runs.csv"));
+        assert_eq!(runs.len(), 3, "{fault}: {stderr}");
+        for row in &runs {
+            if row["path"] == "conc_procs_p30_w4" {
+                assert_eq!(row["excluded"], "1", "{fault}: {row:?}");
+                let reason = &row["exclusion_reason"];
+                assert!(reason.contains(says), "{fault}: {row:?}");
+                let paths = reason
+                    .split("harness.copy_resynced=")
+                    .nth(1)
+                    .and_then(|n| n.trim().parse::<u32>().ok());
+                if resynced {
+                    assert!(
+                        paths.is_some_and(|n| n >= 1),
+                        "{fault}: the copy was given back from the master, and the reason says how much: {row:?}"
+                    );
+                } else {
+                    assert!(
+                        paths.is_none(),
+                        "{fault}: the writer said what it changed: nothing needed the master: {row:?}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    row["excluded"], "0",
+                    "{fault}: a cell after the failure: {row:?}"
+                );
+                assert_eq!(row["signature_ok"], "1", "{fault}: {row:?}");
+            }
+        }
+    }
+}
+
+/// A writer that says something that is not a retry count in its opening is an error, not a zero
+/// that hides a retry: the window fails with the line in its reason, and the copy is still given
+/// back (the writers said what they changed before the line). `RDM_BENCH_FAULT_WRITER=1:badretries`.
+#[cfg(debug_assertions)]
+#[test]
+fn a_writer_whose_opening_retry_count_is_garbled_fails_its_window_and_the_matrix_goes_on() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [("conc_procs_p30_w4", 160, 10), ("tree_rev", 160, 10)];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "1", "--window-s", "8"],
+        &[("RDM_BENCH_FAULT_WRITER", "1:badretries")],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(!stderr.contains("copy_dirty"), "{stderr}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 2, "{stderr}");
+    for row in &runs {
+        if row["path"] == "conc_procs_p30_w4" {
+            assert_eq!(row["excluded"], "1", "{row:?}");
+            assert!(
+                row["exclusion_reason"].contains("open_lock_retries="),
+                "the garbled line is in the reason: {row:?}"
+            );
+        } else {
+            assert_eq!(row["excluded"], "0", "a cell after the failure: {row:?}");
+        }
+    }
+}
+
+/// The window's own writers (a thread of the readers' handle, the parent's handle beside process
+/// readers) count a write the engine refused for the lock's timeout as a refused write and go on:
+/// the row is kept, with the refusals in `harness.writes_refused_lock_timeout` and the first write
+/// accepted (`RDM_BENCH_FAULT_WRITER=parent:timeout`, debug builds, refuses every write after it).
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_writer_refused_for_the_lock_counts_it_and_the_window_goes_on() {
     let home = Home::new();
     let out = home.path().join("out");
     let cells = [
-        ("conc_procs_p30_w4", 160, 10),
-        ("tree_rev", 160, 10),
-        ("write_replace_process", 160, 10),
+        ("conc_threads_t1_w1", 160, 10),
+        ("conc_procs_p1_w1", 160, 10),
     ];
     let grid = write_grid(home.path(), this_host(), &cells);
     let ran = matrix_with(
@@ -2439,29 +2540,34 @@ fn a_writer_that_dies_mid_window_gives_the_copy_back_from_the_master_and_the_mat
         this_host(),
         &grid,
         &out,
-        &["--runs", "2", "--window-s", "8"],
-        &[("RDM_BENCH_FAULT_WRITER", "1:die")],
+        &["--runs", "1", "--window-s", "6"],
+        &[("RDM_BENCH_FAULT_WRITER", "parent:timeout")],
     );
     let stderr = String::from_utf8_lossy(&ran.stderr);
-    assert!(!stderr.contains("copy_dirty"), "{stderr}");
     let runs = read_csv(&out.join("runs.csv"));
-    assert_eq!(runs.len(), 6, "{stderr}");
+    assert_eq!(runs.len(), 2, "{stderr}");
+    let stages = read_csv(&out.join("stages.csv"));
     for row in &runs {
-        if row["path"] == "conc_procs_p30_w4" {
-            assert_eq!(row["excluded"], "1", "{row:?}");
-            let reason = &row["exclusion_reason"];
-            let resynced = reason
-                .split("harness.copy_resynced=")
-                .nth(1)
-                .and_then(|n| n.trim().parse::<u32>().ok());
-            assert!(
-                resynced.is_some_and(|n| n >= 1),
-                "the copy was given back from the master, and the reason says how much: {row:?}"
-            );
-        } else {
-            assert_eq!(row["excluded"], "0", "a cell after the failure: {row:?}");
-            assert_eq!(row["signature_ok"], "1", "{row:?}");
-        }
+        let cell = &row["path"];
+        assert_eq!(
+            row["excluded"], "0",
+            "{cell}: a refusal is no failure: {row:?} {stderr}"
+        );
+        let hits = |stage: &str| {
+            stages
+                .iter()
+                .find(|s| s["run_id"] == row["run_id"] && s["stage"] == stage)
+                .map(|s| s["hits"].parse::<u64>().expect("a count"))
+        };
+        assert!(
+            hits("harness.writes_refused_lock_timeout").is_some_and(|n| n >= 1),
+            "{cell}: the refusals are counted: {stages:?}"
+        );
+        assert_eq!(
+            hits("harness.writes_accepted"),
+            Some(1),
+            "{cell}: the first write was accepted"
+        );
     }
 }
 

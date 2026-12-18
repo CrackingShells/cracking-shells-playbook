@@ -336,6 +336,38 @@ def test_a_harness_stage_that_is_neither_a_count_nor_a_time_is_an_error_not_a_ze
     assert all(n.startswith("harness.") for n in battery.HARNESS_COUNT_STAGES | battery.HARNESS_TIME_STAGES)
 
 
+def test_each_harness_stage_is_read_as_what_it_means_a_count_from_hits_a_time_from_inclusive_ns():
+    """The lists are held to the meaning of each stage, not only to each other: a count read as a time (or
+    the reverse) is a 0 that nobody is told about. The harness writes a count in `hits` with
+    `inclusive_ns` at 0, and a time in `inclusive_ns`; this fixture gives every stage both, so the
+    value that comes out says which one the lists read."""
+    counts = {
+        "harness.writes_accepted",
+        "harness.writes_refused_lock_timeout",
+        "harness.write_slots_missed",
+        "harness.open_lock_retries",
+    }
+    times = {
+        "harness.over_coverage",
+        "harness.writer_lock_wait",
+        "harness.write_latency_p50",
+        "harness.write_latency_p99",
+        "harness.write_latency_max",
+        "harness.window_overrun",
+        "harness.warmup_first_read_max",
+    }
+    assert battery.HARNESS_COUNT_STAGES == counts
+    assert battery.HARNESS_TIME_STAGES == times
+    rows = [run_row(0, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="off")]
+    stage_rows = [
+        dict(stage_row(rows[0]["run_id"], "span", name, 7e6), hits=3) for name in sorted(counts | times)
+    ]
+    names, matrix = battery._span_matrix(dataset_of(rows, stage_rows), harness=True)
+    read = dict(zip(names.astype(str), matrix[0]))
+    assert {n: read[n] for n in counts} == {n: 3.0 for n in counts}
+    assert {n: read[n] for n in times} == {n: 7e6 for n in times}
+
+
 def expected_cells(hosts):
     """cells_expected rows of the toy world: the SQ paths at five sizes, one SQ3 cell, one share cell."""
     rows = [{"host": h, "nodes": n, "history": 1, "path": p, "build_profile": "off"} for h in hosts for p in SQ_PATH_LIST for n in SIZES]
