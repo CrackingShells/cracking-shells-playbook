@@ -128,8 +128,8 @@ jobs:
   # of every cell per job, so nine clusters of one run. A replicate's rows carry `cluster_id`
   # `<run_id>-r<rep>-<build>` (`-rt` after it for the Windows RUNNER_TEMP pass): the cluster is the part up
   # to `-r<rep>`; the build and the pass are constant within a cell (the cell key holds `build_profile` and
-  # `run_location`), so they never split a cluster. The binaries are built once per OS; each replicate
-  # generates its own masters (cheaper than restoring them from a cache that one dispatch never reuses).
+  # `run_location`), so they never split a cluster. The binaries are built once per OS. The masters are
+  # generated once, on Linux, and shared with every replicate (the `masters` job).
   build:
     name: build (${{ matrix.host }})
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
@@ -174,15 +174,63 @@ jobs:
           path: ${{ runner.temp }}/bench-bin
           retention-days: 1
 
+  # The masters of every host of the grid, generated once on Linux and shared with every replicate. The
+  # generator writes the same bytes on every OS (its byte-identity guard), and each job hashes a master
+  # against its sidecar before using it, so a master damaged on the way fails the job. Generating them in
+  # each job cost 26.5 min of a hosted macOS job and 6 min of a Linux one (dispatch 50278716347); the
+  # 349k files travel as one gzip -1 tarball of about 60 MB.
+  masters:
+    name: masters
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BENCH_HARNESS_SHA: 00e50419a0af
+      RDM_BENCH_SHA: 00e50419a0af
+      BENCH_GRID: ${{ inputs.bench_grid }}
+      RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The harness is the CI version's
+        shell: bash
+        run: |
+          git diff --quiet "$BENCH_HARNESS_SHA" HEAD -- crates/rdm-bench/src crates/rdm-bench/study/cells_expected.csv crates/rdm-engine crates/stichotrope-rs Cargo.lock
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bench
+      - name: Generate the masters and pack them
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo build --release -p rdm-bench --locked
+          specs="160:1 1600:1 160:10 1600:10 16000:1"
+          [ -z "$BENCH_GRID" ] || specs="$(awk -F, 'NR>1 {print $2":"$3}' "$BENCH_GRID" | sort -u)"
+          for spec in $specs; do
+            target/release/rdm-bench generate --nodes "${spec%%:*}" --history "${spec##*:}" > /dev/null
+          done
+          (cd "$RDM_BENCH_HOME" && tar -cf - masters) | gzip -1 > "$RUNNER_TEMP/masters.tgz"
+          ls -l "$RUNNER_TEMP/masters.tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-masters-${{ github.run_id }}
+          path: ${{ runner.temp }}/masters.tgz
+          compression-level: 0
+          retention-days: 1
+
   bench:
     name: bench (${{ matrix.host }}, r${{ matrix.rep }})
-    needs: build
+    needs: [build, masters]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ${{ fromJSON('{"ubuntu":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.host] }}
-    # The timeout is about twice the projected time of the job (the write-path grid's Linux and macOS jobs
-    # project to 23 and 21 min). The cells step stops a little before it, which leaves the upload its time;
-    # the upload runs on failure.
-    timeout-minutes: ${{ fromJSON(inputs.bench_grid != '' && '{"ubuntu":70,"macos":50,"windows":60}' || '{"ubuntu":20,"macos":30,"windows":60}')[matrix.host] }}
+    # The cells step stops a little before the job, which leaves the upload its time; the upload runs on
+    # failure. With the write-path grid, Linux measured 11 to 15 min with its own masters. A hosted macOS
+    # job measured 13 min for its profile-on cells alone and never finished its profile-off pass in 45 min
+    # (dispatch 50278716347), so its limit is a best effort, not a projection: what finishes is kept, and
+    # the lab Mac's baseline is the macOS reference when it does not (Eliott, 2026-12-18).
+    timeout-minutes: ${{ fromJSON(inputs.bench_grid != '' && '{"ubuntu":40,"macos":95,"windows":60}' || '{"ubuntu":20,"macos":30,"windows":60}')[matrix.host] }}
     strategy:
       fail-fast: false
       matrix:
@@ -207,6 +255,10 @@ jobs:
         with:
           name: bench-bin-${{ matrix.host }}-${{ github.run_id }}
           path: ${{ runner.temp }}/bench-bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-masters-${{ github.run_id }}
+          path: ${{ runner.temp }}/bench-masters
       - name: Defender probe (Windows)
         if: ${{ runner.os == 'Windows' }}
         shell: bash
@@ -235,7 +287,7 @@ jobs:
           PS
       - name: Generate the masters and run the cells
         shell: bash
-        timeout-minutes: ${{ fromJSON(inputs.bench_grid != '' && '{"ubuntu":65,"macos":45,"windows":55}' || '{"ubuntu":16,"macos":26,"windows":55}')[matrix.host] }}
+        timeout-minutes: ${{ fromJSON(inputs.bench_grid != '' && '{"ubuntu":35,"macos":90,"windows":55}' || '{"ubuntu":16,"macos":26,"windows":55}')[matrix.host] }}
         env:
           HOST: ${{ matrix.host }}
           REP: ${{ matrix.rep }}
@@ -267,13 +319,12 @@ jobs:
               --run-id "$DISPATCH-r$REP-$build$tag" --out "$out/$build$tag" 2>&1 | tee "$out/matrix-$build$tag.log" || rc=1
           }
 
-          # The masters of the CI cells, generated here (the harness reuses what is there). A grid file
-          # names its own: the distinct nodes:history of this host's rows.
-          specs="160:1 1600:1 160:10 1600:10 16000:1"
-          [ -z "$BENCH_GRID" ] || specs="$(awk -F, -v h="$HOST" 'NR>1 && $1==h {print $2":"$3}' "$BENCH_GRID" | sort -u)"
-          for spec in $specs; do
-            "$bin/rdm-bench-off$ext" generate --nodes "${spec%%:*}" --history "${spec##*:}" > /dev/null
-          done
+          # The masters, generated once by the `masters` job; the harness hashes each against its sidecar
+          # before it makes a working copy. Unpacked from stdin, so a Windows path is never read as host:path.
+          mkdir -p "$RDM_BENCH_HOME"
+          started=$SECONDS
+          (cd "$RDM_BENCH_HOME" && gzip -dc | tar -xf -) < "$RUNNER_TEMP/bench-masters/masters.tgz"
+          echo "== masters unpacked in $((SECONDS - started)) s"
 
           # Pass 1, in the workspace: every cell of the host.
           av="$(av_state ws)"; [ -n "$av" ] || av=na
@@ -304,9 +355,11 @@ jobs:
 
   # G7, the known-truth run, on a runner of its own: at 1 000 simulations it takes hours, and it must
   # never share a runner with timing. It says so and passes until `analysis_truth` has merged truth.py.
+  # It runs with a read-path bench dispatch; a dispatch with `bench_grid` runs it only when `truth` is set
+  # (it passed at 0be878a3 in dispatch 50278716347, and a grid changes nothing it checks).
   truth:
     name: truth (G7, ${{ matrix.scenario }})
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.bench || inputs.truth) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && ((inputs.bench && inputs.bench_grid == '') || inputs.truth) }}
     runs-on: ubuntu-latest
     # 1 000 simulations of one scenario measured 28.5 min on ubuntu-latest at --jobs 4 (dispatch
     # 48210806786); the two scenarios run side by side, priced at 30 min each with setup.
