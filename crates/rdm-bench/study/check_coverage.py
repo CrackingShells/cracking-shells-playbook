@@ -12,7 +12,8 @@ The frozen interface that the seams and the run leaves use:
 
 `--grid` names the expected cells: `study` (the default: cells_expected.csv, the read path's) or one of
 the write path's, `write_leaf_probe` and `write_path` (grids/<name>.csv, the grid `matrix` embeds under
-that name; `write_path_baseline`, `write_path_after_a` and `write_path_after_b` are the same file).
+that name; `write_path_baseline`, `write_path_after_a` and `write_path_after_b` are the same file; `write_path_ci` is the
+hosted runners' grid, passed to `matrix` as a file).
 `--cells <csv>` still takes any file and wins over `--grid`.
 
 It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
@@ -208,6 +209,7 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
 GRIDS = {
     "write_leaf_probe": "write_leaf_probe",
     "write_path": "write_path",
+    "write_path_ci": "write_path_ci",
     "write_path_baseline": "write_path",
     "write_path_after_a": "write_path",
     "write_path_after_b": "write_path",

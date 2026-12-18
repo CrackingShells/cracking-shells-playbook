@@ -525,3 +525,14 @@ def test_every_path_of_the_grid_has_a_planted_entry(planted):
         assert latency <= set(spec["slope"]["by_path"]), (scenario, sorted(latency - set(spec["slope"]["by_path"])))
         assert latency <= set(spec["stage_shares"]), (scenario, sorted(latency - set(spec["stage_shares"])))
         assert {p for p in grid if p.startswith("conc_")} <= set(spec["reads_per_s"]), scenario
+
+
+def test_concurrency_dictionary_differs_from_the_runs_dictionary_in_two_roles_only():
+    """data/dictionary.concurrency.json (baseline_v2: window cells, no per-iteration latency) is dictionary.json with
+    median_ns and p95_ns as covariates; any other drift would let the two describe a column differently."""
+    runs = json.loads((STUDY / "dictionary.json").read_text())["variables"]
+    window = json.loads((STUDY / "data" / "dictionary.concurrency.json").read_text())["variables"]
+    assert [v["name"] for v in runs] == [v["name"] for v in window]
+    changed = {a["name"] for a, b in zip(runs, window) if a != b}
+    assert changed == {"median_ns", "p95_ns"}
+    assert all(b["role"] == "covariate" for b in window if b["name"] in changed)

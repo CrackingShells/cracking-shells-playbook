@@ -33,7 +33,7 @@
       "path": "runs.csv",
       "format": "csv",
       "origin": "real",
-      "dictionary": "../../../../dictionary.json",
+      "dictionary": "../../../dictionary.concurrency.json",
       "unit": "run_id",
       "provenance": {
         "code_commit": "eb65fd1079a6",
