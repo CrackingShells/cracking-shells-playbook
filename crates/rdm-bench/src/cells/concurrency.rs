@@ -196,6 +196,9 @@ fn slot_of(elapsed: Duration, period: Duration) -> u64 {
 struct Wrote {
     counts: Vec<u64>,
     missed: u64,
+    /// The time from the call to the answer of each write that called the engine, accepted or not,
+    /// in ns.
+    write_ns: Vec<u64>,
 }
 
 /// One write a second until the window closes, counting each accepted write in the second it
@@ -223,6 +226,7 @@ fn write_loop_at(
     let mut wrote = Wrote {
         counts: vec![0u64; slots],
         missed: 0,
+        write_ns: Vec::new(),
     };
     let total = u64::try_from(slots).unwrap_or(0);
     let mut tick = 0u64;
@@ -234,7 +238,14 @@ fn write_loop_at(
         if slot_of(start.elapsed(), period) >= total {
             break;
         }
-        let accepted = write_once(tick)? == Some(true);
+        let asked = Instant::now();
+        let answer = write_once(tick)?;
+        if answer.is_some() {
+            wrote
+                .write_ns
+                .push(u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        }
+        let accepted = answer == Some(true);
         let now = slot_of(start.elapsed(), period);
         if accepted
             && let Some(count) = usize::try_from(now)
@@ -333,13 +344,16 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         &reads.into_iter().map(|c| c.seconds).collect::<Vec<_>>(),
         seconds,
     );
-    let writes = match writes {
-        Some(done) => joined(vec![done])?.pop().unwrap_or_default().counts,
-        None => vec![0; seconds],
+    let wrote = match writes {
+        Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
+        None => Wrote {
+            counts: vec![0; seconds],
+            ..Wrote::default()
+        },
     };
     window.series = Some(Series {
         reads,
-        writes,
+        writes: wrote.counts,
         late_reads,
         peak_rss_bytes: None,
         elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
@@ -347,8 +361,11 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writer_locks: writer_locks.load(Ordering::Relaxed),
         rebuilds: trace_counts(),
         writes_refused: 0,
-        write_ns: Vec::new(),
-        write_slots_missed: 0,
+        write_ns: wrote.write_ns,
+        write_slots_missed: wrote.missed,
+        longest_first_read_ns: longest,
+        open_lock_retries: 0,
+        open_lock_retry_ns: 0,
     });
     Ok(())
 }
@@ -370,6 +387,8 @@ struct ChildCounted {
     write_ns: Vec<u64>,
     /// The slots of its schedule the writer let go by, because a write ran through them.
     slots_missed: u64,
+    /// What a writer said when its window failed, after it said what it had changed.
+    error: Option<String>,
 }
 
 /// One reader process: its handle is open and settled, and it waits for `go <seconds>`.
@@ -425,6 +444,7 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
         refused: 0,
         write_ns: Vec::new(),
         slots_missed: 0,
+        error: None,
     };
     loop {
         let mut line = String::new();
@@ -462,6 +482,10 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
             child_counted.touched.push(PathBuf::from(path));
             continue;
         }
+        if let Some(error) = line.strip_prefix("error=") {
+            child_counted.error = Some(error.to_owned());
+            continue;
+        }
         if let Some(counts) = line.strip_prefix("rebuilds=") {
             for (slot, n) in child_counted.rebuilds.iter_mut().zip(counts.split(',')) {
                 *slot = n.parse().map_err(io::Error::other)?;
@@ -494,6 +518,15 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
 /// the files whose revisions they hold. A writer still running when the set is dropped is killed.
 struct Writers {
     writers: Vec<Reader>,
+    /// What the writers' opening made them wait for the lock: refusals tried again, and the time.
+    open_retries: u64,
+    open_retry_ns: u64,
+}
+
+/// What the writers of a window said, all of them read, and the first thing that went wrong.
+struct Finished {
+    counted: Vec<ChildCounted>,
+    error: Option<io::Error>,
 }
 
 impl Writers {
@@ -504,9 +537,7 @@ impl Writers {
     /// Every writer is read before an error is returned, so none of them is left unread.
     fn start(count: u32, dir: &Path, touched: &mut Vec<PathBuf>) -> io::Result<Self> {
         let exe = std::env::current_exe()?;
-        let mut set = Self {
-            writers: Vec::new(),
-        };
+        let mut set = Self::none();
         for index in 0..usize::try_from(count).map_err(io::Error::other)? {
             set.writers.push(spawn_child(&exe, "writer", dir, index)?);
         }
@@ -518,6 +549,11 @@ impl Writers {
                 let said = line.trim();
                 if let Some(path) = said.strip_prefix("touched=") {
                     touched.push(PathBuf::from(path));
+                } else if let Some(retries) = said.strip_prefix("open_lock_retries=") {
+                    if let Some((n, ns)) = retries.split_once(',') {
+                        set.open_retries += n.parse::<u64>().unwrap_or(0);
+                        set.open_retry_ns += ns.parse::<u64>().unwrap_or(0);
+                    }
                 } else if read.as_ref().map_or(true, |n| *n == 0) || !said.starts_with("ready") {
                     failure.get_or_insert_with(|| {
                         io::Error::other(format!("a writer did not get ready: {said:?}"))
@@ -539,20 +575,39 @@ impl Writers {
     const fn none() -> Self {
         Self {
             writers: Vec::new(),
+            open_retries: 0,
+            open_retry_ns: 0,
         }
     }
 
     /// Read what every writer says, then end and reap every one of them, whatever the reading
-    /// found. The set is consumed: only a set with no child left can be handed to
-    /// [`ReaderPool::quit`], which removes `.rdm` under the writers' feet otherwise.
-    fn finish(mut self, seconds: usize) -> io::Result<Vec<ChildCounted>> {
-        let counted = self
-            .writers
-            .iter_mut()
-            .map(|w| collect(w, seconds))
-            .collect();
+    /// found. A writer whose window failed says what it changed before it says so, and a writer
+    /// that died says nothing: every writer is read, the files they changed are all in the result,
+    /// and the first failure is returned with them. The set is consumed: only a set with no child
+    /// left can be handed to [`ReaderPool::quit`], which removes `.rdm` under the writers' feet
+    /// otherwise.
+    fn finish(mut self, seconds: usize) -> Finished {
+        let mut finished = Finished {
+            counted: Vec::new(),
+            error: None,
+        };
+        for writer in &mut self.writers {
+            match collect(writer, seconds) {
+                Ok(counted) => {
+                    if let Some(said) = &counted.error {
+                        finished.error.get_or_insert_with(|| {
+                            io::Error::other(format!("a writer failed: {said}"))
+                        });
+                    }
+                    finished.counted.push(counted);
+                }
+                Err(e) => {
+                    finished.error.get_or_insert(e);
+                }
+            }
+        }
         drop(self);
-        counted
+        finished
     }
 }
 
@@ -770,7 +825,8 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         window.fs.touch(path);
     }
     let mut writers = started?;
-    let seconds = window_seconds(window.seconds, window.sized, pool.longest_first_read_ns);
+    let longest = pool.longest_first_read_ns;
+    let seconds = window_seconds(window.seconds, window.sized, longest);
     let seconds = usize::try_from(seconds).map_err(io::Error::other)?;
     let start = Instant::now();
     let node = window.node.clone();
@@ -793,7 +849,8 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     // The writer processes' own series: their writes, their files (journaled here for the restore) and
     // their peak resident size, which is one of the 30 processes' of C5. They are reaped first, on
     // every path: closing the pool removes `.rdm`, which a write in flight needs.
-    let by_process = writers.finish(seconds);
+    let (open_retries, open_retry_ns) = (writers.open_retries, writers.open_retry_ns);
+    let finished = writers.finish(seconds);
     if in_session && reads.is_ok() {
         READERS.with(|r| *r.borrow_mut() = Some(pool));
     } else {
@@ -801,29 +858,38 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     }
     // The files the writers changed are journaled first, whatever else failed: a window that fails
     // still leaves them changed, and the restore after it can only give back what the journal holds.
-    if let Ok(done) = &by_process {
-        for path in done.iter().flat_map(|w| &w.touched) {
-            window.fs.touch(path);
-        }
+    for path in finished.counted.iter().flat_map(|w| &w.touched) {
+        window.fs.touch(path);
     }
     let reads = reads?;
-    let by_process = by_process?;
-    let writes = match writes {
-        Some(done) => joined(vec![done])?.pop().unwrap_or_default().counts,
-        None if by_process.is_empty() => vec![0; seconds],
-        None => summed(
+    if let Some(e) = finished.error {
+        return Err(e);
+    }
+    let by_process = finished.counted;
+    let own = match writes {
+        Some(done) => joined(vec![done])?.pop().unwrap_or_default(),
+        None => Wrote::default(),
+    };
+    let writes = if own.counts.is_empty() && by_process.is_empty() {
+        vec![0; seconds]
+    } else if own.counts.is_empty() {
+        summed(
             &by_process
                 .iter()
                 .map(|w| w.writes.clone())
                 .collect::<Vec<_>>(),
             seconds,
-        ),
+        )
+    } else {
+        own.counts.clone()
     };
     let writes_refused = by_process.iter().map(|w| w.refused).sum();
-    let write_slots_missed = by_process.iter().map(|w| w.slots_missed).sum();
-    let write_ns = by_process
+    let write_slots_missed = own.missed + by_process.iter().map(|w| w.slots_missed).sum::<u64>();
+    let write_ns = own
+        .write_ns
         .iter()
-        .flat_map(|w| w.write_ns.iter().copied())
+        .copied()
+        .chain(by_process.iter().flat_map(|w| w.write_ns.iter().copied()))
         .collect();
     let rebuilds = reads
         .iter()
@@ -849,6 +915,9 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writes_refused,
         write_ns,
         write_slots_missed,
+        longest_first_read_ns: longest,
+        open_lock_retries: open_retries,
+        open_lock_retry_ns: open_retry_ns,
     });
     Ok(())
 }
@@ -1092,6 +1161,10 @@ struct Writing {
     leaves: Vec<(Node, Rev)>,
     /// The leaf the last create made, deleted by the next delete.
     created: Option<NodeId>,
+    /// How many times the lock refused the opening's create and it was tried again, and the time
+    /// spent from the first try to the one that was accepted.
+    open_retries: u64,
+    open_retry_ns: u64,
 }
 
 /// How long a writer keeps trying to make its directory when the lock is held past its wait.
@@ -1146,12 +1219,15 @@ impl Writing {
             scratch: scratch.clone(),
             leaves,
             created: None,
+            open_retries: 0,
+            open_retry_ns: 0,
         };
         // Setup is not measured: the writers open together and each makes its directory under the one
         // lock, which a big campaign on a slow disk can hold past the lock wait. A refusal is tried
         // again, until the writers' share of the window would have been over.
         let node = dir_node(scratch, &format!("bench-writer-{index}"), Some(&root));
-        let gave_up = Instant::now() + OPEN_RETRY;
+        let began = Instant::now();
+        let gave_up = began + OPEN_RETRY;
         loop {
             let made = writing.handle.create(Request {
                 header: producer_header(&format!("bench-w{index}-scratch"), Some("scratch")),
@@ -1162,7 +1238,11 @@ impl Writing {
             });
             match made.map_err(store_error) {
                 Ok(_) => break,
-                Err(e) if is_lock_timeout(&e) && Instant::now() < gave_up => {}
+                Err(e) if is_lock_timeout(&e) && Instant::now() < gave_up => {
+                    writing.open_retries += 1;
+                    writing.open_retry_ns =
+                        u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -1181,6 +1261,11 @@ impl Writing {
         let goal = format!("goal of write {tick}");
         let mut called = true;
         match tick % 6 {
+            0 if self.created.is_some() => {
+                // A leaf is still pending (its delete was refused or never came): this tick
+                // deletes it and makes no new one, so the campaign cannot grow under refusals.
+                called = self.delete_created(&note("delete"))?;
+            }
             0 => {
                 let id = mint_id(&mut OsRng, |_: &NodeId| false).map_err(io::Error::other)?;
                 let node = leaf_node(id.clone(), &format!("created-{tick}"), &self.scratch);
@@ -1279,32 +1364,59 @@ impl Writing {
                     .map_err(store_error)?;
                 black_box(receipt);
             }
-            _ => {
-                if let Some(id) = self.created.clone() {
-                    let rev = self
-                        .handle
-                        .read()
-                        .map_err(store_error)?
-                        .subtree_rev(&id)
-                        .ok_or_else(|| io::Error::other("the created leaf is gone"))?;
-                    let receipt = self
-                        .handle
-                        .delete_subtree(Request {
-                            header: note("delete"),
-                            op: DeleteOp {
-                                id,
-                                expected_subtree_rev: Some(rev),
-                            },
-                        })
-                        .map_err(store_error)?;
-                    black_box(receipt);
-                    self.created = None;
-                } else {
-                    called = false;
-                }
-            }
+            _ => called = self.delete_created(&note("delete"))?,
         }
         Ok(called)
+    }
+
+    /// Delete the leaf the last create made, if there is one. Says whether it called the engine.
+    /// The id is forgotten only once the engine accepted.
+    fn delete_created(&mut self, header: &rdm_schema::ops::Header) -> io::Result<bool> {
+        let Some(id) = self.created.clone() else {
+            return Ok(false);
+        };
+        let rev = self
+            .handle
+            .read()
+            .map_err(store_error)?
+            .subtree_rev(&id)
+            .ok_or_else(|| io::Error::other("the created leaf is gone"))?;
+        let receipt = self
+            .handle
+            .delete_subtree(Request {
+                header: header.clone(),
+                op: DeleteOp {
+                    id,
+                    expected_subtree_rev: Some(rev),
+                },
+            })
+            .map_err(store_error)?;
+        black_box(receipt);
+        self.created = None;
+        Ok(true)
+    }
+}
+
+/// What one write of a writer process was, from what `Writing::once` returned and how long it took:
+/// `None` when it made no call to the engine, which is no write and leaves no outcome; `Some(true)`
+/// when the engine accepted it and `Some(false)` when it refused it for the lock's timeout, each
+/// with its time pushed to `outcomes` as `(ns, refused)`. Any other error fails the window.
+fn outcome_of(
+    result: io::Result<bool>,
+    ns: u64,
+    outcomes: &mut Vec<(u64, bool)>,
+) -> io::Result<Option<bool>> {
+    match result {
+        Ok(false) => Ok(None),
+        Ok(true) => {
+            outcomes.push((ns, false));
+            Ok(Some(true))
+        }
+        Err(e) if is_lock_timeout(&e) => {
+            outcomes.push((ns, true));
+            Ok(Some(false))
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -1320,6 +1432,36 @@ fn open_or_fault(dir: &Path, index: usize) -> io::Result<Writing> {
         ));
     }
     Writing::open(dir, index)
+}
+
+/// One `touched=<path>` line for each file the writer changed since it last said.
+fn print_touched(out: &mut impl io::Write, writing: &mut Writing) -> io::Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for path in writing.fs.take_journal() {
+        if seen.insert(path.clone()) {
+            writeln!(out, "touched={}", path.display())?;
+        }
+    }
+    Ok(())
+}
+
+/// A failure of a write made on purpose, for the test that holds the matrix to surviving a writer
+/// that fails in its window after it wrote: a debug build reads
+/// `RDM_BENCH_FAULT_WRITER=<index>:window` and fails that writer at its first write after the first.
+#[cfg(debug_assertions)]
+fn writer_fault(index: usize, tick: u64) -> io::Result<()> {
+    if tick >= 1
+        && std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:window"))
+    {
+        return Err(io::Error::other("a fault injected into a write"));
+    }
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+#[allow(clippy::unnecessary_wraps)]
+const fn writer_fault(_: usize, _: u64) -> io::Result<()> {
+    Ok(())
 }
 
 /// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
@@ -1342,12 +1484,12 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
             return Err(e);
         }
     };
-    let mut seen = std::collections::BTreeSet::new();
-    for path in writing.fs.take_journal() {
-        if seen.insert(path.clone()) {
-            writeln!(out, "touched={}", path.display())?;
-        }
-    }
+    print_touched(&mut out, &mut writing)?;
+    writeln!(
+        out,
+        "open_lock_retries={},{}",
+        writing.open_retries, writing.open_retry_ns
+    )?;
     writeln!(out, "ready")?;
     out.flush()?;
     let mut stdin = io::stdin().lock();
@@ -1367,22 +1509,22 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         let mut outcomes = Vec::new();
         let wrote = write_loop(Instant::now(), seconds, |tick| {
             let asked = Instant::now();
-            let result = writing.once(index, tick);
+            let result = writer_fault(index, tick).and_then(|()| writing.once(index, tick));
             let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            match result {
-                // No call to the engine: no write, nothing to count or time.
-                Ok(false) => Ok(None),
-                Ok(true) => {
-                    outcomes.push((ns, false));
-                    Ok(Some(true))
-                }
-                Err(e) if is_lock_timeout(&e) => {
-                    outcomes.push((ns, true));
-                    Ok(Some(false))
-                }
-                Err(e) => Err(e),
+            outcome_of(result, ns, &mut outcomes)
+        });
+        let wrote = match wrote {
+            Ok(wrote) => wrote,
+            Err(e) => {
+                // What the writer changed is said before the failure, so that the restore after
+                // the window can give it back and the matrix goes on.
+                print_touched(&mut out, &mut writing)?;
+                writeln!(out, "error={}", e.to_string().replace('\n', " "))?;
+                writeln!(out, "end")?;
+                out.flush()?;
+                return Err(e);
             }
-        })?;
+        };
         for (ns, refused) in outcomes {
             writeln!(
                 out,
@@ -1399,12 +1541,7 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         }
         let [reopens, swapped, dropped, busy] = trace_counts();
         writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
-        let mut seen = std::collections::BTreeSet::new();
-        for path in writing.fs.take_journal() {
-            if seen.insert(path.clone()) {
-                writeln!(out, "touched={}", path.display())?;
-            }
-        }
+        print_touched(&mut out, &mut writing)?;
         writeln!(out, "end")?;
         out.flush()?;
     }
@@ -1459,6 +1596,80 @@ mod tests {
             message: "m".to_owned(),
         });
         assert!(!is_lock_timeout(&io));
+    }
+
+    #[test]
+    fn a_write_that_made_no_call_leaves_no_outcome_and_a_timeout_is_a_refused_one() {
+        use rdm_schema::error::StoreError;
+        let mut outcomes = Vec::new();
+        // No call to the engine: no write, no outcome, no line.
+        assert_eq!(outcome_of(Ok(false), 7, &mut outcomes).expect("ok"), None);
+        assert!(outcomes.is_empty());
+        // Accepted: counted, with its time.
+        assert_eq!(
+            outcome_of(Ok(true), 8, &mut outcomes).expect("ok"),
+            Some(true)
+        );
+        // A lock timeout: a refused outcome, with its time.
+        let locked = store_error(StoreError::Locked { holder: None });
+        assert_eq!(
+            outcome_of(Err(locked), 9, &mut outcomes).expect("ok"),
+            Some(false)
+        );
+        assert_eq!(outcomes, vec![(8, false), (9, true)]);
+        // Any other error fails the window and adds nothing.
+        let other = outcome_of(Err(io::Error::other("disk")), 10, &mut outcomes);
+        assert!(other.is_err());
+        assert_eq!(outcomes.len(), 2);
+    }
+
+    #[test]
+    fn a_create_tick_with_a_leaf_pending_deletes_it_and_makes_no_new_one() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let (dir, mut w) = writer_on_a_campaign(root.path());
+        let leaves = |w: &mut Writing| w.handle.read().expect("a read").campaign().nodes().count();
+        let before = leaves(&mut w);
+        assert!(w.once(0, 0).expect("a create"));
+        let pending = w.created.clone().expect("a leaf is pending");
+        assert_eq!(leaves(&mut w), before + 1);
+        // The delete is refused; the next create tick must delete the pending leaf, not orphan it.
+        let lock = held(&dir);
+        assert!(is_lock_timeout(&w.once(0, 5).expect_err("refused")));
+        lock.release();
+        assert_eq!(w.created.as_ref(), Some(&pending));
+        assert!(w.once(0, 6).expect("the pending leaf is deleted"));
+        assert!(
+            w.created.is_none(),
+            "nothing is pending, and nothing was made"
+        );
+        assert_eq!(leaves(&mut w), before, "the campaign did not grow");
+        // With nothing pending the same tick creates again.
+        assert!(w.once(0, 12).expect("a create"));
+        assert_eq!(leaves(&mut w), before + 1);
+    }
+
+    #[test]
+    fn an_opening_the_lock_refused_counts_its_retries_and_the_time_they_took() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let dir = root.path().join("campaign");
+        let spec = crate::generator::Spec {
+            nodes: 160,
+            history: 1,
+            seed: 9,
+        };
+        crate::generator::generate(&spec, &dir).expect("a campaign");
+        std::thread::sleep(Duration::from_secs(3));
+        let lock = held(&dir);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            lock.release();
+        });
+        let w = Writing::open_with(&dir, 0, Duration::from_millis(150)).expect("a writer");
+        release.join().expect("the release");
+        assert!(w.open_retries >= 1, "{}", w.open_retries);
+        assert!(w.open_retry_ns >= 150_000_000, "{}", w.open_retry_ns);
+        let quiet = Writing::open_with(&dir, 1, Duration::from_millis(150)).expect("a writer");
+        assert_eq!(quiet.open_retries, 0);
     }
 
     /// The campaign of a writer test, aged past the cache's racy window, and a writer on it whose

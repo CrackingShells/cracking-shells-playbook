@@ -246,6 +246,11 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
     if let Some(series) = &measured.series {
         println!("discard_s={}", measured.discard_s);
         println!("late_reads={}", series.late_reads);
+        println!("longest_first_read_ns={}", series.longest_first_read_ns);
+        if series.open_lock_retries > 0 || series.open_lock_retry_ns > 0 {
+            println!("open_lock_retries={}", series.open_lock_retries);
+            println!("open_lock_retry_ns={}", series.open_lock_retry_ns);
+        }
         for (second, reads) in series.reads.iter().enumerate() {
             let writes = series.writes.get(second).copied().unwrap_or(0);
             println!("second={second} reads={reads} writes={writes}");

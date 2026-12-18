@@ -293,6 +293,38 @@ def test_a_harness_row_is_not_engine_time_in_a_share():
     np.testing.assert_allclose(matrix.sum(axis=1), [10e6, 10e6])
 
 
+def test_the_gain_table_reports_the_harness_rows_as_rows_of_their_own_apart_from_the_shares():
+    """Known truth: a window cell whose writer waits 3 s for the lock before and 1.5 s after, with 30 writes
+    accepted before and 60 after and 140 slots missed on both sides. The per-stage table has a row for each
+    of those, with the medians of the runs (a count from `hits`, a time from `inclusive_ns`) and the ratio
+    before over after, while the shares see none of them."""
+    from rdm_analysis import gain_table
+
+    def side(lock_wait, accepted):
+        rows, stage_rows = [], []
+        for i in range(4):
+            r = run_row(i, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="off", processes=30, concurrent_writer=1)
+            rows.append(r)
+            rid = r["run_id"]
+            stage_rows += [
+                stage_row(rid, "span", "harness.writer_lock_wait", lock_wait),
+                dict(stage_row(rid, "span", "harness.writes_accepted", 0.0), hits=accepted),
+                dict(stage_row(rid, "span", "harness.write_slots_missed", 0.0), hits=140),
+                stage_row(rid, "span", "harness.window_overrun", 0.0),
+            ]
+        return dataset_of(rows, stage_rows)
+
+    before, after = side(3e9, 30), side(1.5e9, 60)
+    # the shares never see them
+    assert battery._span_matrix(before)[0].size == 0
+    by = {r.stage: r for r in gain_table.stage_gain_rows(before, after, B=200, seed=1)}
+    assert by["harness.writer_lock_wait"].median_baseline_ns == 3e9 and by["harness.writer_lock_wait"].median_redesign_ns == 1.5e9
+    assert by["harness.writer_lock_wait"].ratio == pytest.approx(2.0)
+    assert (by["harness.writes_accepted"].median_baseline_ns, by["harness.writes_accepted"].median_redesign_ns) == (30, 60)
+    assert by["harness.write_slots_missed"].ratio == pytest.approx(1.0)
+    assert "harness.window_overrun" not in by, "a stage that is 0 on both sides is on neither"
+
+
 def expected_cells(hosts):
     """cells_expected rows of the toy world: the SQ paths at five sizes, one SQ3 cell, one share cell."""
     rows = [{"host": h, "nodes": n, "history": 1, "path": p, "build_profile": "off"} for h in hosts for p in SQ_PATH_LIST for n in SIZES]

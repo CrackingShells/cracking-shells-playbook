@@ -273,24 +273,45 @@ def _stage_cells(ds: Dataset) -> dict[tuple, np.ndarray]:
     return {k: rows for k, rows in ds.cells().items() if k[4] == "on" and not _is_throughput(k[1])}
 
 
+def _harness_cells(ds: Dataset) -> dict[tuple, np.ndarray]:
+    """Cells of `ds` that carry `harness.*` rows: the windows, in the build without the profiler.
+
+    The harness rows do not depend on the profiler, and a window of the profiled build is a window with
+    the profiler's cost in it, so the unprofiled build is the one whose counts and times are read.
+    """
+    return {k: rows for k, rows in ds.cells().items() if k[4] == "off" and _is_throughput(k[1])}
+
+
 def stage_gain_rows(baseline: Dataset, redesign: Dataset, *, B: int = 10_000, seed: int = 0) -> list[StageGainRow]:
     """One row per profiled cell and span of either dataset: the bootstrap of `gain_ci`, per span name.
 
     The two datasets hold different runs, so each side is resampled on its own, exactly as for a whole run.
     A span seen on one side only, or with a median of 0 on either, is a row with a note and no ratio.
+
+    The `harness.*` rows (the writer's lock wait, the write latencies, the writes accepted, refused and
+    dropped, the window's overrun, the opening's retries) are rows of their own, one per window cell and
+    stage, read from the cells of the unprofiled build. They are not engine time and are in no share.
     """
     for ds in (baseline, redesign):
         if ds.stages is None:
             raise ValueError(f"{ds.dataset_id}: no stages table: the per-stage gain needs profiled runs")
-    sides = []
-    for ds in (baseline, redesign):
-        names, matrix = battery._span_matrix(ds)
-        sides.append((ds, {str(n): i for i, n in enumerate(names)}, matrix, _stage_cells(ds)))
-    (bds, bidx, bmat, bcells), (rds, ridx, rmat, rcells) = sides
     os_of: dict[str, str] = {}
     for ds in (baseline, redesign):
         for host in np.unique(ds.runs["host"]):
             os_of.setdefault(str(host), str(ds.runs["os"][ds.runs["host"] == host][0]))
+    rows: list[StageGainRow] = []
+    for harness, cells_of in ((False, _stage_cells), (True, _harness_cells)):
+        sides = []
+        for ds in (baseline, redesign):
+            names, matrix = battery._span_matrix(ds, harness=harness)
+            sides.append((ds, {str(n): i for i, n in enumerate(names)}, matrix, cells_of(ds)))
+        rows.extend(_stage_rows_of(sides, os_of, B=B, seed=seed))
+    return rows
+
+
+def _stage_rows_of(sides, os_of: dict[str, str], *, B: int, seed: int) -> list[StageGainRow]:
+    """The rows of one kind of stage (the engine's spans, or the harness's) of the two sides."""
+    (bds, bidx, bmat, bcells), (rds, ridx, rmat, rcells) = sides
     rows = []
     for key in sorted(set(bcells) | set(rcells)):
         host, path, nodes, history, _, location = key

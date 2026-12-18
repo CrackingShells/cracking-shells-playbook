@@ -901,6 +901,15 @@ fn every_run_is_a_row_and_every_kept_row_held_its_signature() {
         "the window is the measured one, a little over the 3 s asked: {window_ns}"
     );
     assert_eq!(window["wall_ns"], window["window_ns"]);
+    // The rate is the reads completed by the deadline over the nominal 3 s, not over the window
+    // as it ran (which a read past the deadline stretches).
+    let reads: f64 = window["reads_completed"].parse().expect("reads");
+    let rate: f64 = window["reads_per_s"].parse().expect("a rate");
+    assert!(
+        (reads / rate - 3.0).abs() < 1e-6,
+        "{reads} reads at {rate} a second is a window of {}",
+        reads / rate
+    );
 
     // The other two datasets belong to kept runs only, and the writer's wait is in the stages.
     let kept: BTreeSet<&str> = runs
@@ -2366,6 +2375,47 @@ fn a_window_whose_writers_do_not_all_open_gives_the_copy_back() {
             );
         } else {
             assert_eq!(row["excluded"], "0", "{row:?}");
+        }
+    }
+}
+
+/// A writer that fails in the middle of its window (`RDM_BENCH_FAULT_WRITER=<index>:window`, debug
+/// builds) has changed the copy: it says what it changed before it says it failed, the parent reads
+/// every writer, and the copy is given back, so the cells after it run. Before, `touched=` was
+/// printed only after a clean window and the matrix ended in `copy_dirty` (second verifier, round 3).
+#[cfg(debug_assertions)]
+#[test]
+fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("conc_procs_p30_w4", 160, 10),
+        ("tree_rev", 160, 10),
+        ("write_replace_process", 160, 10),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "2", "--window-s", "8"],
+        &[("RDM_BENCH_FAULT_WRITER", "1:window")],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(!stderr.contains("copy_dirty"), "{stderr}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 6, "{stderr}");
+    for row in &runs {
+        if row["path"] == "conc_procs_p30_w4" {
+            assert_eq!(row["excluded"], "1", "{row:?}");
+            assert!(
+                row["exclusion_reason"].contains("a fault injected into a write"),
+                "the writer says why it failed: {row:?}"
+            );
+        } else {
+            assert_eq!(row["excluded"], "0", "a cell after the failure: {row:?}");
+            assert_eq!(row["signature_ok"], "1", "{row:?}");
         }
     }
 }

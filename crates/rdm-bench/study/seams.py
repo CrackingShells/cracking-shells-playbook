@@ -81,6 +81,11 @@ HARNESS_STAGES = {
     "harness.write_latency_p50",
     "harness.write_latency_p99",
     "harness.write_latency_max",
+    # The window's own bookkeeping: how far it ran past its nominal length, what it was sized by,
+    # and the refusals of the writers' opening that were tried again.
+    "harness.window_overrun",
+    "harness.warmup_first_read_max",
+    "harness.open_lock_retries",
     # The engine's lock trace (`lock-trace` builds): the writer's longest lock wait, and what the
     # rebuild path did in the run. Counts in `hits`, no site and no track.
     "engine.writer_lock_wait_max",

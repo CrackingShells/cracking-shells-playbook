@@ -625,21 +625,41 @@ def _expected(expected: "Sequence[Mapping[str, str]] | str | Path | None") -> se
     }
 
 
-def _span_matrix(ds: Dataset) -> tuple[np.ndarray, np.ndarray]:
+HARNESS_COUNT_STAGES = frozenset(
+    {
+        "harness.writes_accepted",
+        "harness.writes_refused_lock_timeout",
+        "harness.write_slots_missed",
+        "harness.open_lock_retries",
+    }
+)
+"""The `harness.*` stages that count something: the count is in `hits` and `inclusive_ns` is 0. Every other
+`harness.*` stage is a time in `inclusive_ns` (the lock wait, a latency, the window's overrun)."""
+
+
+def _span_matrix(ds: Dataset, *, harness: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Stage names and a `(runs, stages)` matrix of the exclusive span time of each kept run.
 
-    The engine's spans only: a `harness.*` row is the harness's own count or timing of a window
-    (the lock wait of its writer, the writes its writer processes got), a measurement beside the
-    engine's time, and summed in it would count as engine time in a share.
+    By default the engine's spans only: a `harness.*` row is the harness's own count or timing of a
+    window (the lock wait of its writer, the writes its writer processes got), a measurement beside the
+    engine's time, and summed in it would count as engine time in a share. With `harness=True` the
+    matrix is of those rows only, one value per run: the count in `hits` for a count stage (see
+    `HARNESS_COUNT_STAGES`), else the time in `inclusive_ns`. Those are reported as rows of their own,
+    never as a share.
     """
     stages = ds.stages
-    spans = (stages["kind"] == "span") & ~np.char.startswith(stages["stage"].astype(str), "harness.")
+    is_harness = np.char.startswith(stages["stage"].astype(str), "harness.")
+    spans = (stages["kind"] == "span") & (is_harness if harness else ~is_harness)
     names, which = np.unique(stages["stage"][spans], return_inverse=True)
-    exclusive = stages["exclusive_ns"][spans]
-    if np.isnan(exclusive).any():
-        raise ValueError("stages: a span row has no exclusive_ns")
+    if harness:
+        counts = np.isin(stages["stage"][spans].astype(str), sorted(HARNESS_COUNT_STAGES))
+        value = np.where(counts, stages["hits"][spans].astype(float), stages["inclusive_ns"][spans])
+    else:
+        value = stages["exclusive_ns"][spans]
+    if np.isnan(value).any():
+        raise ValueError("stages: a span row has no " + ("value" if harness else "exclusive_ns"))
     matrix = np.zeros((ds.runs["run_id"].size, names.size))
-    np.add.at(matrix, (ds.stage_run[spans], which), exclusive)
+    np.add.at(matrix, (ds.stage_run[spans], which), value)
     return names, matrix
 
 

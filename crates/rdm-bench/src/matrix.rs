@@ -1917,7 +1917,6 @@ pub fn is_lab(host: &str) -> bool {
     matches!(host, "mac" | "dlb2" | "bicmsi")
 }
 
-/// The id of a run: the matrix, the session and the position in it.
 /// What a session child printed, split into one block for each cell it got to: the cells that
 /// finished end with `---`; the block of a cell it failed in is the tail, which has no `---`.
 fn split_blocks(text: &str) -> Vec<Block> {
@@ -1959,7 +1958,7 @@ fn cells_begun(blocks: &[Block], failed: bool, sent: usize) -> usize {
     let finished = blocks.iter().filter(|b| b.finished).count();
     (finished + 1).min(sent)
 }
-
+/// The id of a run: the matrix, the session and the position in it.
 fn run_id_of(matrix: &str, job: &Job) -> String {
     format!("{matrix}-{:05}-{:02}", job.session, job.pos)
 }
@@ -2417,7 +2416,9 @@ impl Matrix<'_> {
             row.reads_completed = Some(reads);
             row.late_reads = report.late_reads;
             row.window_ns = Some(window_ns);
-            row.reads_per_s = Some(to_f64(reads) / (window_ns / 1e9));
+            // The reads completed by the deadline over the nominal window: a straggling read that
+            // holds the window open must not lower the rate (it is the `harness.window_overrun` row).
+            row.reads_per_s = Some(crate::csv::reads_per_s(reads, report.nominal_window_ns()));
         }
         let stages = report.stage_rows(&row.run_id);
         let throughput = report.throughput_rows(&row.run_id);

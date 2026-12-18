@@ -842,6 +842,12 @@ pub struct Series {
     /// Slots of the writer processes' schedule (one write a second each) that went by while a write
     /// was still running, and were dropped rather than made up.
     pub write_slots_missed: u64,
+    /// The longest first read any reader of the window made when it opened, in ns: what the window's
+    /// length was sized by (0 for a fixed window).
+    pub longest_first_read_ns: u64,
+    /// Times the lock refused the writers' opening and it was tried again, and the time that took.
+    pub open_lock_retries: u64,
+    pub open_lock_retry_ns: u64,
 }
 
 /// The one struct behind every cell: a row of [`PATHS`] and the state of its run.
