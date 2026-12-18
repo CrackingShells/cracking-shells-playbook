@@ -1517,15 +1517,19 @@ fn print_touched(out: &mut impl io::Write, writing: &mut Writing) -> io::Result<
 
 /// A failure of a write made on purpose, for the test that holds the matrix to surviving a writer
 /// that fails in its window after it wrote: a debug build reads
-/// `RDM_BENCH_FAULT_WRITER=<index>:window` and fails that writer at its first write after the first.
+/// `RDM_BENCH_FAULT_WRITER=<index>:window` and fails that writer right after its first write was
+/// made, whatever the clock says. It was keyed on the writer's second slot, and a first write that
+/// ran through the window (a loaded host, the lock held by the other writers) closed the window
+/// before the second slot came: the fault never fired and the window ended clean.
 #[cfg(debug_assertions)]
-fn writer_fault(index: usize, tick: u64) -> io::Result<()> {
-    if tick >= 1
+fn writer_fault(index: usize, tick: u64, done: io::Result<bool>) -> io::Result<bool> {
+    let done = done?;
+    if tick == 0
         && std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:window"))
     {
         return Err(io::Error::other("a fault injected into a write"));
     }
-    Ok(())
+    Ok(done)
 }
 
 /// An end made on purpose, as soon as one write of the writer was accepted (the copy has changed and
@@ -1551,8 +1555,8 @@ const fn writer_dies(_: usize, _: &[(u64, bool)]) {}
 
 #[cfg(not(debug_assertions))]
 #[allow(clippy::unnecessary_wraps)]
-const fn writer_fault(_: usize, _: u64) -> io::Result<()> {
-    Ok(())
+fn writer_fault(_: usize, _: u64, done: io::Result<bool>) -> io::Result<bool> {
+    done
 }
 
 /// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
@@ -1606,7 +1610,7 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_loop(Instant::now(), seconds, |tick| {
                 let asked = Instant::now();
-                let result = writer_fault(index, tick).and_then(|()| writing.once(index, tick));
+                let result = writer_fault(index, tick, writing.once(index, tick));
                 let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 let outcome = outcome_of(result, ns, &mut outcomes);
                 writer_dies(index, &outcomes);
