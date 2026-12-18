@@ -1,0 +1,27 @@
+load_avg_1m=None
+calibration control_overhead at 500x1: 10 pairs, off 22.94 ns, on 67.78 ns per read, 1.00 span per read: span cost 44.8 ns (not gated; the cross-check models a span at 44 ns)
+negative control: write_refused_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 5, on first 7), k=20
+  median_ns on/off per pair: 0.9845 1.0243 0.9734 0.9997 0.9952 0.9819 0.9772 0.9855 1.0038 1.0135 1.0271 0.9791
+  overhead of the cell's median_ns: measured median -0.96%, 95% interval [-1.95%, +0.86%], line +3.00%
+  modelled overhead: 53.0 spans per op x 44.8 ns / off median 15587200 ns = +0.02%
+  whole-process wall (secondary, no line): median -0.27%
+    load_file                    track 0        12.0 per op           538 ns    0.00% of the off median
+    load_file.stat               track 1        12.0 per op           538 ns    0.00% of the off median
+    load_file.read               track 1        11.0 per op           493 ns    0.00% of the off median
+    load_file.digest             track 2        11.0 per op           493 ns    0.00% of the off median
+    store.run                    track 0         1.0 per op            45 ns    0.00% of the off median
+    lock.acquire                 track 1         1.0 per op            45 ns    0.00% of the off median
+  write_refused_batch_10_process: pass
+negative control: write_dryrun_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 7, on first 5), k=20
+  median_ns on/off per pair: 1.0138 1.0272 1.0832 1.0017 1.0178 1.0100 0.9727 1.0025 1.0162 1.0166 1.0537 1.0287
+  overhead of the cell's median_ns: measured median +1.64%, 95% interval [+0.63%, +2.80%], line +3.00%
+  modelled overhead: 52.0 spans per op x 44.8 ns / off median 15828100 ns = +0.01%
+  whole-process wall (secondary, no line): median +2.27%
+    load_file                    track 0        10.0 per op           448 ns    0.00% of the off median
+    load_file.stat               track 1        10.0 per op           448 ns    0.00% of the off median
+    load_file.read               track 1        10.0 per op           448 ns    0.00% of the off median
+    load_file.digest             track 2        10.0 per op           448 ns    0.00% of the off median
+    store.run                    track 0         1.0 per op            45 ns    0.00% of the off median
+    lock.acquire                 track 1         1.0 per op            45 ns    0.00% of the off median
+  write_dryrun_batch_10_process: pass
+RESULT pass

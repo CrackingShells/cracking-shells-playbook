@@ -1,0 +1,16 @@
+rdm-bench-678b4afc5a25-off.exe : rdm-bench: master of 16000 nodes, history 10
+At C:\Users\sshuser\wp5-run.ps1:13 char:1
++ & "$u\rdm-bench-$sha-off.exe" matrix @common --run-id off --out out_o ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (rdm-bench: mast...des, history 10:String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+rdm-bench: master of 1600 nodes, history 10
+projected 1h13 (10 cells, 30 runs; 0% of the seconds from E rows, 100% from A rows; 9 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 3s (this host: walk 6.1 us a file, copy 0.0 us a file)
+  conc_procs_p30_w4 16000x10: 3 runs, 1h13
+  9 cells have no row in the table and are not in the figure
+jobs=30 sessions=9 host=bicmsi build_profile=off failures=0 checkpoints=3 checkpoint_s=3.96
+projected 1h13 against actual 2h23 (wall clock, ratio 1.94)
+  concurrency: projected 4431.1 s, actual 8573.5 s

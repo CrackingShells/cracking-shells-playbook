@@ -1,0 +1,1 @@
+{"300": {"create_us": 833.8, "stat_us": 23.2, "read_us": 99.7, "write_tmp_then_replace_us": 1241.8}, "2000": {"create_us": 829.3, "stat_us": 23.6, "read_us": 103.2, "write_tmp_then_replace_us": 1352.0}, "16000": {"create_us": 5587.0, "stat_us": 226.7, "read_us": 838.0, "write_tmp_then_replace_us": 8107.7}}

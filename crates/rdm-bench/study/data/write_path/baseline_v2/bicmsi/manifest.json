@@ -1,0 +1,89 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C5",
+    "C8"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [
+    {
+      "date": "2026-12-18",
+      "stage": "measurement (write-path baseline, run version 2 of the concurrency cells with a writer) (bic-msi)",
+      "agreed_by": "the coordinator's brief bench_fix and its rounds 2 and 3, 2026-12-18; Eliott's agreement not recorded here",
+      "change": "run version 2 (harness 678b4afc5a25) of the cells whose harness semantics changed in the leaf bench_fix: conc_procs_p30_w4 (a writer refused after the engine's lock timeout is an outcome, stages harness.writes_accepted, harness.writes_refused_lock_timeout, harness.write_slots_missed, harness.write_latency_p50/p99/max, instead of failing the window; only calls to the engine are counted as writes; a create slot with a leaf pending deletes it) and the eight cells conc_threads_t{1,4,16,30}_w1 and conc_procs_p{1,4,16,30}_w1 (their one writer shares the schedule: one write a second, a slot a write ran through is dropped and counted in harness.write_slots_missed, not made up in a burst as before; they now also say the latency of each write). For every concurrency cell, reads_per_s is the reads completed by the deadline over the nominal window (its measured seconds), not over the window as it ran; a read that straggles past the deadline is the stage row harness.window_overrun. Earlier harness versions of these cells (baseline/ and the datasets under data/real, data/real_redesign) keep their own version and are never pooled with these rows. Superseded and never landed: harness 4d5af278a283 (refused writes counted as accepted writes of 0 ns), 1c0471c301ed (round 2: the in-process writers kept the old schedule and the rate was over the window as it ran).",
+      "reason": "On harness e6b4f0659015 conc_procs_p30_w4 failed at 1600 and 16000 x 10: a writer process's 5 s lock wait expired among 4 writers and 26 readers, which failed the window and stopped the matrix. The refusal is the engine's try-lock polling, not a harness artifact (the lock-trace probe), so it is the measured before of the fair lock. The w1 cells share the writer's schedule with it and so changed with it; the rate denominator changed for all concurrency cells because a straggling read had lowered the rate of a run that was not excluded.",
+      "effect_on_claim": "C5 (peak RSS of the 30 processes) and C8 (30 agents with writers) get a baseline. The w0 cells of the earlier datasets keep their rows; only their reads_per_s used the longer denominator and is not comparable to this version's."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "measurement of the Windows host at the round-4 harness",
+      "agreed_by": "the coordinator's brief bench_fix (Step B) and windows_profile, 2026-12-18; Eliott's agreement not recorded here",
+      "change": "The rows of this dataset were measured directly at harness 678b4afc5a25, the round-4 harness (harness_sha of every row), so no row has to be read under an older version. The test-only rounds that follow (a65f3c29, 87671502) change no product code path. The earlier full run of the host at 1c0471c301ed holds the old conc semantics and is not part of this dataset.",
+      "reason": "bic-msi was unreachable when the first Step B run was due, and the full run of 1c0471c3 predates the round-2 and round-3 fixes of the conc cells.",
+      "effect_on_claim": "C5 and C8 get their Windows baseline at run version 2; write_replace_process at 16000 x 10 (profile on) is the one cell with no counterpart on dlb2 and the Mac, kept for the windows_profile study."
+    }
+  ],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.concurrency.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678b4afc5a25",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built on the host from commit 678b4afc5a25 (branch task/rdm-write-path-bench_fix; RDM_BENCH_SHA=678b4afc5a25; rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = conc_procs_p30_w4 at 1600 and 16000 x 10 with profile on and off, the eight w1 cells at 16000 x 10 with profile off, and write_replace_process at 16000 x 10 with profile on (the stage split of a Windows write; no row of the dlb2 or Mac datasets), n = 3 (logs/grid_r3.csv), --accept-projection (the cells have no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), shipped by pack/unpack. Host: Windows 11 Pro, Intel i7-12700H, NTFS, CrowdStrike Falcon active (IT-managed, left as found), Windows Defender real-time protection off (av_state off). Started 2026-12-18 13:31 JST, ended 17:14 (3 h 43; projected 1 h 13 for the off matrix against 2 h 23 actual). Run version 2 of the concurrency cells with a writer: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version. The full run of this host at harness 1c0471c301ed (round 2; its conc rows keep the old schedule and the rate over the window as it ran) is superseded for these cells and is not in this dataset, never pooled with it. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678b4afc5a25",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built on the host from commit 678b4afc5a25 (branch task/rdm-write-path-bench_fix; RDM_BENCH_SHA=678b4afc5a25; rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = conc_procs_p30_w4 at 1600 and 16000 x 10 with profile on and off, the eight w1 cells at 16000 x 10 with profile off, and write_replace_process at 16000 x 10 with profile on (the stage split of a Windows write; no row of the dlb2 or Mac datasets), n = 3 (logs/grid_r3.csv), --accept-projection (the cells have no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), shipped by pack/unpack. Host: Windows 11 Pro, Intel i7-12700H, NTFS, CrowdStrike Falcon active (IT-managed, left as found), Windows Defender real-time protection off (av_state off). Started 2026-12-18 13:31 JST, ended 17:14 (3 h 43; projected 1 h 13 for the off matrix against 2 h 23 actual). Run version 2 of the concurrency cells with a writer: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version. The full run of this host at harness 1c0471c301ed (round 2; its conc rows keep the old schedule and the rate over the window as it ran) is superseded for these cells and is not in this dataset, never pooled with it. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "678b4afc5a25",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built on the host from commit 678b4afc5a25 (branch task/rdm-write-path-bench_fix; RDM_BENCH_SHA=678b4afc5a25; rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = conc_procs_p30_w4 at 1600 and 16000 x 10 with profile on and off, the eight w1 cells at 16000 x 10 with profile off, and write_replace_process at 16000 x 10 with profile on (the stage split of a Windows write; no row of the dlb2 or Mac datasets), n = 3 (logs/grid_r3.csv), --accept-projection (the cells have no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), shipped by pack/unpack. Host: Windows 11 Pro, Intel i7-12700H, NTFS, CrowdStrike Falcon active (IT-managed, left as found), Windows Defender real-time protection off (av_state off). Started 2026-12-18 13:31 JST, ended 17:14 (3 h 43; projected 1 h 13 for the off matrix against 2 h 23 actual). Run version 2 of the concurrency cells with a writer: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version. The full run of this host at harness 1c0471c301ed (round 2; its conc rows keep the old schedule and the rate over the window as it ran) is superseded for these cells and is not in this dataset, never pooled with it. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    }
+  ]
+}

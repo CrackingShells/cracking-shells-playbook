@@ -1517,15 +1517,33 @@ fn print_touched(out: &mut impl io::Write, writing: &mut Writing) -> io::Result<
 
 /// A failure of a write made on purpose, for the test that holds the matrix to surviving a writer
 /// that fails in its window after it wrote: a debug build reads
-/// `RDM_BENCH_FAULT_WRITER=<index>:window` and fails that writer at its first write after the first.
+/// `RDM_BENCH_FAULT_WRITER=<index>:window`. What is guaranteed: the writer's slot 0 asks the engine
+/// for its first write, and then fails with "a fault injected into a write" whatever the engine
+/// answered (accepted, refused for the lock's timeout, or another error); the slot is checked
+/// before the answer is looked at. Nothing is guaranteed about the other slots, and it is not
+/// guaranteed that the first write changed the copy (a refused one changes nothing). The fault was
+/// keyed on the second slot, and then on an answer that was not an error: a first write that ran
+/// through the window closed it before the second slot, and a refused first write skipped the fault,
+/// so the window ended clean and the test failed.
 #[cfg(debug_assertions)]
-fn writer_fault(index: usize, tick: u64) -> io::Result<()> {
-    if tick >= 1
-        && std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:window"))
-    {
+fn writer_fault(index: usize, tick: u64, done: io::Result<bool>) -> io::Result<bool> {
+    let fault = std::env::var("RDM_BENCH_FAULT_WRITER").unwrap_or_default();
+    fault_at_first_slot(&fault, index, tick, done)
+}
+
+/// [`writer_fault`] on the value of the variable, so that a test can hold it without the process
+/// environment.
+#[cfg(debug_assertions)]
+fn fault_at_first_slot(
+    fault: &str,
+    index: usize,
+    tick: u64,
+    done: io::Result<bool>,
+) -> io::Result<bool> {
+    if tick == 0 && fault == format!("{index}:window") {
         return Err(io::Error::other("a fault injected into a write"));
     }
-    Ok(())
+    done
 }
 
 /// An end made on purpose, as soon as one write of the writer was accepted (the copy has changed and
@@ -1551,8 +1569,8 @@ const fn writer_dies(_: usize, _: &[(u64, bool)]) {}
 
 #[cfg(not(debug_assertions))]
 #[allow(clippy::unnecessary_wraps)]
-const fn writer_fault(_: usize, _: u64) -> io::Result<()> {
-    Ok(())
+fn writer_fault(_: usize, _: u64, done: io::Result<bool>) -> io::Result<bool> {
+    done
 }
 
 /// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
@@ -1606,7 +1624,7 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_loop(Instant::now(), seconds, |tick| {
                 let asked = Instant::now();
-                let result = writer_fault(index, tick).and_then(|()| writing.once(index, tick));
+                let result = writer_fault(index, tick, writing.once(index, tick));
                 let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 let outcome = outcome_of(result, ns, &mut outcomes);
                 writer_dies(index, &outcomes);
@@ -1681,6 +1699,43 @@ mod tests {
             name,
             &NodeId::parse("n_pppppppp").expect("an id"),
         )
+    }
+
+    /// The window fault fires at slot 0 whatever the first write's answer, and only there and only
+    /// for the writer named: a refused first write (the lock's timeout) used to skip it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_window_fault_fires_at_slot_0_whatever_the_first_write_answered() {
+        use rdm_schema::error::StoreError;
+        let says = |r: io::Result<bool>| r.expect_err("the fault").to_string();
+        let fault = "a fault injected into a write";
+        let refused = || Err(store_error(StoreError::Locked { holder: None }));
+        assert_eq!(says(fault_at_first_slot("1:window", 1, 0, Ok(true))), fault);
+        assert_eq!(
+            says(fault_at_first_slot("1:window", 1, 0, Ok(false))),
+            fault
+        );
+        assert_eq!(
+            says(fault_at_first_slot("1:window", 1, 0, refused())),
+            fault
+        );
+        assert_eq!(
+            says(fault_at_first_slot(
+                "1:window",
+                1,
+                0,
+                Err(io::Error::other("disk"))
+            )),
+            fault
+        );
+        // not at another slot (the answer goes through), not for another writer, not for another fault
+        assert!(fault_at_first_slot("1:window", 1, 1, Ok(true)).is_ok_and(|a| a));
+        assert!(is_lock_timeout(
+            &fault_at_first_slot("1:window", 1, 1, refused()).expect_err("the refusal")
+        ));
+        assert!(fault_at_first_slot("1:window", 2, 0, Ok(true)).is_ok());
+        assert!(fault_at_first_slot("1:die", 1, 0, Ok(true)).is_ok());
+        assert!(fault_at_first_slot("", 1, 0, Ok(true)).is_ok());
     }
 
     #[test]

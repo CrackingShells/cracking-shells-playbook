@@ -1,0 +1,2 @@
+# dlb2 (Linux 7.0.0-42), round 2: 300/2000/16000 files of 10 KB in a directory; median of 200 operations, microseconds. Re-measured; the round-1 dlb2 figures were not saved.
+{"300": {"create_us": 25.0, "stat_us": 2.6, "read_us": 9.4, "write_tmp_then_replace_us": 54.5}, "2000": {"create_us": 21.6, "stat_us": 2.2, "read_us": 8.3, "write_tmp_then_replace_us": 50.5}, "16000": {"create_us": 21.4, "stat_us": 2.1, "read_us": 8.1, "write_tmp_then_replace_us": 49.5}}

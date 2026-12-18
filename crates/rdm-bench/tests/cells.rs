@@ -2383,6 +2383,9 @@ fn a_window_whose_writers_do_not_all_open_gives_the_copy_back() {
 /// builds) has changed the copy: it says what it changed before it says it failed, the parent reads
 /// every writer, and the copy is given back, so the cells after it run. Before, `touched=` was
 /// printed only after a clean window and the matrix ended in `copy_dirty` (second verifier, round 3).
+/// The fault is keyed on the writer's first write, not on a slot of the clock, and the window is one
+/// second, so the first write is also the only slot: a fault keyed on the second slot never fires
+/// here, as it never fired on a loaded Windows runner whose first write ran through the window.
 #[cfg(debug_assertions)]
 #[test]
 fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
@@ -2399,7 +2402,7 @@ fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
         this_host(),
         &grid,
         &out,
-        &["--runs", "2", "--window-s", "8"],
+        &["--runs", "2", "--window-s", "1"],
         &[("RDM_BENCH_FAULT_WRITER", "1:window")],
     );
     let stderr = String::from_utf8_lossy(&ran.stderr);
