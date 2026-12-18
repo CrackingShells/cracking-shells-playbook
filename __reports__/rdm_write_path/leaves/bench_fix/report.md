@@ -1,14 +1,40 @@
 # bench_fix: the harness corrections the baseline asked for
 
-Head `1c0471c301ed` on `task/rdm-write-path-bench_fix`. Mac and dlb2 reruns are recorded; the bic-msi run is pending and will be appended under "bic-msi". This is round 2: the first version 2 (harness `4d5af278a283`) counted refused writes as accepted ones and is replaced, not added to.
+Code head `eb65fd1079a6` on `task/rdm-write-path-bench_fix` (round 3; the data commit above it only adds files under `baseline_v2/` and this report). Mac and dlb2 are re-measured at that version; the bic-msi Step B is pending (see "bic-msi"). Rounds 1 and 2 are replaced, not added to: `baseline_v2/` holds harness `eb65fd1079a6` only. Harness `4d5af278a283` (refused writes counted as accepted writes) and `1c0471c301ed` (round 2) never landed.
 
 ## What it means for the next step
 
-`conc_procs_p30_w4` completes at 1600 x 10 and 16000 x 10 on the Mac and on dlb2 (3 of 3 runs valid per size and build), and says what the writers got, counting only the writes they made. **The engine's write lock is unfair under 4 writers and 26 readers. At 16000 x 10 each of the 4 writers is offered one write a second for 30 s or more, and the window ends with 6 to 13 accepted writes, 13 to 17 refused after the lock timeout, and about 115 of the 120 offered slots dropped because a write ran through them.** That is the measured "before" for phase B's `fair_lock`, to be read against this same schedule: one write a second per writer, a slot a write ran through is dropped and counted (`harness.write_slots_missed`), never made up. The peak RSS of the 30 processes (C5) is 1.6 to 1.7 GB at 16000 x 10 and 0.18 to 0.21 GB at 1600 x 10.
+The baseline for `fair_lock` is a measurement of one cell and its eight siblings, at one harness version, and it says two things about the engine, not about the harness.
 
-The first version 2 reported 70 to 140 writes accepted per window. It was wrong: a refused create left no id, the delete tick that followed returned without calling the engine, and both were recorded as accepted writes of about 0 ns. Do not use it.
+1. **Under 4 writers and 26 readers at 16000 x 10 the engine's write lock is unfair.** Each of the 4 writers is offered one write a second for 35 s (140 slots); the window ends with 5 to 7 writes accepted on the Mac and 11 to 14 on dlb2, 12 to 16 refused after the 5 s lock timeout, and 113 to 120 slots dropped because a write ran through them. At 1600 x 10 dlb2 refuses nothing (105 to 110 accepted); the Mac refuses 4 to 10.
+2. **At 16000 x 10 on the Mac a read can outlast the window by 8 to 23 s** (`harness.window_overrun`; dlb2 none). The window is 35 s offered; the readers' last read finished up to 23 s after the deadline. bic-msi's single-cell rerun ran a 689 s window: this is the same effect, 30 times larger. It is not the sizing rule (below). A read that long is a read that rebuilds the snapshot behind the writers, and it is a finding for the engine phases, not noise: `reads_per_s` now counts the reads completed by the deadline over the nominal window, so it is no longer lowered by the straggle, and the straggle is its own row.
 
-The other write-path cells keep their baseline rows (harness `e6b4f0659015`): the engine is untouched except `CountingFs`, which only the harness uses. The new rows are run version 2, read per `harness_sha` and never pooled. The mix of writes is the six kinds in turn by slot; once writes are refused or slots dropped it is no longer a strict cycle.
+## The 689 s window of bic-msi
+
+The single-cell rerun's data was deleted when the full run started, so the answer is read from what was kept: 4 accepted + 16 refused + 120 slots missed = 140 slots, which is 4 writers x 35 s. The writers ran the nominal 35 s window; the window was not lengthened by the sizing rule (that would have offered 4 x 800 slots). The other 650 s is a reader that did not return: a straggling read. The sizing rule is also not near its cap in any cell measured here: the longest first read of a reader at open is 0.4 to 1.0 ms (`harness.warmup_first_read_max`, 36 of 36 runs on each host), because readers open the published snapshot, so `window_seconds` returns the 30 s minimum measured part everywhere in this grid. No cap or median is added: nothing in the data calls for it. The new row `harness.warmup_first_read_max` records what each window was sized by, so the claim stays checkable; the bic-msi Step B rerun records the window, its overrun and the first reads.
+
+## What changed in this round (3), and the cells it touches
+
+| # | Change | Guard (red under the mutant named) |
+|:--|:--|:--|
+| 1 | A writer that fails mid-window prints what it changed (`touched=`) and then `error=<why>` and `end`; `Writers::finish` reads every writer and returns them all with the first failure; the parent journals everything it read, whatever the outcome. | `a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on` (new `RDM_BENCH_FAULT_WRITER=<i>:window`); red when the error path does not print `touched=`, and red when `finish` stops at the first failure |
+| 2 | The closure's mapping is `outcome_of`: no engine call means no outcome and no line, a lock timeout a refused outcome, success an accepted one. | `a_write_that_made_no_call_leaves_no_outcome_and_a_timeout_is_a_refused_one`; red under `Ok(false) => { push; Some(true) }` |
+| 3 | `reads_per_s` = reads completed by the deadline / the nominal window (`csv::reads_per_s`, `Report::nominal_window_ns`); `harness.window_overrun` (inclusive_ns = measured - nominal) is written for every window; `harness.warmup_first_read_max` records what a window was sized by. | `the_rate_of_a_window_is_...`, `a_window_that_ran_long_says_by_how_much_...` (csv), and the matrix guard `every_run_is_a_row_...` (reads / rate = 3 s); red when `matrix.rs` divides by `wall_ns` |
+| 4 | `battery._span_matrix` keeps `harness.*` out of the shares; the per-stage gain table (`gain_table.stage_gain_rows`) reports them as rows of their own (counts from `hits`, times from `inclusive_ns`), from the unprofiled build of the window cells. | `test_the_gain_table_reports_the_harness_rows_as_rows_of_their_own_apart_from_the_shares` (TypeError on the old `_span_matrix`) |
+| 5 | The in-process writer (threads cells and `conc_procs_*_w1`) keeps its slots missed and the latency of its writes, like the writer processes: `write_loop_at` times each call. | the `write_slots_missed`/latency rows of the `_w1` cells in `baseline_v2` (0 and p50 0.07 to 0.9 s) |
+| 6 | A create slot finds its last leaf still pending (its delete was refused or has not come): it deletes it and creates nothing. | `a_create_tick_with_a_leaf_pending_deletes_it_and_makes_no_new_one`; red when the arm is off |
+| 7 | `harness.open_lock_retries`: hits are the refusals of a writer's opening that were tried again, inclusive_ns the time spent. Written only when there was one. | `an_opening_the_lock_refused_counts_its_retries_and_the_time_they_took`; red when the count is not incremented. No run of this baseline retried: the row is absent in all 36 runs on each host. |
+| 8 | `split_blocks` moved back under its own doc comment; the report said 120 slots, a 35 s window offers 140 for 4 writers. | cosmetic |
+
+**Cells whose semantics changed in this leaf.** Read per `harness_sha`, never pooled across versions:
+
+| Cells | What changed | Re-measured in `baseline_v2` |
+|:--|:--|:--|
+| `conc_procs_p30_w4` | refusals are outcomes; only engine calls are writes; one write a second per writer, dropped slots counted; a pending leaf is deleted at the create slot; rate over the nominal window | Mac, dlb2: 1600 and 16000 x 10, profile on and off, n = 3 |
+| `conc_threads_t{1,4,16,30}_w1`, `conc_procs_p{1,4,16,30}_w1` (8 cells) | their one writer shares `write_loop`: after a late write the next goes to the first slot after now, slots a write ran through are dropped and counted (before: made up in a burst); they now record slots missed and write latency; rate over the nominal window | Mac, dlb2: 16000 x 10, profile off (the grid of `data/real`), n = 3 |
+| the 8 `_w0` cells (`conc_threads_t*_w0`, `conc_procs_p*_w0`) | no writer, so nothing offered changed; only `reads_per_s` counts over the nominal window | **not re-measured**: their rows in `data/real` divide by the measured window, which a straggling read stretches (a run is not excluded for it); recompute from `throughput.csv`, or read `reads_completed` / the nominal seconds, rather than `reads_per_s` |
+
+The CountingFs counting of `rename_new` (round 1, point 1) changes the call counts of the write cells that rename; it is the engine's `fs/counting.rs`, which only the harness uses, and the write-path baseline `baseline/` holds those cells at harness `e6b4f0659015` (unchanged by this round).
 
 ## The points
 
@@ -33,58 +59,76 @@ The campaign-shared `dictionary.stages.json` has extended description text for t
 
 A `lock-trace` build at 1600 x 10 (removed, not committed). The four writers queue on their first write (1.3, 2.3, 3.3 and 4.5 s), so the lock is served in series; each write holds the Writer lock once (longest hold 0.89 s); readers never take the Writer lock. One writer was refused after exactly 5.003 s while three others were served repeatedly: unfair try-lock polling with backoff in the engine (`lock.rs`, `acquire_as`). It is not a bench artifact.
 
-## Rerun, Mac and dlb2 (n = 3 per size and build; profile on and off)
+## Rerun, Mac and dlb2 (n = 3 per size and build; harness `eb65fd1079a6`)
 
-Data: `crates/rdm-bench/study/data/write_path/baseline_v2/{mac,dlb2}/`, grid `logs/grid_conc.csv`, harness `1c0471c301ed`. `--accept-projection` (the cell has no price in the cost table). Columns: `acc` accepted, `ref` refused after the lock timeout, `missed` dropped slots, latencies in ms (a refused write's latency includes the work before the lock and the load of the host, so it is not 5 s).
+Data: `crates/rdm-bench/study/data/write_path/baseline_v2/{mac,dlb2}/`, grid `logs/grid_r3.csv` (12 cells: `conc_procs_p30_w4` at 1600 and 16000 x 10 on and off, the 8 `_w1` cells at 16000 x 10 off), `--accept-projection` (no row in the cost table), 36 runs a host, none excluded. Mac 10:31 to 11:05 JST (34 min), dlb2 10:32 to 10:57 (24 min). Ranges are over the 3 runs; times in seconds. Peak RSS of the in-process cells is the process's, of the process cells the largest reader's.
 
-Mac:
 
-```
-on 16000 on-00000-00 excl 0 rps 10754.7 rss_MB 1673 acc 8 ref 15 missed 117 p50/p99/max ms [5006, 20287, 20287]
-on 16000 on-00001-00 excl 0 rps 18393.4 rss_MB 1684 acc 9 ref 15 missed 116 p50/p99/max ms [5008, 10752, 10752]
-on 1600 on-00002-00 excl 0 rps 28189.6 rss_MB 179 acc 31 ref 6 missed 103 p50/p99/max ms [2950, 6162, 6162]
-on 16000 on-00003-00 excl 0 rps 19657.8 rss_MB 1650 acc 7 ref 16 missed 117 p50/p99/max ms [5006, 11267, 11267]
-on 1600 on-00004-00 excl 0 rps 26826.1 rss_MB 183 acc 44 ref 2 missed 94 p50/p99/max ms [2082, 5630, 5630]
-on 1600 on-00005-00 excl 0 rps 27881.9 rss_MB 179 acc 31 ref 8 missed 101 p50/p99/max ms [2548, 5862, 5862]
-off 16000 off-00000-00 excl 0 rps 15580.8 rss_MB 1646 acc 6 ref 17 missed 117 p50/p99/max ms [5007, 11892, 11892]
-off 16000 off-00001-00 excl 0 rps 20576.7 rss_MB 1650 acc 9 ref 16 missed 115 p50/p99/max ms [5006, 9428, 9428]
-off 1600 off-00002-00 excl 0 rps 29599.5 rss_MB 180 acc 32 ref 6 missed 101 p50/p99/max ms [2748, 5162, 5162]
-off 16000 off-00003-00 excl 0 rps 11148.0 rss_MB 1739 acc 7 ref 15 missed 118 p50/p99/max ms [5008, 10212, 10212]
-off 1600 off-00004-00 excl 0 rps 23141.9 rss_MB 214 acc 40 ref 5 missed 93 p50/p99/max ms [2021, 5963, 5963]
-off 1600 off-00005-00 excl 0 rps 27386.9 rss_MB 180 acc 30 ref 6 missed 103 p50/p99/max ms [3046, 6173, 6173]
-```
+mac
 
-dlb2:
+| cell | size | build | n | reads/s (median) | window overrun s | accepted | refused | missed | write p50 s | write p99 s | peak RSS GB |
+|:--|:--|:--|--:|--:|:--|:--|:--|:--|:--|:--|--:|
+| procs_p30_w4 | 1600 | off | 3 | 30539 | 0.0-0.0 | 16-24 | 7-10 | 109-113 | 4.41-5.00 | 6.9-7.5 | 0.18-0.20 |
+| procs_p30_w4 | 1600 | on | 3 | 28171 | 0.0-0.2 | 25-38 | 4-6 | 96-108 | 2.38-4.63 | 6.2-6.5 | 0.18-0.21 |
+| procs_p30_w4 | 16000 | off | 3 | 15221 | 19.1-22.6 | 5-7 | 15-16 | 117-119 | 5.00-5.01 | 15.5-17.0 | 1.62-1.63 |
+| procs_p30_w4 | 16000 | on | 3 | 13164 | 8.4-17.3 | 5-6 | 15-16 | 118-120 | 5.00-5.00 | 13.2-21.5 | 1.63-1.64 |
+| procs_p16_w1 | 16000 | off | 3 | 21552 | 0.0-0.0 | 35 | 0 | 0 | 0.35-0.47 | 0.5-0.9 | 0.01-0.01 |
+| procs_p1_w1 | 16000 | off | 3 | 31664 | 0.0-0.0 | 35 | 0 | 0 | 0.18-0.19 | 0.2-0.2 | 0.01-0.01 |
+| procs_p30_w1 | 16000 | off | 3 | 22218 | 0.0-0.0 | 27-31 | 0 | 4-8 | 0.76-0.93 | 1.3-1.6 | 0.01-0.01 |
+| procs_p4_w1 | 16000 | off | 3 | 55593 | 0.0-0.0 | 35 | 0 | 0 | 0.19-0.19 | 0.2-0.3 | 0.01-0.01 |
+| threads_t16_w1 | 16000 | off | 3 | 241145 | 0.0-0.0 | 35 | 0 | 0 | 0.18-0.19 | 0.6-0.8 | 1.21-1.76 |
+| threads_t1_w1 | 16000 | off | 3 | 532663 | 0.0-0.0 | 35 | 0 | 0 | 0.18-0.19 | 0.5-0.6 | 1.76-1.78 |
+| threads_t30_w1 | 16000 | off | 3 | 244595 | 0.0-0.0 | 35 | 0 | 0 | 0.18-0.19 | 0.5-0.7 | 1.65-1.77 |
+| threads_t4_w1 | 16000 | off | 3 | 269157 | 0.0-0.0 | 35 | 0 | 0 | 0.18-0.19 | 0.5-0.6 | 1.21-1.78 |
 
-```
-on 16000 on-00000-00 excl 0 rps 229150. rss_MB 1598 acc 12 ref 14 missed 114 p50/p99/max ms [5000, 7665, 7665]
-on 1600 on-00001-00 excl 0 rps 311473. rss_MB 179 acc 108 ref 0 missed 28 p50/p99/max ms [811, 1426, 1546]
-on 16000 on-00002-00 excl 0 rps 282112. rss_MB 1598 acc 12 ref 14 missed 114 p50/p99/max ms [5000, 7485, 7485]
-on 16000 on-00003-00 excl 0 rps 150643. rss_MB 1653 acc 13 ref 13 missed 114 p50/p99/max ms [5000, 8348, 8348]
-on 1600 on-00004-00 excl 0 rps 315237. rss_MB 179 acc 110 ref 0 missed 27 p50/p99/max ms [746, 1467, 1929]
-on 1600 on-00005-00 excl 0 rps 316558. rss_MB 179 acc 108 ref 0 missed 30 p50/p99/max ms [760, 1911, 1915]
-off 16000 off-00000-00 excl 0 rps 210067. rss_MB 1653 acc 13 ref 14 missed 113 p50/p99/max ms [5000, 7551, 7551]
-off 1600 off-00001-00 excl 0 rps 316514. rss_MB 179 acc 108 ref 0 missed 30 p50/p99/max ms [757, 1859, 1913]
-off 16000 off-00002-00 excl 0 rps 187401. rss_MB 1598 acc 13 ref 13 missed 114 p50/p99/max ms [5000, 8348, 8348]
-off 16000 off-00003-00 excl 0 rps 207568. rss_MB 1653 acc 12 ref 14 missed 114 p50/p99/max ms [5000, 7617, 7617]
-off 1600 off-00004-00 excl 0 rps 291226. rss_MB 179 acc 112 ref 0 missed 25 p50/p99/max ms [732, 1458, 2174]
-off 1600 off-00005-00 excl 0 rps 320308. rss_MB 179 acc 107 ref 0 missed 30 p50/p99/max ms [812, 1562, 1631]
-```
+dlb2
 
-## Gates
+| cell | size | build | n | reads/s (median) | window overrun s | accepted | refused | missed | write p50 s | write p99 s | peak RSS GB |
+|:--|:--|:--|--:|--:|:--|:--|:--|:--|:--|:--|--:|
+| procs_p30_w4 | 1600 | off | 3 | 318131 | 0.0-0.2 | 105-110 | 0 | 26-32 | 0.72-0.82 | 1.6-1.9 | 0.18-0.18 |
+| procs_p30_w4 | 1600 | on | 3 | 311736 | 0.0-0.3 | 107-109 | 0 | 28-30 | 0.75-0.82 | 1.4-1.9 | 0.18-0.18 |
+| procs_p30_w4 | 16000 | off | 3 | 243297 | 0.0-0.0 | 12-13 | 13-14 | 113-115 | 5.00-5.00 | 7.4-7.9 | 1.56-1.56 |
+| procs_p30_w4 | 16000 | on | 3 | 246006 | 0.0-0.0 | 11-14 | 12-15 | 114 | 5.00-5.00 | 7.8-9.8 | 1.56-1.56 |
+| procs_p16_w1 | 16000 | off | 3 | 328060 | 0.0-0.0 | 35 | 0 | 0 | 0.12-0.12 | 0.1-0.2 | 1.08-1.26 |
+| procs_p1_w1 | 16000 | off | 3 | 30961 | 0.0-0.0 | 35 | 0 | 0 | 0.09-0.09 | 0.1-0.2 | 1.08-1.08 |
+| procs_p30_w1 | 16000 | off | 3 | 348972 | 0.0-0.0 | 35 | 0 | 0 | 0.22-0.24 | 0.3-0.4 | 1.56-1.56 |
+| procs_p4_w1 | 16000 | off | 3 | 107530 | 0.0-0.0 | 35 | 0 | 0 | 0.09-0.10 | 0.1-0.2 | 1.26-1.56 |
+| threads_t16_w1 | 16000 | off | 3 | 1119139 | 0.0-0.0 | 35 | 0 | 0 | 0.07-0.07 | 0.6-0.7 | 1.14-1.87 |
+| threads_t1_w1 | 16000 | off | 3 | 4390832 | 0.0-0.0 | 35 | 0 | 0 | 0.09-0.09 | 0.6-0.7 | 1.83-1.87 |
+| threads_t30_w1 | 16000 | off | 3 | 382844 | 0.0-0.0 | 35 | 0 | 0 | 0.10-0.10 | 0.6-0.7 | 1.68-1.87 |
+| threads_t4_w1 | 16000 | off | 3 | 1742259 | 0.0-0.0 | 35 | 0 | 0 | 0.07-0.07 | 0.6-0.6 | 1.14-1.68 |
+
+
+The Mac and dlb2 rates of the `_w1` cells are the reads completed by the deadline over 30 s; load was recorded per run (covariate, no idle gate).
+
+## Gates (round 3, Mac)
 
 | Gate | Result |
 |:--|:--|
-| `cargo fmt --check`; `clippy --workspace --all-targets --locked -D warnings` (default and `rdm-bench/profile`); `clippy -p rdm-bench --release`; `cargo +1.88 check --workspace` | clean |
-| `cargo test --workspace --locked` on the head rebased onto `c0d15642` (Mac) | 314 passed, 0 failed (the refusal-oracle fix is in) |
-| `cargo test -p rdm-bench --test cells` (bic-msi, Windows, round 1 head) | 43 passed |
-| analysis `tests/test_battery.py` | 68 passed. The rest of `analysis/tests` has 23 failures and 30 errors that are the same on the old `battery.py` (5 `test_gain`, 2 `test_write_truth` identical before and after my change; the others need data this checkout does not carry): outside this leaf |
+| `cargo fmt --check`; `clippy --workspace --all-targets --locked -D warnings` (default and `rdm-bench/profile`); `clippy -p rdm-bench --release` | clean |
+| `cargo test --workspace --locked --no-fail-fast` (Mac) | 320 passed, 0 failed, rc 0 |
+| analysis suite `uv run pytest` equivalent (`python3 -m pytest tests`), all of `analysis/tests` | 166 passed (it was 23 failed and 30 errors before `analysis_fix` merged) |
 | `test_budget.py` | 13 passed |
-| `study_contract.py check baseline_v2/{mac,dlb2}/manifest.json` | schema, provenance and evolution log fine; the two outcomes `median_ns` and `p95_ns` are reported missing because the run version holds only the conc cell |
-| `check_coverage.py --cells logs/grid_conc.csv --runs 3` | `expected=4 rows=12 problems=0` (mac, dlb2) |
-| `seams.py --negative-control` (write_replace_process, write_batch_10_process; line +3 %) | mac pass (-0.86 % [-3.29, +1.89], +0.92 % [-2.13, +2.58]); dlb2 pass (+0.84 % [+0.33, +1.98], +0.62 % [+0.10, +0.86]) |
+| `hygiene.py bench_cells --skip ownership` (ownership is the coordinator's entry) with the new `analysis` check | `hygiene ok`, 66 s: dependencies, clippy, markers, python, filenames, analysis |
+| `study_contract.py check baseline_v2/{mac,dlb2}/manifest.json` | the two outcomes `median_ns` and `p95_ns` reported missing (the run version holds window cells only); no other problem |
+| `check_coverage.py --cells logs/grid_r3.csv --runs 3` | `expected=12 rows=36 problems=0` (mac, dlb2) |
+| `seams.py --negative-control` (write_replace_process, write_batch_10_process; line +3 %) | mac pass (-1.78 % [-10.63, +2.87], -0.57 % [-3.04, +1.19]); dlb2 pass (+0.22 % [-0.82, +1.45], +0.34 % [-1.55, +1.57]) |
 
-## Mutants (each red on the guard named)
+`cargo +1.88 check --workspace` was clean at round 2 and this round adds no dependency or language feature; not rerun.
+
+## Mutants round 3 (each red on the guard named)
+
+| Mutation | Caught by |
+|:--|:--|
+| `Ok(false) => { outcomes.push; Some(true) }` in `outcome_of` (the surviving mutant of the verifier) | `a_write_that_made_no_call_...` |
+| the error path of a writer does not print `touched=` | `a_writer_that_fails_mid_window_...` |
+| `Writers::finish` stops at the first failure | `a_writer_that_fails_mid_window_...` |
+| the create arm for a pending leaf is off | `a_create_tick_with_a_leaf_pending_...` |
+| the opening's retries are not counted | `an_opening_the_lock_refused_counts_...` |
+| `matrix.rs` divides the reads by `wall_ns` | `every_run_is_a_row_and_every_kept_row_held_its_signature` |
+| `_span_matrix` without the `harness=` option (old code) | the new gain-table test (TypeError) |
+
+## Rounds 1 and 2: mutants
 
 | Mutation | Caught by |
 |:--|:--|
@@ -101,8 +145,8 @@ off 1600 off-00005-00 excl 0 rps 320308. rss_MB 179 acc 107 ref 0 missed 30 p50/
 
 ## Files touched
 
-`crates/rdm-engine/src/fs/counting.rs`, `crates/rdm-bench/src/{main.rs,matrix.rs,csv.rs}`, `crates/rdm-bench/src/cells/{mod.rs,concurrency.rs}`, `crates/rdm-bench/tests/cells.rs`, `crates/rdm-bench/study/{seams.py,check_coverage.py,test_budget.py,dictionary.stages.json}`, `crates/rdm-bench/analysis/rdm_analysis/battery.py`, `crates/rdm-bench/analysis/tests/test_battery.py`, `crates/rdm-bench/study/data/write_path/baseline_v2/`, and this report.
+`crates/rdm-engine/src/fs/counting.rs`, `crates/rdm-bench/src/{main.rs,matrix.rs,csv.rs}`, `crates/rdm-bench/src/cells/{mod.rs,concurrency.rs}`, `crates/rdm-bench/tests/cells.rs`, `crates/rdm-bench/study/{seams.py,check_coverage.py,test_budget.py,dictionary.json,dictionary.stages.json}`, `crates/rdm-bench/analysis/rdm_analysis/{battery.py,gain_table.py}`, `crates/rdm-bench/analysis/tests/test_battery.py`, `crates/rdm-bench/study/data/write_path/baseline_v2/`, and this report.
 
 ## bic-msi
 
-Pending: the full baseline at `1c0471c301ed`, both builds, running detached (`C:\Users\sshuser\wp-run`, `run.exit`). A first attempt at `4d5af278a283` ran 12 cells in the on matrix (the 12 probe cells at 1600 x 10 that the host's cap allows: the grid was as intended) and stopped in the off matrix on the writers' opening at 16000 x 10 (point B); it is discarded.
+Pending (Step B). The full baseline at `1c0471c301ed` is running detached (`C:\Users\sshuser\wp-run`, `run.exit`, started 09:46:49 JST, projected end about 14:25 JST); its non-concurrency cells stay valid. When it lands: gates on Windows at the round-3 head, the `write_replace_process` stage split, the CVs, seams control (exercises `remove_tree`), then the nine cells above and conc at harness `eb65fd1079a6` (recording the window, the overrun and the first reads), and cleanup of the host. The first attempt at `4d5af278a283` ran 12 cells in the on matrix and stopped in the off matrix on the writers' opening (round 2, point B); it is discarded.
