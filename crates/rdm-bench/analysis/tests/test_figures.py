@@ -63,7 +63,7 @@ def scope(figure):
         host, path, nodes, history, build = cell
         if figure == "loglog" and build == "off" and path in LOGLOG_PATHS:
             out.append(cell)
-        elif figure == "throughput" and build == "off" and path.startswith("conc_"):
+        elif figure == "throughput" and build == "off" and path.startswith("conc_") and path.endswith(("_w0", "_w1")):  # SQ3's windows; the 4-writer one is the write path's
             out.append(cell)
         elif figure == "shares" and build == "on" and nodes == "16000" and not path.startswith(("control", "ceiling")):
             out.append(cell)

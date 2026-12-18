@@ -73,7 +73,8 @@ DATASETS = {
     "simulated-robust": "manifest.sim_robust.json",
     "pilot": "data/pilot/manifest.json",
 }
-_CONC = re.compile(r"conc_(threads_t|procs_p)(\d+)_w(\d)")
+# The SQ3 windows: threads or processes, with no writer or one. `conc_procs_p30_w4` is the write path's (C8), not a panel of this figure.
+_CONC = re.compile(r"conc_(threads_t|procs_p)(\d+)_w([01])")
 
 
 class _Hosts:

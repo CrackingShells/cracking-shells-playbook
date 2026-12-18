@@ -145,8 +145,11 @@ _DESCENDANTS = _descendants()
 # What is planted
 # ---------------------------------------------------------------------------------------------
 
-_READ_PATHS = ("cold_open", "warm_read_nochange", "warm_read_after_change", "single_node_read", "diagnostics", "tree_rev")
+_READ_PATHS = ("cold_open", "warm_read_nochange", "warm_read_after_change", "single_node_read", "diagnostics", "tree_rev",
+               "project_outline")
 _WRITE_KINDS = ("create", "replace", "move", "comment", "delete_subtree_10", "batch_10")
+# The write cells the write-path campaign added to the registry (`bench_cells`): the process tier only, no fsync twin.
+_WRITE_PATH_KINDS = ("move_dir", "rename_dir", "batch_1", "batch_100", "refused_batch_10", "dryrun_batch_10")
 _CEILINGS = ("list_only", "list_stat_nodes", "read_no_revalidate", "decode_typed", "decode_value",
              "rev_one_encode", "rev_two_encodes", "digest", "list_with_meta", "stat_by_name", "list_bulk_attr",
              "list_statx_loop", "list_statx_uring", "decode_value_mimalloc",
@@ -158,12 +161,19 @@ _TOUCH_BOUNDED = {"warm_read_nochange", "warm_read_after_change", "single_node_r
 # Latency at the reference size (3 200 files) on a host with factor 1, in ns: today's store, and the
 # redesign's touch-bounded paths. Whole-campaign paths, ceilings and controls cost the same in both.
 _BASE_TODAY = {"cold_open": 8.0e7, "warm_read_nochange": 3.5e6, "warm_read_after_change": 4.2e6,
-               "single_node_read": 3.6e6, "diagnostics": 8.5e6, "tree_rev": 1.4e6}
+               "single_node_read": 3.6e6, "diagnostics": 8.5e6, "tree_rev": 1.4e6, "project_outline": 5.0e6}
 _BASE_REDESIGN = {"warm_read_nochange": 9.0e4, "warm_read_after_change": 1.6e5, "single_node_read": 6.0e4}
+# The write-path campaign's cells (`_WRITE_PATH_KINDS`) are planted as assumptions: a move or rename of a directory
+# costs a move's order, a batch of 1 a replace's, a batch of 100 about eight batches of 10, a refused or dry-run batch
+# of 10 less than an applied one (nothing reaches the disk); the redesign keeps today's ratio to a replace.
 _WRITE_BASE_TODAY = {"create": 9.0e6, "replace": 8.0e6, "move": 1.0e7, "comment": 7.5e6,
-                     "delete_subtree_10": 2.2e7, "batch_10": 3.5e7}
+                     "delete_subtree_10": 2.2e7, "batch_10": 3.5e7,
+                     "move_dir": 1.2e7, "rename_dir": 1.2e7, "batch_1": 8.0e6, "batch_100": 3.2e8,
+                     "refused_batch_10": 1.8e7, "dryrun_batch_10": 2.8e7}
 _WRITE_BASE_REDESIGN = {"create": 3.5e5, "replace": 3.0e5, "move": 4.0e5, "comment": 2.8e5,
-                        "delete_subtree_10": 9.0e5, "batch_10": 1.4e6}
+                        "delete_subtree_10": 9.0e5, "batch_10": 1.4e6,
+                        "move_dir": 4.5e5, "rename_dir": 4.5e5, "batch_1": 3.0e5, "batch_100": 1.2e7,
+                        "refused_batch_10": 7.0e5, "dryrun_batch_10": 1.1e6}
 _FSYNC_FACTOR = {"today": 1.5, "redesign": 3.0}
 _CEILING_BASE = {"list_only": 4.0e5, "list_stat_nodes": 2.4e6, "read_no_revalidate": 5.0e4, "decode_typed": 3.0e6,
                  "decode_value": 7.5e6, "rev_one_encode": 2.1e6, "rev_two_encodes": 4.2e6, "digest": 3.4e6,
@@ -207,7 +217,9 @@ _THROUGHPUT = {
     "today": {"threads": (30.0, 0.15), "procs": (80.0, 0.60)},
     "redesign": {"threads": (900.0, 0.85), "procs": (1400.0, 0.95)},
 }
-_WRITER_FACTOR = 0.9
+_WRITER_FACTOR = 0.9  # per writer
+# The write-path campaign's window of 30 reader processes and 4 writers (`conc_procs_p30_w4`), planted at a writer's factor each.
+_CONC_PROCS_EXTRA_WRITERS = (4,)
 
 # Relative weights of the exclusive time by stage; `_scenario` scales them to the closure.
 _WARM_TODAY = {"cached_campaign.read": .03, "entries.revalidate": .04, "entries.list": .13, "load_file.stat": .72}
@@ -224,6 +236,7 @@ _READ_WEIGHTS_TODAY = {
                     "load_file.stat": .32, "diagnostics": .57},
     "tree_rev": {"cached_campaign.read": .02, "entries.revalidate": .03, "entries.list": .10,
                  "load_file.stat": .55, "rev.tree_rev": .30},
+    "project_outline": _WARM_TODAY,
 }
 _READ_WEIGHTS_REDESIGN = {
     "warm_read_nochange": {"cached_campaign.read": .25, "entries.revalidate": .15, "entries.list": .45, "load_file.stat": .15},
@@ -239,7 +252,9 @@ _WRITE_WEIGHTS_TODAY = {"store.run": .02, "lock.acquire": .02, "entries.revalida
 _WRITE_WEIGHTS_REDESIGN = {"store.run": .05, "lock.acquire": .05, "entries.revalidate": .03, "entries.list": .10,
                            "load_file.stat": .08, "run.clone": .02, "run.apply": .03, "run.check_whole": .04,
                            "run.plan": .05, "run.encode": .12, "run.write_through": .08, "rev.tree_rev": .10}
-_WRITE_KIND_SCALE = {"create": 1.0, "replace": 1.0, "move": 1.5, "comment": 0.8, "delete_subtree_10": 3.0, "batch_10": 4.0}
+_WRITE_KIND_SCALE = {"create": 1.0, "replace": 1.0, "move": 1.5, "comment": 0.8, "delete_subtree_10": 3.0, "batch_10": 4.0,
+                     "move_dir": 1.5, "rename_dir": 1.5, "batch_1": 1.0, "batch_100": 6.0, "refused_batch_10": 4.0,
+                     "dryrun_batch_10": 4.0}
 _CEILING_WEIGHTS = {
     "list_only": {"entries.list": .97, "cached_campaign.read": .03},
     "list_stat_nodes": {"entries.list": .12, "load_file.stat": .85, "cached_campaign.read": .03},
@@ -299,11 +314,11 @@ def _scenario(kind):
         slope[path] = 0.05 if touch else 1.0
         weights[path] = (_READ_WEIGHTS_REDESIGN if touch else _READ_WEIGHTS_TODAY)[path]
     fsync = _FSYNC_FACTOR["today" if today else "redesign"]
-    for write in _WRITE_KINDS:
+    for write in _WRITE_KINDS + _WRITE_PATH_KINDS:
         stages = dict(_WRITE_WEIGHTS_TODAY if today else _WRITE_WEIGHTS_REDESIGN)
         for name in ("run.apply", "run.plan", "run.encode"):
             stages[name] *= _WRITE_KIND_SCALE[write]
-        for tier, factor in (("process", 1.0), ("fsync", fsync)):
+        for tier, factor in (("process", 1.0), ("fsync", fsync))[: 2 if write in _WRITE_KINDS else 1]:
             path = f"write_{write}_{tier}"
             base[path] = (_WRITE_BASE_TODAY if today else _WRITE_BASE_REDESIGN)[write] * factor
             slope[path] = 1.0 if today else 0.05
@@ -318,11 +333,13 @@ def _scenario(kind):
         base[control], slope[control], weights[control] = _CONTROL_BASE, 1.0, _CONTROL_WEIGHTS[control]
     rates = {}
     for degree in _CONC_DEGREES:
-        for writer in (0, 1):
+        for writers in (0, 1, *(_CONC_PROCS_EXTRA_WRITERS if degree == 30 else ())):
             for label, key, (v30, exponent) in (("threads_t", "threads", _THROUGHPUT["today" if today else "redesign"]["threads"]),
                                                 ("procs_p", "procs", _THROUGHPUT["today" if today else "redesign"]["procs"])):
-                rate = v30 * (degree / 30.0) ** exponent * (_WRITER_FACTOR if writer else 1.0)
-                rates[f"conc_{label}{degree}_w{writer}"] = float(f"{rate:.4g}")
+                if writers in _CONC_PROCS_EXTRA_WRITERS and key != "procs":
+                    continue
+                rate = v30 * (degree / 30.0) ** exponent * _WRITER_FACTOR ** writers
+                rates[f"conc_{label}{degree}_w{writers}"] = float(f"{rate:.4g}")
     return {
         "origin": "simulated-null" if today else "simulated-effect",
         "generator": "robustness" if robust else "fitted",
