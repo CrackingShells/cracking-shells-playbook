@@ -13,8 +13,8 @@
     {
       "date": "2026-12-18",
       "stage": "measurement (write-path baseline, run version 2 of conc_procs_p30_w4)",
-      "agreed_by": "the coordinator's brief bench_fix, 2026-12-18; Eliott's agreement not recorded here",
-      "change": "run version 2 of the write-path baseline for cell conc_procs_p30_w4 (harness 4d5af278a283): a writer refused after the engine's lock timeout is recorded as an outcome (stages harness.writes_accepted, harness.writes_refused_lock_timeout, harness.write_latency_p50/p99/max) instead of failing the window. Version 1 (baseline/, harness e6b4f0659015) holds every other cell and stays valid: the engine is untouched except CountingFs, which only the harness uses, and its change moves no count on this host's rename.",
+      "agreed_by": "the coordinator's brief bench_fix and its round 2, 2026-12-18; Eliott's agreement not recorded here",
+      "change": "run version 2 of the write-path baseline for cell conc_procs_p30_w4 (harness 1c0471c301ed): a writer refused after the engine's lock timeout is an outcome (stages harness.writes_accepted, harness.writes_refused_lock_timeout, harness.write_slots_missed, harness.write_latency_p50/p99/max) instead of failing the window; only calls to the engine are counted as writes; the offered rate is one write a second per writer, a slot a write ran through is dropped and counted, not made up. Version 1 (baseline/, harness e6b4f0659015) holds every other cell and stays valid: the engine is untouched by this leaf (CountingFs only, which only the harness uses). A first version 2 (harness 4d5af278a283) counted a refused write as an accepted one of 0 ns and made up missed slots in bursts; it never landed and this replaces it.",
       "reason": "On harness e6b4f0659015 the cell failed at 1600 and 16000 x 10 on this host: a writer process's 5 s lock wait (Options::lock_timeout) expired among 4 writers and 26 readers, which failed the window and, through an unjournaled restore, stopped the matrix. The refusal is the engine's try-lock polling, not a harness artifact (the lock-trace probe: one write holds the lock once, readers never take the writer lock), so it is the measured before of the fair lock.",
       "effect_on_claim": "C5 (peak RSS of the 30 processes) and C8 (30 agents with writers) get a baseline. The other cells of the baseline are untouched and keep version 1."
     }
@@ -28,11 +28,11 @@
       "dictionary": "../../../../dictionary.json",
       "unit": "run_id",
       "provenance": {
-        "code_commit": "4d5af278a283",
+        "code_commit": "1c0471c301ed",
         "seeds": [
           20261204
         ],
-        "instrument": "rdm-bench matrix, release binaries built from commit 4d5af278a283 (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = cell conc_procs_p30_w4 only, at 1600 and 16000 x 10, profile on and off, n = 3 (logs/grid_conc.csv, budget.py's write_path_grid row at both sizes and both builds), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of one cell: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Load is a covariate; no idle gate.",
+        "instrument": "rdm-bench matrix, release binaries built from commit 1c0471c301ed (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = cell conc_procs_p30_w4 only, at 1600 and 16000 x 10, profile on and off, n = 3 (logs/grid_conc.csv), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of one cell: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
         "dates": {
           "start": "2026-12-18",
           "end": "2026-12-18"
@@ -47,11 +47,11 @@
       "dictionary": "../../../../dictionary.stages.json",
       "unit": "run_id",
       "provenance": {
-        "code_commit": "4d5af278a283",
+        "code_commit": "1c0471c301ed",
         "seeds": [
           20261204
         ],
-        "instrument": "rdm-bench matrix, release binaries built from commit 4d5af278a283 (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = cell conc_procs_p30_w4 only, at 1600 and 16000 x 10, profile on and off, n = 3 (logs/grid_conc.csv, budget.py's write_path_grid row at both sizes and both builds), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of one cell: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Load is a covariate; no idle gate.",
+        "instrument": "rdm-bench matrix, release binaries built from commit 1c0471c301ed (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = cell conc_procs_p30_w4 only, at 1600 and 16000 x 10, profile on and off, n = 3 (logs/grid_conc.csv), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of one cell: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
         "dates": {
           "start": "2026-12-18",
           "end": "2026-12-18"
@@ -66,11 +66,11 @@
       "dictionary": "../../../../dictionary.throughput.json",
       "unit": "run_id",
       "provenance": {
-        "code_commit": "4d5af278a283",
+        "code_commit": "1c0471c301ed",
         "seeds": [
           20261204
         ],
-        "instrument": "rdm-bench matrix, release binaries built from commit 4d5af278a283 (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = cell conc_procs_p30_w4 only, at 1600 and 16000 x 10, profile on and off, n = 3 (logs/grid_conc.csv, budget.py's write_path_grid row at both sizes and both builds), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of one cell: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Load is a covariate; no idle gate.",
+        "instrument": "rdm-bench matrix, release binaries built from commit 1c0471c301ed (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = cell conc_procs_p30_w4 only, at 1600 and 16000 x 10, profile on and off, n = 3 (logs/grid_conc.csv), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of one cell: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
         "dates": {
           "start": "2026-12-18",
           "end": "2026-12-18"
