@@ -449,6 +449,20 @@ globs = [
     "__reports__/rdm_write_path/leaves/baseline_close/**",
 ]
 
+[owner.windows_profile]
+kind = "leaf"
+# Integration fix (2026-12-19): hosted Windows could not run the write grid at a reasonable cost (Eliott,
+# 2026-12-18: optimize on bic-msi first). windows_profile takes the Windows write baseline, profiles where
+# its time goes, and makes the mid-window writer fault independent of timing. Cut after baseline_close
+# merged and edits bench_fix's harness files, so one level below baseline_close.
+level = 5
+globs = [
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/data/write_path/baseline_v2/bicmsi/**",
+    "__reports__/rdm_write_path/leaves/windows_profile/**",
+]
+
 # --- history: the rdm-read-path campaign, not checked ---------------------------------------------
 
 [history.scaffold]
