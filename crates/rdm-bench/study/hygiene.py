@@ -63,7 +63,7 @@ MARKERS = [
 ]
 SOURCE_SUFFIXES = {".rs", ".py", ".toml", ".yml", ".yaml", ".sh"}
 SCRATCH_NAMES = ["*_old*", "*_v[0-9]*", "*backup*", "scratch*", "tmp*", "*.orig"]
-CHECKS = ["ownership", "dependencies", "clippy", "markers", "python", "filenames"]
+CHECKS = ["ownership", "dependencies", "clippy", "markers", "python", "filenames", "analysis"]
 
 
 # --- globs --------------------------------------------------------------------------------------
@@ -289,11 +289,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("leaf", nargs="?", help="a leaf or session group of owned_paths.toml")
     parser.add_argument("--check-ownership", action="store_true")
     parser.add_argument("--base", help="branch the leaf was cut from (default: [campaign] base)")
-    parser.add_argument("--repo", type=Path, default=REPO)
-    parser.add_argument("--owned", type=Path, default=HERE / "owned_paths.toml")
+    parser.add_argument("--repo", type=Path, help="the checkout to check (default: the one the current directory is in)")
+    parser.add_argument("--owned", type=Path, help="default: <repo>/crates/rdm-bench/study/owned_paths.toml")
     parser.add_argument("--roadmap", type=Path, help="default: <repo>/[campaign] roadmap")
     parser.add_argument("--skip", default="", help=f"comma-separated checks to skip, from: {', '.join(CHECKS)}")
     args = parser.parse_args(argv)
+    # The checkout under check is the caller's, not the one this script was read from: run from a leaf's
+    # worktree with another worktree's copy of the script, it would otherwise check that other tree.
+    if args.repo is None:
+        here = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        args.repo = Path(here.stdout.strip()) if here.returncode == 0 else REPO
+    if args.owned is None:
+        args.owned = args.repo / HERE.relative_to(REPO) / "owned_paths.toml"
     skip = {s for s in args.skip.split(",") if s}
     if skip - set(CHECKS):
         parser.error(f"unknown check in --skip: {sorted(skip - set(CHECKS))}")

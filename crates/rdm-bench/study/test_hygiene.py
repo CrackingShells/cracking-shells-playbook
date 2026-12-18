@@ -150,6 +150,9 @@ def header_cases(root: Path, base: Path, owned: Path, env: dict) -> list[str]:
     runs = [
         ("base from the header", hygiene(repo, owned, env, "--skip", "clippy"), 0),
         ("--base overrides the header", hygiene(repo, owned, env, "--base", "no-such-branch"), 1),
+        # Run from a leaf's checkout with another checkout's copy of the script, it checks the leaf.
+        ("--repo defaults to the caller's checkout",
+         sh(repo, sys.executable, str(HYGIENE), "demo", "--owned", str(owned), "--skip", "clippy,python,analysis", env=env), 0),
     ]
     case = root / "own-header"
     (case / "roadmap").mkdir(parents=True)
