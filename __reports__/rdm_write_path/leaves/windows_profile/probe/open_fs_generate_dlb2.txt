@@ -1,0 +1,189 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling typenum v1.20.1
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling equivalent v1.0.3
+   Compiling ref-cast v1.0.27
+   Compiling serde_json v1.0.154
+   Compiling hashbrown v0.17.1
+   Compiling rustix v1.1.6
+   Compiling libc v0.2.191
+   Compiling foldhash v0.2.0
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling dyn-clone v1.0.20
+   Compiling getrandom v0.4.3
+   Compiling linux-raw-sys v0.12.1
+   Compiling bitflags v2.13.2
+   Compiling const-oid v0.10.3
+   Compiling cfg-if v1.0.5
+   Compiling stichotrope-rs v0.1.0 (/home/user1/wp-dl-src/crates/stichotrope-rs)
+   Compiling cpufeatures v0.3.1
+   Compiling indexmap v2.14.2
+   Compiling syn v3.0.10
+   Compiling hybrid-array v0.4.15
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling fs4 v1.1.0
+   Compiling serde_derive_internals v0.30.0
+   Compiling sha2 v0.11.1
+   Compiling ref-cast-impl v1.0.27
+   Compiling serde_derive v1.0.229
+   Compiling schemars_derive v1.2.3
+   Compiling schemars v1.2.3
+   Compiling rdm-schema v0.1.0 (/home/user1/wp-dl-src/crates/rdm-schema)
+   Compiling rdm-engine v0.1.0 (/home/user1/wp-dl-src/crates/rdm-engine)
+   Compiling rdm-bench v0.1.0 (/home/user1/wp-dl-src/crates/rdm-bench)
+    Finished `release` profile [optimized] target(s) in 14.75s
+2026-12-18T23:47:33 -- cold_open 16000x10 alloc=sys rep=1
+cell=cold_open
+family=Read
+durability=na
+threads=1
+processes=1
+concurrent_writer=0
+ceiling_mode=none
+signature_ok=1
+warmup=1
+k=6
+median_ns=3165919661.5
+p95_ns=3318618104
+wall_ns=19101300569
+page_faults=460562
+peak_rss_bytes=1216835584
+syscall=create_dir_all calls=0 ns=0 bytes=0
+syscall=write_new calls=0 ns=0 bytes=0
+syscall=sync_file calls=0 ns=0 bytes=0
+syscall=sync_dir calls=0 ns=0 bytes=0
+syscall=rename calls=0 ns=0 bytes=0
+syscall=hard_link calls=0 ns=0 bytes=0
+syscall=remove_file calls=0 ns=0 bytes=0
+syscall=read calls=1248000 ns=2911977614 bytes=602849040
+syscall=list_dir calls=24 ns=592425355 bytes=0
+syscall=stat calls=1248000 ns=1606010445 bytes=0
+profile_wall_ns=21894277892
+span=0|cached.open|crates/rdm-engine/src/cache.rs|923|6|19101273959|203728221|3115529530|3318613913|NA|NA
+span=0|entries.revalidate|crates/rdm-engine/src/cache.rs|585|6|11799427461|5862|1963284451|1970126191|NA|NA
+span=1|sync_kind|crates/rdm-engine/src/cache.rs|344|18|11799421599|1456399245|227905148|1381827321|NA|NA
+span=0|load_file|crates/rdm-engine/src/cache.rs|270|1248000|10343022354|490896944|5524|82753|NA|NA
+span=1|load_file.stat|crates/rdm-engine/src/cache.rs|273|1248000|1673587940|1673587940|953|44193|NA|NA
+span=1|load_file.read|crates/rdm-engine/src/cache.rs|287|1248000|2981731688|2981731688|1972|52099|602849040|202.18084760146934
+span=2|load_file.digest|crates/rdm-engine/src/cache.rs|297|1248000|133766288|133766288|61|32496|602849040|4506.733714551457
+span=2|load_file.decode|crates/rdm-engine/src/cache.rs|309|1248000|4341247500|4341247500|1942|62606|602849040|138.86539295444453
+span=2|load_file.rev|crates/rdm-engine/src/cache.rs|320|1248000|721791994|721791994|13|39713|NA|NA
+span=2|entries.build|crates/rdm-engine/src/cache.rs|711|6|7098118277|25410|1135523700|1225446344|NA|NA
+span=2|entries.build.campaign|crates/rdm-engine/src/cache.rs|713|6|712551055|712551055|117074899|120349266|NA|NA
+span=2|entries.build.revs|crates/rdm-engine/src/cache.rs|724|6|29545986|29545986|4878545|4972178|NA|NA
+span=2|entries.build.comments|crates/rdm-engine/src/cache.rs|731|6|67513266|67513266|11033952|11464829|NA|NA
+span=2|entries.build.amendments|crates/rdm-engine/src/cache.rs|738|6|849643484|849643484|140316019|143648776|NA|NA
+span=2|entries.build.file_diags|crates/rdm-engine/src/cache.rs|745|6|13936118|13936118|2233353|2432530|NA|NA
+span=2|entries.build.reverse|crates/rdm-engine/src/cache.rs|762|6|4968437654|4968437654|778977434|868034754|NA|NA
+span=2|entries.build.ops|crates/rdm-engine/src/cache.rs|770|6|456465304|456465304|74713875|77368105|NA|NA
+2026-12-18T23:47:59 -- cold_open 16000x10 alloc=sys rep=2
+cell=cold_open
+family=Read
+durability=na
+threads=1
+processes=1
+concurrent_writer=0
+ceiling_mode=none
+signature_ok=1
+warmup=1
+k=6
+median_ns=3162055302
+p95_ns=3304400762
+wall_ns=19009486529
+page_faults=460557
+peak_rss_bytes=1216782336
+syscall=create_dir_all calls=0 ns=0 bytes=0
+syscall=write_new calls=0 ns=0 bytes=0
+syscall=sync_file calls=0 ns=0 bytes=0
+syscall=sync_dir calls=0 ns=0 bytes=0
+syscall=rename calls=0 ns=0 bytes=0
+syscall=hard_link calls=0 ns=0 bytes=0
+syscall=remove_file calls=0 ns=0 bytes=0
+syscall=read calls=1248000 ns=2883846605 bytes=602849040
+syscall=list_dir calls=24 ns=595050342 bytes=0
+syscall=stat calls=1248000 ns=1609070432 bytes=0
+profile_wall_ns=21792171999
+span=0|cached.open|crates/rdm-engine/src/cache.rs|923|6|19009456613|204218916|3095772427|3304395097|NA|NA
+span=0|entries.revalidate|crates/rdm-engine/src/cache.rs|585|6|11726968863|5448|1950628608|1959016694|NA|NA
+span=1|sync_kind|crates/rdm-engine/src/cache.rs|344|18|11726963415|1449584741|227627354|1367262480|NA|NA
+span=0|load_file|crates/rdm-engine/src/cache.rs|270|1248000|10277378674|474071793|5491|306745|NA|NA
+span=1|load_file.stat|crates/rdm-engine/src/cache.rs|273|1248000|1677725294|1677725294|949|298837|NA|NA
+span=1|load_file.read|crates/rdm-engine/src/cache.rs|287|1248000|2950413826|2950413826|1958|61000|602849040|204.3269437959853
+span=2|load_file.digest|crates/rdm-engine/src/cache.rs|297|1248000|133137004|133137004|58|36540|602849040|4528.035195985031
+span=2|load_file.decode|crates/rdm-engine/src/cache.rs|309|1248000|4316014535|4316014535|1913|268336|602849040|139.67724971992013
+span=2|load_file.rev|crates/rdm-engine/src/cache.rs|320|1248000|726016222|726016222|13|218320|NA|NA
+span=2|entries.build|crates/rdm-engine/src/cache.rs|711|6|7078268834|28885|1129594190|1222252510|NA|NA
+span=2|entries.build.campaign|crates/rdm-engine/src/cache.rs|713|6|715146878|715146878|117203885|120671251|NA|NA
+span=2|entries.build.revs|crates/rdm-engine/src/cache.rs|724|6|29591844|29591844|4892656|5006425|NA|NA
+span=2|entries.build.comments|crates/rdm-engine/src/cache.rs|731|6|67615958|67615958|11037978|11536765|NA|NA
+span=2|entries.build.amendments|crates/rdm-engine/src/cache.rs|738|6|863169127|863169127|141105035|156201626|NA|NA
+span=2|entries.build.file_diags|crates/rdm-engine/src/cache.rs|745|6|13963915|13963915|2252604|2406552|NA|NA
+span=2|entries.build.reverse|crates/rdm-engine/src/cache.rs|762|6|4932918888|4932918888|775175053|865815972|NA|NA
+span=2|entries.build.ops|crates/rdm-engine/src/cache.rs|770|6|455833339|455833339|74777420|76790888|NA|NA
+2026-12-18T23:48:25 -- warm_read_nochange 16000x10 alloc=sys rep=1
+rdm-bench: /home/user1/wp-home/masters/n16000-h10-s20261204-g1e2fdc9d80265a58/.delivery-2088466-0: Permission denied (os error 13)
+2026-12-18T23:48:29 -- warm_read_nochange 16000x10 alloc=sys rep=2
+rdm-bench: /home/user1/wp-home/masters/n16000-h10-s20261204-g1e2fdc9d80265a58/.delivery-2088481-0: Permission denied (os error 13)
+2026-12-18T23:48:33 -- fsprobe wp-probe-a
+{
+ "create_new_10k": [
+  23.1,
+  26.8
+ ],
+ "read_10k": [
+  8.4,
+  8.6
+ ],
+ "stat": [
+  2.0,
+  2.1
+ ],
+ "create_tmp": [
+  23.5,
+  24.3
+ ],
+ "rename_over_existing": [
+  23.7,
+  27.0
+ ],
+ "hard_link": [
+  8.7,
+  8.8
+ ],
+ "remove_file": [
+  4.8,
+  4.9
+ ],
+ "create_fsync": [
+  379.3,
+  360.9
+ ],
+ "makedirs_2deep": [
+  71.3,
+  79.6
+ ],
+ "list_16000_names_ms": [
+  4.541,
+  4.6202
+ ],
+ "list_16000_scandir_stat_ms": [
+  26.1812,
+  26.9604
+ ],
+ "list_16000_listdir_then_stat_each_ms": [
+  30.636200000000002,
+  30.672900000000002
+ ]
+}
+2026-12-18T23:48:33 -- generate 1600x10
+path=/home/user1/wp-gen nodes=1600 history=10 seed=20261204 amendments=16000 comments=3200 files=20800 master_hash=f00ab432598d6095 generator_sha=1e2fdc9d80265a58 slug=camp elapsed_ns=5847215357
+2026-12-18T23:48:39 generate1600 secs=5.856024296
+2026-12-18T23:48:39 files=20800
+2026-12-18T23:48:40 remove secs=.194482421

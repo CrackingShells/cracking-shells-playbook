@@ -1,0 +1,5 @@
+dirs 4 max 160000 p99 160000 median 24000.0
+dirs >=500 entries: 3 [(160000, '_amendments'), (32000, '_comments'), (16000, 'nodes')]
+{"500": {"stat_us": 27.7, "create_us": 828.5}, "1000": {"stat_us": 24.4, "create_us": 828.5}, "2000": {"stat_us": 162.2, "create_us": 6341.9}, "4000": {"stat_us": 205.1, "create_us": 6009.9}, "8000": {"stat_us": 208.6, "create_us": 5819.1}, "16000": {"stat_us": 113.5, "create_us": 5842.9}}
+
+[exited with code 0]
