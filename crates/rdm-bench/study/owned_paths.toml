@@ -429,6 +429,26 @@ globs = [
     "__reports__/rdm_write_path/leaves/bench_fix/**",
 ]
 
+[owner.baseline_close]
+kind = "leaf"
+# Integration fix (2026-12-18): the baselines' gates on the Mac and dlb2 could not all pass. The v2 data
+# could not be loaded or contract-checked, and the CI write grid had no price. baseline_close fixes the
+# loader and the dictionary and prices the grid; its Windows split was dropped (Windows waits for bic-msi).
+# Cut after bench_fix merged and edits its files, so one level below it.
+level = 4
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/load.py",
+    "crates/rdm-bench/analysis/tests/test_load_baseline.py",
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/check_coverage.py",
+    "crates/rdm-bench/study/data/dictionary.concurrency.json",
+    "crates/rdm-bench/study/data/write_path/baseline_v2/*/manifest.json",
+    "crates/rdm-bench/study/grids/write_path_ci*.csv",
+    "__reports__/rdm_write_path/leaves/baseline_close/**",
+]
+
 # --- history: the rdm-read-path campaign, not checked ---------------------------------------------
 
 [history.scaffold]
