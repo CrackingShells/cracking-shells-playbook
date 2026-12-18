@@ -658,7 +658,21 @@ def write_path_grid(host, args):
     add(WRITE_PATH_CONC, 16000, 10)
     return rows
 
-GRIDS = {"write_leaf_probe": write_leaf_probe_grid, "write_path": write_path_grid}
+# The write path on the hosted runners: one replicate job is one VM, so the grid of a runner is the grid of the model host its
+# name aliases (HOST_ALIASES) at one run a job, nine replicates (--ci-runs) as the read path's CI leg; the probe stage grid goes
+# to 16k on every runner (a runner has no bic-msi cap). The job is priced with generation, which every job does for its ten masters.
+CI_CORES = {"ubuntu": 4, "macos": 3, "windows": 4}   # ASSUMED: the hosted runners' vCPUs; a first dispatch confirms them
+CI_CAP_H = 6.0                                       # GitHub-hosted job limit
+def ci_model_host(name):
+    return next((h for h, aliases in HOST_ALIASES.items() if name in aliases), name)
+
+def write_path_ci_grid(host, args):
+    """The write path's battery and its profile-on stage grid, for a CI runner: the rows of its model host, named for the runner."""
+    model = ci_model_host(host)
+    probe = argparse.Namespace(**{**vars(args), "probe_max": {}})
+    return [dict(r, host=host, runs=args.ci_runs) for r in write_path_grid(model, args) + write_leaf_probe_grid(model, probe)]
+
+GRIDS = {"write_leaf_probe": write_leaf_probe_grid, "write_path": write_path_grid, "write_path_ci": write_path_ci_grid}
 
 def old_grid(expected, name, args):
     return [dict(r, runs=args.runs) for r in expected if r["host"] == name]
@@ -823,6 +837,26 @@ def price_grid(args, rows_by_host, out):
         hours = total / 3600
         out.write(f"| {name} | {len(rows)} | {sum(int(r['runs']) for r in rows)} | {hms(total)} | {CAPS_H[name]:g} h | {'yes' if hours <= CAPS_H[name] else 'NO: to Eliott, priced'} |\n")
 
+def ci_generation_s(args, name):
+    """Seconds a runner's job spends generating the ten masters: the sharded CPU of `fixtures`, at the model host's file-system
+    factor, on the runner's cores at the generation efficiency, plus the union, read-only and hash pass of each master."""
+    model = ci_model_host(name)
+    fx = fixtures(args)
+    factor = FS_FACTOR[model]
+    cpu = sum(m["cpu"] for m in fx["masters"]) * factor / (CI_CORES[name] * GEN_EFF)
+    return cpu + sum(m["files"] for m in fx["masters"]) * (READONLY_US + HASH_US + UNION_US) * 1e-6 * factor
+
+def price_ci_grid(args, rows_by_host, out):
+    """Print what one replicate job of each runner takes (one run of every cell, the masters generated) against the 6 h job limit."""
+    out.write("| runner | model host | cells | matrix | generation | job | cap | within |\n|:--|:--|--:|--:|--:|--:|--:|:--|\n")
+    for name, rows in rows_by_host.items():
+        model = ci_model_host(name)
+        one = [dict(r, runs="1") for r in rows]
+        matrix, _ = total_of(model, args.meas[model], args, one)
+        gen = ci_generation_s(args, name)
+        job = matrix + gen
+        out.write(f"| {name} | {model} | {len(rows)} | {hms(matrix)} | {hms(gen)} | **{hms(job)}** | {CI_CAP_H:g} h | {'yes' if job / 3600 <= CI_CAP_H else 'NO: to Eliott, priced'} |\n")
+
 def grid_row(r):
     """One row of a grid file: the row's columns, and the reason its cell is skipped, if it is."""
     return [SKIP_REASONS.get(r["path"], "") if c == "skip_reason" else r[c] for c in GRID_COLUMNS]
@@ -832,11 +866,12 @@ def emit_named_grid(args, fh):
     w = csv.writer(fh, lineterminator="\n")
     w.writerow(GRID_COLUMNS)
     by_host = {}
-    for name in HOSTS:
+    ci = args.grid == "write_path_ci"
+    for name in CI_HOSTS if ci else HOSTS:
         by_host[name] = GRIDS[args.grid](name, args)
         for r in by_host[name]:
             w.writerow(grid_row(r))
-    price_grid(args, by_host, sys.stderr)
+    (price_ci_grid if ci else price_grid)(args, by_host, sys.stderr)
 
 def emit_grid(args, fh):
     """The role-based grid of every host, in a stable order (HOSTS, then the order role_grid builds, then CI_HOSTS)."""

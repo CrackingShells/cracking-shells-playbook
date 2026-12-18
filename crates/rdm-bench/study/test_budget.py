@@ -183,6 +183,26 @@ def test_write_path_grids_reproduce_their_files():
         assert {r["host"] for r in rows} == set(budget.HOSTS)
 
 
+def test_the_ci_grid_is_the_model_hosts_write_path_for_each_runner():
+    """`write_path_ci` is the file CI passes to `matrix --cells`: each runner has the rows of the lab host it aliases (the battery
+    and the stage grid, the latter to 16k on every runner), named for the runner, nine runs a cell, and only registered cells."""
+    registered = set(budget.WRITE_PATH_WRITES) | {budget.WRITE_PATH_CONC, budget.WRITE_PATH_PROJECTION}
+    args = budget.parse_args(["--grid", "write_path_ci"])
+    out = io.StringIO(newline="")
+    budget.emit_named_grid(args, out)
+    with open(STUDY / "grids" / "write_path_ci.csv", newline="") as fh:
+        assert out.getvalue() == fh.read()
+    rows = list(csv.DictReader(io.StringIO(out.getvalue())))
+    assert {r["host"] for r in rows} == set(budget.CI_HOSTS) and {r["path"] for r in rows} <= registered
+    assert {r["runs"] for r in rows} == {"9"}
+    key = lambda r: (r["nodes"], r["history"], r["path"], r["build_profile"], r["role"])
+    probe = budget.parse_args(["--bicmsi-probe-max", "16000"])
+    for runner in budget.CI_HOSTS:
+        model = budget.ci_model_host(runner)
+        want = sorted(key(r) for r in budget.write_path_grid(model, probe) + budget.write_leaf_probe_grid(model, probe))
+        assert sorted(key(r) for r in rows if r["host"] == runner) == want, runner
+
+
 def _coverage(tmp_path, *flags):
     """check_coverage.py on an empty runs.csv, with `flags`: its summary line and its problem lines."""
     spec = importlib.util.spec_from_file_location("check_coverage", STUDY / "check_coverage.py")
