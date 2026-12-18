@@ -671,6 +671,28 @@ pub fn restore(master: &Path, copy: &Path, touched: &[PathBuf]) -> io::Result<us
     Ok(rels.len())
 }
 
+/// Bring the working copy back to the master from the master itself, for a cell whose journal
+/// cannot be trusted (a writer process died without saying what it changed): walk both trees, and
+/// give back, with [`restore`], every path that is not the master's. Returns the number of paths
+/// given back. It is made for a failure only: its cost is the size of the campaign.
+///
+/// # Errors
+///
+/// The error of walking either tree or of the restore.
+pub fn resync(master: &Path, copy: &Path) -> io::Result<usize> {
+    let (want, got) = (manifest(master)?, manifest(copy)?);
+    let mut paths: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
+    paths.extend(
+        want.iter()
+            .filter(|(p, e)| got.get(*p) != Some(*e))
+            .map(|(p, _)| p),
+    );
+    paths.extend(got.keys().filter(|p| !want.contains_key(*p)));
+    let touched: Vec<PathBuf> = paths.iter().map(|p| copy.join(p)).collect();
+    restore(master, copy, &touched)?;
+    Ok(touched.len())
+}
+
 /// The paths a journal file holds, one a line.
 ///
 /// # Errors
@@ -1917,6 +1939,47 @@ pub fn is_lab(host: &str) -> bool {
     matches!(host, "mac" | "dlb2" | "bicmsi")
 }
 
+/// What a session child printed, split into one block for each cell it got to: the cells that
+/// finished end with `---`; the block of a cell it failed in is the tail, which has no `---`.
+fn split_blocks(text: &str) -> Vec<Block> {
+    let mut parts: Vec<&str> = text.split("\n---\n").collect();
+    let tail = parts.pop().unwrap_or_default();
+    let mut blocks: Vec<Block> = parts
+        .into_iter()
+        .filter(|b| !b.trim().is_empty())
+        .map(|b| Block {
+            text: b.to_owned(),
+            finished: true,
+        })
+        .collect();
+    if !tail.trim().is_empty() && tail.trim() != "---" {
+        blocks.push(Block {
+            text: tail.to_owned(),
+            finished: false,
+        });
+    }
+    blocks
+}
+
+/// One cell's block of a child's output.
+#[derive(Clone, Debug)]
+struct Block {
+    text: String,
+    /// The cell printed its `---`: it ran to its end.
+    finished: bool,
+}
+
+/// How many of the `sent` cells the child got to: all of them when it did not fail, else the cells
+/// that finished, and the one it was in when it failed, which has a block of its own when it printed
+/// anything before it failed and none when it died at once. A child fails only before it prints the
+/// `---` of that cell, so a finished block is never the failed one.
+fn cells_begun(blocks: &[Block], failed: bool, sent: usize) -> usize {
+    if !failed {
+        return sent;
+    }
+    let finished = blocks.iter().filter(|b| b.finished).count();
+    (finished + 1).min(sent)
+}
 /// The id of a run: the matrix, the session and the position in it.
 fn run_id_of(matrix: &str, job: &Job) -> String {
     format!("{matrix}-{:05}-{:02}", job.session, job.pos)
@@ -2174,54 +2237,73 @@ impl Matrix<'_> {
             return self.write_excluded(&mut excluded, u32::MAX);
         }
         let key = session.master;
-        let (blocks, failed) = self.child(session, &sent)?;
-        let mut blocks = blocks.into_iter();
-        for (job, order) in &sent {
-            self.write_excluded(&mut excluded, *order)?;
-            let run_id = run_id_of(&args.run_id, job);
-            let key3 = (job.row.path.clone(), job.row.nodes, job.row.history);
-            let block = blocks.next();
-            let load = block.as_deref().map_or_else(Load::default, load_of);
-            let mut row = self.base_row(job, *order, &run_id, &load);
-            if let (Group::Alloc, Some(sha)) = (session.group, &self.alloc_sha) {
-                row.harness_sha.clone_from(sha);
-            }
-            if let Some(copy) = self.copies.get_mut(&key) {
-                row.master_hash = self.masters.get(&key).map(|(_, m)| m.master_hash.clone());
-                row.copy_method = Some(copy.method.to_owned());
-                copy.since.push(run_id.clone());
-                if block.as_deref().is_some_and(|b| b.contains("restored=")) {
-                    copy.restores += 1;
+        // A child that fails does not end the matrix: what it left of the copy is given back from its
+        // journal and held to the master's manifest, and the cells it did not reach run again in a
+        // child of their own. A copy the manifest does not prove is the master's ends it, as before.
+        let mut next = 0;
+        while next < sent.len() {
+            let todo = &sent[next..];
+            let (blocks, failed) = self.child(session, todo)?;
+            let upto = cells_begun(&blocks, !failed.is_empty(), todo.len());
+            let mut blocks = blocks.into_iter().map(|b| b.text);
+            for (job, order) in &todo[..upto] {
+                self.write_excluded(&mut excluded, *order)?;
+                let run_id = run_id_of(&args.run_id, job);
+                let key3 = (job.row.path.clone(), job.row.nodes, job.row.history);
+                let block = blocks.next();
+                let load = block.as_deref().map_or_else(Load::default, load_of);
+                let mut row = self.base_row(job, *order, &run_id, &load);
+                if let (Group::Alloc, Some(sha)) = (session.group, &self.alloc_sha) {
+                    row.harness_sha.clone_from(sha);
                 }
+                if let Some(copy) = self.copies.get_mut(&key) {
+                    row.master_hash = self.masters.get(&key).map(|(_, m)| m.master_hash.clone());
+                    row.copy_method = Some(copy.method.to_owned());
+                    copy.since.push(run_id.clone());
+                    if block.as_deref().is_some_and(|b| b.contains("restored=")) {
+                        copy.restores += 1;
+                    }
+                }
+                if let Some(ns) = block
+                    .as_deref()
+                    .and_then(|b| b.lines().find_map(|l| l.strip_prefix("cell_wall_ns=")))
+                    .and_then(|v| v.parse::<f64>().ok())
+                {
+                    *self.actual.entry(family_name(&job.row.path)).or_default() += ns / 1e9;
+                }
+                let outcome = match block {
+                    Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
+                        Some(message) => {
+                            // A copy given back from the master, not from the journal, is said in
+                            // the reason: a failed run has no stage rows to hold it.
+                            let resynced = text
+                                .lines()
+                                .find_map(|l| l.strip_prefix("copy_resynced="))
+                                .map_or_else(String::new, |n| {
+                                    format!("; {}={n}", crate::csv::COPY_RESYNCED)
+                                });
+                            Err(format!("child_failed: {message}{resynced}"))
+                        }
+                        None => Report::parse(&text).map_err(|e| format!("child_failed: {e}")),
+                    },
+                    None => Err(format!(
+                        "child_failed: the session ended before this cell: {failed}"
+                    )),
+                };
+                self.record(row, outcome, &key3)?;
             }
-            if let Some(ns) = block
-                .as_deref()
-                .and_then(|b| b.lines().find_map(|l| l.strip_prefix("cell_wall_ns=")))
-                .and_then(|v| v.parse::<f64>().ok())
-            {
-                *self.actual.entry(family_name(&job.row.path)).or_default() += ns / 1e9;
+            next += upto;
+            if !failed.is_empty() {
+                let journal = self.journal_path(number);
+                if let (Some(copy), Some((master, _))) =
+                    (self.copies.get(&key), self.masters.get(&key))
+                {
+                    restore(master, &copy.work, &read_journal(&journal)?)?;
+                }
+                self.checkpoint(key)?;
             }
-            let outcome = match block {
-                Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
-                    Some(message) => Err(format!("child_failed: {message}")),
-                    None => Report::parse(&text).map_err(|e| format!("child_failed: {e}")),
-                },
-                None => Err(format!(
-                    "child_failed: the session ended before this cell: {failed}"
-                )),
-            };
-            self.record(row, outcome, &key3)?;
         }
         self.write_excluded(&mut excluded, u32::MAX)?;
-        if !failed.is_empty() {
-            // The child died, or said it failed: what it left of the copy is given back from the
-            // journal it wrote as it went, so that the next session starts from the master.
-            let journal = self.journal_path(number);
-            if let (Some(copy), Some((master, _))) = (self.copies.get(&key), self.masters.get(&key))
-            {
-                restore(master, &copy.work, &read_journal(&journal)?)?;
-            }
-        }
         // The session ended and the copy is the master's again: its journal has done its work. One
         // that a failed restore left stays, for whoever looks.
         let _ = std::fs::remove_file(self.journal_path(number));
@@ -2244,7 +2326,7 @@ impl Matrix<'_> {
     /// Run the session's cells in one child process on the master's working copy, in the order drawn,
     /// and split what it printed into one block a cell. The second value is why the child failed, empty
     /// when it did not; a child that failed leaves fewer blocks than cells.
-    fn child(&self, session: &Session, sent: &[(Job, u32)]) -> io::Result<(Vec<String>, String)> {
+    fn child(&self, session: &Session, sent: &[(Job, u32)]) -> io::Result<(Vec<Block>, String)> {
         let args = self.args;
         let copy = self
             .copies
@@ -2283,11 +2365,7 @@ impl Matrix<'_> {
         }
         let output = command.output()?;
         let text = String::from_utf8_lossy(&output.stdout);
-        let blocks: Vec<String> = text
-            .split("\n---\n")
-            .filter(|b| !b.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
+        let blocks = split_blocks(&text);
         let failed = if output.status.success() && blocks.len() == sent.len() {
             String::new()
         } else {
@@ -2370,7 +2448,9 @@ impl Matrix<'_> {
             row.reads_completed = Some(reads);
             row.late_reads = report.late_reads;
             row.window_ns = Some(window_ns);
-            row.reads_per_s = Some(to_f64(reads) / (window_ns / 1e9));
+            // The reads completed by the deadline over the nominal window: a straggling read that
+            // holds the window open must not lower the rate (it is the `harness.window_overrun` row).
+            row.reads_per_s = Some(crate::csv::reads_per_s(reads, report.nominal_window_ns()));
         }
         let stages = report.stage_rows(&row.run_id);
         let throughput = report.throughput_rows(&row.run_id);
@@ -2767,6 +2847,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_child_is_credited_with_the_cells_that_finished_and_the_one_it_failed_in() {
+        let done = "cell=a\njournal=1\ncell_wall_ns=5\n---\n";
+        // Failed in the second cell after printing part of its block (a restore that errored, or
+        // the copy found dirty): its block is the tail, and the third cell never ran.
+        let partial = format!("{done}cell=b\njournal=1\ncopy_dirty=x\n");
+        let blocks = split_blocks(&partial);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].finished && !blocks[1].finished);
+        assert_eq!(cells_begun(&blocks, true, 3), 2);
+        // Died before printing anything of the second cell.
+        let blocks = split_blocks(done);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(cells_begun(&blocks, true, 3), 2);
+        // No failure: every cell.
+        assert_eq!(cells_begun(&blocks, false, 1), 1);
+        // Never past the cells sent.
+        assert_eq!(
+            cells_begun(&split_blocks(&format!("{done}{done}")), true, 2),
+            2
+        );
+    }
+
+    #[test]
     fn a_journaled_path_outside_the_copy_is_an_error() {
         let root = tempfile::tempdir().expect("a scratch directory");
         let (master, copy) = (root.path().join("m"), root.path().join("c"));
@@ -2780,6 +2883,46 @@ mod tests {
             "{said}"
         );
         assert!(restore(&master, &copy, &[copy.join("nodes").join("a.json")]).is_ok());
+    }
+
+    #[test]
+    fn a_resync_gives_back_what_the_master_has_that_the_copy_changed_lost_or_made() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let (master, copy) = (root.path().join("m"), root.path().join("c"));
+        for dir in [&master, &copy] {
+            std::fs::create_dir_all(dir.join("nodes")).expect("a tree");
+            std::fs::write(dir.join("nodes").join("a.json"), "one").expect("a file");
+            std::fs::write(dir.join("nodes").join("b.json"), "two").expect("a file");
+        }
+        // The copy is the master's by its manifest, bytes, sizes and mtimes alike.
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        for dir in [&master, &copy] {
+            for name in ["a.json", "b.json"] {
+                let file = std::fs::File::options()
+                    .write(true)
+                    .open(dir.join("nodes").join(name))
+                    .expect("open");
+                file.set_modified(stamp).expect("an mtime");
+            }
+        }
+        assert_eq!(resync(&master, &copy).expect("resync"), 0);
+        // A writer changed one file, lost another, made a third and a directory, and left `.rdm`.
+        std::fs::write(copy.join("nodes").join("a.json"), "changed").expect("changed");
+        std::fs::remove_file(copy.join("nodes").join("b.json")).expect("lost");
+        std::fs::write(copy.join("nodes").join("c.json"), "made").expect("made");
+        std::fs::create_dir_all(copy.join("scratch").join("w1")).expect("a dir");
+        std::fs::write(copy.join("scratch").join("w1").join("x"), "x").expect("a file");
+        std::fs::create_dir_all(copy.join(".rdm")).expect("a store");
+        let given = resync(&master, &copy).expect("resync");
+        assert!(given >= 3, "{given}");
+        assert_eq!(
+            manifest_diff(
+                &manifest(&master).expect("m"),
+                &manifest(&copy).expect("c"),
+                9
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

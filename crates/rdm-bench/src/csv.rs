@@ -405,6 +405,43 @@ pub const WRITER_LOCK_WAIT: &str = "harness.writer_lock_wait";
 /// harness mutex of [`WRITER_LOCK_WAIT`]. Not a block of the profiler either.
 pub const ENGINE_WRITER_LOCK_WAIT_MAX: &str = "engine.writer_lock_wait_max";
 
+/// The stages of the rows that hold what the writer processes of a window got from the engine's lock
+/// (`conc_procs_*_w4`): the writes it accepted and the writes it refused after its timeout, in
+/// `hits`, and the time from the call to the answer of a write, accepted or refused, at its median,
+/// its 99th percentile and its longest, in `inclusive_ns`. Not blocks of the profiler either.
+pub const WRITES_ACCEPTED: &str = "harness.writes_accepted";
+pub const WRITES_REFUSED: &str = "harness.writes_refused_lock_timeout";
+/// The slots of the writers' schedule (one write a second each) that went by while a write was
+/// still running, in `hits`: dropped, not made up, so the offered rate stays one a second.
+pub const WRITE_SLOTS_MISSED: &str = "harness.write_slots_missed";
+/// The time the measured window ran past its nominal length, in `inclusive_ns`: a read that was
+/// still running when the window closed holds the window open, because readers have no deadline.
+/// Zero when the window closed on time. The rate of a window is its reads completed by the deadline
+/// over the nominal length, so this row is what keeps the straggle in the data.
+pub const WINDOW_OVERRUN: &str = "harness.window_overrun";
+/// The writers' opening, when the lock refused it and it was tried again: the refusals in `hits`
+/// and the time spent from the first try to the accepted one in `inclusive_ns`.
+pub const OPEN_LOCK_RETRIES: &str = "harness.open_lock_retries";
+/// The longest first read of the readers of a sized window, in `inclusive_ns`: what its length was
+/// sized by.
+pub const WARMUP_FIRST_READ_MAX: &str = "harness.warmup_first_read_max";
+/// The paths a failed window's working copy had to have given back from the master, because a
+/// writer process died without saying what it changed. Said in the exclusion reason of the failed
+/// run (`harness.copy_resynced=<paths>`): a failed run has no stage rows.
+pub const COPY_RESYNCED: &str = "harness.copy_resynced";
+pub const WRITE_LATENCY: [&str; 3] = [
+    "harness.write_latency_p50",
+    "harness.write_latency_p99",
+    "harness.write_latency_max",
+];
+
+/// The value at the `per_mille`-th thousandth of an ascending list, by the nearest rank.
+#[must_use]
+pub fn percentile_sorted(sorted: &[u64], per_mille: usize) -> u64 {
+    let rank = (sorted.len() * per_mille).div_ceil(1000).max(1);
+    sorted.get(rank - 1).copied().unwrap_or(0)
+}
+
 /// The rows that count what the rebuild path did in a run, in `hits` (`lock-trace` builds), in the
 /// order of `Report::engine_rebuilds`.
 pub const ENGINE_REBUILD_STAGES: [&str; 4] = [
@@ -458,10 +495,27 @@ pub struct Report {
     pub engine_writer_locks: u64,
     /// Reopens, rebuilds installed, dropped and found in progress, in every process of the window.
     pub engine_rebuilds: [u64; 4],
+    /// What the writer processes got from the engine's lock: writes accepted and refused, and the
+    /// latency of a write at p50, p99 and max in ns. `None` where the writers are not processes.
+    pub write_outcomes: Option<WriteOutcomes>,
+    /// The longest first read of the readers, in ns.
+    pub longest_first_read_ns: u64,
+    /// Refusals of the writers' opening tried again, and the time they took.
+    pub open_lock_retries: u64,
+    pub open_lock_retry_ns: u64,
     /// Every `Fs` method that was called.
     pub syscalls: Vec<SyscallLine>,
     /// The span rows of a profile build, with an empty `run_id`.
     pub spans: Vec<StageRow>,
+}
+
+/// The writes of a window's writer processes, as the cell printed them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteOutcomes {
+    pub accepted: u64,
+    pub refused: u64,
+    pub slots_missed: u64,
+    pub latency_ns: [u64; 3],
 }
 
 /// The value of a `name=value` token of a line.
@@ -479,7 +533,32 @@ where
         .map_err(|e| format!("{what}: {text:?} is not a number: {e}"))
 }
 
+/// Reads a second of a window, from the reads completed by its deadline and its nominal length.
+#[must_use]
+pub fn reads_per_s(reads_completed: u64, nominal_window_ns: u64) -> f64 {
+    to_f64(reads_completed) / (to_f64(nominal_window_ns.max(1)) / 1e9)
+}
+
 impl Report {
+    /// The nominal length of the measured window, in ns: its seconds less the warm-up ones. What
+    /// `wall_ns` is meant to be, and is when no read outlasts the window.
+    #[must_use]
+    pub fn nominal_window_ns(&self) -> u64 {
+        let measured = self
+            .seconds
+            .len()
+            .saturating_sub(usize::try_from(self.discard_s).unwrap_or(usize::MAX));
+        u64::try_from(measured)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(1_000_000_000)
+    }
+
+    /// How far the measured window ran past its nominal length, in ns.
+    #[must_use]
+    pub fn window_overrun_ns(&self) -> u64 {
+        self.wall_ns.saturating_sub(self.nominal_window_ns())
+    }
+
     /// Parse the `key=value` lines `rdm-bench cell` prints.
     ///
     /// # Errors
@@ -510,6 +589,31 @@ impl Report {
                     report.engine_writer_lock_wait_max_ns = Some(number(value, key)?);
                 }
                 "engine_writer_locks" => report.engine_writer_locks = number(value, key)?,
+                "longest_first_read_ns" => report.longest_first_read_ns = number(value, key)?,
+                "open_lock_retries" => report.open_lock_retries = number(value, key)?,
+                "open_lock_retry_ns" => report.open_lock_retry_ns = number(value, key)?,
+                "writes_accepted" => {
+                    report.write_outcomes.get_or_insert_default().accepted = number(value, key)?;
+                }
+                "writes_refused" => {
+                    report.write_outcomes.get_or_insert_default().refused = number(value, key)?;
+                }
+                "write_slots_missed" => {
+                    report.write_outcomes.get_or_insert_default().slots_missed =
+                        number(value, key)?;
+                }
+                "write_p50_ns" => {
+                    report.write_outcomes.get_or_insert_default().latency_ns[0] =
+                        number(value, key)?;
+                }
+                "write_p99_ns" => {
+                    report.write_outcomes.get_or_insert_default().latency_ns[1] =
+                        number(value, key)?;
+                }
+                "write_max_ns" => {
+                    report.write_outcomes.get_or_insert_default().latency_ns[2] =
+                        number(value, key)?;
+                }
                 "engine_rebuilds" => {
                     for (slot, n) in report.engine_rebuilds.iter_mut().zip(value.split(',')) {
                         *slot = number(n, key)?;
@@ -577,6 +681,59 @@ impl Report {
                 exclusive_ns: Some(to_f64(wait)),
                 ..StageRow::default()
             });
+        }
+        if !self.seconds.is_empty() {
+            let mut harness = |stage: &str, hits: u64, ns: u64| {
+                rows.push(StageRow {
+                    run_id: run_id.to_owned(),
+                    kind: "span".to_owned(),
+                    stage: stage.to_owned(),
+                    hits,
+                    inclusive_ns: to_f64(ns),
+                    exclusive_ns: Some(to_f64(ns)),
+                    ..StageRow::default()
+                });
+            };
+            harness(WINDOW_OVERRUN, 1, self.window_overrun_ns());
+            if self.longest_first_read_ns > 0 {
+                harness(WARMUP_FIRST_READ_MAX, 1, self.longest_first_read_ns);
+            }
+            if self.open_lock_retries > 0 {
+                harness(
+                    OPEN_LOCK_RETRIES,
+                    self.open_lock_retries,
+                    self.open_lock_retry_ns,
+                );
+            }
+        }
+        if let Some(w) = self.write_outcomes {
+            let counts = [
+                (WRITES_ACCEPTED, w.accepted),
+                (WRITES_REFUSED, w.refused),
+                (WRITE_SLOTS_MISSED, w.slots_missed),
+            ];
+            for (stage, hits) in counts {
+                rows.push(StageRow {
+                    run_id: run_id.to_owned(),
+                    kind: "span".to_owned(),
+                    stage: stage.to_owned(),
+                    hits,
+                    inclusive_ns: 0.0,
+                    exclusive_ns: Some(0.0),
+                    ..StageRow::default()
+                });
+            }
+            for (stage, ns) in WRITE_LATENCY.iter().zip(w.latency_ns) {
+                rows.push(StageRow {
+                    run_id: run_id.to_owned(),
+                    kind: "span".to_owned(),
+                    stage: (*stage).to_owned(),
+                    hits: w.accepted + w.refused,
+                    inclusive_ns: to_f64(ns),
+                    exclusive_ns: Some(to_f64(ns)),
+                    ..StageRow::default()
+                });
+            }
         }
         if let Some(max) = self.engine_writer_lock_wait_max_ns {
             rows.push(StageRow {
@@ -936,6 +1093,54 @@ mod tests {
         assert!(unattributed.inclusive_ns == 0.0);
     }
 
+    /// A window of 7 seconds, the first dropped: 6 measured, 600 reads by the deadline, but a read
+    /// held it open until 12 s of measurement.
+    const STRAGGLED: &str = "discard_s=1\nwall_ns=12000000000\nlongest_first_read_ns=2000000000\n\
+        second=0 reads=5 writes=0\nsecond=1 reads=100 writes=0\nsecond=2 reads=100 writes=0\n\
+        second=3 reads=100 writes=0\nsecond=4 reads=100 writes=0\nsecond=5 reads=100 writes=0\n\
+        second=6 reads=100 writes=0\n";
+
+    #[test]
+    fn the_rate_of_a_window_is_its_reads_by_the_deadline_over_the_nominal_length() {
+        let report = Report::parse(STRAGGLED).expect("parses");
+        assert_eq!(report.nominal_window_ns(), 6_000_000_000);
+        assert_eq!(report.reads_completed(), 600);
+        assert_eq!(report.window_overrun_ns(), 6_000_000_000);
+        let rate = reads_per_s(report.reads_completed(), report.nominal_window_ns());
+        assert!((rate - 100.0).abs() < 1e-9, "not 50 a second: {rate}");
+        // A window that closed on time has no overrun.
+        let on_time =
+            Report::parse(&STRAGGLED.replace("12000000000", "6000000000")).expect("parses");
+        assert_eq!(on_time.window_overrun_ns(), 0);
+    }
+
+    #[test]
+    fn a_window_that_ran_long_says_by_how_much_in_a_row_of_its_own() {
+        let rows = Report::parse(STRAGGLED).expect("parses").stage_rows("r");
+        let find = |stage: &str| rows.iter().find(|r| r.stage == stage);
+        let over = find(WINDOW_OVERRUN).expect("an overrun row");
+        assert!((over.inclusive_ns - 6e9).abs() < f64::EPSILON);
+        let sized = find(WARMUP_FIRST_READ_MAX).expect("what the window was sized by");
+        assert!((sized.inclusive_ns - 2e9).abs() < f64::EPSILON);
+        assert!(find(OPEN_LOCK_RETRIES).is_none(), "no retries, no row");
+        let retried = Report::parse(&format!(
+            "{STRAGGLED}open_lock_retries=3\nopen_lock_retry_ns=7000\n"
+        ))
+        .expect("parses")
+        .stage_rows("r");
+        let row = retried
+            .iter()
+            .find(|r| r.stage == OPEN_LOCK_RETRIES)
+            .expect("a retries row");
+        assert_eq!(row.hits, 3);
+        assert!((row.inclusive_ns - 7000.0).abs() < f64::EPSILON);
+        // Not a window: none of these rows.
+        let none = Report::parse("wall_ns=5\n")
+            .expect("parses")
+            .stage_rows("r");
+        assert!(none.iter().all(|r| r.stage != WINDOW_OVERRUN));
+    }
+
     #[test]
     fn a_window_keeps_its_measurement_seconds_numbered_from_zero() {
         let text = "discard_s=2\nsecond=0 reads=1 writes=0\nsecond=1 reads=2 writes=0\n\
@@ -953,6 +1158,32 @@ mod tests {
             Report::parse("second=1 reads=1 writes=0\n").is_err(),
             "seconds come in order"
         );
+    }
+
+    #[test]
+    fn the_writes_of_a_window_with_a_refusal_are_kept_as_outcomes() {
+        let text = "wall_ns=1000\nwrites_accepted=37\nwrites_refused=3\n\
+            write_slots_missed=12\nwrite_p50_ns=100\nwrite_p99_ns=5000\nwrite_max_ns=6000\n";
+        let rows = Report::parse(text).expect("parses").stage_rows("r");
+        let of = |stage: &str| rows.iter().find(|r| r.stage == stage).expect(stage);
+        assert_eq!(of(WRITES_ACCEPTED).hits, 37);
+        assert_eq!(of(WRITES_REFUSED).hits, 3);
+        assert_eq!(of(WRITE_SLOTS_MISSED).hits, 12);
+        assert!((of(WRITE_LATENCY[1]).inclusive_ns - 5000.0).abs() < f64::EPSILON);
+        assert_eq!(of(WRITE_LATENCY[2]).hits, 40, "the writes asked for");
+        let none = Report::parse("wall_ns=1000\n")
+            .expect("parses")
+            .stage_rows("r");
+        assert!(none.iter().all(|r| r.stage != WRITES_ACCEPTED));
+    }
+
+    #[test]
+    fn a_percentile_is_the_nearest_rank() {
+        let sorted: Vec<u64> = (1..=100).collect();
+        assert_eq!(percentile_sorted(&sorted, 500), 50);
+        assert_eq!(percentile_sorted(&sorted, 990), 99);
+        assert_eq!(percentile_sorted(&[7], 990), 7);
+        assert_eq!(percentile_sorted(&[], 500), 0);
     }
 
     #[test]

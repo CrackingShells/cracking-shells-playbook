@@ -58,6 +58,21 @@ thread_local! {
     static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
 }
 
+thread_local! {
+    static RESYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Say that a writer process of the cell that ran died without saying what it changed: its journal
+/// cannot be trusted, and the copy must be brought back to the master from the master itself.
+pub(crate) fn request_resync() {
+    RESYNC.with(|r| r.set(true));
+}
+
+/// Whether a cell asked for a resync since the last call; reading it clears it.
+pub fn take_resync() -> bool {
+    RESYNC.with(std::cell::Cell::take)
+}
+
 /// Start sharing handles between the cells that follow, on this thread: a session's.
 pub fn begin_session() {
     SHARED.with(|s| s.borrow_mut().on = true);
@@ -833,6 +848,21 @@ pub struct Series {
     /// snapshot, rebuilds installed, rebuilds dropped, rebuilds that found another in progress.
     /// Zeros in a build without `lock-trace`.
     pub rebuilds: [u64; 4],
+    /// Writes of the writer processes that the engine refused because the campaign's lock was held
+    /// past its timeout. They are in no second of `writes`.
+    pub writes_refused: u64,
+    /// How long each write of the writer processes took from the call to its answer, accepted or
+    /// refused, in ns: the lock wait and the work behind it. Empty where the writer is not a process.
+    pub write_ns: Vec<u64>,
+    /// Slots of the writer processes' schedule (one write a second each) that went by while a write
+    /// was still running, and were dropped rather than made up.
+    pub write_slots_missed: u64,
+    /// The longest first read any reader of the window made when it opened, in ns: what the window's
+    /// length was sized by (0 for a fixed window).
+    pub longest_first_read_ns: u64,
+    /// Times the lock refused the writers' opening and it was tried again, and the time that took.
+    pub open_lock_retries: u64,
+    pub open_lock_retry_ns: u64,
 }
 
 /// The one struct behind every cell: a row of [`PATHS`] and the state of its run.
@@ -938,7 +968,17 @@ pub fn registry() -> Vec<Box<dyn Cell>> {
 
 /// A store error as the I/O error a cell returns.
 pub(crate) fn store_error(e: StoreError) -> io::Error {
-    io::Error::other(e.to_string())
+    // The error itself, not its text, so that a cell can tell a refusal by the lock from a failure.
+    io::Error::other(e)
+}
+
+/// Whether an error of [`store_error`] is the engine refusing a write because another process held
+/// the campaign's lock past the timeout: a measured outcome of a window with several writers, not a
+/// failure of the cell.
+pub(crate) fn is_lock_timeout(e: &io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<StoreError>())
+        .is_some_and(|s| matches!(s, StoreError::Locked { .. }))
 }
 
 /// The error of a step run on the state of another family: a bug of the table, never of the

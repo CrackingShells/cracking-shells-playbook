@@ -1,0 +1,89 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C5",
+    "C8"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [
+    {
+      "date": "2026-12-18",
+      "stage": "measurement (write-path baseline, run version 2 of the concurrency cells with a writer)",
+      "agreed_by": "the coordinator's brief bench_fix and its rounds 2 and 3, 2026-12-18; Eliott's agreement not recorded here",
+      "change": "run version 2 (harness eb65fd1079a6) of the cells whose harness semantics changed in the leaf bench_fix: conc_procs_p30_w4 (a writer refused after the engine's lock timeout is an outcome, stages harness.writes_accepted, harness.writes_refused_lock_timeout, harness.write_slots_missed, harness.write_latency_p50/p99/max, instead of failing the window; only calls to the engine are counted as writes; a create slot with a leaf pending deletes it) and the eight cells conc_threads_t{1,4,16,30}_w1 and conc_procs_p{1,4,16,30}_w1 (their one writer shares the schedule: one write a second, a slot a write ran through is dropped and counted in harness.write_slots_missed, not made up in a burst as before; they now also say the latency of each write). For every concurrency cell, reads_per_s is the reads completed by the deadline over the nominal window (its measured seconds), not over the window as it ran; a read that straggles past the deadline is the stage row harness.window_overrun. Earlier harness versions of these cells (baseline/ and the datasets under data/real, data/real_redesign) keep their own version and are never pooled with these rows. Superseded and never landed: harness 4d5af278a283 (refused writes counted as accepted writes of 0 ns), 1c0471c301ed (round 2: the in-process writers kept the old schedule and the rate was over the window as it ran).",
+      "reason": "On harness e6b4f0659015 conc_procs_p30_w4 failed at 1600 and 16000 x 10: a writer process's 5 s lock wait expired among 4 writers and 26 readers, which failed the window and stopped the matrix. The refusal is the engine's try-lock polling, not a harness artifact (the lock-trace probe), so it is the measured before of the fair lock. The w1 cells share the writer's schedule with it and so changed with it; the rate denominator changed for all concurrency cells because a straggling read had lowered the rate of a run that was not excluded.",
+      "effect_on_claim": "C5 (peak RSS of the 30 processes) and C8 (30 agents with writers) get a baseline. The w0 cells of the earlier datasets keep their rows; only their reads_per_s used the longer denominator and is not comparable to this version's."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "harness fix after measurement (failure paths and parsing only; the rows are unchanged)",
+      "agreed_by": "the coordinator's brief bench_fix, round 4, 2026-12-18; Eliott's agreement not recorded here",
+      "change": "The current harness of the branch is 678b4afc5a25. The rows of this dataset were measured at eb65fd1079a6 and are kept under that version (harness_sha of every row). The diff from eb65fd1079a6 to 678b4afc5a25 outside data and reports is failure-path and parsing only: a writer process that dies without a word is recovered by resyncing the copy from the master (harness.copy_resynced in the failed run's reason), the in-process writers map a lock timeout to a refused write through outcome_of as the writer processes do, a malformed open_lock_retries line is an error, an unclassified harness.* stage is an error in the analysis, and two dictionary descriptions. No run of this dataset hit those paths (0 refusals in the w1 writers and the parent's writer, 0 opening retries, 0 failed windows), so the rows are what 678b4afc5a25 would have written. Files: crates/rdm-bench/{src/cells/concurrency.rs,src/cells/mod.rs,src/main.rs,src/matrix.rs,src/csv.rs,tests/cells.rs,analysis/rdm_analysis/battery.py,analysis/tests/test_battery.py,study/dictionary.json,study/dictionary.stages.json}; git diff e3d48c1e 678b4afc lists them.",
+      "reason": "The verifier of round 3 found that a writer killed without printing left the working copy dirty and ended the matrix with copy_dirty, and that two writer closures still mapped success inline.",
+      "effect_on_claim": "None on C5 or C8: no recorded row changes."
+    }
+  ],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "eb65fd1079a6",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built from commit eb65fd1079a6 (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = conc_procs_p30_w4 at 1600 and 16000 x 10 with profile on and off, and the eight w1 cells at 16000 x 10 with profile off, n = 3 (logs/grid_r3.csv), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of nine cells: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "eb65fd1079a6",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built from commit eb65fd1079a6 (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = conc_procs_p30_w4 at 1600 and 16000 x 10 with profile on and off, and the eight w1 cells at 16000 x 10 with profile off, n = 3 (logs/grid_r3.csv), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of nine cells: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "eb65fd1079a6",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built from commit eb65fd1079a6 (branch task/rdm-write-path-bench_fix), origin real, --host mac, grid = conc_procs_p30_w4 at 1600 and 16000 x 10 with profile on and off, and the eight w1 cells at 16000 x 10 with profile off, n = 3 (logs/grid_r3.csv), --accept-projection (the cell has no row in the cost table). Two matrices (--run-id on, then off; run_id prefixes on-/off-) whose CSVs are concatenated by header in that order. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204). macOS 26.7.3, APFS, Apple M3 Pro, 36 GB, clonefile working copies. Run version 2 of nine cells: the other cells of the baseline are baseline/ (harness e6b4f0659015), read under their own version, never pooled with these rows. Mix of the writes: six kinds by slot, no longer a strict cycle once writes are refused. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    }
+  ]
+}

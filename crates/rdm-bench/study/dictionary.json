@@ -474,7 +474,7 @@
       "name": "window_ns",
       "type": "number",
       "role": "covariate",
-      "description": "Length of the throughput window; NA outside the concurrency cells.",
+      "description": "Length of the throughput window as it ran, in ns, from its start until the pool of readers had returned (every reader's output collected), less the warm-up seconds: a read still running at the deadline stretches it, and so does the time the parent takes to collect from each reader, so the overrun (window_ns less the nominal length, the stage row harness.window_overrun) is not the end of the last read alone; NA outside the concurrency cells.",
       "units": "ns",
       "range": [
         0,
@@ -488,7 +488,7 @@
       "name": "reads_per_s",
       "type": "number",
       "role": "covariate",
-      "description": "Reads completed over the window: the SQ3 outcome. Role covariate only because the checker rejects an outcome that is NA in a whole file, and a file of non-concurrency cells has no throughput; NA outside the concurrency cells.",
+      "description": "Reads completed by the deadline over the nominal length of the window (its measured seconds, not window_ns): the SQ3 outcome. A read that straggles past the deadline is not in it and does not lower it. Role covariate only because the checker rejects an outcome that is NA in a whole file, and a file of non-concurrency cells has no throughput; NA outside the concurrency cells.",
       "units": "reads/s",
       "range": [
         0,

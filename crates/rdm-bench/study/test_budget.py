@@ -183,6 +183,33 @@ def test_write_path_grids_reproduce_their_files():
         assert {r["host"] for r in rows} == set(budget.HOSTS)
 
 
+def _coverage(tmp_path, *flags):
+    """check_coverage.py on an empty runs.csv, with `flags`: its summary line and its problem lines."""
+    spec = importlib.util.spec_from_file_location("check_coverage", STUDY / "check_coverage.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / "runs.csv").write_text(",".join(module.RUNS_COLUMNS) + "\n")
+    done = subprocess.run([sys.executable, str(STUDY / "check_coverage.py"), "--host", "mac", "--data", str(tmp_path), *flags],
+                          capture_output=True, text=True)
+    return done.stdout, [l for l in done.stderr.splitlines() if l.startswith("problem:")]
+
+
+def test_check_coverage_reads_the_write_grid_by_name(tmp_path):
+    """`--grid write_path` expects the 123 cells of the write path's grid for the host and not the read path's file; the default is the read path's."""
+    for name, file in (("write_path", "write_path.csv"), ("write_leaf_probe", "write_leaf_probe.csv")):
+        with open(STUDY / "grids" / file, newline="") as fh:
+            want = sum(1 for r in csv.DictReader(fh) if r["host"] == "mac")
+        summary, problems = _coverage(tmp_path, "--grid", name)
+        assert f"expected={want} " in summary, (name, summary)
+        assert len(problems) == want, name
+    both, _ = _coverage(tmp_path, "--grid", "write_path,write_leaf_probe")
+    assert "expected=147 " in both, both
+    default, _ = _coverage(tmp_path)
+    assert "expected=147 " not in default and "expected=123 " not in default, default
+    baseline, _ = _coverage(tmp_path, "--grid", "write_path_baseline")
+    assert "expected=123 " in baseline, baseline
+
+
 def test_the_write_path_battery_asks_every_write_cell_at_every_size():
     """C1 and C2 need each write cell at five sizes and both histories, profile off; C5 and C8 the writers among readers at 16k."""
     args = budget.parse_args([])

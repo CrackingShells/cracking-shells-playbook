@@ -276,6 +276,98 @@ def stage_row(run_id, kind, stage, exclusive, inclusive=None):
     }
 
 
+def test_a_harness_row_is_not_engine_time_in_a_share():
+    """The writes of a window and the wait of its writer are the harness's, said in span rows beside the
+    engine's. Known truth: a run of 10 ms engine time (decode 4 ms, stat 6 ms) and a harness row of
+    9 s is made of those two stages, not three."""
+    rows = [run_row(i, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="on") for i in range(2)]
+    stage_rows = []
+    for r in rows:
+        stage_rows += [
+            stage_row(r["run_id"], "span", "decode", 4e6), stage_row(r["run_id"], "span", "load_file.stat", 6e6),
+            stage_row(r["run_id"], "span", "harness.write_latency_p99", 9e9),
+            stage_row(r["run_id"], "span", "harness.writer_lock_wait", 3e9),
+        ]
+    names, matrix = battery._span_matrix(dataset_of(rows, stage_rows))
+    assert names.tolist() == ["decode", "load_file.stat"]
+    np.testing.assert_allclose(matrix.sum(axis=1), [10e6, 10e6])
+
+
+def test_the_gain_table_reports_the_harness_rows_as_rows_of_their_own_apart_from_the_shares():
+    """Known truth: a window cell whose writer waits 3 s for the lock before and 1.5 s after, with 30 writes
+    accepted before and 60 after and 140 slots missed on both sides. The per-stage table has a row for each
+    of those, with the medians of the runs (a count from `hits`, a time from `inclusive_ns`) and the ratio
+    before over after, while the shares see none of them."""
+    from rdm_analysis import gain_table
+
+    def side(lock_wait, accepted):
+        rows, stage_rows = [], []
+        for i in range(4):
+            r = run_row(i, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="off", processes=30, concurrent_writer=1)
+            rows.append(r)
+            rid = r["run_id"]
+            stage_rows += [
+                stage_row(rid, "span", "harness.writer_lock_wait", lock_wait),
+                dict(stage_row(rid, "span", "harness.writes_accepted", 0.0), hits=accepted),
+                dict(stage_row(rid, "span", "harness.write_slots_missed", 0.0), hits=140),
+                stage_row(rid, "span", "harness.window_overrun", 0.0),
+            ]
+        return dataset_of(rows, stage_rows)
+
+    before, after = side(3e9, 30), side(1.5e9, 60)
+    # the shares never see them
+    assert battery._span_matrix(before)[0].size == 0
+    by = {r.stage: r for r in gain_table.stage_gain_rows(before, after, B=200, seed=1)}
+    assert by["harness.writer_lock_wait"].median_baseline_ns == 3e9 and by["harness.writer_lock_wait"].median_redesign_ns == 1.5e9
+    assert by["harness.writer_lock_wait"].ratio == pytest.approx(2.0)
+    assert (by["harness.writes_accepted"].median_baseline_ns, by["harness.writes_accepted"].median_redesign_ns) == (30, 60)
+    assert by["harness.write_slots_missed"].ratio == pytest.approx(1.0)
+    assert "harness.window_overrun" not in by, "a stage that is 0 on both sides is on neither"
+
+
+def test_a_harness_stage_that_is_neither_a_count_nor_a_time_is_an_error_not_a_zero():
+    """A stage the harness gains and the lists do not know must not read as 0: it stops the table."""
+    rows = [run_row(i, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="off") for i in range(2)]
+    stage_rows = [stage_row(r["run_id"], "span", "harness.some_new_count", 0.0) for r in rows]
+    with pytest.raises(ValueError, match="harness.some_new_count"):
+        battery._span_matrix(dataset_of(rows, stage_rows), harness=True)
+    # every stage the lists name is a stage of the harness, and no stage is in both
+    assert not battery.HARNESS_COUNT_STAGES & battery.HARNESS_TIME_STAGES
+    assert all(n.startswith("harness.") for n in battery.HARNESS_COUNT_STAGES | battery.HARNESS_TIME_STAGES)
+
+
+def test_each_harness_stage_is_read_as_what_it_means_a_count_from_hits_a_time_from_inclusive_ns():
+    """The lists are held to the meaning of each stage, not only to each other: a count read as a time (or
+    the reverse) is a 0 that nobody is told about. The harness writes a count in `hits` with
+    `inclusive_ns` at 0, and a time in `inclusive_ns`; this fixture gives every stage both, so the
+    value that comes out says which one the lists read."""
+    counts = {
+        "harness.writes_accepted",
+        "harness.writes_refused_lock_timeout",
+        "harness.write_slots_missed",
+        "harness.open_lock_retries",
+    }
+    times = {
+        "harness.over_coverage",
+        "harness.writer_lock_wait",
+        "harness.write_latency_p50",
+        "harness.write_latency_p99",
+        "harness.write_latency_max",
+        "harness.window_overrun",
+        "harness.warmup_first_read_max",
+    }
+    assert battery.HARNESS_COUNT_STAGES == counts
+    assert battery.HARNESS_TIME_STAGES == times
+    rows = [run_row(0, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="off")]
+    stage_rows = [
+        dict(stage_row(rows[0]["run_id"], "span", name, 7e6), hits=3) for name in sorted(counts | times)
+    ]
+    names, matrix = battery._span_matrix(dataset_of(rows, stage_rows), harness=True)
+    read = dict(zip(names.astype(str), matrix[0]))
+    assert {n: read[n] for n in counts} == {n: 3.0 for n in counts}
+    assert {n: read[n] for n in times} == {n: 7e6 for n in times}
+
+
 def expected_cells(hosts):
     """cells_expected rows of the toy world: the SQ paths at five sizes, one SQ3 cell, one share cell."""
     rows = [{"host": h, "nodes": n, "history": 1, "path": p, "build_profile": "off"} for h in hosts for p in SQ_PATH_LIST for n in SIZES]

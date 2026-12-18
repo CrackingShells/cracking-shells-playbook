@@ -1,0 +1,13 @@
+host,nodes,history,path,build_profile,role,runs,read_setting,drift_control,skip_reason
+mac,1600,10,conc_procs_p30_w4,on,battery,3,any,0,
+mac,16000,10,conc_procs_p30_w4,on,battery,3,any,0,
+mac,1600,10,conc_procs_p30_w4,off,battery,3,any,0,
+mac,16000,10,conc_procs_p30_w4,off,battery,3,any,0,
+mac,16000,10,conc_threads_t1_w1,off,battery,3,any,0,
+mac,16000,10,conc_threads_t4_w1,off,battery,3,any,0,
+mac,16000,10,conc_threads_t16_w1,off,battery,3,any,0,
+mac,16000,10,conc_threads_t30_w1,off,battery,3,any,0,
+mac,16000,10,conc_procs_p1_w1,off,battery,3,any,0,
+mac,16000,10,conc_procs_p4_w1,off,battery,3,any,0,
+mac,16000,10,conc_procs_p16_w1,off,battery,3,any,0,
+mac,16000,10,conc_procs_p30_w1,off,battery,3,any,0,

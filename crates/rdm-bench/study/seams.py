@@ -53,6 +53,8 @@ import json
 import os
 import random
 import re
+import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -71,6 +73,19 @@ ANALYSIS = STUDY.parent / "analysis"
 HARNESS_STAGES = {
     "harness.over_coverage",
     "harness.writer_lock_wait",
+    # What the writer processes of a window got from the engine's lock: writes accepted and refused
+    # after the lock timeout (counts in `hits`), and the latency of a write (`inclusive_ns`).
+    "harness.writes_accepted",
+    "harness.writes_refused_lock_timeout",
+    "harness.write_slots_missed",
+    "harness.write_latency_p50",
+    "harness.write_latency_p99",
+    "harness.write_latency_max",
+    # The window's own bookkeeping: how far it ran past its nominal length, what it was sized by,
+    # and the refusals of the writers' opening that were tried again.
+    "harness.window_overrun",
+    "harness.warmup_first_read_max",
+    "harness.open_lock_retries",
     # The engine's lock trace (`lock-trace` builds): the writer's longest lock wait, and what the
     # rebuild path did in the run. Counts in `hits`, no site and no track.
     "engine.writer_lock_wait_max",
@@ -692,14 +707,28 @@ def negative_control(args):
         "over" if "over" in verdicts else "undecided")
     print(f"RESULT {result}")
     if args.clean:
-        subprocess.run(["chmod", "-R", "u+w", str(scratch)])
-        subprocess.run(["rm", "-rf", str(scratch)])
+        remove_tree(scratch)
     else:
         print(f"scratch kept: {scratch} (binaries {off} and {on})")
     return 0 if result == "pass" else 1
 
 
 # --- main --------------------------------------------------------------------------------------
+
+def remove_tree(path):
+    """Delete a directory tree whose files and directories are read-only (masters and their copies are), on every OS."""
+    path = Path(path)
+    if not path.exists():
+        return
+    mode = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
+    for here, dirs, files in os.walk(path):
+        for name in [*dirs, *files]:
+            target = os.path.join(here, name)
+            if not os.path.islink(target):
+                os.chmod(target, mode)
+    os.chmod(path, mode)
+    shutil.rmtree(path)
+
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
