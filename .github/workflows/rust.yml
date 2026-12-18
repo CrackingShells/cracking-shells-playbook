@@ -119,8 +119,9 @@ jobs:
   # The CI leg runs the harness version its pin names. `BENCH_HARNESS_SHA` is that commit: every job refuses to
   # run if the harness sources or the embedded grid differ from it, and the rows carry it as `harness_sha`, so
   # CI rows are read per version, apart from the lab hosts'. The read path's CI rows were taken at af514617;
-  # since the write path's baseline the pin is 00e50419a0af, so a read-path dispatch now is a new run version,
-  # read apart from them. The read-path grid is embedded in the binary; `bench_grid` names a grid file of the
+  # the write path's Linux and macOS baseline was taken at 00e50419a0af. The pin is now 7cc8a78f87bb, where the
+  # window fault changed (debug-gated, release identical), so any dispatch from here is a new run version, read
+  # apart from both. The read-path grid is embedded in the binary; `bench_grid` names a grid file of the
   # repository instead (the write path's is `grids/write_path_ci.csv`), and `bench_hosts` picks the runners.
   # Windows runs the write-path grid only once its cost has been brought down on bic-msi (Eliott, 2026-12-18).
   #
@@ -140,8 +141,8 @@ jobs:
       matrix:
         host: ${{ fromJSON(inputs.bench_hosts) }}
     env:
-      BENCH_HARNESS_SHA: 00e50419a0af
-      RDM_BENCH_SHA: 00e50419a0af
+      BENCH_HARNESS_SHA: 7cc8a78f87bb
+      RDM_BENCH_SHA: 7cc8a78f87bb
     steps:
       - uses: actions/checkout@v4
         with:
@@ -185,8 +186,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      BENCH_HARNESS_SHA: 00e50419a0af
-      RDM_BENCH_SHA: 00e50419a0af
+      BENCH_HARNESS_SHA: 7cc8a78f87bb
+      RDM_BENCH_SHA: 7cc8a78f87bb
       BENCH_GRID: ${{ inputs.bench_grid }}
       RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
     steps:
@@ -237,8 +238,8 @@ jobs:
         host: ${{ fromJSON(inputs.bench_hosts) }}
         rep: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      BENCH_HARNESS_SHA: 00e50419a0af
-      RDM_BENCH_SHA: 00e50419a0af
+      BENCH_HARNESS_SHA: 7cc8a78f87bb
+      RDM_BENCH_SHA: 7cc8a78f87bb
       BENCH_GRID: ${{ inputs.bench_grid }}
       BENCH_SKIP: ${{ inputs.bench_skip }}
       BENCH_RUNTEMP: ${{ inputs.bench_runtemp }}
