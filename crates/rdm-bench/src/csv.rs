@@ -425,6 +425,10 @@ pub const OPEN_LOCK_RETRIES: &str = "harness.open_lock_retries";
 /// The longest first read of the readers of a sized window, in `inclusive_ns`: what its length was
 /// sized by.
 pub const WARMUP_FIRST_READ_MAX: &str = "harness.warmup_first_read_max";
+/// The paths a failed window's working copy had to have given back from the master, because a
+/// writer process died without saying what it changed. Said in the exclusion reason of the failed
+/// run (`harness.copy_resynced=<paths>`): a failed run has no stage rows.
+pub const COPY_RESYNCED: &str = "harness.copy_resynced";
 pub const WRITE_LATENCY: [&str; 3] = [
     "harness.write_latency_p50",
     "harness.write_latency_p99",

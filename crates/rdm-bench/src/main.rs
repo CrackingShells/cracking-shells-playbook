@@ -57,7 +57,7 @@ use countingfs::CountingFs;
 use generator::{Spec, bench_home, generate, generate_master};
 use matrix::{
     MatrixArgs, SEED, copy_preserving_mtimes, host, manifest, manifest_diff, pack,
-    preflight_mtimes, read_load, restore, run_matrix, unpack,
+    preflight_mtimes, read_load, restore, resync, run_matrix, unpack,
 };
 
 /// What `--help` prints: the subcommands, and the environment the bench reads.
@@ -418,6 +418,13 @@ fn run_session(args: &Args) -> io::Result<()> {
         if !is_pure(def) {
             let restored = restore(&master, &copy, &touched)?;
             println!("restored={restored}");
+            cells::await_delivery()?;
+        }
+        if cells::take_resync() && !is_pure(def) {
+            // A writer died without saying what it changed: the journal is not the whole story, and
+            // the copy is brought back from the master itself (a failure's cost, never a cell's).
+            let paths = resync(&master, &copy)?;
+            println!("copy_resynced={paths}");
             cells::await_delivery()?;
         }
         if failed && !is_pure(def) {

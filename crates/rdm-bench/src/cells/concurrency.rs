@@ -199,6 +199,8 @@ struct Wrote {
     /// The time from the call to the answer of each write that called the engine, accepted or not,
     /// in ns.
     write_ns: Vec<u64>,
+    /// The writes the engine refused for the lock's timeout: asked, answered, not counted.
+    refused: u64,
 }
 
 /// One write a second until the window closes, counting each accepted write in the second it
@@ -227,6 +229,7 @@ fn write_loop_at(
         counts: vec![0u64; slots],
         missed: 0,
         write_ns: Vec::new(),
+        refused: 0,
     };
     let total = u64::try_from(slots).unwrap_or(0);
     let mut tick = 0u64;
@@ -246,6 +249,7 @@ fn write_loop_at(
                 .push(u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX));
         }
         let accepted = answer == Some(true);
+        wrote.refused += u64::from(answer == Some(false));
         let now = slot_of(start.elapsed(), period);
         if accepted
             && let Some(count) = usize::try_from(now)
@@ -322,13 +326,18 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
             .collect();
         let writer = def.writer.then(|| {
             scope.spawn(|| {
+                // The one mapping of a write's result; the outcomes it keeps are the loop's own.
+                let mut spare = Vec::new();
                 write_loop(start, seconds, |tick| {
                     let asked = Instant::now();
                     let mut guard = lock();
                     let waited = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     writer_wait_ns.fetch_add(waited, Ordering::Relaxed);
                     writer_locks.fetch_add(1, Ordering::Relaxed);
-                    comment(&mut guard, &node, tick).map(|()| Some(true))
+                    let result = comment(&mut guard, &node, tick).map(|()| true);
+                    let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    spare.clear();
+                    outcome_of(result, ns, &mut spare)
                 })
             })
         });
@@ -360,7 +369,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writer_wait_ns: def.writer.then(|| writer_wait_ns.load(Ordering::Relaxed)),
         writer_locks: writer_locks.load(Ordering::Relaxed),
         rebuilds: trace_counts(),
-        writes_refused: 0,
+        writes_refused: wrote.refused,
         write_ns: wrote.write_ns,
         write_slots_missed: wrote.missed,
         longest_first_read_ns: longest,
@@ -529,6 +538,16 @@ struct Finished {
     error: Option<io::Error>,
 }
 
+/// The `<n>,<ns>` of an `open_lock_retries=` line.
+fn parse_retries(text: &str) -> io::Result<(u64, u64)> {
+    let bad = || io::Error::other(format!("open_lock_retries={text:?} is not <n>,<ns>"));
+    let (n, ns) = text.split_once(',').ok_or_else(bad)?;
+    Ok((
+        n.parse().map_err(|_| bad())?,
+        ns.parse().map_err(|_| bad())?,
+    ))
+}
+
 impl Writers {
     /// Start `count` writers together on `dir` and wait until each says `ready`. A writer says what
     /// it changed in opening (`touched=<path>`) before it says `ready`: those paths are added to
@@ -547,12 +566,22 @@ impl Writers {
                 let mut line = String::new();
                 let read = writer.out.read_line(&mut line);
                 let said = line.trim();
+                if read.as_ref().map_or(true, |n| *n == 0) {
+                    // Ended without a word: what it changed is unknown.
+                    super::request_resync();
+                }
                 if let Some(path) = said.strip_prefix("touched=") {
                     touched.push(PathBuf::from(path));
                 } else if let Some(retries) = said.strip_prefix("open_lock_retries=") {
-                    if let Some((n, ns)) = retries.split_once(',') {
-                        set.open_retries += n.parse::<u64>().unwrap_or(0);
-                        set.open_retry_ns += ns.parse::<u64>().unwrap_or(0);
+                    // A malformed count is an error, not a 0 that hides a retry.
+                    match parse_retries(retries) {
+                        Ok((n, ns)) => {
+                            set.open_retries += n;
+                            set.open_retry_ns += ns;
+                        }
+                        Err(e) => {
+                            failure.get_or_insert(e);
+                        }
                     }
                 } else if read.as_ref().map_or(true, |n| *n == 0) || !said.starts_with("ready") {
                     failure.get_or_insert_with(|| {
@@ -602,6 +631,9 @@ impl Writers {
                     finished.counted.push(counted);
                 }
                 Err(e) => {
+                    // A writer that ended without saying what it changed (killed, panicked before
+                    // the print, its pipe broken): the journal cannot be trusted.
+                    super::request_resync();
                     finished.error.get_or_insert(e);
                 }
             }
@@ -833,8 +865,13 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     let writes = std::thread::scope(|scope| {
         let writer = writer_handle.as_mut().map(|handle| {
             scope.spawn(move || {
+                let mut spare = Vec::new();
                 write_loop(start, seconds, |tick| {
-                    comment(handle, &node, tick).map(|()| Some(true))
+                    let asked = Instant::now();
+                    let result = comment(handle, &node, tick).map(|()| true);
+                    let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    spare.clear();
+                    outcome_of(result, ns, &mut spare)
                 })
             })
         });
@@ -883,7 +920,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     } else {
         own.counts.clone()
     };
-    let writes_refused = by_process.iter().map(|w| w.refused).sum();
+    let writes_refused = own.refused + by_process.iter().map(|w| w.refused).sum::<u64>();
     let write_slots_missed = own.missed + by_process.iter().map(|w| w.slots_missed).sum::<u64>();
     let write_ns = own
         .write_ns
@@ -1458,6 +1495,21 @@ fn writer_fault(index: usize, tick: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// A death made on purpose: a debug build reads `RDM_BENCH_FAULT_WRITER=<index>:die` and ends that
+/// writer's process, with nothing said, as soon as one of its writes was accepted (the copy has
+/// changed and nobody was told), as a process the OS killed would.
+#[cfg(debug_assertions)]
+fn writer_dies(index: usize, outcomes: &[(u64, bool)]) {
+    if outcomes.iter().any(|(_, refused)| !refused)
+        && std::env::var("RDM_BENCH_FAULT_WRITER").is_ok_and(|w| w == format!("{index}:die"))
+    {
+        std::process::exit(9);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+const fn writer_dies(_: usize, _: &[(u64, bool)]) {}
+
 #[cfg(not(debug_assertions))]
 #[allow(clippy::unnecessary_wraps)]
 const fn writer_fault(_: usize, _: u64) -> io::Result<()> {
@@ -1507,12 +1559,19 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         // that is an outcome of the window, kept with how long each write took. Any other error
         // still fails it.
         let mut outcomes = Vec::new();
-        let wrote = write_loop(Instant::now(), seconds, |tick| {
-            let asked = Instant::now();
-            let result = writer_fault(index, tick).and_then(|()| writing.once(index, tick));
-            let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            outcome_of(result, ns, &mut outcomes)
-        });
+        // A panic is caught here so that what the writer changed is still said; a process that dies
+        // without unwinding says nothing, and the parent brings the copy back from the master.
+        let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write_loop(Instant::now(), seconds, |tick| {
+                let asked = Instant::now();
+                let result = writer_fault(index, tick).and_then(|()| writing.once(index, tick));
+                let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                let outcome = outcome_of(result, ns, &mut outcomes);
+                writer_dies(index, &outcomes);
+                outcome
+            })
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
         let wrote = match wrote {
             Ok(wrote) => wrote,
             Err(e) => {
@@ -1596,6 +1655,14 @@ mod tests {
             message: "m".to_owned(),
         });
         assert!(!is_lock_timeout(&io));
+    }
+
+    #[test]
+    fn a_malformed_open_lock_retries_line_is_an_error_not_a_zero() {
+        assert_eq!(parse_retries("3,7000").expect("ok"), (3, 7000));
+        for bad in ["", "3", "x,1", "1,y", "1,2,3"] {
+            assert!(parse_retries(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

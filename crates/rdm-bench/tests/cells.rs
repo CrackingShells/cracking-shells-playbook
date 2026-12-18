@@ -2420,6 +2420,51 @@ fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
     }
 }
 
+/// A writer that ends without a word (killed, or its pipe broken) cannot say what it changed: the
+/// copy is brought back from the master itself, said in the failed run's reason, and the cells after
+/// it run on a copy that is the master's.
+#[cfg(debug_assertions)]
+#[test]
+fn a_writer_that_dies_mid_window_gives_the_copy_back_from_the_master_and_the_matrix_goes_on() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("conc_procs_p30_w4", 160, 10),
+        ("tree_rev", 160, 10),
+        ("write_replace_process", 160, 10),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix_with(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "2", "--window-s", "8"],
+        &[("RDM_BENCH_FAULT_WRITER", "1:die")],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(!stderr.contains("copy_dirty"), "{stderr}");
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 6, "{stderr}");
+    for row in &runs {
+        if row["path"] == "conc_procs_p30_w4" {
+            assert_eq!(row["excluded"], "1", "{row:?}");
+            let reason = &row["exclusion_reason"];
+            let resynced = reason
+                .split("harness.copy_resynced=")
+                .nth(1)
+                .and_then(|n| n.trim().parse::<u32>().ok());
+            assert!(
+                resynced.is_some_and(|n| n >= 1),
+                "the copy was given back from the master, and the reason says how much: {row:?}"
+            );
+        } else {
+            assert_eq!(row["excluded"], "0", "a cell after the failure: {row:?}");
+            assert_eq!(row["signature_ok"], "1", "{row:?}");
+        }
+    }
+}
+
 /// A child that dies in a cell is not the end either: the copy is given back and held to the
 /// manifest, and the cells the child did not reach run in a child of their own.
 #[cfg(debug_assertions)]

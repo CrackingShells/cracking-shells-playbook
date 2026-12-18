@@ -474,7 +474,7 @@
       "name": "window_ns",
       "type": "number",
       "role": "covariate",
-      "description": "Length of the throughput window as it ran, in ns, from its start to the end of its last read, less the warm-up seconds: a read still running at the deadline stretches it (the overrun is the stage row harness.window_overrun); NA outside the concurrency cells.",
+      "description": "Length of the throughput window as it ran, in ns, from its start until the pool of readers had returned (every reader's output collected), less the warm-up seconds: a read still running at the deadline stretches it, and so does the time the parent takes to collect from each reader, so the overrun (window_ns less the nominal length, the stage row harness.window_overrun) is not the end of the last read alone; NA outside the concurrency cells.",
       "units": "ns",
       "range": [
         0,

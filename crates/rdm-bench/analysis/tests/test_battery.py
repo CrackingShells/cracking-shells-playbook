@@ -325,6 +325,17 @@ def test_the_gain_table_reports_the_harness_rows_as_rows_of_their_own_apart_from
     assert "harness.window_overrun" not in by, "a stage that is 0 on both sides is on neither"
 
 
+def test_a_harness_stage_that_is_neither_a_count_nor_a_time_is_an_error_not_a_zero():
+    """A stage the harness gains and the lists do not know must not read as 0: it stops the table."""
+    rows = [run_row(i, path="conc_procs_p30_w4", nodes=16000, history=10, build_profile="off") for i in range(2)]
+    stage_rows = [stage_row(r["run_id"], "span", "harness.some_new_count", 0.0) for r in rows]
+    with pytest.raises(ValueError, match="harness.some_new_count"):
+        battery._span_matrix(dataset_of(rows, stage_rows), harness=True)
+    # every stage the lists name is a stage of the harness, and no stage is in both
+    assert not battery.HARNESS_COUNT_STAGES & battery.HARNESS_TIME_STAGES
+    assert all(n.startswith("harness.") for n in battery.HARNESS_COUNT_STAGES | battery.HARNESS_TIME_STAGES)
+
+
 def expected_cells(hosts):
     """cells_expected rows of the toy world: the SQ paths at five sizes, one SQ3 cell, one share cell."""
     rows = [{"host": h, "nodes": n, "history": 1, "path": p, "build_profile": "off"} for h in hosts for p in SQ_PATH_LIST for n in SIZES]

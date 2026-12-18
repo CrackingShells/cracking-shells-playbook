@@ -633,8 +633,21 @@ HARNESS_COUNT_STAGES = frozenset(
         "harness.open_lock_retries",
     }
 )
-"""The `harness.*` stages that count something: the count is in `hits` and `inclusive_ns` is 0. Every other
-`harness.*` stage is a time in `inclusive_ns` (the lock wait, a latency, the window's overrun)."""
+"""The `harness.*` stages that count something: the count is in `hits` and `inclusive_ns` is 0."""
+
+HARNESS_TIME_STAGES = frozenset(
+    {
+        "harness.over_coverage",
+        "harness.writer_lock_wait",
+        "harness.write_latency_p50",
+        "harness.write_latency_p99",
+        "harness.write_latency_max",
+        "harness.window_overrun",
+        "harness.warmup_first_read_max",
+    }
+)
+"""The `harness.*` stages that are a time, in `inclusive_ns`. A `harness.*` stage in neither set is an error
+in `_span_matrix(harness=True)`: it would read as a count of 0 or a time of 0 and no one would be told."""
 
 
 def _span_matrix(ds: Dataset, *, harness: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -652,6 +665,12 @@ def _span_matrix(ds: Dataset, *, harness: bool = False) -> tuple[np.ndarray, np.
     spans = (stages["kind"] == "span") & (is_harness if harness else ~is_harness)
     names, which = np.unique(stages["stage"][spans], return_inverse=True)
     if harness:
+        unknown = sorted(set(names.astype(str)) - HARNESS_COUNT_STAGES - HARNESS_TIME_STAGES)
+        if unknown:
+            raise ValueError(
+                f"stages: {unknown} is a harness.* stage that is neither a count nor a time "
+                "(add it to HARNESS_COUNT_STAGES or HARNESS_TIME_STAGES in battery.py)"
+            )
         counts = np.isin(stages["stage"][spans].astype(str), sorted(HARNESS_COUNT_STAGES))
         value = np.where(counts, stages["hits"][spans].astype(float), stages["inclusive_ns"][spans])
     else:

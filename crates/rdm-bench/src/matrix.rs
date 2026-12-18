@@ -671,6 +671,28 @@ pub fn restore(master: &Path, copy: &Path, touched: &[PathBuf]) -> io::Result<us
     Ok(rels.len())
 }
 
+/// Bring the working copy back to the master from the master itself, for a cell whose journal
+/// cannot be trusted (a writer process died without saying what it changed): walk both trees, and
+/// give back, with [`restore`], every path that is not the master's. Returns the number of paths
+/// given back. It is made for a failure only: its cost is the size of the campaign.
+///
+/// # Errors
+///
+/// The error of walking either tree or of the restore.
+pub fn resync(master: &Path, copy: &Path) -> io::Result<usize> {
+    let (want, got) = (manifest(master)?, manifest(copy)?);
+    let mut paths: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
+    paths.extend(
+        want.iter()
+            .filter(|(p, e)| got.get(*p) != Some(*e))
+            .map(|(p, _)| p),
+    );
+    paths.extend(got.keys().filter(|p| !want.contains_key(*p)));
+    let touched: Vec<PathBuf> = paths.iter().map(|p| copy.join(p)).collect();
+    restore(master, copy, &touched)?;
+    Ok(touched.len())
+}
+
 /// The paths a journal file holds, one a line.
 ///
 /// # Errors
@@ -2251,7 +2273,17 @@ impl Matrix<'_> {
                 }
                 let outcome = match block {
                     Some(text) => match text.lines().find_map(|l| l.strip_prefix("error=")) {
-                        Some(message) => Err(format!("child_failed: {message}")),
+                        Some(message) => {
+                            // A copy given back from the master, not from the journal, is said in
+                            // the reason: a failed run has no stage rows to hold it.
+                            let resynced = text
+                                .lines()
+                                .find_map(|l| l.strip_prefix("copy_resynced="))
+                                .map_or_else(String::new, |n| {
+                                    format!("; {}={n}", crate::csv::COPY_RESYNCED)
+                                });
+                            Err(format!("child_failed: {message}{resynced}"))
+                        }
                         None => Report::parse(&text).map_err(|e| format!("child_failed: {e}")),
                     },
                     None => Err(format!(
@@ -2851,6 +2883,46 @@ mod tests {
             "{said}"
         );
         assert!(restore(&master, &copy, &[copy.join("nodes").join("a.json")]).is_ok());
+    }
+
+    #[test]
+    fn a_resync_gives_back_what_the_master_has_that_the_copy_changed_lost_or_made() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let (master, copy) = (root.path().join("m"), root.path().join("c"));
+        for dir in [&master, &copy] {
+            std::fs::create_dir_all(dir.join("nodes")).expect("a tree");
+            std::fs::write(dir.join("nodes").join("a.json"), "one").expect("a file");
+            std::fs::write(dir.join("nodes").join("b.json"), "two").expect("a file");
+        }
+        // The copy is the master's by its manifest, bytes, sizes and mtimes alike.
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        for dir in [&master, &copy] {
+            for name in ["a.json", "b.json"] {
+                let file = std::fs::File::options()
+                    .write(true)
+                    .open(dir.join("nodes").join(name))
+                    .expect("open");
+                file.set_modified(stamp).expect("an mtime");
+            }
+        }
+        assert_eq!(resync(&master, &copy).expect("resync"), 0);
+        // A writer changed one file, lost another, made a third and a directory, and left `.rdm`.
+        std::fs::write(copy.join("nodes").join("a.json"), "changed").expect("changed");
+        std::fs::remove_file(copy.join("nodes").join("b.json")).expect("lost");
+        std::fs::write(copy.join("nodes").join("c.json"), "made").expect("made");
+        std::fs::create_dir_all(copy.join("scratch").join("w1")).expect("a dir");
+        std::fs::write(copy.join("scratch").join("w1").join("x"), "x").expect("a file");
+        std::fs::create_dir_all(copy.join(".rdm")).expect("a store");
+        let given = resync(&master, &copy).expect("resync");
+        assert!(given >= 3, "{given}");
+        assert_eq!(
+            manifest_diff(
+                &manifest(&master).expect("m"),
+                &manifest(&copy).expect("c"),
+                9
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

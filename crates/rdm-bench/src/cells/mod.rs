@@ -58,6 +58,21 @@ thread_local! {
     static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
 }
 
+thread_local! {
+    static RESYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Say that a writer process of the cell that ran died without saying what it changed: its journal
+/// cannot be trusted, and the copy must be brought back to the master from the master itself.
+pub(crate) fn request_resync() {
+    RESYNC.with(|r| r.set(true));
+}
+
+/// Whether a cell asked for a resync since the last call; reading it clears it.
+pub fn take_resync() -> bool {
+    RESYNC.with(std::cell::Cell::take)
+}
+
 /// Start sharing handles between the cells that follow, on this thread: a session's.
 pub fn begin_session() {
     SHARED.with(|s| s.borrow_mut().on = true);
