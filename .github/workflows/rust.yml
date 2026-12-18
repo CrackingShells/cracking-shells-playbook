@@ -28,6 +28,14 @@ on:
         description: "Cells to drop from every replicate, space-separated; each is written as an excluded row with the reason ci_budget"
         type: string
         default: ""
+      bench_grid:
+        description: "With bench: run this grid file of the repository instead of the embedded read-path grid, e.g. crates/rdm-bench/study/grids/write_path_ci.csv"
+        type: string
+        default: ""
+      bench_hosts:
+        description: 'With bench: the runners, as a JSON list of ubuntu, macos and windows'
+        type: string
+        default: '["ubuntu","macos","windows"]'
       truth:
         description: 'Run the G7 known-truth job alone (it also runs with bench)'
         type: boolean
@@ -108,11 +116,13 @@ jobs:
   # battery's three-OS claim is the lab hosts'; concurrency, writes, the CPU-bound ceilings, the controls and
   # history 10 at 16k are not measured here. The cells are the CI rows of `cells_expected.csv`.
   #
-  # The CI leg runs its own harness version: the redesign's harness (af514617) plus the CI grid, which the binary
-  # embeds. `BENCH_HARNESS_SHA` is the commit that introduced that grid, every job refuses to run if the
-  # harness sources or the grid differ from it, and the rows carry it as `harness_sha`: CI rows are read per
-  # version, apart from the lab hosts' (`a719dac9a040`, whose grid and rows are unchanged).
-  # The prune removed the per-setting passes and changed the engine sources: a new dispatch needs a new pin.
+  # The CI leg runs the harness version its pin names. `BENCH_HARNESS_SHA` is that commit: every job refuses to
+  # run if the harness sources or the embedded grid differ from it, and the rows carry it as `harness_sha`, so
+  # CI rows are read per version, apart from the lab hosts'. The read path's CI rows were taken at af514617;
+  # since the write path's baseline the pin is 00e50419a0af, so a read-path dispatch now is a new run version,
+  # read apart from them. The read-path grid is embedded in the binary; `bench_grid` names a grid file of the
+  # repository instead (the write path's is `grids/write_path_ci.csv`), and `bench_hosts` picks the runners.
+  # Windows runs the write-path grid only once its cost has been brought down on bic-msi (Eliott, 2026-12-18).
   #
   # One dispatch is nine replicates per OS, each its own job on its own VM (a cluster is a runner): one run
   # of every cell per job, so nine clusters of one run. A replicate's rows carry `cluster_id`
@@ -123,18 +133,15 @@ jobs:
   build:
     name: build (${{ matrix.host }})
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.timeout }}
+    runs-on: ${{ fromJSON('{"ubuntu":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.host] }}
+    timeout-minutes: ${{ fromJSON('{"ubuntu":15,"macos":15,"windows":25}')[matrix.host] }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, host: ubuntu, timeout: 15 }
-          - { os: macos-latest, host: macos, timeout: 15 }
-          - { os: windows-latest, host: windows, timeout: 25 }
+        host: ${{ fromJSON(inputs.bench_hosts) }}
     env:
-      BENCH_HARNESS_SHA: af514617ec3a
-      RDM_BENCH_SHA: af514617ec3a
+      BENCH_HARNESS_SHA: 00e50419a0af
+      RDM_BENCH_SHA: 00e50419a0af
     steps:
       - uses: actions/checkout@v4
         with:
@@ -172,17 +179,19 @@ jobs:
     needs: build
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ${{ fromJSON('{"ubuntu":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.host] }}
-    # The timeout is twice the projected time of the job (at most 60). The cells step stops a little
-    # before it, which leaves the upload its time; the upload runs on failure.
-    timeout-minutes: ${{ fromJSON('{"ubuntu":20,"macos":30,"windows":60}')[matrix.host] }}
+    # The timeout is about twice the projected time of the job (the write-path grid's Linux and macOS jobs
+    # project to 23 and 21 min). The cells step stops a little before it, which leaves the upload its time;
+    # the upload runs on failure.
+    timeout-minutes: ${{ fromJSON(inputs.bench_grid != '' && '{"ubuntu":70,"macos":50,"windows":60}' || '{"ubuntu":20,"macos":30,"windows":60}')[matrix.host] }}
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu, macos, windows]
+        host: ${{ fromJSON(inputs.bench_hosts) }}
         rep: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      BENCH_HARNESS_SHA: af514617ec3a
-      RDM_BENCH_SHA: af514617ec3a
+      BENCH_HARNESS_SHA: 00e50419a0af
+      RDM_BENCH_SHA: 00e50419a0af
+      BENCH_GRID: ${{ inputs.bench_grid }}
       BENCH_SKIP: ${{ inputs.bench_skip }}
       BENCH_RUNTEMP: ${{ inputs.bench_runtemp }}
       RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
@@ -226,7 +235,7 @@ jobs:
           PS
       - name: Generate the masters and run the cells
         shell: bash
-        timeout-minutes: ${{ fromJSON('{"ubuntu":16,"macos":26,"windows":55}')[matrix.host] }}
+        timeout-minutes: ${{ fromJSON(inputs.bench_grid != '' && '{"ubuntu":65,"macos":45,"windows":55}' || '{"ubuntu":16,"macos":26,"windows":55}')[matrix.host] }}
         env:
           HOST: ${{ matrix.host }}
           REP: ${{ matrix.rep }}
@@ -254,12 +263,15 @@ jobs:
           matrix() {
             local build="$1" loc="$2" tag="$3" av="$4"; shift 4
             "$bin/rdm-bench-$build$ext" matrix --host "$HOST" --origin real --filesystem "$fs" --av-state "$av" \
-              --run-location "$loc" --runs 1 "${skips[@]}" "$@" \
+              --run-location "$loc" --runs 1 "${skips[@]}" ${BENCH_GRID:+--cells "$BENCH_GRID"} "$@" \
               --run-id "$DISPATCH-r$REP-$build$tag" --out "$out/$build$tag" 2>&1 | tee "$out/matrix-$build$tag.log" || rc=1
           }
 
-          # The masters of the CI cells, generated here (the harness reuses what is there).
-          for spec in 160:1 1600:1 160:10 1600:10 16000:1; do
+          # The masters of the CI cells, generated here (the harness reuses what is there). A grid file
+          # names its own: the distinct nodes:history of this host's rows.
+          specs="160:1 1600:1 160:10 1600:10 16000:1"
+          [ -z "$BENCH_GRID" ] || specs="$(awk -F, -v h="$HOST" 'NR>1 && $1==h {print $2":"$3}' "$BENCH_GRID" | sort -u)"
+          for spec in $specs; do
             "$bin/rdm-bench-off$ext" generate --nodes "${spec%%:*}" --history "${spec##*:}" > /dev/null
           done
 
@@ -271,7 +283,7 @@ jobs:
 
           # Pass 2 (Windows): the Defender cells again, the run copies under RUNNER_TEMP. The masters move
           # there (a rename on one volume; the working copies are made again from them).
-          if [ "$RUNNER_OS" = Windows ] && [ "$BENCH_RUNTEMP" != false ]; then
+          if [ "$RUNNER_OS" = Windows ] && [ "$BENCH_RUNTEMP" != false ] && [ -z "$BENCH_GRID" ]; then
             home2="$RUNNER_TEMP/rdm-bench-home"
             mkdir -p "$home2"
             mv "$RDM_BENCH_HOME/masters" "$home2/masters"
