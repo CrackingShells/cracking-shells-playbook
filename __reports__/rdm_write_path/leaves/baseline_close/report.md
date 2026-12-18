@@ -4,7 +4,7 @@ Data read: `crates/rdm-bench/study/data/write_path/baseline/{mac,dlb2}` (run ver
 
 ## What it means for the next step
 
-- The study_contract gap is closed without touching the check: the two `baseline_v2` manifests now name a dictionary for window-only datasets, `data/dictionary.concurrency.json`, and print `RESULT=OK`. Every other manifest is unchanged and stays green.
+- The study_contract gap is closed without touching the check: the two `baseline_v2` manifests now name a dictionary for window-only datasets, `data/dictionary.concurrency.json`, and print `RESULT=OK`, and the analysis now loads them (section 1b). Every other manifest is unchanged and stays green.
 - Two Success Gates of `run_mac.md` and `run_dlb2.md` cannot pass as written: the coverage command reads the read path's `cells_expected.csv`, and the seams command ignores `--data`. Corrected text is below; the roadmap is the coordinator's to edit.
 - The CI write grid fits the 6 h job limit on the model for all three runners, but Windows is the only one near it (4h00 per replicate job, generation 1h51 of it), and the model under-projects Windows. A split of the 16000 x 10 cells into their own job is the cheapest cut that loses no data.
 
@@ -12,7 +12,7 @@ Data read: `crates/rdm-bench/study/data/write_path/baseline/{mac,dlb2}` (run ver
 
 Cause: the runs dictionary declares `median_ns` and `p95_ns` as outcomes, and the checker refuses an outcome that is NA in a whole file. The `baseline_v2` datasets hold only window cells (`conc_*`), which have no per-iteration latency, so both columns are NA in all 36 rows. Nothing was fabricated: the columns are NA by construction. The same trap was met before for `reads_per_s`, which is a covariate for the opposite reason.
 
-Fix, by the contract's own mechanism (a dataset names its dictionary, as `data/dictionary.v1.json` already does for older data): `study/data/dictionary.concurrency.json` is `dictionary.json` with `median_ns` and `p95_ns` as covariates and a description that says they are NA for a window-only dataset. `dictionary.json` is untouched. The check is not loosened. A guard test (`analysis/tests/test_simulate.py`) pins the two files to differ in those two roles only.
+Fix, by the contract's own mechanism (a dataset names its dictionary, as `data/dictionary.v1.json` already does for older data): `study/data/dictionary.concurrency.json` is `dictionary.json` with `median_ns` and `p95_ns` as covariates and a description that says they are NA for a window-only dataset (round 2: the description no longer names `reads_per_s` an outcome; it is a covariate in both dictionaries). `dictionary.json` is untouched. The check is not loosened. A guard test (`analysis/tests/test_simulate.py`) pins the two files to differ in those two roles only.
 
 | manifest | before | after |
 |:--|:--|:--|
@@ -45,44 +45,64 @@ One finding from the logs, not a gate: mac v1 `seams_12cells.log` ends `RESULT u
 - Seams gate: `uv run crates/rdm-bench/study/seams.py --negative-control --host <host>` (the mode ignores `--data` and `--data-off`; the recorded logs sit in `logs/seams_*.log` of each dataset).
 - study_contract gate: add the `baseline_v2/<host>` manifest to the command list.
 
+## 1b. The analysis loads the v2 datasets (round 2)
+
+`load.load_dataset` refused both `baseline_v2` datasets: `_check_kept` recomputed `reads_per_s` as `reads_completed / window_ns`, but v2 rates a window by its nominal length (bench_fix round 3). The nominal length is recorded in the data: `window_ns` less the stage row `harness.window_overrun` (`csv.rs` writes it for every window run; 36 of 36 rows of each v2 dataset have it, and on the real rows the rate equals `reads_completed` over that nominal length). So no manifest field and no version switch is needed: `_check_kept` takes the overrun per run from the stages table and rates over `window_ns - overrun`; a run with no such row (every earlier harness, and a call with no stages table) is rated over `window_ns` as before. The check is kept and stays strict (1e-6 relative).
+
+v1 has no window rows at all (`reads_per_s` is NA on all 441 rows of both hosts: its one window cell was skipped), so a wrong v1 rate cannot be planted in the real file; the v1 rule is guarded on the v2 data with the stage table dropped and the nominal length put in `window_ns`.
+
+Guard `analysis/tests/test_load_baseline.py` (8 tests, 0.25 s; it reads the real files in place, nothing copied):
+
+| row | loads | wrong rate refused |
+|:--|:--|:--|
+| baseline/mac (432 kept of 441), baseline/dlb2 (432 of 441) | yes | not applicable (no window rows) |
+| baseline_v2/mac (36), baseline_v2/dlb2 (36) | yes | yes: one `reads_per_s` x 1.01 raises |
+| v2 data with the stage table dropped, rated over `window_ns` (the v1 rule) | yes | yes |
+
+Mutants, each run against the guard: the loader as it was (check over `window_ns` only) is red on 2 (both v2 loads); the loader with the overrun ignored is red on the same 2; the loader with the rate check switched off is red on 4 (both wrong-rate tests on both v2 hosts).
+
 ## 3. CI grid
 
 How the read-path CI works (`.github/workflows/rust.yml`): `BENCH_HARNESS_SHA` (now `af514617ec3a`) is set in the `build` and `bench` jobs; each job runs `git diff --quiet "$BENCH_HARNESS_SHA" HEAD -- crates/rdm-bench/src crates/rdm-bench/study/cells_expected.csv crates/rdm-engine crates/stichotrope-rs Cargo.lock` and refuses on a difference. `workflow_dispatch` has the boolean `bench`, the string `bench_skip` and the boolean `bench_runtemp`; the grid is embedded in the binary (the `cells_expected.csv` rows of the runner's host), and each replicate job (nine per OS, one VM each) runs `matrix --runs 1` with no `--cells`. The 6 h limit is per job, so the price is one replicate job.
 
-The write-path grid is new CSV `crates/rdm-bench/study/grids/write_path_ci.csv`, emitted by `budget.py --emit-grid ... --grid write_path_ci`: each runner takes the rows of the lab host it aliases (ubuntu is dlb2, macos is mac, windows is bic-msi), 147 rows each (123 battery cells at five sizes and both histories, profile off, plus the 24 stage-grid rows at 1.6k and 16k x 10, profile on), `runs` 9 as the read path's CI (the job passes `--runs 1`). `project_outline` carries its declared skip. It is passed as a file path (`--cells`), so no Rust change is needed.
+The write-path grid is the new CSV `crates/rdm-bench/study/grids/write_path_ci.csv`, emitted by `budget.py --emit-grid ... --grid write_path_ci`: each runner takes the rows of the lab host it aliases (ubuntu is dlb2, macos is mac, windows is bic-msi), 147 rows each (123 battery cells at five sizes and both histories, profile off, plus the 24 stage-grid rows at 1.6k and 16k x 10, profile on), `runs` 9 as the read path's CI (the job passes `--runs 1`). `project_outline` carries its declared skip. It is passed as a file path (`--cells`), so no Rust change is needed. The verifier confirmed the harness accepts it for the three runners.
 
-Price per replicate job (model, `budget.py --emit-grid --grid write_path_ci`; generation of the ten masters is a job's own and is priced with the sharded generation cost at the model host's file-system factor on 4, 3 and 4 vCPUs, which is ASSUMED):
+Price per replicate job, the tool's own numbers (`budget.py --emit-grid <file> --grid write_path_ci`, default `--window-s 12`; with the harness's 35 s window each is about 23 s longer):
 
 | runner | model host | matrix (147 runs) | generation (10 masters) | job | vs 6 h |
 |:--|:--|--:|--:|--:|:--|
-| ubuntu | dlb2 | 5m44 | 17m29 | 23m13 | within |
-| macos | mac | 8m54 | 11m57 | 20m51 | within |
-| windows | bic-msi | 2h08 | 1h51 | 4h00 | within on the model, under 5 h by 1 h |
+| ubuntu | dlb2 | 5m21 | 17m29 | 22m50 | within |
+| macos | mac | 8m31 | 11m57 | 20m28 | within |
+| windows | bic-msi | 2h08 | 1h51 | 3h59m49 | within, 2 h 0 m of room |
 
-Caveats that move the Windows number: the model under-projects Windows (bic-msi: unpack plus working copies about 1 h against 26 to 44 min modelled; the 16k warm open 199 s against 44 s extrapolated), and a hosted runner is not bic-msi. A x1.5 stress puts Windows at 6h. dlb2 under-projected by 1.39 on its v1 run; the Mac over-projected (0.75). The harness accepting a `host=ubuntu` file with write cells is UNCHECKED (no build here). Also open: whether the Windows write cells pass their signature check at 00e50419; fix 24339cdb is in, and the Windows run of bic-msi is still pending.
+Every figure is a model value. What can calibrate them, and what cannot:
+- The only committed write-path timing on bic-msi is the profile-on run of 12 cells, 30 of 36 runs excluded (signature_mismatch): 12 min projected, 5 min actual (ratio 0.42, `baseline/bicmsi/manifest.json`). It over-projected, on a tiny sample, and says nothing about generation or about the 16k x 10 cells. No profile-off write run exists there.
+- The lab hosts' v1 runs: dlb2 under-projected (ratio 1.39, `baseline/dlb2/manifest.json`), the Mac over-projected (0.75, `baseline/mac/manifest.json`). A hosted runner is neither.
+- The generation term is the sharded generation CPU of `budget.py fixtures` scaled by the model host's file-system factor on ASSUMED vCPUs (4, 3, 4). `leaves/run_bicmsi/report.md:24` gives about 1 h for unpacking shipped masters on bic-msi; that is a lab-host step a hosted runner does not do, so it is no evidence for or against the generation term. The 199 s warm open at 16k x 10 against 44 s modelled is in a `budget.py` comment about the read path's cost table, not in a write-path dataset.
+So the Windows figure carries no calibration; any margin on it is a judgement, not a measurement. The first dispatch is the measurement.
 
-Cuts for Windows, priced on the model (none applied):
+Open, unchecked here: whether the Windows write cells pass their signature check at 00e50419 (fix `24339cdb` is in; bic-msi's Windows run is still pending).
 
-| option | job time | what it loses |
-|:--|--:|:--|
-| none | 4h00 | nothing |
-| A: split 16000 x 10 into its own job (`--nodes 16000 --history 10`) | 1h15 + 2h44 | nothing; 9 more Windows jobs. Cheapest in data |
-| B: drop 16000 x 10 on Windows | 1h15 | the 16k x 10 point of C1 on Windows and `conc_procs_p30_w4` (C5, C8) on Windows; C1's slope stays estimable over five sizes at history 1 and four at history 10 |
-| C: A with 3 replicates of the 16k x 10 job instead of 9 | 1h15 (x9) + 2h44 (x3) | 6 fewer 2h44 jobs; the 16k x 10 point has 3 clusters |
+Limit of the `test_budget` guard `test_the_ci_grid_is_the_model_hosts_write_path_for_each_runner`: the three lab hosts have identical write-path rows, so the guard cannot tell which host a runner aliases; swapping the aliases would pass it. The aliases are checked by the price (each runner is priced on its model host), not by the guard.
 
 ## 4. Proposed `.github/workflows/rust.yml` diff (not applied)
 
-Pin: `00e50419a0af` (its `crates/rdm-bench/src` and `crates/rdm-engine` equal those of the bench release build; note it differs from 678b4afc5a25, the harness the v2 manifests name, in `cells/concurrency.rs`, round 5). The pin moves the guard for the read-path grid too (`cells_expected.csv` stays the same file), so a read-path dispatch after this needs the old pin.
+Pin: `00e50419a0af` (its `crates/rdm-bench/src` and `crates/rdm-engine` equal those of the bench release build; it differs from 678b4afc5a25, the harness the v2 manifests name, in `cells/concurrency.rs`, round 5). After the pin moves, a read-path dispatch (no `bench_grid`) runs this harness, not af514617: its rows are a new read-path run version and are read apart from the af514617 CI rows.
 
 ```diff
-       bench:
-         description: "Run the rdm-bench read-path matrix on the three runners"
-...
+@@ comment block above `build:` (the CI leg's own harness version)
+-  # The CI leg runs its own harness version: the redesign's harness (af514617) plus the CI grid, which the binary
+-  # embeds. `BENCH_HARNESS_SHA` is the commit that introduced that grid, every job refuses to run if the
++  # The CI leg runs the harness version its pin names: since the write path's baseline, 00e50419a0af (the read path's
++  # CI rows were taken at af514617; a read-path dispatch at this pin is a new run version, read apart from them). The
++  # read-path grid is embedded in the binary; `bench_grid` names a grid file of the repository instead (the write path's,
++  # `grids/write_path_ci.csv`). `BENCH_HARNESS_SHA` is the commit that introduced the harness, every job refuses to run if the
+@@ inputs
 +      bench_grid:
 +        description: "With bench: run this grid file of the repository on every runner instead of the embedded read-path grid, e.g. crates/rdm-bench/study/grids/write_path_ci.csv"
 +        type: string
 +        default: ""
-@@ build job and bench job env (4 places)
+@@ build job and bench job env (2 places each)
 -      BENCH_HARNESS_SHA: af514617ec3a
 -      RDM_BENCH_SHA: af514617ec3a
 +      BENCH_HARNESS_SHA: 00e50419a0af
@@ -98,18 +118,14 @@ Pin: `00e50419a0af` (its `crates/rdm-bench/src` and `crates/rdm-engine` equal th
 @@ in matrix()
 -              --run-location "$loc" --runs 1 "${skips[@]}" "$@" \
 +              --run-location "$loc" --runs 1 "${skips[@]}" ${BENCH_GRID:+--cells "$BENCH_GRID"} "$@" \
-@@ masters
+@@ masters (the grid says which, so a split grid generates only its own)
 -          for spec in 160:1 1600:1 160:10 1600:10 16000:1; do
 +          specs="160:1 1600:1 160:10 1600:10 16000:1"
-+          [ -z "$BENCH_GRID" ] || specs="160:1 500:1 1600:1 5000:1 16000:1 160:10 500:10 1600:10 5000:10 16000:10"
++          [ -z "$BENCH_GRID" ] || specs="$(awk -F, -v h="$HOST" 'NR>1 && $1==h {print $2":"$3}' "$BENCH_GRID" | sort -u)"
 +          for spec in $specs; do
 @@ pass 2
 -          if [ "$RUNNER_OS" = Windows ] && [ "$BENCH_RUNTEMP" != false ]; then
 +          if [ "$RUNNER_OS" = Windows ] && [ "$BENCH_RUNTEMP" != false ] && [ -z "$BENCH_GRID" ]; then
 ```
 
-For option A, a second matrix entry would pass `--nodes 16000 --history 10` to the 16k job and `--nodes`-complement runs to the other (the harness filters by one size only, so the complement needs a grid file without the 16k x 10 rows); that is a larger change, to write if Eliott picks it. The `--cells` file path is relative to the checkout, so `BENCH_GRID` must be a repository path.
-
-## 5. Left behind
-
-Scratch under the session scratchpad `baseline_close/` (split datasets, priced grids, a pricing script): deleted. No build, no target dir, no remote host touched.
+The guard line needs no change; adding the new CSV to its path list would fail because the file does not exist at 00e50419. `BENCH_GRID` must be a repository path.
