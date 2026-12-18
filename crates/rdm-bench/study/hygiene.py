@@ -213,13 +213,13 @@ def run(repo: Path, *cmd: str) -> subprocess.CompletedProcess[str]:
 
 def check_leaf(name: str, owned: Path, repo: Path, base: str, skip: set[str]) -> list[str]:
     """Failures of `name`'s diff, each starting with the check that failed."""
-    entry = load_owned(owned).get(name)
-    if entry is None:
-        return [f"ownership: {name} has no entry in {owned.name}"]
     diff = Diff(repo, base)
     failures: list[str] = []
 
     if "ownership" not in skip:
+        entry = load_owned(owned).get(name)
+        if entry is None:
+            return [f"ownership: {name} has no entry in {owned.name}"]
         failures += [
             f"ownership: {path} is outside the globs of {name}"
             for path in sorted(diff.status)
