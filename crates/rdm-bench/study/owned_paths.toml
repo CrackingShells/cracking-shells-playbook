@@ -379,6 +379,56 @@ globs = [
     "__reports__/rdm_write_path/leaves/knowledge_transfer/**",
 ]
 
+[owner.refusal_fix]
+kind = "leaf"
+# Integration fix (2026-12-18): O2 found a refused batch that left files on disk; the cause was in
+# op_create, ahead of the engine_write leaf that later rewrites the refusal path. Integrated after
+# watch_removals, which owns write.rs at level 2.
+level = 3
+globs = [
+    "crates/rdm-engine/src/write.rs",
+    "crates/rdm-engine/tests/oracles.proptest-regressions",
+]
+
+[owner.analysis_fix]
+kind = "leaf"
+# Integration fix (2026-12-18): bench_cells appended write cells to the study grid without planted
+# values, which turned the analysis suite red; no gate ran it until hygiene's `analysis` check.
+level = 3
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/tests/test_figures.py",
+    "crates/rdm-bench/study/planted.json",
+]
+
+[owner.bench_fix]
+kind = "leaf"
+# Integration fix (2026-12-18): the baseline showed phantom writes, a window that could not fail and
+# writers whose deaths went unseen in the concurrency cells; bench_fix repairs the harness and
+# re-measures those cells as run version 2 on the Mac and dlb2. Integrated after bench_cells, whose
+# files it edits, at the level of the other integration fixes.
+level = 3
+shared = ["crates/rdm-bench/study/dictionary.json"]
+globs = [
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-engine/src/fs/counting.rs",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/rdm_analysis/gain_table.py",
+    "crates/rdm-bench/analysis/tests/test_battery.py",
+    "crates/rdm-bench/study/check_coverage.py",
+    "crates/rdm-bench/study/dictionary.stages.json",
+    "crates/rdm-bench/study/seams.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-bench/study/data/write_path/baseline_v2/**",
+    "__reports__/rdm_write_path/leaves/bench_fix/**",
+]
+
 # --- history: the rdm-read-path campaign, not checked ---------------------------------------------
 
 [history.scaffold]
@@ -1002,27 +1052,4 @@ globs = [
     # Eliott, 2026-12-12 ("we never keep duplicated code unless there is a very strong engineering
     # reason"): the one home of a test helper tests/cells.rs and tests/seams.rs both need.
     "crates/rdm-bench/tests/common/mod.rs",
-]
-
-[owner.refusal_fix]
-kind = "leaf"
-# Integration fix (2026-12-18): O2 found a refused batch that left files on disk; the cause was in
-# op_create, ahead of the engine_write leaf that later rewrites the refusal path. Integrated after
-# watch_removals, which owns write.rs at level 2.
-level = 3
-globs = [
-    "crates/rdm-engine/src/write.rs",
-    "crates/rdm-engine/tests/oracles.proptest-regressions",
-]
-
-[owner.analysis_fix]
-kind = "leaf"
-# Integration fix (2026-12-18): bench_cells appended write cells to the study grid without planted
-# values, which turned the analysis suite red; no gate ran it until hygiene's `analysis` check.
-level = 3
-globs = [
-    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
-    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
-    "crates/rdm-bench/analysis/tests/test_figures.py",
-    "crates/rdm-bench/study/planted.json",
 ]
