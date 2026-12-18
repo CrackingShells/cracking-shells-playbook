@@ -1727,8 +1727,10 @@ mod tests {
         crate::generator::generate(&spec, &dir).expect("a campaign");
         std::thread::sleep(Duration::from_secs(3));
         let lock = held(&dir);
+        // The writer loads the campaign before it asks for the lock, and on a loaded Windows host that
+        // took longer than 700 ms: the lock was gone by the first attempt and nothing was retried.
         let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(700));
+            std::thread::sleep(Duration::from_millis(4000));
             lock.release();
         });
         let w = Writing::open_with(&dir, 0, Duration::from_millis(150)).expect("a writer");
