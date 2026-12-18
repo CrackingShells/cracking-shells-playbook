@@ -24,7 +24,7 @@ Gates, round 4 (Mac): fmt clean; `clippy --workspace --all-targets --locked -D w
 
 The baseline for `fair_lock` is a measurement of one cell and its eight siblings, at one harness version, and it says two things about the engine, not about the harness.
 
-1. **Under 4 writers and 26 readers at 16000 x 10 the engine's write lock is unfair.** Each of the 4 writers is offered one write a second for 35 s (140 slots); the window ends with 5 to 7 writes accepted on the Mac and 11 to 14 on dlb2, 12 to 16 refused after the 5 s lock timeout, and 113 to 120 slots dropped because a write ran through them. At 1600 x 10 dlb2 refuses nothing (105 to 110 accepted); the Mac refuses 4 to 10.
+1. **Under 4 writers and 26 readers at 16000 x 10 the engine's write lock is unfair.** The 4 writers are together offered 140 slots (4 x 35 s, one write a second each); the counts below are totals of the 4 writers for the window, not per writer. The window ends with 5 to 7 writes accepted on the Mac and 11 to 14 on dlb2, 12 to 16 refused after the 5 s lock timeout, and 113 to 120 slots dropped because a write ran through them. At 1600 x 10 dlb2 refuses nothing (105 to 110 accepted); the Mac refuses 4 to 10.
 2. **At 16000 x 10 on the Mac a read can outlast the window by 8 to 23 s** (`harness.window_overrun`; dlb2 none). The window is 35 s offered; the readers' last read finished up to 23 s after the deadline. bic-msi's single-cell rerun ran a 689 s window: this is the same effect, 30 times larger. It is not the sizing rule (below). A read that long is a read that rebuilds the snapshot behind the writers, and it is a finding for the engine phases, not noise: `reads_per_s` now counts the reads completed by the deadline over the nominal window, so it is no longer lowered by the straggle, and the straggle is its own row.
 
 ## The 689 s window of bic-msi
@@ -79,7 +79,7 @@ A `lock-trace` build at 1600 x 10 (removed, not committed). The four writers que
 
 ## Rerun, Mac and dlb2 (n = 3 per size and build; harness `eb65fd1079a6`)
 
-Read the columns with one thing in mind: the writers are offered slots over the whole nominal window of 35 s, the 5 s warm-up included (4 x 35 = 140 slots), while reads count over the 30 measured seconds only. `accepted + refused + missed` is therefore 140 per window for `conc_procs_p30_w4`, and 35 for a `_w1` cell, but the rate beside it is reads over 30 s.
+Read the columns with one thing in mind: the writers are offered slots over the whole nominal window of 35 s, the 5 s warm-up included (4 writers x 35 = 140 slots in total; `accepted`, `refused` and `missed` are totals over all the writers of the run, not per writer), while reads count over the 30 measured seconds only. `accepted + refused + missed` is therefore 140 per window for `conc_procs_p30_w4` and 35 for a `_w1` cell (one writer), but the rate beside it is reads over 30 s.
 
 Data: `crates/rdm-bench/study/data/write_path/baseline_v2/{mac,dlb2}/`, grid `logs/grid_r3.csv` (12 cells: `conc_procs_p30_w4` at 1600 and 16000 x 10 on and off, the 8 `_w1` cells at 16000 x 10 off), `--accept-projection` (no row in the cost table), 36 runs a host, none excluded. Mac 10:31 to 11:05 JST (34 min), dlb2 10:32 to 10:57 (24 min). Ranges are over the 3 runs; times in seconds. Peak RSS of the in-process cells is the process's, of the process cells the largest reader's.
 
