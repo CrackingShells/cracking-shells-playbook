@@ -1014,3 +1014,15 @@ globs = [
     "crates/rdm-engine/src/write.rs",
     "crates/rdm-engine/tests/oracles.proptest-regressions",
 ]
+
+[owner.analysis_fix]
+kind = "leaf"
+# Integration fix (2026-12-18): bench_cells appended write cells to the study grid without planted
+# values, which turned the analysis suite red; no gate ran it until hygiene's `analysis` check.
+level = 3
+globs = [
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/analysis/rdm_analysis/figures.py",
+    "crates/rdm-bench/analysis/tests/test_figures.py",
+    "crates/rdm-bench/study/planted.json",
+]

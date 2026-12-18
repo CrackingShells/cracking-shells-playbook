@@ -81,6 +81,13 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Default build is unchanged by the profiler
         run: uv run crates/rdm-bench/study/check_default_build.py
+      # The analysis package and the study's scripts: a cell added to a grid without its planted
+      # values turns the simulator red, and no cargo job runs these.
+      - name: Analysis and study tests
+        run: |
+          (cd crates/rdm-bench/analysis && uv run pytest -q)
+          uv run --with pytest pytest -q crates/rdm-bench/study/test_budget.py
+          uv run crates/rdm-bench/study/test_hygiene.py
 
   msrv:
     name: msrv (1.88)

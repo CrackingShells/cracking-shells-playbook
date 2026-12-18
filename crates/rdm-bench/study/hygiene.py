@@ -25,6 +25,10 @@ owned_paths.toml), over the committed diff plus the working tree and untracked f
                 leaf, so only added lines count)
   python        `uvx ruff check --select F` on the changed .py files, with no config file
   filenames     no added file named like an attempt or scratch, outside `__reports__/**`
+  analysis      when the diff touches the analysis package or the study's scripts, grids or
+                dictionaries (not `study/data/**`): `uv run pytest -q` in crates/rdm-bench/analysis and
+                each crates/rdm-bench/study/test_*.py (a script header runs it, else pytest), since a cell added to a grid without its
+                planted values turns the simulator red and nothing else runs that suite
 
 `--check-ownership` checks that the globs of owned_paths.toml are pairwise disjoint within each
 level, that every leaf of the roadmap directory (`--roadmap`, default: `[campaign] roadmap`) has an
@@ -253,7 +257,31 @@ def check_leaf(name: str, owned: Path, repo: Path, base: str, skip: set[str]) ->
             base_name = path.rsplit("/", 1)[-1]
             if any(fnmatch.fnmatchcase(base_name, pattern) for pattern in SCRATCH_NAMES):
                 failures.append(f"filenames: {path} is named like an attempt or scratch")
+    if "analysis" not in skip and (repo / ANALYSIS).is_dir() and any(touches_analysis(p) for p in diff.status):
+        done = subprocess.run(["uv", "run", "pytest", "-q"], cwd=repo / ANALYSIS, capture_output=True, text=True)
+        if done.returncode != 0:
+            failures.append(f"analysis: pytest in {ANALYSIS} failed:\n{done.stdout.strip()[-4000:]}")
+        for test in sorted((repo / STUDY).glob("test_*.py")):
+            rel = str(test.relative_to(repo))
+            # A file with an inline script header runs itself; the others are pytest modules.
+            script = "# /// script" in test.read_text(encoding="utf-8")
+            done = run(repo, "uv", "run", rel) if script else run(repo, "uv", "run", "--with", "pytest", "pytest", "-q", rel)
+            if done.returncode != 0:
+                failures.append(f"analysis: {rel} failed:\n{(done.stdout + done.stderr).strip()[-4000:]}")
     return failures
+
+
+ANALYSIS = "crates/rdm-bench/analysis"
+STUDY = "crates/rdm-bench/study"
+
+
+def touches_analysis(path: str) -> bool:
+    """Whether a changed path can change what the analysis suite or the study's tests see."""
+    if path.startswith(ANALYSIS + "/"):
+        return True
+    if not path.startswith(STUDY + "/") or path.startswith(STUDY + "/data/"):
+        return False
+    return Path(path).suffix in (".py", ".csv", ".json", ".toml")
 
 
 def main(argv: list[str] | None = None) -> int:
