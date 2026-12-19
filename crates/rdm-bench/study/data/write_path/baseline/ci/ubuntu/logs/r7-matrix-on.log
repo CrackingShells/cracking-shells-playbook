@@ -1,0 +1,6 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n1600-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.3 s
+no model: the cost table has no row for ubuntu
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n16000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 3.0 s
+jobs=24 sessions=2 host=ubuntu build_profile=on failures=0 checkpoints=2 checkpoint_s=0.51

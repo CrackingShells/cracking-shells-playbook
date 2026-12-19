@@ -1,0 +1,20 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n160-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.0 s
+no model: the cost table has no row for ubuntu
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n500-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.0 s
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n160-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.0 s
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n1600-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.1 s
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n500-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.2 s
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n5000-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.2 s
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n16000-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 0.7 s
+rdm-bench: working copy /home/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n5000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 1.5 s
+jobs=123 sessions=13 host=ubuntu build_profile=off failures=0 checkpoints=10 checkpoint_s=0.76

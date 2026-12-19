@@ -1,0 +1,73 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C1",
+    "C2",
+    "C6"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "00e50419a0af",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built per OS by the build job of each dispatch from the harness pin BENCH_HARNESS_SHA = 00e50419a0af (every row's harness_sha), origin real, gate-free (load_avg_1m recorded per row where the OS provides it), grid = crates/rdm-bench/study/grids/write_path_ci.csv (147 rows per runner: 123 battery cells profile off at 160, 500, 1.6k, 5k and 16k nodes x history 1 and 10, and the 24 stage-grid rows at 1.6k and 16k x 10 profile on, the rows of the runner's host), passed as --cells, --runs 1 per replicate job. One run of every cell per replicate job on its own VM (cluster_id is <run_id>-r<rep>-<on|off>); per replicate two matrices (-on, profile-on build, then -off), whose runs.csv, stages.csv and throughput.csv are concatenated by header, replicate by replicate in the order on, off; no row is dropped or edited. Matrix logs per replicate are in logs/ as r<rep>-matrix-on.log and r<rep>-matrix-off.log. CI gives per-OS numbers, never cross-OS claims. Windows hosted runners were not run: Eliott's ruling (2026-12-18) is that the write grid is not run on Windows CI until Windows is optimized on bic-msi (windows_profile); the windows rows of write_path_ci.csv are therefore not expected (windows_exclusion.txt). Linux: workflow_dispatch 50278716347 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/50278716347), head 0be878a3e6c2 on feat/rdm-write-path, runner image ubuntu-latest (AMD EPYC 9V45, ext4, av_state na); bench (ubuntu, r1..r9) all succeeded, 9 replicates, 1323 rows (147 x 9, 18 excluded: project_outline needs GraphView, declared in the grid). Each job generated its own masters (11.9 to 15.7 min a job). Projected, by budget.py --grid write_path_ci on dlb2's rows (baseline_close report section 3): 5m21 matrix + 17m29 generation = 22m50 a replicate job, a model value that the dispatch did not print; actual 11.9 to 15.7 min a job (ratio 0.52 to 0.69). The same dispatch's macOS bench jobs failed and are not part of this dataset; its Windows test job was cancelled (a test job, not a bench job). throughput.csv holds the window rows of conc_procs_p30_w4. Dispatch head 0be878a3e6c27db85d0de421d4b94aee9d14ec7a; harness pin 00e50419a0af (00e50419a0af0f6c8303f76aa148fa56b2d9d634).",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "00e50419a0af",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built per OS by the build job of each dispatch from the harness pin BENCH_HARNESS_SHA = 00e50419a0af (every row's harness_sha), origin real, gate-free (load_avg_1m recorded per row where the OS provides it), grid = crates/rdm-bench/study/grids/write_path_ci.csv (147 rows per runner: 123 battery cells profile off at 160, 500, 1.6k, 5k and 16k nodes x history 1 and 10, and the 24 stage-grid rows at 1.6k and 16k x 10 profile on, the rows of the runner's host), passed as --cells, --runs 1 per replicate job. One run of every cell per replicate job on its own VM (cluster_id is <run_id>-r<rep>-<on|off>); per replicate two matrices (-on, profile-on build, then -off), whose runs.csv, stages.csv and throughput.csv are concatenated by header, replicate by replicate in the order on, off; no row is dropped or edited. Matrix logs per replicate are in logs/ as r<rep>-matrix-on.log and r<rep>-matrix-off.log. CI gives per-OS numbers, never cross-OS claims. Windows hosted runners were not run: Eliott's ruling (2026-12-18) is that the write grid is not run on Windows CI until Windows is optimized on bic-msi (windows_profile); the windows rows of write_path_ci.csv are therefore not expected (windows_exclusion.txt). Linux: workflow_dispatch 50278716347 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/50278716347), head 0be878a3e6c2 on feat/rdm-write-path, runner image ubuntu-latest (AMD EPYC 9V45, ext4, av_state na); bench (ubuntu, r1..r9) all succeeded, 9 replicates, 1323 rows (147 x 9, 18 excluded: project_outline needs GraphView, declared in the grid). Each job generated its own masters (11.9 to 15.7 min a job). Projected, by budget.py --grid write_path_ci on dlb2's rows (baseline_close report section 3): 5m21 matrix + 17m29 generation = 22m50 a replicate job, a model value that the dispatch did not print; actual 11.9 to 15.7 min a job (ratio 0.52 to 0.69). The same dispatch's macOS bench jobs failed and are not part of this dataset; its Windows test job was cancelled (a test job, not a bench job). throughput.csv holds the window rows of conc_procs_p30_w4. Dispatch head 0be878a3e6c27db85d0de421d4b94aee9d14ec7a; harness pin 00e50419a0af (00e50419a0af0f6c8303f76aa148fa56b2d9d634).",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "00e50419a0af",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built per OS by the build job of each dispatch from the harness pin BENCH_HARNESS_SHA = 00e50419a0af (every row's harness_sha), origin real, gate-free (load_avg_1m recorded per row where the OS provides it), grid = crates/rdm-bench/study/grids/write_path_ci.csv (147 rows per runner: 123 battery cells profile off at 160, 500, 1.6k, 5k and 16k nodes x history 1 and 10, and the 24 stage-grid rows at 1.6k and 16k x 10 profile on, the rows of the runner's host), passed as --cells, --runs 1 per replicate job. One run of every cell per replicate job on its own VM (cluster_id is <run_id>-r<rep>-<on|off>); per replicate two matrices (-on, profile-on build, then -off), whose runs.csv, stages.csv and throughput.csv are concatenated by header, replicate by replicate in the order on, off; no row is dropped or edited. Matrix logs per replicate are in logs/ as r<rep>-matrix-on.log and r<rep>-matrix-off.log. CI gives per-OS numbers, never cross-OS claims. Windows hosted runners were not run: Eliott's ruling (2026-12-18) is that the write grid is not run on Windows CI until Windows is optimized on bic-msi (windows_profile); the windows rows of write_path_ci.csv are therefore not expected (windows_exclusion.txt). Linux: workflow_dispatch 50278716347 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/50278716347), head 0be878a3e6c2 on feat/rdm-write-path, runner image ubuntu-latest (AMD EPYC 9V45, ext4, av_state na); bench (ubuntu, r1..r9) all succeeded, 9 replicates, 1323 rows (147 x 9, 18 excluded: project_outline needs GraphView, declared in the grid). Each job generated its own masters (11.9 to 15.7 min a job). Projected, by budget.py --grid write_path_ci on dlb2's rows (baseline_close report section 3): 5m21 matrix + 17m29 generation = 22m50 a replicate job, a model value that the dispatch did not print; actual 11.9 to 15.7 min a job (ratio 0.52 to 0.69). The same dispatch's macOS bench jobs failed and are not part of this dataset; its Windows test job was cancelled (a test job, not a bench job). throughput.csv holds the window rows of conc_procs_p30_w4. Dispatch head 0be878a3e6c27db85d0de421d4b94aee9d14ec7a; harness pin 00e50419a0af (00e50419a0af0f6c8303f76aa148fa56b2d9d634).",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    }
+  ]
+}

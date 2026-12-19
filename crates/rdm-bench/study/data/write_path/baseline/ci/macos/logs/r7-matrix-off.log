@@ -1,0 +1,21 @@
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n160-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.0 s
+no model: the cost table has no row for macos
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n500-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.1 s
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n160-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.2 s
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n1600-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.3 s
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n500-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.7 s
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n5000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 1.0 s
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n16000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 4.0 s
+rdm-bench: working copy /Users/runner/work/cracking-shells-playbook/cracking-shells-playbook/.rdm-bench-home/work/n5000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 7.5 s
+rdm-bench: conc_procs_p30_w4 50298276535-r7-off-00011-00: not run: memory: 4 handles of about 1204 MB each need about 4816 MB, over 70% of the 3511 MB available
+jobs=123 sessions=13 host=macos build_profile=off failures=0 checkpoints=10 checkpoint_s=17.95
