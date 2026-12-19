@@ -1138,3 +1138,122 @@ def test_a_zero_median_is_an_inconclusive_row_with_a_note_not_a_crash():
     rows[0] = {**rows[0], "median_ns": 0.0}
     (row,) = of(judged(rows), "C1")
     assert row.outcome is battery.Outcome.INCONCLUSIVE and "non-positive" in row.note
+
+
+# --- C9 to C12: the lock hold, the capacity and the readers under writers -------------------------
+# A confirm is marked `# confirm` and culled before the commit; the guards below each name the bug they were seen red against.
+
+import numpy as np  # noqa: E402
+from rdm_analysis import simulate  # noqa: E402
+
+CONC_MARGINS = {(c, h): d for h in simulate.WRITE_HOSTS for c, d in (("C10", 0.20), ("C12", 0.08))}
+
+
+def conc_dataset(name, seed=3, runs=12, hosts=("mac",)):
+    spec = simulate.default_concurrency_planted()[name]
+    tables = simulate.simulate_concurrency(spec, seed, runs=runs, hosts=hosts)
+    return dataset_of_columns(tables["runs"]), tables["writes"]
+
+
+def dataset_of_columns(runs):
+    return load.from_columns({"runs": runs}, {"runs": DICTS["runs"]})
+
+
+def outcomes_of(result, contract):
+    return {r.outcome for r in result.rows if r.contract == contract}
+
+
+def test_the_lock_saturates_at_the_share_the_hand_formula_gives():
+    # lambda = 30/s, h = 5 ms, he = 150 ms: s* = (1 - 0.15) / (30 * 0.145) = 0.195402...
+    assert battery.saturation_share(30, 0.005, 0.150) == pytest.approx(0.19540, abs=1e-5)
+    # an exact class no slower than the rest never saturates the lock; one that saturates it before any write is exact gives 0
+    assert battery.saturation_share(30, 0.005, 0.005) == float("inf")
+    assert battery.saturation_share(30, 0.05, 0.150) == 0.0
+
+
+def test_a_ratio_of_runs_supports_below_the_margin_and_is_against_it_above():
+    ref = np.array([1.0, 1.02, 0.98, 1.01, 0.99])
+    assert battery.ratio_of_runs(ref * 1.0, ref, 0.25, direction="below").outcome is battery.Outcome.SUPPORT
+    assert battery.ratio_of_runs(ref * 1.6, ref, 0.25, direction="below").outcome is battery.Outcome.EVIDENCE_AGAINST
+    # C12 reads the same arms the other way: reads/s must not fall more than the margin
+    assert battery.ratio_of_runs(ref * 1.0, ref, 0.10, direction="above").outcome is battery.Outcome.SUPPORT
+    assert battery.ratio_of_runs(ref * 0.5, ref, 0.10, direction="above").outcome is battery.Outcome.EVIDENCE_AGAINST
+
+
+def test_a_ratio_with_fewer_than_three_runs_an_arm_is_inconclusive():
+    two = np.array([1.0, 1.0])
+    assert battery.ratio_of_runs(two, two, 0.25, direction="below").outcome is battery.Outcome.INCONCLUSIVE
+
+
+def test_a_host_with_no_recorded_margin_has_inconclusive_c10_and_c12_and_c9_and_c11_still_judged():
+    ds, writes = conc_dataset("sim_conc_effect")
+    result = battery.judge_concurrency(ds, writes, margins={}, B=200)
+    assert outcomes_of(result, "C10") == {battery.Outcome.INCONCLUSIVE}
+    assert outcomes_of(result, "C12") == {battery.Outcome.INCONCLUSIVE}
+    assert outcomes_of(result, "C9") == {battery.Outcome.SUPPORT}
+    assert outcomes_of(result, "C11") == {battery.Outcome.SUPPORT}
+
+
+def test_a_margin_above_its_ceiling_is_not_judged_it_goes_to_the_owner():
+    ds, writes = conc_dataset("sim_conc_effect")
+    margins = {("C10", "mac"): battery.C10_CEILING + 0.01, ("C12", "mac"): battery.C12_CEILING + 0.01}
+    result = battery.judge_concurrency(ds, writes, margins=margins, B=200)
+    assert outcomes_of(result, "C10") == {battery.Outcome.INCONCLUSIVE}
+    assert outcomes_of(result, "C12") == {battery.Outcome.INCONCLUSIVE}
+
+
+def test_the_effect_scenario_supports_every_contract():
+    ds, writes = conc_dataset("sim_conc_effect")
+    result = battery.judge_concurrency(ds, writes, margins=CONC_MARGINS, B=200)
+    for contract in battery.CONCURRENCY_CONTRACTS:
+        assert outcomes_of(result, contract) == {battery.Outcome.SUPPORT}, contract
+
+
+def test_one_refused_write_of_the_capacity_cell_is_evidence_against_c11_and_a_stale_one_is_not():
+    ds, writes = conc_dataset("sim_conc_refusal")
+    result = battery.judge_concurrency(ds, writes, margins=CONC_MARGINS, B=200)
+    refusal = [r for r in result.rows if r.contract == "C11" and "refused" in r.cell]
+    assert [r.outcome for r in refusal] == [battery.Outcome.EVIDENCE_AGAINST]
+    clean_ds, clean = conc_dataset("sim_conc_effect")
+    assert int(np.sum(clean["outcome"] == "stale")) > 0  # the clean scenario has stale writes ...
+    kept = battery.judge_concurrency(clean_ds, clean, margins=CONC_MARGINS, B=200)
+    assert [r.outcome for r in kept.rows if r.contract == "C11" and "refused" in r.cell] == [battery.Outcome.SUPPORT]  # ... and they are no refusal
+
+
+def test_a_hold_that_grows_with_size_faster_than_the_line_is_against_c9():
+    spec = simulate.concurrency_scenario("steep", c9_slope=0.3, c10_ratio=1.0, c12_ratio=1.0, c11_p99_of_line=0.5, c11_refusals=0, margins=simulate.CONC_MARGINS)
+    tables = simulate.simulate_concurrency(spec, 5, runs=12, hosts=("mac",))
+    result = battery.judge_concurrency(dataset_of_columns(tables["runs"]), tables["writes"], margins=CONC_MARGINS, B=200)
+    assert outcomes_of(result, "C9") == {battery.Outcome.EVIDENCE_AGAINST}
+
+
+def test_a_capacity_hold_p99_over_the_hosts_line_is_against_c11():
+    spec = simulate.concurrency_scenario("slow", c9_slope=0.0, c10_ratio=1.0, c12_ratio=1.0, c11_p99_of_line=2.0, c11_refusals=0, margins=simulate.CONC_MARGINS)
+    tables = simulate.simulate_concurrency(spec, 5, runs=12, hosts=("mac",))
+    result = battery.judge_concurrency(dataset_of_columns(tables["runs"]), tables["writes"], margins=CONC_MARGINS, B=200)
+    assert [r.outcome for r in result.rows if r.contract == "C11" and "p99" in r.cell] == [battery.Outcome.EVIDENCE_AGAINST]
+
+
+def test_the_p99_order_bound_is_the_smallest_order_statistic_whose_binomial_tail_reaches_the_level():
+    from math import comb
+
+    n, level = 300, 0.95
+    x = np.arange(1, n + 1, dtype=float)[::-1]  # shuffled order: the bound sorts
+    # P(Bin(300, 0.99) <= j) summed by hand: the bound is x(k) with k - 1 the least j reaching 0.95
+    total, k = 0.0, None
+    for j in range(n + 1):
+        total += comb(n, j) * 0.99**j * 0.01 ** (n - j)
+        if total >= level:
+            k = j + 1
+            break
+    assert battery.p99_order_bound(x, level) == float(k)
+    assert k == n  # at 300 writes the 95 % bound on a p99 is the largest one: the hand value the formula must give
+
+
+def test_the_capacity_p99_bound_is_never_below_the_distribution_free_one():
+    ds, writes = conc_dataset("sim_conc_effect")
+    result = battery.judge_concurrency(ds, writes, margins=CONC_MARGINS, B=200)
+    (row,) = [r for r in result.rows if r.contract == "C11" and "p99" in r.cell]
+    run_ids = set(ds.runs["run_id"][ds.runs["path"] == battery.CAPACITY_CELL])
+    plain = np.isin(writes["run_id"], list(run_ids)) & (writes["exact"] == 0) & (writes["outcome"] == "accepted")
+    assert row.hi >= battery.p99_order_bound(writes["hold_ns"][plain], 0.95)

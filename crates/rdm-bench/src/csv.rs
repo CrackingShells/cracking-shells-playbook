@@ -1159,7 +1159,10 @@ mod tests {
             dictionary_names("dictionary.throughput.json"),
             THROUGHPUT_HEADER
         );
-        assert_eq!(dictionary_names("dictionary.writes.json"), WRITES_HEADER);
+        assert_eq!(
+            dictionary_names("data/write_path/probe_p1/dictionary.writes.json"),
+            WRITES_HEADER
+        );
     }
 
     fn a_write(outcome: &str, at_ns: u64) -> WriteRow {

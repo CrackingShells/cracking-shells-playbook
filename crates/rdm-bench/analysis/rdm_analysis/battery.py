@@ -8,7 +8,9 @@ array operations over all resamples at once. Nothing loops over resamples.
 from __future__ import annotations
 
 import argparse
+import csv
 import enum
+import json
 import re
 import zlib
 from dataclasses import dataclass, field
@@ -1247,6 +1249,303 @@ def format_write_path(result: WritePathResult) -> str:
     for contract, outcome in result.verdicts().items():
         count = sum(r.contract == contract for r in result.rows)
         lines.append(f"{contract:<5}{outcome.value:<18}{count} cells")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------
+# C9 to C12: the writer lock's hold, the capacity at the agreed rate, readers under writers
+# ---------------------------------------------------------------------------------------------
+#
+# The unit of replication is the run. C9 to C12 read one number per run (the median hold of its accepted writes, or
+# its reads/s) except the capacity cell, whose 99th percentile needs every write. A write's hold is the sum over its
+# lock takes (`hold_ns` of `writes.csv`); a refused write holds nothing and is counted, not timed.
+
+C9_LINE = 0.1  # slope of log hold on log files: the C1 line
+C10_CEILING = 0.25  # the ceiling of C10's margin (E3): a margin above it goes to Eliott, priced
+C12_CEILING = 0.10  # the ceiling of C12's margin
+CAPACITY_RATE = 30.0  # E2: writes per second at peak
+CAPACITY_HOLD_LINE_NS = {"linux": 17e6, "macos": 17e6, "windows": 170e6}  # rho_max / lambda; Windows is D4's ten times
+HOLD_ARM = "conc_procs_p30_w4"  # four writer processes among 26 readers
+REFERENCE_ARM = "conc_procs_p30_wp1"  # one writer process among 29 readers
+CAPACITY_CELL = "conc_procs_c11_r30"
+RATIO_SIZES = (1600, 16000)
+CAPACITY_NODES = 16000
+CONCURRENCY_CONTRACTS = ("C9", "C10", "C11", "C12")
+MIN_RUNS = 3  # runs of an arm below which a ratio never reads as a result
+_MARGIN_ENTRY = re.compile(r"^margin:(C10|C12):(\w+)=([0-9.]+)")
+_WRITES_NUMBERS = ("writer", "seq", "at_ns", "ask_ns", "wait_ns", "hold_ns", "hold_max_ns", "takes", "exact", "writer_procs")
+
+
+def read_writes(path: str | Path) -> dict[str, np.ndarray]:
+    """`writes.csv` as columns: the numbers as floats (`NA` is nan), `run_id`, `outcome` and `kind` as strings."""
+    with open(path, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    names = list(rows[0]) if rows else []
+    out: dict[str, np.ndarray] = {}
+    for name in names:
+        col = [r[name] for r in rows]
+        out[name] = np.array([float("nan") if c == "NA" else float(c) for c in col]) if name in _WRITES_NUMBERS else np.array(col, dtype=str)
+    return out
+
+
+def writes_of(manifest: str | Path) -> dict[str, np.ndarray] | None:
+    """The `writes` dataset a manifest declares, or None when it declares none."""
+    manifest = Path(manifest)
+    declared = {d["id"]: d for d in json.loads(manifest.read_text())["datasets"]}
+    return read_writes(manifest.parent / declared["writes"]["path"]) if "writes" in declared else None
+
+
+def margins_from_manifest(manifest: str | Path) -> dict[tuple[str, str], float]:
+    """The margins the evolution log records, as `{(contract, host): delta}`: entries `margin:C10:<host>=<delta> ...` (E3).
+
+    A margin is read from the log and never from a constant: a missing one leaves its rows inconclusive.
+    """
+    entries = [str(e.get("change", "")) for e in json.loads(Path(manifest).read_text())["evolution_log"]]
+    return {(m[1], m[2]): float(m[3]) for e in entries if (m := _MARGIN_ENTRY.match(e))}
+
+
+@dataclass(frozen=True)
+class ArmRuns:
+    """What one cell's kept runs say, one value each: the median hold of the run's accepted writes and its reads/s."""
+
+    hold_ns: np.ndarray
+    reads_per_s: np.ndarray
+    cluster: np.ndarray
+    files: float
+
+
+def arm_runs(ds: Dataset, writes: Mapping[str, np.ndarray]) -> dict[tuple, ArmRuns]:
+    """The conc cells of `ds` (profile off) by `(host, path, nodes, history)`, with each run's median hold from `writes`.
+
+    A run with no accepted write has no hold and is left out of the hold (it stays in reads/s).
+    """
+    accepted = writes["outcome"] == "accepted"
+    order = np.argsort(writes["run_id"][accepted], kind="stable")
+    ids = writes["run_id"][accepted][order]
+    holds = writes["hold_ns"][accepted][order]
+    cuts = np.flatnonzero(ids[1:] != ids[:-1]) + 1
+    held = {str(g[0]): float(np.median(h)) for g, h in zip(np.split(ids, cuts), np.split(holds, cuts))} if ids.size else {}
+    out = {}
+    for (host, path, nodes, history, build, loc), rows in ds.cells().items():
+        if build != "off" or not path.startswith("conc_procs_") or loc not in ("default", "workspace"):
+            continue
+        run_ids = ds.runs["run_id"][rows]
+        has = np.array([r in held for r in run_ids])
+        out[(host, path, nodes, history)] = ArmRuns(
+            np.array([held[r] for r in run_ids[has]]), ds.runs["reads_per_s"][rows], ds.cluster[rows][has],
+            float(np.unique(ds.runs["files"][rows])[0]))
+    return out
+
+
+def mean_log_ratio(test: np.ndarray, ref: np.ndarray, *, level: float = WRITE_LEVEL) -> tuple[float, float, float, float]:
+    """Mean log of `test` less mean log of `ref` over runs, its two one-sided `(1 + level) / 2` bounds, and Welch's degrees of freedom.
+
+    Unpaired: the arms are separate runs. `level` is two-sided, so its ends are the two one-sided 95 % bounds of the tests.
+    """
+    from scipy.stats import t
+
+    a, b = np.log(np.asarray(test, dtype=np.float64)), np.log(np.asarray(ref, dtype=np.float64))
+    va, vb = a.var(ddof=1) / a.size, b.var(ddof=1) / b.size
+    se = float(np.sqrt(va + vb))
+    df = float((va + vb) ** 2 / (va**2 / (a.size - 1) + vb**2 / (b.size - 1))) if se > 0 else float(a.size + b.size - 2)
+    half = float(t.ppf((1 + level) / 2, df)) * se
+    d = float(a.mean() - b.mean())
+    return d, d - half, d + half, df
+
+
+def ratio_of_runs(test: np.ndarray, ref: np.ndarray, delta: float, *, direction: Direction, level: float = WRITE_LEVEL) -> RatioTest:
+    """The non-inferiority test of C10 (`below`: ratio <= 1 + delta) or C12 (`above`: ratio >= 1 - delta) on the mean log ratio over runs.
+
+    Support needs the one-sided 95 % bound on the safe side of the margin; evidence against, the other bound beyond it.
+    """
+    if min(test.size, ref.size) < MIN_RUNS or np.any(test <= 0) or np.any(ref <= 0):
+        return RatioTest(float("nan"), float("nan"), float("nan"), 1 - delta if direction == "above" else 0.0, 1 + delta if direction == "below" else 0.0,
+                         Outcome.INCONCLUSIVE, int(min(test.size, ref.size)), level)
+    d, lo, hi, _ = mean_log_ratio(test, ref, level=level)
+    edge = np.log(1 + delta) if direction == "below" else np.log(1 - delta)
+    if direction == "below":
+        outcome = Outcome.SUPPORT if hi < edge else Outcome.EVIDENCE_AGAINST if lo > edge else Outcome.INCONCLUSIVE
+    else:
+        outcome = Outcome.SUPPORT if lo > edge else Outcome.EVIDENCE_AGAINST if hi < edge else Outcome.INCONCLUSIVE
+    return RatioTest(float(np.exp(d)), float(np.exp(lo)), float(np.exp(hi)), 1 - delta if direction == "above" else 0.0,
+                     1 + delta if direction == "below" else 0.0, outcome, int(min(test.size, ref.size)), level)
+
+
+def p99_order_bound(values: np.ndarray, level: float) -> float:
+    """The distribution-free one-sided upper bound on the p99 of `values` at `level`: the smallest order statistic x(k) with P(Bin(n, 0.99) < k) >= level.
+
+    Exact for independent writes whatever their distribution; the cluster bootstrap is what carries the runs' own spread.
+    """
+    from scipy.stats import binom
+
+    x = np.sort(np.asarray(values, dtype=np.float64))
+    k = int(binom.ppf(level, x.size, 0.99)) + 1  # P(Bin < k) = P(Bin <= k - 1) >= level
+    return float(x[min(k, x.size) - 1])
+
+
+def saturation_share(rate: float, hold_s: float, exact_hold_s: float) -> float:
+    """The share s of writes presenting `expected_tree_rev` at which the lock saturates: s* = (1 - rate*h) / (rate*(he - h)).
+
+    `h` is the mean hold of the other writes and `he` that of the exact class, both in seconds, `rate` writes a second;
+    the lock's utilisation is rate * ((1 - s) h + s he), which reaches 1 at s*. Above 1 the lock holds even if every write
+    presents one; at 0 it is saturated before any does. An exact class that holds no longer than the rest never saturates it.
+    """
+    if exact_hold_s <= hold_s:
+        return float("inf")
+    return float(max((1.0 - rate * hold_s) / (rate * (exact_hold_s - hold_s)), 0.0))
+
+
+@dataclass(frozen=True)
+class ClassRow:
+    """What the capacity cell says of the writes that present `expected_tree_rev`, reported beside the others (E5), on no line."""
+
+    host: str
+    nodes: int
+    writes: int
+    exact_writes: int
+    stale: int
+    hold_mean_ns: float  # the writes that present no tree rev
+    exact_hold_mean_ns: float
+    exact_hold_p90_ns: float
+    exact_hold_max_ns: float
+    exact_wait_mean_ns: float
+    wait_mean_ns: float
+    share: float  # the share the cell tested
+    saturation_share: float  # s*: the share at which the lock saturates at the agreed rate
+    writer_procs: int
+    missed_note: str = ""
+
+
+@dataclass(frozen=True)
+class ConcurrencyResult:
+    rows: list[ContractRow]
+    classes: list[ClassRow]
+    dataset_id: str
+    origin: str
+    seed: int
+    B: int
+
+    def verdicts(self) -> dict[str, Outcome]:
+        return {c: iut_outcome([r.outcome for r in self.rows if r.contract == c]) for c in CONCURRENCY_CONTRACTS}
+
+
+def _p99_statistic(g: np.ndarray) -> np.ndarray:
+    return np.nanpercentile(g.reshape(g.shape[0], -1), 99, axis=1)
+
+
+def judge_concurrency(ds: Dataset, writes: Mapping[str, np.ndarray], *, margins: Mapping[tuple[str, str], float] | None = None,
+                      B: int = 10_000, seed: int = 0) -> ConcurrencyResult:
+    """C9 to C12 of every host `ds` holds: the rows of each, the capacity cell's exact class, and nothing left out.
+
+    `margins` maps `(contract, host)` to the delta of C10 and C12 (`margins_from_manifest`); a host without one has
+    inconclusive C10 and C12 rows saying so, and so has a margin above its ceiling (it goes to Eliott).
+    """
+    margins = dict(margins or {})
+    arms = arm_runs(ds, writes)
+    os_of = {str(h): str(ds.runs["os"][ds.runs["host"] == h][0]) for h in np.unique(ds.runs["host"])}
+    hosts = sorted({k[0] for k in arms})
+    rows: list[ContractRow] = []
+    classes: list[ClassRow] = []
+
+    def add(contract, host, cell, nodes, kind, line, outcome, n, line_lo=float("nan"), **est):
+        rows.append(ContractRow(contract, host, os_of[host], cell, nodes, 10, "default", kind, est.get("point", float("nan")),
+                                est.get("lo", float("nan")), est.get("hi", float("nan")), line, line_lo, est.get("level", WRITE_LEVEL),
+                                outcome, n, est.get("note", "")))
+
+    def rng_of(*key):
+        return [seed, *_stream(*key)]
+
+    for host in hosts:
+        # C9: the slope of the median hold on log files, four writers
+        sized = {k[2]: v for k, v in arms.items() if k[0] == host and k[1] == HOLD_ARM and k[3] == 10 and v.hold_ns.size}
+        if len(sized) < 2:
+            add("C9", host, HOLD_ARM, 0, "slope", C9_LINE, Outcome.INCONCLUSIVE, 0, note=f"sizes with writes: {sorted(sized)}")
+        else:
+            levels = sorted(sized)
+            values = np.concatenate([sized[n].hold_ns for n in levels])
+            if np.any(values <= 0):
+                add("C9", host, HOLD_ARM, 0, "slope", C9_LINE, Outcome.INCONCLUSIVE, 0, note="a hold of 0 ns: no slope")
+            else:
+                est = slope_ci(values, np.concatenate([sized[n].cluster for n in levels]), np.concatenate([np.full(sized[n].hold_ns.size, n) for n in levels]),
+                               np.log([sized[n].files for n in levels]), level=WRITE_LEVEL, B=B, rng=rng_of("C9", host))
+                add("C9", host, HOLD_ARM, 0, "slope", C9_LINE, classify(est, C9_LINE, "below"), est.n_clusters, point=est.point, lo=est.lo, hi=est.hi)
+        # C10 and C12: four writers against one, per size
+        for contract, ceiling, direction in (("C10", C10_CEILING, "below"), ("C12", C12_CEILING, "above")):
+            for nodes in RATIO_SIZES:
+                four, one = arms.get((host, HOLD_ARM, nodes, 10)), arms.get((host, REFERENCE_ARM, nodes, 10))
+                name = f"{HOLD_ARM} vs {REFERENCE_ARM}"
+                line = (1 + margins.get((contract, host), np.nan)) if direction == "below" else (1 - margins.get((contract, host), np.nan))
+                if four is None or one is None:
+                    add(contract, host, name, nodes, "ratio", line, Outcome.INCONCLUSIVE, 0, note="an arm has no kept run")
+                    continue
+                delta = margins.get((contract, host))
+                if delta is None:
+                    add(contract, host, name, nodes, "ratio", float("nan"), Outcome.INCONCLUSIVE, 0, note="no margin in the evolution log (E3)")
+                    continue
+                if delta > ceiling:
+                    add(contract, host, name, nodes, "ratio", line, Outcome.INCONCLUSIVE, 0, note=f"margin {delta:g} is above the ceiling {ceiling:g}: it goes to Eliott")
+                    continue
+                a, b = (four.hold_ns, one.hold_ns) if contract == "C10" else (four.reads_per_s, one.reads_per_s)
+                a, b = a[np.isfinite(a)], b[np.isfinite(b)]
+                t = ratio_of_runs(a, b, delta, direction=direction)
+                add(contract, host, name, nodes, "ratio", line, t.outcome, t.n_clusters, point=t.ratio, lo=t.lo, hi=t.hi, level=t.level)
+        # C11: refusals over every write, and the upper bound of the hold p99 of the writes that present no tree rev
+        cell_rows = ds.cells().get((host, CAPACITY_CELL, CAPACITY_NODES, 10, "off", "default"))
+        if cell_rows is None:
+            add("C11", host, CAPACITY_CELL, CAPACITY_NODES, "count", 0.0, Outcome.INCONCLUSIVE, 0, note="no kept run of the capacity cell")
+            continue
+        run_ids = ds.runs["run_id"][cell_rows]
+        of_run = {r: i for i, r in enumerate(run_ids)}
+        keep = np.array([r in of_run for r in writes["run_id"]])
+        w = {k: v[keep] for k, v in writes.items()}
+        index = np.array([of_run[r] for r in w["run_id"]], dtype=np.int64)
+        refused = int(np.sum(w["outcome"] == "refused"))
+        n_writes = int(w["run_id"].size)
+        add("C11", host, f"{CAPACITY_CELL} refused writes", CAPACITY_NODES, "count", 0.0,
+            Outcome.INCONCLUSIVE if n_writes == 0 else Outcome.EVIDENCE_AGAINST if refused else Outcome.SUPPORT, int(np.unique(index).size),
+            point=float(refused), note=f"{refused} of {n_writes} writes refused (the lock's timeout; stale revisions are not refusals)")
+        plain = (w["exact"] == 0) & (w["outcome"] == "accepted")
+        line = CAPACITY_HOLD_LINE_NS[os_of[host]]
+        if plain.sum() < 2 or np.unique(index[plain]).size < MIN_CLUSTERS:
+            add("C11", host, f"{CAPACITY_CELL} hold p99", CAPACITY_NODES, "p99", line, Outcome.INCONCLUSIVE, 0, note="too few writes or runs for a p99")
+        else:
+            draws = cluster_bootstrap(w["hold_ns"][plain], index[plain], _p99_statistic, B, rng_of("C11", host))
+            lo, hi = _interval(draws, (1 - WRITE_LEVEL) / 2, 1 - (1 - WRITE_LEVEL) / 2)
+            # a percentile bootstrap of a p99 covers about 91 % (known truth), not 95: the bound is never below the order-statistic one
+            hi = max(float(hi), p99_order_bound(w["hold_ns"][plain], 1 - (1 - WRITE_LEVEL) / 2))
+            est = Estimate(float(np.percentile(w["hold_ns"][plain], 99)), float(lo), float(hi), WRITE_LEVEL, int(np.unique(index[plain]).size), int(plain.sum()))
+            add("C11", host, f"{CAPACITY_CELL} hold p99", CAPACITY_NODES, "p99", line, classify(est, line, "below"), est.n_clusters,
+                point=est.point, lo=est.lo, hi=est.hi)
+        # the class that presents a tree rev: described, on no line
+        ex = w["exact"] == 1
+        done = w["outcome"] == "accepted"
+        mean = lambda v: float(np.mean(v)) if v.size else float("nan")
+        h, he = mean(w["hold_ns"][plain]), mean(w["hold_ns"][ex & done])
+        classes.append(ClassRow(
+            host, CAPACITY_NODES, n_writes, int(ex.sum()), int(np.sum(w["outcome"] == "stale")), h, he,
+            float(np.percentile(w["hold_ns"][ex & done], 90)) if (ex & done).any() else float("nan"),
+            float(np.max(w["hold_ns"][ex & done])) if (ex & done).any() else float("nan"), mean(w["wait_ns"][ex]), mean(w["wait_ns"][~ex]),
+            float(ex.sum() / n_writes) if n_writes else float("nan"),
+            saturation_share(CAPACITY_RATE, h * 1e-9, he * 1e-9) if np.isfinite(h) and np.isfinite(he) else float("nan"),
+            int(np.max(w["writer_procs"])) if n_writes else 0))
+    return ConcurrencyResult(rows, classes, ds.dataset_id, str(ds.runs["origin"][0]) if ds.runs["origin"].size else "", seed, B)
+
+
+def format_concurrency(result: ConcurrencyResult) -> str:
+    """Every row, the exact class of the capacity cell, then the verdict of each contract."""
+    lines = [f"{'contract':<9}{'host':<8}{'cell':<52}{'nodes':>6}  {'point':>9} {'lo':>9} {'hi':>9}  {'line':>9}  outcome"]
+    for r in result.rows:
+        bounds = f"{_fmt(r.line_lo)}..{_fmt(r.line)}" if not np.isnan(r.line_lo) else _fmt(r.line)
+        lines.append(f"{r.contract:<9}{r.host:<8}{r.cell:<52}{r.nodes:>6}  {_fmt(r.point):>9} {_fmt(r.lo):>9} {_fmt(r.hi):>9}  {bounds:>9}  {r.outcome.value}{('  ' + r.note) if r.note else ''}")
+    lines += ["", "writes that present expected_tree_rev (capacity cell), on no line:"]
+    for c in result.classes:
+        lines.append(f"  {c.host:<7} {c.exact_writes} of {c.writes} writes ({c.share:.3f}), {c.stale} stale; hold mean {c.exact_hold_mean_ns / 1e6:.2f} ms, p90 {c.exact_hold_p90_ns / 1e6:.2f} ms, "
+                     f"max {c.exact_hold_max_ns / 1e6:.2f} ms vs {c.hold_mean_ns / 1e6:.2f} ms for the rest; wait mean {c.exact_wait_mean_ns / 1e6:.2f} vs {c.wait_mean_ns / 1e6:.2f} ms; "
+                     f"the lock saturates at a share of {c.saturation_share:.3f} ({c.writer_procs} writer processes)")
+    lines.append("")
+    lines.append(f"dataset {result.dataset_id} ({result.origin}), seed {result.seed}, B {result.B}; a bound is one-sided at 5 %; every cell must support (intersection-union)")
+    for contract, outcome in result.verdicts().items():
+        lines.append(f"{contract:<5}{outcome.value:<18}{sum(r.contract == contract for r in result.rows)} rows")
     return "\n".join(lines)
 
 

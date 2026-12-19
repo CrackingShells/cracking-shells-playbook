@@ -564,7 +564,9 @@
         "conc_procs_p30_w0": 80.0,
         "conc_threads_t30_w1": 27.0,
         "conc_procs_p30_w1": 72.0,
-        "conc_procs_p30_w4": 52.49
+        "conc_procs_p30_w4": 52.49,
+        "conc_procs_p30_wp1": 72.0,
+        "conc_procs_c11_r30": 72.0
       },
       "throughput": {
         "window_s": 10,
@@ -1132,7 +1134,9 @@
         "conc_procs_p30_w0": 1400.0,
         "conc_threads_t30_w1": 810.0,
         "conc_procs_p30_w1": 1260.0,
-        "conc_procs_p30_w4": 918.5
+        "conc_procs_p30_w4": 918.5,
+        "conc_procs_p30_wp1": 1260.0,
+        "conc_procs_c11_r30": 1260.0
       },
       "throughput": {
         "window_s": 10,
@@ -1700,7 +1704,9 @@
         "conc_procs_p30_w0": 1400.0,
         "conc_threads_t30_w1": 810.0,
         "conc_procs_p30_w1": 1260.0,
-        "conc_procs_p30_w4": 918.5
+        "conc_procs_p30_w4": 918.5,
+        "conc_procs_p30_wp1": 1260.0,
+        "conc_procs_c11_r30": 1260.0
       },
       "throughput": {
         "window_s": 10,
@@ -1726,5 +1732,223 @@
         "path": "warm_read_nochange"
       }
     ]
+  },
+  "concurrency": {
+    "lines": {
+      "slope": 0.1,
+      "hold_p99_ns": {
+        "macos": 17000000.0,
+        "linux": 17000000.0,
+        "windows": 170000000.0
+      },
+      "rate_per_s": 30,
+      "margin_ceilings": {
+        "C10": 0.25,
+        "C12": 0.1
+      }
+    },
+    "scenarios": {
+      "sim_conc_null": {
+        "origin": "simulated-null",
+        "generator": "fitted",
+        "ref_files": 3200,
+        "files_per_node": {
+          "1": 2,
+          "10": 13
+        },
+        "truth": {
+          "C9": 0.1,
+          "C10": 1.2,
+          "C11": {
+            "p99_of_line": 1.0,
+            "refusals": 0
+          },
+          "C12": 0.92
+        },
+        "noise": {
+          "spread": 0.04,
+          "family": "student_t",
+          "df": 4,
+          "cluster_sd": 0.0
+        },
+        "host_factor": {
+          "mac": 1.0,
+          "dlb2": 0.8,
+          "bicmsi": 1.5
+        },
+        "slope": {
+          "by_path": {}
+        },
+        "base_ns": {},
+        "profile_overhead": 0.01,
+        "planted_stat_ns": 50000,
+        "reads_per_s": {
+          "conc_procs_p30_w4": 736.0,
+          "conc_procs_p30_wp1": 800.0,
+          "conc_procs_c11_r30": 800.0
+        },
+        "throughput": {
+          "window_s": 10,
+          "writer_rate_per_s": 5.0
+        },
+        "closure": 0.98,
+        "closure_sd": 0.004,
+        "stage_shares": {},
+        "margins": {
+          "C10": 0.2,
+          "C12": 0.08
+        },
+        "concurrency": {
+          "c9_slope": 0.1,
+          "c10_ratio": 1.2,
+          "c11_p99_of_line": 1.0,
+          "c11_refusals": 0,
+          "hold_ns": 6000000.0,
+          "hold_sigma": 0.45,
+          "writer_procs": {
+            "mac": 10,
+            "dlb2": 30,
+            "bicmsi": 9
+          },
+          "exact_every": 10,
+          "exact_hold_factor": 5.0,
+          "stale_share": 0.1
+        }
+      },
+      "sim_conc_effect": {
+        "origin": "simulated-effect",
+        "generator": "fitted",
+        "ref_files": 3200,
+        "files_per_node": {
+          "1": 2,
+          "10": 13
+        },
+        "truth": {
+          "C9": 0.0,
+          "C10": 1.0,
+          "C11": {
+            "p99_of_line": 0.5,
+            "refusals": 0
+          },
+          "C12": 1.0
+        },
+        "noise": {
+          "spread": 0.04,
+          "family": "student_t",
+          "df": 4,
+          "cluster_sd": 0.0
+        },
+        "host_factor": {
+          "mac": 1.0,
+          "dlb2": 0.8,
+          "bicmsi": 1.5
+        },
+        "slope": {
+          "by_path": {}
+        },
+        "base_ns": {},
+        "profile_overhead": 0.01,
+        "planted_stat_ns": 50000,
+        "reads_per_s": {
+          "conc_procs_p30_w4": 800.0,
+          "conc_procs_p30_wp1": 800.0,
+          "conc_procs_c11_r30": 800.0
+        },
+        "throughput": {
+          "window_s": 10,
+          "writer_rate_per_s": 5.0
+        },
+        "closure": 0.98,
+        "closure_sd": 0.004,
+        "stage_shares": {},
+        "margins": {
+          "C10": 0.2,
+          "C12": 0.08
+        },
+        "concurrency": {
+          "c9_slope": 0.0,
+          "c10_ratio": 1.0,
+          "c11_p99_of_line": 0.5,
+          "c11_refusals": 0,
+          "hold_ns": 6000000.0,
+          "hold_sigma": 0.45,
+          "writer_procs": {
+            "mac": 10,
+            "dlb2": 30,
+            "bicmsi": 9
+          },
+          "exact_every": 10,
+          "exact_hold_factor": 5.0,
+          "stale_share": 0.1
+        }
+      },
+      "sim_conc_refusal": {
+        "origin": "simulated-null",
+        "generator": "fitted",
+        "ref_files": 3200,
+        "files_per_node": {
+          "1": 2,
+          "10": 13
+        },
+        "truth": {
+          "C9": 0.0,
+          "C10": 1.0,
+          "C11": {
+            "p99_of_line": 0.5,
+            "refusals": 1
+          },
+          "C12": 1.0
+        },
+        "noise": {
+          "spread": 0.04,
+          "family": "student_t",
+          "df": 4,
+          "cluster_sd": 0.0
+        },
+        "host_factor": {
+          "mac": 1.0,
+          "dlb2": 0.8,
+          "bicmsi": 1.5
+        },
+        "slope": {
+          "by_path": {}
+        },
+        "base_ns": {},
+        "profile_overhead": 0.01,
+        "planted_stat_ns": 50000,
+        "reads_per_s": {
+          "conc_procs_p30_w4": 800.0,
+          "conc_procs_p30_wp1": 800.0,
+          "conc_procs_c11_r30": 800.0
+        },
+        "throughput": {
+          "window_s": 10,
+          "writer_rate_per_s": 5.0
+        },
+        "closure": 0.98,
+        "closure_sd": 0.004,
+        "stage_shares": {},
+        "margins": {
+          "C10": 0.2,
+          "C12": 0.08
+        },
+        "concurrency": {
+          "c9_slope": 0.0,
+          "c10_ratio": 1.0,
+          "c11_p99_of_line": 0.5,
+          "c11_refusals": 1,
+          "hold_ns": 6000000.0,
+          "hold_sigma": 0.45,
+          "writer_procs": {
+            "mac": 10,
+            "dlb2": 30,
+            "bicmsi": 9
+          },
+          "exact_every": 10,
+          "exact_hold_factor": 5.0,
+          "stale_share": 0.1
+        }
+      }
+    }
   }
 }

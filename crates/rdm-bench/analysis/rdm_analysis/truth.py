@@ -602,6 +602,173 @@ def write_main(args) -> int:
     return 1 if failed else 0
 
 
+# ---------------------------------------------------------------------------------------------
+# C9 to C12: the known truth of the lock-hold battery
+# ---------------------------------------------------------------------------------------------
+
+CONCURRENCY_SCENARIOS = simulate.CONCURRENCY_SCENARIO_FILES
+CONCURRENCY_RUNS = 16
+CONCURRENCY_HOST = "mac"  # one host is one intersection-union row set: a rate per host, the hosts are independent
+OUTCOMES = ("support", "evidence_against", "inconclusive")
+
+
+@dataclass(frozen=True)
+class OutcomeRates:
+    """How often a contract's rows (every row supports, for the intersection-union) ended each way over the simulations."""
+
+    contract: str
+    rows_per_sim: int
+    sims: int
+    rates: dict[str, tuple[float, float, float]]  # outcome -> (rate, Wilson lo, Wilson hi) of the contract (intersection-union)
+    row_support: tuple[float, float, float]  # the same for support over every row
+
+
+@dataclass(frozen=True)
+class ConcurrencyReport:
+    scenario: str
+    sims: int
+    runs: int
+    B: int
+    rates: list[OutcomeRates]
+    errors: list[str]
+    seconds: float
+
+
+def _one_concurrency_simulation(task):
+    """One simulated scenario through `judge_concurrency`: each contract's row outcomes, or the error."""
+    spec, seed, runs, B, dictionaries = task
+    try:
+        tables = simulate.simulate_concurrency(spec, seed, runs=runs, hosts=(CONCURRENCY_HOST,))
+        ds = load.from_columns({"runs": tables["runs"]}, dictionaries)
+        margins = {(c, CONCURRENCY_HOST): d for c, d in spec["margins"].items()}
+        result = battery.judge_concurrency(ds, tables["writes"], margins=margins, B=B, seed=seed)
+        return {c: [r.outcome.value for r in result.rows if r.contract == c] for c in battery.CONCURRENCY_CONTRACTS}, None
+    except Exception as error:  # noqa: BLE001 - a simulation the analysis cannot read is a red known-truth run
+        return None, f"{type(error).__name__}: {error}"
+
+
+def run_concurrency_truth(scenario: str, sims: int, seed: int, *, runs: int = CONCURRENCY_RUNS, B: int = 1000, jobs: int = 1,
+                          planted: dict | None = None) -> ConcurrencyReport:
+    """`sims` simulations of one C9 to C12 scenario through the battery; `planted` overrides the scenario (for the tests)."""
+    started = time.perf_counter()
+    spec = planted if planted is not None else simulate.default_concurrency_planted()[scenario]
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    seeds = [int(x) for x in np.random.SeedSequence([seed, sum(map(ord, scenario))]).generate_state(sims, dtype=np.uint32)]
+    tasks = [(spec, s, runs, B, dictionaries) for s in seeds]
+    if jobs > 1:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            outputs = list(pool.map(_one_concurrency_simulation, tasks, chunksize=4))
+    else:
+        outputs = [_one_concurrency_simulation(t) for t in tasks]
+    errors = [f"simulation {i} (seed {seeds[i]}): {e}" for i, (_, e) in enumerate(outputs) if e is not None]
+    good = [o for o, e in outputs if e is None]
+    rates = []
+    for contract in battery.CONCURRENCY_CONTRACTS:
+        per_sim = [o[contract] for o in good]
+        if not per_sim or not per_sim[0]:
+            continue
+        iut = [battery.iut_outcome([battery.Outcome(x) for x in sim]).value for sim in per_sim]
+        by = {name: wilson(sum(x == name for x in iut), len(iut)) for name in OUTCOMES}
+        rows = [x for sim in per_sim for x in sim]
+        rates.append(OutcomeRates(contract, len(per_sim[0]), len(per_sim), by, wilson(sum(x == "support" for x in rows), len(rows))))
+    return ConcurrencyReport(scenario, len(good), runs, B, rates, errors, time.perf_counter() - started)
+
+
+def format_concurrency_report(report: ConcurrencyReport) -> str:
+    """Per contract, the share of simulations that ended in each outcome. `support` is a false pass when H0 is true and power when H1 is."""
+    lines = [f"{report.scenario}  {report.sims} sims, {report.runs} runs per cell, B {report.B}, {report.seconds:.0f} s",
+             f"{'contract':<9}{'rows':>5}  {'support [95 % Wilson]':<26}{'evidence_against':<26}inconclusive"]
+    for r in report.rates:
+        cells = [f"{r.rates[o][0]:>6.3f} [{r.rates[o][1]:.3f}, {r.rates[o][2]:.3f}]" for o in OUTCOMES]
+        lines.append(f"{r.contract:<9}{r.rows_per_sim:>5}  {cells[0]:<26}{cells[1]:<26}{cells[2]}")
+    lines += [f"  ERROR {e}" for e in report.errors]
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class E3Report:
+    """E3's rule against simulated runs: the margin it gives from the arms' own spreads, and the rate of `support` at ratio 1 and at the margin."""
+
+    contract: str
+    n: int
+    s4: float
+    s1: float
+    delta: float
+    power: tuple[float, float, float]  # support rate when the true ratio is 1 (the rule aims at 0.80)
+    false_pass: tuple[float, float, float]  # support rate when the true ratio is at the margin (at most 0.05)
+    sims: int
+
+
+def _e3_support(task):
+    """Support of the one-sided test on one simulated pair of arms of `n` runs, at planted ratio `ratio`."""
+    spec, seed, n, contract, delta, dictionaries = task
+    tables = simulate.simulate_concurrency(spec, seed, runs=n, hosts=(CONCURRENCY_HOST,), cells=[
+        {"host": CONCURRENCY_HOST, "nodes": 16000, "history": 10, "path": p, "build_profile": "off", "runs": n}
+        for p in (battery.HOLD_ARM, battery.REFERENCE_ARM)])
+    ds = load.from_columns({"runs": tables["runs"]}, dictionaries)
+    arms = battery.arm_runs(ds, tables["writes"])
+    four, one = arms[(CONCURRENCY_HOST, battery.HOLD_ARM, 16000, 10)], arms[(CONCURRENCY_HOST, battery.REFERENCE_ARM, 16000, 10)]
+    a, b = (four.hold_ns, one.hold_ns) if contract == "C10" else (four.reads_per_s, one.reads_per_s)
+    direction = "below" if contract == "C10" else "above"
+    return battery.ratio_of_runs(a, b, delta, direction=direction).outcome is battery.Outcome.SUPPORT
+
+
+def run_e3_truth(contract: str, n: int, sims: int, seed: int, *, pilot_runs: int = 400, jobs: int = 1) -> E3Report:
+    """Does `sizing.margin_delta` give the margin at which the test has 80 % power, and is the test at that margin still no more than 5 % false?
+
+    The spreads are measured on a large pilot of the same simulator (the rule is applied to the arms' own spreads, as
+    an `after_a` leaf applies it to its pilot), the margin is computed at the confirmatory `n`, and then `sims` pairs of
+    arms of `n` runs are judged at true ratio 1 and at the ratio the margin names.
+    """
+    from rdm_analysis import sizing
+
+    effect = simulate.default_concurrency_planted()["sim_conc_effect"]
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    pilot = simulate.simulate_concurrency(effect, seed, runs=pilot_runs, hosts=(CONCURRENCY_HOST,), cells=[
+        {"host": CONCURRENCY_HOST, "nodes": 16000, "history": 10, "path": p, "build_profile": "off", "runs": pilot_runs}
+        for p in (battery.HOLD_ARM, battery.REFERENCE_ARM)])
+    arms = battery.arm_runs(load.from_columns({"runs": pilot["runs"]}, dictionaries), pilot["writes"])
+    four, one = arms[(CONCURRENCY_HOST, battery.HOLD_ARM, 16000, 10)], arms[(CONCURRENCY_HOST, battery.REFERENCE_ARM, 16000, 10)]
+    a, b = (four.hold_ns, one.hold_ns) if contract == "C10" else (four.reads_per_s, one.reads_per_s)
+    s4, s1 = float(np.std(np.log(a), ddof=1)), float(np.std(np.log(b), ddof=1))
+    delta = sizing.margin_delta(contract, s4, s1, n)[0]
+    seeds = [int(x) for x in np.random.SeedSequence([seed, n, sum(map(ord, contract))]).generate_state(sims, dtype=np.uint32)]
+    at_margin = dict(effect)
+    if contract == "C10":
+        at_margin = simulate.concurrency_scenario("sim_conc_null", c9_slope=0.0, c10_ratio=1 + delta, c12_ratio=1.0, c11_p99_of_line=0.5, c11_refusals=0, margins=simulate.CONC_MARGINS)
+    else:
+        at_margin = simulate.concurrency_scenario("sim_conc_null", c9_slope=0.0, c10_ratio=1.0, c12_ratio=1 - delta, c11_p99_of_line=0.5, c11_refusals=0, margins=simulate.CONC_MARGINS)
+    results = {}
+    for name, spec in (("power", effect), ("false_pass", at_margin)):
+        tasks = [(spec, s, n, contract, delta, dictionaries) for s in seeds]
+        if jobs > 1:
+            with ProcessPoolExecutor(max_workers=jobs) as pool:
+                got = list(pool.map(_e3_support, tasks, chunksize=8))
+        else:
+            got = [_e3_support(t) for t in tasks]
+        results[name] = wilson(sum(got), len(got))
+    return E3Report(contract, n, s4, s1, delta, results["power"], results["false_pass"], sims)
+
+
+def format_e3_report(r: E3Report) -> str:
+    return (f"E3 {r.contract} n={r.n}: s4 {r.s4:.4f}, s1 {r.s1:.4f} -> delta {r.delta:.4f}; "
+            f"power at ratio 1 {r.power[0]:.3f} [{r.power[1]:.3f}, {r.power[2]:.3f}] (aimed at 0.80); "
+            f"support at the margin {r.false_pass[0]:.3f} [{r.false_pass[1]:.3f}, {r.false_pass[2]:.3f}] (at most 0.05)  [{r.sims} sims]")
+
+
+def concurrency_main(args) -> int:
+    failed = False
+    for scenario in CONCURRENCY_SCENARIOS:
+        report = run_concurrency_truth(scenario, args.sims, args.seed, runs=args.runs, B=min(args.B, 2000), jobs=args.jobs)
+        print(format_concurrency_report(report), flush=True)
+        print()
+        failed |= bool(report.errors)
+    for contract in ("C10", "C12"):
+        for n in (8, args.runs):
+            print(format_e3_report(run_e3_truth(contract, n, args.sims, args.seed, jobs=args.jobs)), flush=True)
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     """Run G7 and print coverage and pattern rates; exit 1 if a gated group fails (coverage + 2 x its Monte Carlo error below the threshold)."""
     parser = argparse.ArgumentParser(prog="python -m rdm_analysis.truth", description=main.__doc__)
@@ -616,11 +783,14 @@ def main(argv=None) -> int:
     parser.add_argument("--no-robustness", action="store_true", help="skip the robustness case (run it in one of the split runs only)")
     parser.add_argument("--write-path", action="store_true", help="run the known truth of the write-path battery (C1, C2, C6) instead of G7")
     parser.add_argument("--spreads", default=None, help="with --write-path: comma-separated log-scale spreads (default: the pilot's)")
-    parser.add_argument("--runs", type=int, default=WRITE_RUNS, help="with --write-path: runs per cell")
+    parser.add_argument("--concurrency", action="store_true", help="run the known truth of C9 to C12 (the lock hold, the capacity, readers under writers) and E3's margin rule")
+    parser.add_argument("--runs", type=int, default=WRITE_RUNS, help="with --write-path or --concurrency: runs per cell")
     parser.add_argument("--write-json", type=Path, default=None, help="with --write-path: write every rate here")
     args = parser.parse_args(argv)
     if args.write_path:
         return write_main(args)
+    if args.concurrency:
+        return concurrency_main(args)
     spread = pilot_spread() if args.spread is None else args.spread
     started = time.perf_counter()
     scenarios = tuple(args.scenario) if args.scenario else SCENARIOS
