@@ -18,7 +18,7 @@ The `write_path/baseline` dataset exists on the Mac, dlb2, bic-msi and CI.
 graph TD
     run_mac[Baseline run: Mac]:::done
     run_dlb2[Baseline run: dlb2]:::done
-    run_bicmsi[Baseline run: bic-msi]:::inprogress
+    run_bicmsi[Baseline run: bic-msi]:::done
     run_ci[Baseline run: CI]:::done
     phase_a[Phase A]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -33,7 +33,7 @@ graph TD
 |:-----|:-----|:-------|
 | `run_mac.md` | 📄 Leaf Task | ✅ Done |
 | `run_dlb2.md` | 📄 Leaf Task | ✅ Done |
-| `run_bicmsi.md` | 📄 Leaf Task | 🔄 In Progress |
+| `run_bicmsi.md` | 📄 Leaf Task | ✅ Done |
 | `run_ci.md` | 📄 Leaf Task | ✅ Done |
 | `phase_a/` | 📁 Directory | ⬜ Planned |
 
