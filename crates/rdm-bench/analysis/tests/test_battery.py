@@ -1152,11 +1152,11 @@ CONC_MARGINS = {(c, h): d for h in simulate.WRITE_HOSTS for c, d in (("C10", 0.2
 def conc_dataset(name, seed=3, runs=12, hosts=("mac",)):
     spec = simulate.default_concurrency_planted()[name]
     tables = simulate.simulate_concurrency(spec, seed, runs=runs, hosts=hosts)
-    return dataset_of_columns(tables["runs"]), tables["writes"]
+    return dataset_of_columns(tables["runs"], tables["writes"]), tables["writes"]
 
 
-def dataset_of_columns(runs):
-    return load.from_columns({"runs": runs}, {"runs": DICTS["runs"]})
+def dataset_of_columns(runs, writes):
+    return load.from_columns({"runs": runs, "writes": writes}, {"runs": DICTS["runs"], "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")})
 
 
 def outcomes_of(result, contract):
@@ -1187,7 +1187,7 @@ def test_a_ratio_with_fewer_than_three_runs_an_arm_is_inconclusive():
 
 def test_a_host_with_no_recorded_margin_has_inconclusive_c10_and_c12_and_c9_and_c11_still_judged():
     ds, writes = conc_dataset("sim_conc_effect")
-    result = battery.judge_concurrency(ds, writes, margins={}, B=200)
+    result = battery.judge_concurrency(ds, margins={}, B=200)
     assert outcomes_of(result, "C10") == {battery.Outcome.INCONCLUSIVE}
     assert outcomes_of(result, "C12") == {battery.Outcome.INCONCLUSIVE}
     assert outcomes_of(result, "C9") == {battery.Outcome.SUPPORT}
@@ -1197,40 +1197,40 @@ def test_a_host_with_no_recorded_margin_has_inconclusive_c10_and_c12_and_c9_and_
 def test_a_margin_above_its_ceiling_is_not_judged_it_goes_to_the_owner():
     ds, writes = conc_dataset("sim_conc_effect")
     margins = {("C10", "mac"): battery.C10_CEILING + 0.01, ("C12", "mac"): battery.C12_CEILING + 0.01}
-    result = battery.judge_concurrency(ds, writes, margins=margins, B=200)
+    result = battery.judge_concurrency(ds, margins=margins, B=200)
     assert outcomes_of(result, "C10") == {battery.Outcome.INCONCLUSIVE}
     assert outcomes_of(result, "C12") == {battery.Outcome.INCONCLUSIVE}
 
 
 def test_the_effect_scenario_supports_every_contract():
     ds, writes = conc_dataset("sim_conc_effect")
-    result = battery.judge_concurrency(ds, writes, margins=CONC_MARGINS, B=200)
+    result = battery.judge_concurrency(ds, margins=CONC_MARGINS, B=200)
     for contract in battery.CONCURRENCY_CONTRACTS:
         assert outcomes_of(result, contract) == {battery.Outcome.SUPPORT}, contract
 
 
 def test_one_refused_write_of_the_capacity_cell_is_evidence_against_c11_and_a_stale_one_is_not():
     ds, writes = conc_dataset("sim_conc_refusal")
-    result = battery.judge_concurrency(ds, writes, margins=CONC_MARGINS, B=200)
+    result = battery.judge_concurrency(ds, margins=CONC_MARGINS, B=200)
     refusal = [r for r in result.rows if r.contract == "C11" and "refused" in r.cell]
     assert [r.outcome for r in refusal] == [battery.Outcome.EVIDENCE_AGAINST]
     clean_ds, clean = conc_dataset("sim_conc_effect")
     assert int(np.sum(clean["outcome"] == "stale")) > 0  # the clean scenario has stale writes ...
-    kept = battery.judge_concurrency(clean_ds, clean, margins=CONC_MARGINS, B=200)
+    kept = battery.judge_concurrency(clean_ds, margins=CONC_MARGINS, B=200)
     assert [r.outcome for r in kept.rows if r.contract == "C11" and "refused" in r.cell] == [battery.Outcome.SUPPORT]  # ... and they are no refusal
 
 
 def test_a_hold_that_grows_with_size_faster_than_the_line_is_against_c9():
     spec = simulate.concurrency_scenario("steep", c9_slope=0.3, c10_ratio=1.0, c12_ratio=1.0, c11_p99_of_line=0.5, c11_refusals=0, margins=simulate.CONC_MARGINS)
     tables = simulate.simulate_concurrency(spec, 5, runs=12, hosts=("mac",))
-    result = battery.judge_concurrency(dataset_of_columns(tables["runs"]), tables["writes"], margins=CONC_MARGINS, B=200)
+    result = battery.judge_concurrency(dataset_of_columns(tables["runs"], tables["writes"]), margins=CONC_MARGINS, B=200)
     assert outcomes_of(result, "C9") == {battery.Outcome.EVIDENCE_AGAINST}
 
 
 def test_a_capacity_hold_p99_over_the_hosts_line_is_against_c11():
     spec = simulate.concurrency_scenario("slow", c9_slope=0.0, c10_ratio=1.0, c12_ratio=1.0, c11_p99_of_line=2.0, c11_refusals=0, margins=simulate.CONC_MARGINS)
     tables = simulate.simulate_concurrency(spec, 5, runs=12, hosts=("mac",))
-    result = battery.judge_concurrency(dataset_of_columns(tables["runs"]), tables["writes"], margins=CONC_MARGINS, B=200)
+    result = battery.judge_concurrency(dataset_of_columns(tables["runs"], tables["writes"]), margins=CONC_MARGINS, B=200)
     assert [r.outcome for r in result.rows if r.contract == "C11" and "p99" in r.cell] == [battery.Outcome.EVIDENCE_AGAINST]
 
 
@@ -1252,8 +1252,24 @@ def test_the_p99_order_bound_is_the_smallest_order_statistic_whose_binomial_tail
 
 def test_the_capacity_p99_bound_is_never_below_the_distribution_free_one():
     ds, writes = conc_dataset("sim_conc_effect")
-    result = battery.judge_concurrency(ds, writes, margins=CONC_MARGINS, B=200)
+    result = battery.judge_concurrency(ds, margins=CONC_MARGINS, B=200)
     (row,) = [r for r in result.rows if r.contract == "C11" and "p99" in r.cell]
     run_ids = set(ds.runs["run_id"][ds.runs["path"] == battery.CAPACITY_CELL])
     plain = np.isin(writes["run_id"], list(run_ids)) & (writes["exact"] == 0) & (writes["outcome"] == "accepted")
     assert row.hi >= battery.p99_order_bound(writes["hold_ns"][plain], 0.95)
+
+
+def test_the_loader_reads_the_writes_sibling_of_kept_runs_only():
+    spec = simulate.default_concurrency_planted()["sim_conc_effect"]
+    tables = simulate.simulate_concurrency(spec, 4, runs=4, hosts=("mac",))
+    runs = {k: np.array(v) for k, v in tables["runs"].items()}
+    runs["excluded"][0] = 1.0
+    runs["signature_ok"] = np.where(runs["excluded"] == 1.0, np.nan, runs["signature_ok"])
+    dropped = runs["run_id"][0]
+    ds = load.from_columns({"runs": runs, "writes": tables["writes"]},
+                           {"runs": DICTS["runs"], "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")})
+    assert ds.writes is not None and ds.writes_run is not None
+    assert dropped not in set(ds.writes["run_id"]) and len(ds.writes["run_id"]) < len(tables["writes"]["run_id"])
+    assert np.all(ds.runs["run_id"][ds.writes_run] == ds.writes["run_id"])
+    with pytest.raises(ValueError, match="no writes table"):
+        battery.judge_concurrency(load.from_columns({"runs": tables["runs"]}, {"runs": DICTS["runs"]}), margins={})

@@ -539,7 +539,7 @@ def run_write_truth(scenario: str, sims: int, spread: float, seed: int, *, runs:
     """`sims` simulations of one write-path scenario through the battery; `planted` overrides the scenario (for the tests)."""
     started = time.perf_counter()
     spec = planted if planted is not None else simulate.default_write_planted()[scenario]
-    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json"), "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")}
     seeds = [int(x) for x in np.random.SeedSequence([seed, sum(map(ord, scenario))]).generate_state(sims, dtype=np.uint32)]
     tasks = [(spec, spread, s, runs, B, dictionaries) for s in seeds]
     if jobs > 1:
@@ -639,9 +639,9 @@ def _one_concurrency_simulation(task):
     spec, seed, runs, B, dictionaries = task
     try:
         tables = simulate.simulate_concurrency(spec, seed, runs=runs, hosts=(CONCURRENCY_HOST,))
-        ds = load.from_columns({"runs": tables["runs"]}, dictionaries)
+        ds = load.from_columns({"runs": tables["runs"], "writes": tables["writes"]}, dictionaries)
         margins = {(c, CONCURRENCY_HOST): d for c, d in spec["margins"].items()}
-        result = battery.judge_concurrency(ds, tables["writes"], margins=margins, B=B, seed=seed)
+        result = battery.judge_concurrency(ds, margins=margins, B=B, seed=seed)
         return {c: [r.outcome.value for r in result.rows if r.contract == c] for c in battery.CONCURRENCY_CONTRACTS}, None
     except Exception as error:  # noqa: BLE001 - a simulation the analysis cannot read is a red known-truth run
         return None, f"{type(error).__name__}: {error}"
@@ -652,7 +652,7 @@ def run_concurrency_truth(scenario: str, sims: int, seed: int, *, runs: int = CO
     """`sims` simulations of one C9 to C12 scenario through the battery; `planted` overrides the scenario (for the tests)."""
     started = time.perf_counter()
     spec = planted if planted is not None else simulate.default_concurrency_planted()[scenario]
-    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json"), "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")}
     seeds = [int(x) for x in np.random.SeedSequence([seed, sum(map(ord, scenario))]).generate_state(sims, dtype=np.uint32)]
     tasks = [(spec, s, runs, B, dictionaries) for s in seeds]
     if jobs > 1:
@@ -705,8 +705,8 @@ def _e3_support(task):
     tables = simulate.simulate_concurrency(spec, seed, runs=n, hosts=(CONCURRENCY_HOST,), cells=[
         {"host": CONCURRENCY_HOST, "nodes": 16000, "history": 10, "path": p, "build_profile": "off", "runs": n}
         for p in (battery.HOLD_ARM, battery.REFERENCE_ARM)])
-    ds = load.from_columns({"runs": tables["runs"]}, dictionaries)
-    arms = battery.arm_runs(ds, tables["writes"])
+    ds = load.from_columns({"runs": tables["runs"], "writes": tables["writes"]}, dictionaries)
+    arms = battery.arm_runs(ds)
     four, one = arms[(CONCURRENCY_HOST, battery.HOLD_ARM, 16000, 10)], arms[(CONCURRENCY_HOST, battery.REFERENCE_ARM, 16000, 10)]
     a, b = (four.hold_ns, one.hold_ns) if contract == "C10" else (four.reads_per_s, one.reads_per_s)
     direction = "below" if contract == "C10" else "above"
@@ -723,11 +723,11 @@ def run_e3_truth(contract: str, n: int, sims: int, seed: int, *, pilot_runs: int
     from rdm_analysis import sizing
 
     effect = simulate.default_concurrency_planted()["sim_conc_effect"]
-    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json")}
+    dictionaries = {"runs": load.read_dictionary(STUDY / "dictionary.json"), "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")}
     pilot = simulate.simulate_concurrency(effect, seed, runs=pilot_runs, hosts=(CONCURRENCY_HOST,), cells=[
         {"host": CONCURRENCY_HOST, "nodes": 16000, "history": 10, "path": p, "build_profile": "off", "runs": pilot_runs}
         for p in (battery.HOLD_ARM, battery.REFERENCE_ARM)])
-    arms = battery.arm_runs(load.from_columns({"runs": pilot["runs"]}, dictionaries), pilot["writes"])
+    arms = battery.arm_runs(load.from_columns({"runs": pilot["runs"], "writes": pilot["writes"]}, dictionaries))
     four, one = arms[(CONCURRENCY_HOST, battery.HOLD_ARM, 16000, 10)], arms[(CONCURRENCY_HOST, battery.REFERENCE_ARM, 16000, 10)]
     a, b = (four.hold_ns, one.hold_ns) if contract == "C10" else (four.reads_per_s, one.reads_per_s)
     s4, s1 = float(np.std(np.log(a), ddof=1)), float(np.std(np.log(b), ddof=1))

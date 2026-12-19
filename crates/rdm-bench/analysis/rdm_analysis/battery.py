@@ -1273,26 +1273,6 @@ CAPACITY_NODES = 16000
 CONCURRENCY_CONTRACTS = ("C9", "C10", "C11", "C12")
 MIN_RUNS = 3  # runs of an arm below which a ratio never reads as a result
 _MARGIN_ENTRY = re.compile(r"^margin:(C10|C12):(\w+)=([0-9.]+)")
-_WRITES_NUMBERS = ("writer", "seq", "at_ns", "ask_ns", "wait_ns", "hold_ns", "hold_max_ns", "takes", "exact", "writer_procs")
-
-
-def read_writes(path: str | Path) -> dict[str, np.ndarray]:
-    """`writes.csv` as columns: the numbers as floats (`NA` is nan), `run_id`, `outcome` and `kind` as strings."""
-    with open(path, newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    names = list(rows[0]) if rows else []
-    out: dict[str, np.ndarray] = {}
-    for name in names:
-        col = [r[name] for r in rows]
-        out[name] = np.array([float("nan") if c == "NA" else float(c) for c in col]) if name in _WRITES_NUMBERS else np.array(col, dtype=str)
-    return out
-
-
-def writes_of(manifest: str | Path) -> dict[str, np.ndarray] | None:
-    """The `writes` dataset a manifest declares, or None when it declares none."""
-    manifest = Path(manifest)
-    declared = {d["id"]: d for d in json.loads(manifest.read_text())["datasets"]}
-    return read_writes(manifest.parent / declared["writes"]["path"]) if "writes" in declared else None
 
 
 def margins_from_manifest(manifest: str | Path) -> dict[tuple[str, str], float]:
@@ -1314,11 +1294,14 @@ class ArmRuns:
     files: float
 
 
-def arm_runs(ds: Dataset, writes: Mapping[str, np.ndarray]) -> dict[tuple, ArmRuns]:
-    """The conc cells of `ds` (profile off) by `(host, path, nodes, history)`, with each run's median hold from `writes`.
+def arm_runs(ds: Dataset) -> dict[tuple, ArmRuns]:
+    """The conc cells of `ds` (profile off) by `(host, path, nodes, history)`, with each run's median hold from `ds.writes`.
 
     A run with no accepted write has no hold and is left out of the hold (it stays in reads/s).
     """
+    writes = ds.writes
+    if writes is None:
+        raise ValueError("the dataset has no writes table: C9 to C12 are judged on a manifest that declares `writes`")
     accepted = writes["outcome"] == "accepted"
     order = np.argsort(writes["run_id"][accepted], kind="stable")
     ids = writes["run_id"][accepted][order]
@@ -1433,7 +1416,7 @@ def _p99_statistic(g: np.ndarray) -> np.ndarray:
     return np.nanpercentile(g.reshape(g.shape[0], -1), 99, axis=1)
 
 
-def judge_concurrency(ds: Dataset, writes: Mapping[str, np.ndarray], *, margins: Mapping[tuple[str, str], float] | None = None,
+def judge_concurrency(ds: Dataset, *, margins: Mapping[tuple[str, str], float] | None = None,
                       B: int = 10_000, seed: int = 0) -> ConcurrencyResult:
     """C9 to C12 of every host `ds` holds: the rows of each, the capacity cell's exact class, and nothing left out.
 
@@ -1441,7 +1424,8 @@ def judge_concurrency(ds: Dataset, writes: Mapping[str, np.ndarray], *, margins:
     inconclusive C10 and C12 rows saying so, and so has a margin above its ceiling (it goes to Eliott).
     """
     margins = dict(margins or {})
-    arms = arm_runs(ds, writes)
+    arms = arm_runs(ds)
+    writes = ds.writes
     os_of = {str(h): str(ds.runs["os"][ds.runs["host"] == h][0]) for h in np.unique(ds.runs["host"])}
     hosts = sorted({k[0] for k in arms})
     rows: list[ContractRow] = []

@@ -1160,7 +1160,7 @@ mod tests {
             THROUGHPUT_HEADER
         );
         assert_eq!(
-            dictionary_names("data/write_path/probe_p1/dictionary.writes.json"),
+            dictionary_names("data/dictionary.writes.json"),
             WRITES_HEADER
         );
     }
