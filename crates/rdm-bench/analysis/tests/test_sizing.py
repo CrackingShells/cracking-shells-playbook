@@ -129,3 +129,21 @@ def test_e3_margin_over_its_ceiling_is_flagged_and_one_under_it_is_not():
 def test_e3_rule_is_for_c10_and_c12_only():
     with pytest.raises(ValueError):
         sizing.margin_delta("C9", 0.1, 0.1, 10)
+
+
+def test_margins_read_the_profile_setting_asked_for_and_nothing_else():
+    """Probe P1 runs with the profile on: its margins are read with `build="on"`, and the battery's default does not mix them in."""
+    from rdm_analysis import load, simulate
+
+    spec = simulate.default_concurrency_planted()["sim_conc_effect"]
+    tables = simulate.simulate_concurrency(spec, 3, runs=12, hosts=("mac",))
+    from test_battery import DICTS, STUDY
+
+    runs_on = dict(tables["runs"])
+    runs_on["build_profile"] = np.array(["on"] * len(runs_on["run_id"]), dtype=object)
+    columns = {"runs": runs_on, "writes": tables["writes"]}
+    dicts = {"runs": DICTS["runs"], "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")}
+    on = load.from_columns(columns, dicts)
+    assert sizing.margins_of_dataset(on, ns=(8,)) == []
+    got = sizing.margins_of_dataset(on, ns=(8,), build="on")
+    assert {c for c, *_ in got} == {"C10", "C12"} and all(m.n == 8 for *_, m in got)

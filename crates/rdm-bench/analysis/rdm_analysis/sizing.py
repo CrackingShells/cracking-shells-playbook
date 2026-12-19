@@ -323,14 +323,15 @@ def margin(contract: str, s4: float, s1: float, n: int, *, df_runs: int | None =
                   power_at(contract, delta, up4, up1, n), delta > E3_CEILING[contract])
 
 
-def margins_of_dataset(ds: load.Dataset, ns=(5, 8, 10, 16), *, sizes=battery.RATIO_SIZES) -> list[tuple[str, str, int, Margin]]:
+def margins_of_dataset(ds: load.Dataset, ns=(5, 8, 10, 16), *, sizes=battery.RATIO_SIZES, build: str = "off") -> list[tuple[str, str, int, Margin]]:
     """`(contract, host, nodes, Margin)` for each host, size and candidate n, from the spreads of the manifest's own runs.
 
     The spread of an arm is the standard deviation of the log of its per-run values (the median hold, the reads/s);
     an arm with fewer than two runs gives no row. This is the estimate that prices n, never the margin: the margin is
-    set per host by the pilot of each `after_a` leaf and recorded in the evolution log.
+    set per host by the pilot of each `after_a` leaf and recorded in the evolution log. `build` is the profile setting of the runs
+    read: "off" for the battery, "on" for probe P1.
     """
-    arms = battery.arm_runs(ds)
+    arms = battery.arm_runs(ds, build)
     out = []
     for host in sorted({k[0] for k in arms}):
         for nodes in sizes:

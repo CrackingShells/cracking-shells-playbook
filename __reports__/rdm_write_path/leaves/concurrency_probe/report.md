@@ -1,0 +1,133 @@
+# Leaf report: `concurrency_probe` (where multi-writer holds go)
+
+Status: Mac and dlb2 done. bic-msi (Windows) was busy with another agent's baseline and is **not touched**; P1 on bic-msi is the only open item.
+
+## What this means for `change_journal` and `engine_write`
+
+1. **A write holds `.rdm/lock` for as long as it takes to catch the store up, not to apply the write.** With one writer the hold at 1.6k files is 75 to 100 ms; with four writers it is 295 ms (dlb2) to 580 ms (Mac), and at 16k files 3.1 s (dlb2) and 4.2 s (Mac). The extra is the *rebuild* of the in-memory indexes after another process's write (72 to 76 % of the four-writer hold; the reverse index alone is 56 % on dlb2 and 57 % on Mac). `engine_write` gets its capacity from removing that rebuild from under the lock (an incremental patch from the journal instead of a rebuild), not from a faster apply.
+2. **30 writes/s cannot be met by any host at 1.6k files or above, with one writer or four.** It needs a hold under 33 ms; the best single-writer hold is 65 to 100 ms (the sustainable rate is 1/h: 10 to 11 writes/s at 1.6k, 0.45 to 1.3 writes/s at 16k). So the saturation share s* of exact-revision writes is 0 on every host and size: the lock is already saturated before any write is exact. Capacity (C11 "capacity at 30 writes/s") is therefore a target for the journal leaf, not a property of today's engine.
+3. **On Mac every write pays a full node check** (`revalidate_nodes`: 16,022 stats and 208,016 listed entries at 16k, 0.62 s of a 1.45 s one-writer hold), by design, because FSEvents delivers late. dlb2 (inotify) rereads about 13 reported names and never walks. `change_journal` should replace the Mac walk with its own record; that is the largest single piece of the Mac hold at 16k.
+4. **Journal sizing (`JOURNAL_CAP`):** a write touches 1 to 12 new files (p50 3; comment 1, delete 2, create/move/replace 3, batch 12) and the watcher reports 0 to 107 names per catch-up (p99 about 80 on Mac at 1.6k, 32 on dlb2 at 16k). A cap of 128 records covers the longest observed catch-up; a catch-up longer than the cap falls back to the existing full pass.
+
+## Gates
+
+| Gate | Result | Evidence |
+|:--|:--|:--|
+| every guard seen red | PASS | mutant table below |
+| hold timer cost per host | PASS (Mac, dlb2), **open (bic-msi)** | below |
+| P1 answered per host | PASS (Mac, dlb2), **open (bic-msi)** | below |
+| first margin estimates | PASS (Mac, dlb2) | below |
+| E3 rule tested | PASS | `test_sizing.py` hand-computed case (delta10 0.34710, delta12 0.25766) |
+| `known_truth.md` | PASS | committed in step 3 |
+| `study_contract.py check` | PASS | `RESULT=OK`, mac and dlb2 manifests (datasets runs, stages, throughput, writes) |
+| op_cost row Red, seen failing as Green | PASS | commit 274899e8 |
+| probe code deleted, data kept | see the commit after this report |
+
+The remaining gates (cargo test, profile feature, 1.88 check, hygiene, pytest, check_coverage) are listed in the commit that deletes the probe code and in the coordinator report.
+
+## Mutant table
+
+| Mutant | Commit | Failing test |
+|:--|:--|:--|
+| M1 `hold_ns` not summed | 34c7c9c2 | `lock::` test 2 |
+| M2 role guard removed (records every role) | 34c7c9c2 | `lock::` test 1 |
+| M3 refusals not counted | 34c7c9c2 | `lock::` test 2 |
+| M4 `hold_max_ns` = last hold (first try was an equivalent no-op under the old pause order; order changed to 30, 20) | 34c7c9c2 | `a_refused_wait_is_recorded_and_the_holds_of_two_takes_are_summed` |
+| M5 warm-up rows not dropped | 34c7c9c2 | `csv::the_writes_of_a_run_start_after_its_warm_up_and_carry_the_writers_of_the_window` |
+| M6 `is_stale` ignores InBatch | 34c7c9c2 | `a_stale_tree_rev_is_told_from_a_lock_timeout_and_from_other_errors` |
+| M7 `writers_for` ignores divisibility | 34c7c9c2 | `a_window_that_asks_for_a_rate_runs_the_most_writers_that_divide_it_and_fit` |
+| M8, M9 `check_coverage` refused-take and no-row checks disabled | 34c7c9c2 | `check_coverage_holds_writes_csv_to_the_window_of_writers_that_made_it` |
+| M10 hold probe: no Released edge | 274899e8 | `lock::the_hold_probe_sees_a_writers_take_and_release_around_what_is_done_under_it_and_no_other_role` |
+| M11 hold probe: edge for every role | 274899e8 | same test |
+| S1 saturation formula | 5aa71edb | `test_the_lock_saturates_at_the_share_the_hand_formula_gives` |
+| S2 stale counted as refused | 5aa71edb | `test_a_host_with_no_recorded_margin...` family |
+| S3 ceiling not applied | 5aa71edb | `test_a_margin_above_its_ceiling_is_not_judged_it_goes_to_the_owner` |
+| S4 to S10 direction of reads/s, E3 power quantile, E3 reads/s formula, minimum runs per arm, simulator not planting ratio, slope | 5aa71edb | `test_battery.py`, `test_simulate.py`, `test_truth.py`, `test_sizing.py` (see `known_truth.md`) |
+
+This step adds one guard: `margins_of_dataset(..., build="on")` reads the profile-on runs of P1 and the default does not mix them in (`test_margins_read_the_profile_setting_asked_for_and_nothing_else`); seen red when the `build` argument is not passed through to `arm_runs`.
+
+## P1: what each host's hold is made of
+
+Medians of accepted writes in the measured window. w4 = four writer processes among 26 readers; wp1 = one writer among 29 readers (30 writes/s in total, 30/W each). Two runs per cell, 12 s windows.
+
+| Host, files | Cell | Hold | Refresh | Node check or watcher reread | Rebuild (reverse index) | Waits and refusals |
+|:--|:--|--:|--:|--:|--:|:--|
+| Mac, 1.6k | wp1 | 65 ms (p90 203) | 32 ms | 32 ms | none | |
+| Mac, 1.6k | w4 | 574 ms (p90 731, max 1047) | 509 ms | 57 ms | 415 ms (327), 142 of 143 writes rebuilt | the lock saturates |
+| Mac, 16k | wp1 | 1.45 s (p90 4.16) | | 0.62 s | none | |
+| Mac, 16k | w4 | 5.68 s | 5.44 s | 0.99 s | 4.09 s (3.04) | 22 accepted, 36 refused, wait p50 2.4 s |
+| dlb2, 1.6k | wp1 | 75 ms | | 13 stats, 13 reads | none | |
+| dlb2, 1.6k | w4 | 293 ms | | | 226 ms (166) | wait p50 476 ms |
+| dlb2, 16k | wp1 | 487 ms (p90 1.87 s) | | | none | |
+| dlb2, 16k | w4 | 3.11 s | 2.83 s | | 2.37 s (reverse 1.74, campaign 0.23, amendments 0.22) | 29 accepted, 28 refused, wait p50 2.5 s |
+
+Answers:
+- **Does the hold grow with four writers?** Yes, 4 to 9 times at 1.6k and 3 to 6 times at 16k (table).
+- **Where does it go?** Into the rebuild after another process's write (72 to 76 %), not into the apply and not into fs writes (3 new files at p50).
+- **Is the catch-up walking the tree?** Mac: always (by design, every write). dlb2: never (0 node checks, 0 verify-all, 0 unarmed or overflow in any cell).
+- **CPU per role.** Mac: each reader burns 14 to 15 s of a 35 s window, 92 to 94 % kernel; 26 readers use about 11 of 12 cores, so the Mac is saturated and its reads/s comparison measures CPU competition. Writer CPU 3.7 s. dlb2: readers one core each, 41 to 51 % system.
+- **Reads/s, one writer to four:** Mac 1.6k 30,421 to 28,150; Mac 16k 16,390 to 18,249; dlb2 1.6k 389,925 to 317,249 (-18.6 %); dlb2 16k 265,796 to 225,350 (-15.2 %).
+- **Windows 261 to 284 s overrun:** **not answered yet** (bic-msi pending).
+
+## First margin estimates (E3 rule, profile-on P1 runs, two runs per cell)
+
+Ceilings: C10 hold with 4 writers against 1: 0.25. C12 reads/s under writers: 0.10. "OVER" is above its ceiling and so INCONCLUSIVE as built. Spreads are sd of the log of the per-run median hold (s4, s1 for C10) or of reads/s (C12). Two runs per cell is an upper-limit estimate of spread; treat as first estimates.
+
+| Host | Contract | Files | s4 | s1 | n=8 | n=12 | n=16 |
+|:--|:--|--:|--:|--:|--:|--:|--:|
+| Mac | C10 | 1.6k | 0.064 | 0.034 | 0.071 | 0.056 | 0.048 |
+| Mac | C12 | 1.6k | 0.032 | 0.029 | 0.040 | 0.032 | 0.027 |
+| Mac | C10 | 16k | 0.164 | 0.105 | 0.200 | 0.156 | 0.132 |
+| Mac | C12 | 16k | 0.331 | 0.171 | **0.297 OVER** | **0.244 OVER** | **0.213 OVER** |
+| dlb2 | C10 | 1.6k | 0.004 | 0.007 | 0.008 | 0.006 | 0.005 |
+| dlb2 | C12 | 1.6k | 0.026 | 0.002 | 0.025 | 0.020 | 0.017 |
+| dlb2 | C10 | 16k | 0.020 | 0.093 | 0.098 | 0.076 | 0.064 |
+| dlb2 | C12 | 16k | 0.157 | 0.015 | **0.144 OVER** | **0.114 OVER** | 0.098 |
+
+So: on dlb2 n = 16 puts every margin under its ceiling; on the Mac the 16k reads/s margin stays over 0.10 at any n up to 16 (spread 0.33 and 0.17 is a Mac saturated by 26 readers, not a lack of runs). Power at the upper 80 % spread limits is about 0.30 to 0.31 everywhere, the known price of E3.
+
+### C12 design flag
+
+The w4 arm has 26 readers against 29 in wp1, a structural -10.3 % (26/29) of reads/s that alone consumes the 0.10 ceiling on a host where readers do not compete for CPU (dlb2 per-reader change is -9.2 % and -5.4 %). The coordinator should decide whether both arms use the same reader count (the cost is one fewer reader in wp1 or one more process in w4).
+
+## s* (saturation share of exact-revision writes), lambda = 30/s
+
+h is the mean one-writer hold, h_e the mean four-writer hold (P1 has no exact writes, so this is an upper bound on the exact-class cost under contention).
+
+| Host, files | h (1 writer) | h_e (4 writers) | 1/h | lambda*h | s* |
+|:--|--:|--:|--:|--:|--:|
+| Mac 1.6k | 88 ms | 581 ms | 11.3/s | 2.7 | 0 |
+| Mac 16k | 2239 ms | 4223 ms | 0.45/s | 67 | 0 |
+| dlb2 1.6k | 99 ms | 295 ms | 10.1/s | 3.0 | 0 |
+| dlb2 16k | 765 ms | 3091 ms | 1.31/s | 22.9 | 0 |
+
+## Hold timer cost per host
+
+`lock::take_writer_times` (public, ungated, per D3). Mac: write p50 30.3 ms with the timer against 31.0 ms without; reads/s 31,257 against 31,224 (3.6 % spread per arm): no cost. dlb2 (5 runs per arm interleaved): write p50 11.18 against 11.23 ms (no difference); reads/s 408,164 against 409,460 (-0.32 %, Welch t about 3.3; the new build also holds the other leaf code, so this is a layout-level difference and not the timer alone). bic-msi: pending.
+
+## Prices
+
+P1 per host from `budget.py`: Mac 13 m 35, dlb2 5 m 34, bic-msi 1 h 48 (includes 16k). The battery grid (C9 to C12 study): Mac 1 h 52, dlb2 45 m 05, bic-msi 13 h 43 (earlier scratch figure 14.9 h).
+Measured P1 runs: Mac 749 s, dlb2 about 520 s; both exit 0, no Mac sleep in the window (`pmset -g log`).
+
+## Deviations from the brief
+
+- **D1** a fourth outcome `stale`: C11's "0 refused" counts lock timeouts only; `stale` is the exact-revision class's conflict rate.
+- **D2** W = min(30, what the memory gate and the leaves allow) writer processes at 30/W writes/s each, recorded in `writer_procs`. Writer memory today is the whole store, so W should rise after phase B.
+- **D3** the recorder is ungated and public; its doc comment quotes the cost numbers.
+- Hold contracts use a write's total hold; the longest single hold and the take count are extra columns (`writes.csv` has 13 columns).
+- bic-msi P1 will run at 16k for the full 108 min, a deviation from the 1.6k probe cap, because P1 exists to answer the Windows overrun, a 16k question.
+- `budget.py`, `load.py` and the dictionary move: writes load as a sibling table (`SIBLINGS`), the writes dictionary lives in `study/data/dictionary.writes.json`, and `budget.py` prices both new grids.
+- The probe first interleaved log lines from concurrent writers; it now writes one `write_all` per line and the runs were redone. Superseded runs were deleted.
+- The new cells have no profile-on rows in `cost_table.csv`; matrix runs used `--accept-projection`, as the baseline did.
+- `writes.csv` has no warm-up writes (`discard_s`) by design; the probe log has them, so span tables match on (run, writer, seq).
+
+## `cost_table.csv` drift
+
+A full regeneration differs from the committed table in 257 of 746 rows; a regeneration from the base branch alone already differs in 251 of 742. The drift is therefore pre-existing: earlier model and measurement changes were never regenerated into the committed file (for example `single_node_read`, `warm_read_nochange` and `write_replace_process` rows differ by small amounts, and `conc_procs_p30` has 4 differing rows per host). It was not regenerated here. Only the 4 rows this leaf adds were hand-merged with the model's values: Mac c11 121.526, wp1 61.8105; dlb2 c11 30.8735, wp1 21.6519.
+
+## Created and deleted
+
+Created (all removed): probe code (commits 4629e11d, 29a334b6, 91d71ddd, 2dde6a1c, deleted by the next commit), remote `~/cp-probe` on dlb2, scratch tarballs and runs in the session scratchpad, the worktree's `target/`. Kept: `crates/rdm-bench/study/data/write_path/probe_p1/{mac,dlb2}` (logs, data, manifests), `p1_tables.py` (the tables of this report from `logs/probe.log`).
+
+Memory and disk: shared `~/wp-home/masters` on dlb2 and the Mac's `.rdm-bench` masters were already there and are untouched.

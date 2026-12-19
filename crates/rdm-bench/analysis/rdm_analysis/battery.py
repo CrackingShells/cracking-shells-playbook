@@ -1294,8 +1294,8 @@ class ArmRuns:
     files: float
 
 
-def arm_runs(ds: Dataset) -> dict[tuple, ArmRuns]:
-    """The conc cells of `ds` (profile off) by `(host, path, nodes, history)`, with each run's median hold from `ds.writes`.
+def arm_runs(ds: Dataset, build: str = "off") -> dict[tuple, ArmRuns]:
+    """The conc cells of `ds` (profile `build`, off for the battery; probe P1 runs with it on) by `(host, path, nodes, history)`, with each run's median hold from `ds.writes`.
 
     A run with no accepted write has no hold and is left out of the hold (it stays in reads/s).
     """
@@ -1309,8 +1309,8 @@ def arm_runs(ds: Dataset) -> dict[tuple, ArmRuns]:
     cuts = np.flatnonzero(ids[1:] != ids[:-1]) + 1
     held = {str(g[0]): float(np.median(h)) for g, h in zip(np.split(ids, cuts), np.split(holds, cuts))} if ids.size else {}
     out = {}
-    for (host, path, nodes, history, build, loc), rows in ds.cells().items():
-        if build != "off" or not path.startswith("conc_procs_") or loc not in ("default", "workspace"):
+    for (host, path, nodes, history, run_build, loc), rows in ds.cells().items():
+        if run_build != build or not path.startswith("conc_procs_") or loc not in ("default", "workspace"):
             continue
         run_ids = ds.runs["run_id"][rows]
         has = np.array([r in held for r in run_ids])
