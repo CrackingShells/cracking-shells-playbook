@@ -103,7 +103,7 @@ h is the mean one-writer hold, h_e the mean four-writer hold (P1 has no exact wr
 
 ## Hold timer cost per host
 
-`lock::take_writer_times` (public, ungated, per D3). Mac: write p50 30.3 ms with the timer against 31.0 ms without; reads/s 31,257 against 31,224 (3.6 % spread per arm): no cost. dlb2 (5 runs per arm interleaved): write p50 11.18 against 11.23 ms (no difference); reads/s 408,164 against 409,460 (-0.32 %, Welch t about 3.3; the new build also holds the other leaf code, so this is a layout-level difference and not the timer alone). bic-msi: pending.
+`lock::take_writer_times` (public, ungated, per D3). Mac: write p50 30.3 ms with the timer against 31.0 ms without; reads/s 31,257 against 31,224 (3.6 % spread per arm): no cost. dlb2, clean A/B at one commit (tip 4f9599f9; arm A has the timer's clock read at the take and its thread-local update stubbed out by a scratch patch never committed, arm B is the tip; 5 interleaved runs per arm, 1.6k files, history 10, `--k 20 --warmup 2 --window-s 12`): write p50 11.184 ms (sd 0.69 %) without the timer against 11.242 ms (sd 1.05 %) with it, +0.5 %, Welch t 0.9; reads/s 410,918 (sd 0.24 %) without against 410,437 (sd 0.11 %) with, -0.12 %, t 1.0. Neither is beyond noise: no timer cost on dlb2. (The earlier -0.32 % compared two different code sets and is superseded.) bic-msi: pending.
 
 ## Prices
 
