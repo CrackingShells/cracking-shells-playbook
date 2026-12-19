@@ -1269,6 +1269,9 @@ struct Writing {
     open_retry_ns: u64,
     /// Every n-th write presents `expected_tree_rev` (0: none does).
     exact_every: u32,
+    /// The writes asked of the engine in this window so far: the n of "every n-th" counts these, not
+    /// the slots, which a write that overruns its slot makes the loop skip.
+    asked: u64,
     /// The kind of the write `once` last made or tried.
     kind: &'static str,
 }
@@ -1328,6 +1331,7 @@ impl Writing {
             open_retries: 0,
             open_retry_ns: 0,
             exact_every: 0,
+            asked: 0,
             kind: "comment",
         };
         // Setup is not measured: the writers open together and each makes its directory under the one
@@ -1370,8 +1374,9 @@ impl Writing {
         let note = |what: &'static str| producer_header(&op(what), Some(what));
         let goal = format!("goal of write {tick}");
         let mut called = true;
-        let every = u64::from(self.exact_every);
-        if every > 0 && tick % every == every - 1 {
+        let nth = self.asked;
+        self.asked += 1;
+        if is_exact_turn(nth, self.exact_every) {
             self.kind = "exact";
             return self.exact_replace(&note("exact"), &goal).map(|()| true);
         }
@@ -1687,6 +1692,14 @@ fn writer_fault(_: usize, _: u64, done: io::Result<bool>) -> io::Result<bool> {
     done
 }
 
+/// Whether the `nth` write of a window (from 0) is the one that presents `expected_tree_rev`: every
+/// `every`-th, the last of each `every` (0: none). It counts the writes asked of the engine and not the
+/// slots of the schedule: a write that overruns its slot makes the loop skip the slots it ran through,
+/// so a count of slots let a loaded host (or a saturated lock) drop the exact write altogether.
+fn is_exact_turn(nth: u64, every: u32) -> bool {
+    every > 0 && nth % u64::from(every) == u64::from(every) - 1
+}
+
 /// The schedule of a writer that offers `per_s` writes a second for `seconds`: its slots, their
 /// period and the phase of its first one. A writer that asks for no rate makes one a second from the
 /// start, as the cells of C5 and C8 always did; one that does starts at a random point of its
@@ -1760,6 +1773,7 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         let seconds = usize::try_from(next()?).map_err(io::Error::other)?;
         let per_s = u32::try_from(next()?).map_err(io::Error::other)?;
         writing.exact_every = u32::try_from(next()?).map_err(io::Error::other)?;
+        writing.asked = 0;
         trace_reset();
         let _ = rdm_engine::lock::take_writer_times();
         // The lock is the engine's, and with several writers a write can wait past its timeout:
@@ -1899,6 +1913,39 @@ mod tests {
         assert!(!is_stale(&store_error(locked())));
         assert!(!is_stale(&io::Error::other("disk")));
         assert!(is_lock_timeout(&store_error(locked())) && !is_lock_timeout(&store_error(stale())));
+    }
+
+    /// A writer whose writes overrun their slots skips slots, and the exact write is still the 10th it
+    /// asked for: counted by slot, a writer that ran through every other slot never reached slot 9.
+    #[test]
+    fn the_exact_write_is_the_nth_asked_and_not_the_nth_slot() {
+        let period = Duration::from_millis(10);
+        let mut asked = 0u64;
+        let mut turns = Vec::new();
+        // Twelve writes, each one overrunning its slot (15 ms against 10), then the loop is stopped by an error.
+        let stopped = write_loop_at(Instant::now(), 1000, period, |tick| {
+            if asked == 12 {
+                return Err(io::Error::other("enough"));
+            }
+            turns.push((tick, is_exact_turn(asked, 10)));
+            asked += 1;
+            std::thread::sleep(Duration::from_millis(15));
+            Ok(Some(true))
+        });
+        assert!(stopped.is_err());
+        let exact: Vec<_> = turns
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, e))| *e)
+            .map(|(n, (t, _))| (n, *t))
+            .collect();
+        assert_eq!(
+            exact.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            vec![9],
+            "{turns:?}"
+        );
+        // Each write ran through its slot, so the 10th write is at slot 18 or later and slot 9 never came.
+        assert!(exact[0].1 >= 18, "{turns:?}");
     }
 
     /// C12 asks whether writers slow readers, so its two arms differ in writer count only: 26 reader
