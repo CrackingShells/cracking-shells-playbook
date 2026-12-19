@@ -1906,10 +1906,16 @@ mod tests {
     #[test]
     fn the_two_arms_of_c12_have_the_same_26_readers() {
         let readers = |name: &str| {
-            let def = crate::cells::PATHS.iter().find(|d| d.name == name).expect("a cell of C12");
+            let def = crate::cells::PATHS
+                .iter()
+                .find(|d| d.name == name)
+                .expect("a cell of C12");
             def.processes - def.writer_procs
         };
-        assert_eq!([readers("conc_procs_p30_w4"), readers("conc_procs_p27_wp1")], [26, 26]);
+        assert_eq!(
+            [readers("conc_procs_p30_w4"), readers("conc_procs_p27_wp1")],
+            [26, 26]
+        );
     }
 
     /// The writers of a window that asks for a rate are the most that divide it and fit the memory.
