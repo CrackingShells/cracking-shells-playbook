@@ -103,6 +103,44 @@ pub fn take_writer_times() -> WriterTimes {
     WRITER_TIMES.with(std::cell::Cell::take)
 }
 
+/// Where the writer lock of this thread was taken or let go, for [`hold_probe`].
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldEdge {
+    /// The `Writer` lock was just taken, before the holder record is written.
+    Taken,
+    /// The `Writer` lock is about to be released, after its holder record was removed.
+    Released,
+}
+
+#[cfg(feature = "test-support")]
+type Probe = Box<dyn FnMut(HoldEdge)>;
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static HOLD_PROBE: std::cell::RefCell<Option<Probe>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Calls `f` at each edge of the `Writer` hold of this thread until it is replaced with `None`: what a
+/// test counts between the two edges is what the write did under the lock. Only with `test-support`:
+/// the product build has no probe, and [`edge`] is empty there.
+#[cfg(feature = "test-support")]
+pub fn hold_probe(f: Option<Probe>) {
+    HOLD_PROBE.with(|p| *p.borrow_mut() = f);
+}
+
+#[cfg(feature = "test-support")]
+fn edge(at: HoldEdge) {
+    // `try_borrow_mut`: a probe that itself takes a lock must not find the cell borrowed.
+    HOLD_PROBE.with(|p| {
+        if let Ok(mut probe) = p.try_borrow_mut()
+            && let Some(f) = probe.as_mut()
+        {
+            f(at);
+        }
+    });
+}
+
 fn record_writer(f: impl FnOnce(&mut WriterTimes)) {
     WRITER_TIMES.with(|c| {
         let mut t = c.get();
@@ -317,6 +355,10 @@ impl Lock {
             let wait = ns_of(took.saturating_duration_since(began));
             record_writer(|t| t.wait_ns = t.wait_ns.saturating_add(wait));
         }
+        #[cfg(feature = "test-support")]
+        if took.is_some() {
+            edge(HoldEdge::Taken);
+        }
         waited.taken(role);
         let _ = atomic_replace(
             &RealFs,
@@ -343,6 +385,8 @@ impl Lock {
             self.held.end();
             let _ = RealFs.remove_file(&self.holder_path);
             if let Some(took) = self.took.take() {
+                #[cfg(feature = "test-support")]
+                edge(HoldEdge::Released);
                 let hold = ns_of(took.elapsed());
                 record_writer(|t| {
                     t.takes += 1;
@@ -386,6 +430,32 @@ mod tests {
         let patch = Lock::acquire_as(dir.path(), Role::Patch, Duration::ZERO, b"x").expect("patch");
         drop(patch);
         assert_eq!(take_writer_times(), WriterTimes::default());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_hold_probe_sees_a_writers_take_and_release_around_what_is_done_under_it_and_no_other_role()
+     {
+        use std::{cell::RefCell, rc::Rc};
+        let dir = campaign();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        hold_probe(Some(Box::new(move |edge| log.borrow_mut().push(edge))));
+        let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("the lock");
+        assert_eq!(
+            *seen.borrow(),
+            [HoldEdge::Taken],
+            "taken, and not yet released"
+        );
+        lock.release();
+        assert_eq!(*seen.borrow(), [HoldEdge::Taken, HoldEdge::Released]);
+        seen.borrow_mut().clear();
+        drop(Lock::acquire_as(dir.path(), Role::Patch, Duration::ZERO, b"x").expect("patch"));
+        assert!(seen.borrow().is_empty(), "a patch lock is no write's hold");
+        hold_probe(None);
+        drop(Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("the lock"));
+        assert!(seen.borrow().is_empty(), "a removed probe sees nothing");
+        let _ = take_writer_times();
     }
 
     #[test]
