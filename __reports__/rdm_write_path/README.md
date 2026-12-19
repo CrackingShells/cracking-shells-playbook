@@ -12,6 +12,13 @@ with one PR to `main` when phase B is done.
   probes, confirms culled) and the measurement plan (what the instruments and the baseline answer, the battery
   and its lines). It adds a change journal (macOS phantoms), computed paths, and one algorithm written against
   `TreeRead` for both phases. W1 to W6 and the three lines approved as proposed on 2026-12-17.
+- [02-architecture_concurrency_model_v0.md](02-architecture_concurrency_model_v0.md) (latest, 2026-12-20): the
+  write path's concurrency model. With several writers a write holds the lock for work that grows with the
+  campaign and with the number of writers (a full rebuild whenever another writer wrote first), which explains
+  the 4-writer refusals on three hosts. It sets rules R1 to R5 (the hold costs the write; whole-campaign
+  catch-up off the lock; FIFO waiters; readers unchanged; no whole store per writer), names design 01's gaps
+  (fallbacks under the lock, the journal ring's size), and proposes contracts C9 to C12, two guards and probe P1.
+  Decisions E1 to E5 are open.
 
 ## Status
 
