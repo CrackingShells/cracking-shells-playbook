@@ -391,6 +391,8 @@ globs = [
     "crates/rdm-bench/src/cells/concurrency.rs",
     "crates/rdm-bench/src/cells/mod.rs",
     "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/matrix.rs",
     "crates/rdm-bench/tests/cells.rs",
     "crates/rdm-bench/study/cells_expected.csv",
     "crates/rdm-bench/study/cost_table.csv",

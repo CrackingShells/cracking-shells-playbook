@@ -19,7 +19,7 @@ Phase A starts from measured costs, an agreed n, and measured causes of today's 
 graph TD
     findings_baseline[Findings: baseline]:::planned
     build[Phase A build]:::planned
-    concurrency_probe[Concurrency probe: lock hold, C9 to C12, probe P1]:::amendment
+    concurrency_probe[Concurrency probe: lock hold, C9 to C12, probe P1]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 |:-----|:-----|:-------|
 | `findings_baseline.md` | 📄 Leaf Task | ⬜ Planned |
 | `build/` | 📁 Directory | ⬜ Planned |
-| `concurrency_probe.md` | 📄 Leaf Task | 🔵 Amendment |
+| `concurrency_probe.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
