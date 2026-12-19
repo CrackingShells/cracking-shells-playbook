@@ -1,0 +1,20 @@
+rdm-bench-7cc8a78f87bb-on.exe : rdm-bench: master of 1600 nodes, history 10
+At C:\Users\sshuser\wp3-run.ps1:9 char:1
++ & "$u\rdm-bench-7cc8a78f87bb-on.exe" matrix @common --run-id on --out ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (rdm-bench: mast...des, history 10:String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n1600-h10-s20261204-g1e2fdc9d80265a58 by 
+copy_set_modified in 13.4 s
+projected 12m (12 cells, 36 runs; 0% of the seconds from E rows, 100% from A rows; 0 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 0s (this host: walk 6.0 us a file, copy 643.8 us a file)
+  write_delete_subtree_10_process 1600x10: 3 runs, 1m
+  write_batch_10_process 1600x10: 3 runs, 1m
+  write_replace_process 1600x10: 3 runs, 1m
+  write_move_process 1600x10: 3 runs, 1m
+  write_create_process 1600x10: 3 runs, 1m
+jobs=36 sessions=3 host=bicmsi build_profile=on failures=0 checkpoints=2 checkpoint_s=0.16
+projected 12m against actual 6m (wall clock, ratio 0.52)
+  write: projected 770.7 s, actual 348.0 s
