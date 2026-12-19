@@ -147,3 +147,27 @@ def test_margins_read_the_profile_setting_asked_for_and_nothing_else():
     assert sizing.margins_of_dataset(on, ns=(8,)) == []
     got = sizing.margins_of_dataset(on, ns=(8,), build="on")
     assert {c for c, *_ in got} == {"C10", "C12"} and all(m.n == 8 for *_, m in got)
+
+
+P1 = STUDY / "data" / "write_path" / "probe_p1"
+
+
+@pytest.mark.parametrize(
+    ("host", "contract", "nodes", "n", "published"),
+    [("mac", "C10", 1600, 8, 0.071), ("mac", "C12", 16000, 8, 0.297), ("dlb2", "C12", 16000, 16, 0.098)],
+)
+def test_a_published_margin_of_probe_p1_is_recomputed_from_its_committed_data(host, contract, nodes, n, published):
+    """The report's table of first margin estimates, from the committed runs and writes of the host (harness 2dde6a1c, one-writer arm `conc_procs_p30_wp1`)."""
+    from rdm_analysis import load
+
+    ds = load.load_dataset(P1 / host / "manifest.json", "runs")
+    assert battery.reference_arm_of(ds) == "conc_procs_p30_wp1"
+    got = {(c, h, k, m.n): m.delta for c, h, k, m in sizing.margins_of_dataset(ds, ns=(8, 12, 16), build="on")}
+    assert got[(contract, host, nodes, n)] == pytest.approx(published, abs=5e-4)
+
+
+def test_the_one_writer_arm_is_the_one_the_dataset_holds_so_the_tip_cell_is_found_too():
+    from test_battery import conc_dataset
+
+    ds, _ = conc_dataset("sim_conc_effect")
+    assert battery.reference_arm_of(ds) == battery.REFERENCE_ARM == "conc_procs_p27_wp1"

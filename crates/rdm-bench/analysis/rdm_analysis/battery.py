@@ -1267,6 +1267,8 @@ CAPACITY_HOLD_LINE_NS = {"linux": 17e6, "macos": 17e6, "windows": 170e6}  # rho_
 HOLD_ARM = "conc_procs_p30_w4"  # four writer processes among 26 readers
 REFERENCE_ARM = "conc_procs_p27_wp1"  # one writer process among 26 readers (as in the four-writer arm)
 CAPACITY_CELL = "conc_procs_c11_r30"
+# The one-writer arm was `conc_procs_p30_wp1` (29 readers) in probe P1 at harness 2dde6a1c and is `conc_procs_p27_wp1` (26 readers) from 4f9599f9 on.
+_ONE_WRITER_ARM = re.compile(r"conc_procs_p\d+_wp1")
 RATIO_SIZES = (1600, 16000)
 CAPACITY_NODES = 16000
 CONCURRENCY_CONTRACTS = ("C9", "C10", "C11", "C12")
@@ -1291,6 +1293,17 @@ class ArmRuns:
     reads_per_s: np.ndarray
     cluster: np.ndarray
     files: float
+
+
+def reference_arm_of(ds: Dataset) -> str:
+    """The one-writer arm `ds` holds: the manifest's schema is closed, so the data say it, by the one cell of the `conc_procs_p<N>_wp1` form in its runs.
+
+    A dataset with none falls back to `REFERENCE_ARM` (its C10 and C12 rows then say an arm has no kept run); one with two is an error.
+    """
+    found = sorted({str(p) for p in np.unique(ds.runs["path"]) if _ONE_WRITER_ARM.fullmatch(str(p))})
+    if len(found) > 1:
+        raise ValueError(f"the dataset holds more than one one-writer arm: {found}")
+    return found[0] if found else REFERENCE_ARM
 
 
 def arm_runs(ds: Dataset, build: str = "off") -> dict[tuple, ArmRuns]:
@@ -1424,6 +1437,7 @@ def judge_concurrency(ds: Dataset, *, margins: Mapping[tuple[str, str], float] |
     """
     margins = dict(margins or {})
     arms = arm_runs(ds)
+    reference = reference_arm_of(ds)
     writes = ds.writes
     os_of = {str(h): str(ds.runs["os"][ds.runs["host"] == h][0]) for h in np.unique(ds.runs["host"])}
     hosts = sorted({k[0] for k in arms})
@@ -1455,8 +1469,8 @@ def judge_concurrency(ds: Dataset, *, margins: Mapping[tuple[str, str], float] |
         # C10 and C12: four writers against one, per size
         for contract, ceiling, direction in (("C10", C10_CEILING, "below"), ("C12", C12_CEILING, "above")):
             for nodes in RATIO_SIZES:
-                four, one = arms.get((host, HOLD_ARM, nodes, 10)), arms.get((host, REFERENCE_ARM, nodes, 10))
-                name = f"{HOLD_ARM} vs {REFERENCE_ARM}"
+                four, one = arms.get((host, HOLD_ARM, nodes, 10)), arms.get((host, reference, nodes, 10))
+                name = f"{HOLD_ARM} vs {reference}"
                 line = (1 + margins.get((contract, host), np.nan)) if direction == "below" else (1 - margins.get((contract, host), np.nan))
                 if four is None or one is None:
                     add(contract, host, name, nodes, "ratio", line, Outcome.INCONCLUSIVE, 0, note="an arm has no kept run")

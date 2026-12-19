@@ -329,13 +329,14 @@ def margins_of_dataset(ds: load.Dataset, ns=(5, 8, 10, 16), *, sizes=battery.RAT
     The spread of an arm is the standard deviation of the log of its per-run values (the median hold, the reads/s);
     an arm with fewer than two runs gives no row. This is the estimate that prices n, never the margin: the margin is
     set per host by the pilot of each `after_a` leaf and recorded in the evolution log. `build` is the profile setting of the runs
-    read: "off" for the battery, "on" for probe P1.
+    read: "off" for the battery, "on" for probe P1. The one-writer arm is the one the dataset holds (`battery.reference_arm_of`).
     """
     arms = battery.arm_runs(ds, build)
+    reference = battery.reference_arm_of(ds)
     out = []
     for host in sorted({k[0] for k in arms}):
         for nodes in sizes:
-            four, one = arms.get((host, battery.HOLD_ARM, nodes, 10)), arms.get((host, battery.REFERENCE_ARM, nodes, 10))
+            four, one = arms.get((host, battery.HOLD_ARM, nodes, 10)), arms.get((host, reference, nodes, 10))
             if four is None or one is None:
                 continue
             for contract, a, b in (("C10", four.hold_ns, one.hold_ns), ("C12", four.reads_per_s, one.reads_per_s)):
