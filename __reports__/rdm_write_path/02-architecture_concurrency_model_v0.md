@@ -289,7 +289,11 @@ cases rather than a second copy of it.
    under the lock (146 ms at 16k on the Mac). In C11's 30 writes/s cell, 1 write in 10 presents it, an
    assumption of the coordinator's that Eliott can change until `concurrency_probe`'s design note. Those writes
    count toward refusals, stay out of the 17 ms line (which they could never meet on the Mac), and are reported
-   with their own hold p99 and wait, so their cost is visible and not averaged away.
+   with their own hold p90, maximum and wait, so their cost is visible and not averaged away. Since no usage
+   data exist, 1 in 10 is a test setting, not a forecast: C11 also reports the share at which the lock saturates,
+   s* = (1 − λ·h̄) ÷ (λ·(h̄ₑ − h̄)) from the measured mean holds of that class (h̄ₑ) and of the other writes (h̄),
+   so a usage share observed later is read against it without a rerun (Eliott, 2026-12-20). On the Mac at
+   16k, with h̄ₑ = 146 ms and h̄ assumed at 5 ms, s* is about 0.20.
 
 The allocator and the directory fan-out are judged after C9 to C12 are measured: they shorten what remains
 under the lock and do not change what is there.
