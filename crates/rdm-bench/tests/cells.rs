@@ -349,7 +349,7 @@ fn registry_names_equal_cells_expected() {
         "a name is in the registry twice"
     );
     assert_eq!(distinct, expected_paths());
-    assert_eq!(distinct.len(), 60);
+    assert_eq!(distinct.len(), 62);
 }
 
 /// The cells that cannot be measured in this build, and what the reason each gives must name: the
@@ -1358,7 +1358,7 @@ fn pure_cells_leave_the_copy_alone() {
             Some((w.next()?, w.nth(1)? == "pure"))
         })
         .collect();
-    assert_eq!(class.len(), 60);
+    assert_eq!(class.len(), 62);
     let audited: Vec<&str> = class
         .keys()
         .copied()
@@ -3328,6 +3328,51 @@ fn check_coverage_warns_about_a_writer_that_wrote_nothing_and_does_not_fail() {
     );
 }
 
+/// `writes.csv` beside runs.csv is held to what a window of writer processes says: rows for every kept
+/// run of such a cell, an outcome of the four, and no lock taken by a refused write.
+#[test]
+fn check_coverage_holds_writes_csv_to_the_window_of_writers_that_made_it() {
+    let home = Home::new();
+    let (grid, data) = baseline(
+        home.path(),
+        &[("conc_procs_p30_wp1", 160, 10)],
+        &["--runs", "1", "--window-s", "6"],
+    );
+    let writes = data.dir.join("writes.csv");
+    let (header, rows) = read_table(&writes);
+    let col = |name: &str| header.iter().position(|c| c == name).expect(name);
+    let run = || coverage(this_host(), &data.dir, &grid, &[]);
+    assert!(run().status.success(), "{:?}", problems(&run()));
+    assert!(!rows.is_empty());
+
+    write_table(&writes, &header, &[]);
+    assert!(
+        problems(&run())
+            .contains("no row of writes.csv for the writer processes of conc_procs_p30_wp1"),
+        "{}",
+        problems(&run())
+    );
+
+    let mut odd = rows.clone();
+    odd[0][col("outcome")] = "lost".to_owned();
+    write_table(&writes, &header, &odd);
+    assert!(
+        problems(&run()).contains("has the outcome 'lost'"),
+        "{}",
+        problems(&run())
+    );
+
+    let mut refused = rows;
+    refused[0][col("outcome")] = "refused".to_owned();
+    refused[0][col("takes")] = "1".to_owned();
+    write_table(&writes, &header, &refused);
+    assert!(
+        problems(&run()).contains("a refused write of"),
+        "{}",
+        problems(&run())
+    );
+}
+
 #[test]
 fn help_names_the_environment_the_bench_reads() {
     let home = Home::new();
@@ -3444,4 +3489,123 @@ fn a_working_copy_that_is_not_the_master_is_made_again() {
     for row in read_csv(&out.join("runs.csv")) {
         assert_eq!(row["excluded"], "0", "{row:?}");
     }
+}
+
+/// What a window of writer processes says of each write: its wait and hold for the lock, and how it
+/// ended. The 4-writer cell and the 1-writer-process cell leave one row each in `writes.csv`; an accepted
+/// write took the lock (a hold, and a wait and hold within the time of the call), a refused one took
+/// none, none of them presents `expected_tree_rev`, and every writer of the window is there.
+#[test]
+fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcome() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let cells = [
+        ("conc_procs_p30_w4", 160, 10),
+        ("conc_procs_p30_wp1", 160, 10),
+    ];
+    let grid = write_grid(home.path(), this_host(), &cells);
+    let ran = matrix(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "1", "--window-s", "8"],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 2, "{stderr}");
+    let rows = read_csv(&out.join("writes.csv"));
+    for run in &runs {
+        assert_eq!(run["excluded"], "0", "{run:?} {stderr}");
+        let mine: Vec<_> = rows
+            .iter()
+            .filter(|r| r["run_id"] == run["run_id"])
+            .collect();
+        let want = if run["path"] == "conc_procs_p30_w4" {
+            4
+        } else {
+            1
+        };
+        let writers: BTreeSet<&str> = mine.iter().map(|r| r["writer"].as_str()).collect();
+        assert_eq!(
+            writers.len(),
+            want,
+            "{}: every writer has rows",
+            run["path"]
+        );
+        assert!(mine.len() >= want, "{}: rows {}", run["path"], mine.len());
+        for r in &mine {
+            let n = |c: &str| r[c].parse::<u64>().expect("a number");
+            assert_eq!(r["writer_procs"], want.to_string());
+            assert_eq!(r["exact"], "0", "the six-kind mix presents no tree rev");
+            match r["outcome"].as_str() {
+                "accepted" => {
+                    assert!(n("takes") >= 1 && n("hold_ns") > 0, "{r:?}");
+                    assert!(n("hold_ns") + n("wait_ns") <= n("ask_ns"), "{r:?}");
+                }
+                "refused" => assert_eq!((n("takes"), n("hold_ns")), (0, 0), "{r:?}"),
+                other => panic!("an unexpected outcome {other}: {r:?}"),
+            }
+        }
+        assert!(
+            mine.iter().any(|r| r["outcome"] == "accepted"),
+            "{}: a window with no accepted write says nothing of the hold",
+            run["path"]
+        );
+    }
+}
+
+/// The capacity cell offers 30 writes a second from as many writer processes as the memory allows
+/// (30 here: a 500-node campaign has the 300 leaves they edit), no readers, and every 10th write of a process presents
+/// `expected_tree_rev`: one in ten, as a single replace in a batch, whose conflicts with the other
+/// writers are `stale`, not a lock refusal. The processes and the rate each are in the stages.
+#[test]
+fn the_capacity_cell_offers_30_writes_a_second_and_one_in_ten_presents_a_tree_rev() {
+    let home = Home::new();
+    let out = home.path().join("out");
+    let grid = write_grid(home.path(), this_host(), &[("conc_procs_c11_r30", 500, 10)]);
+    let ran = matrix(
+        home.path(),
+        this_host(),
+        &grid,
+        &out,
+        &["--runs", "1", "--window-s", "14"],
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    let runs = read_csv(&out.join("runs.csv"));
+    assert_eq!(runs.len(), 1, "{stderr}");
+    assert_eq!(runs[0]["excluded"], "0", "{:?} {stderr}", runs[0]);
+    let stages = read_csv(&out.join("stages.csv"));
+    let hits = |stage: &str| {
+        stages
+            .iter()
+            .find(|s| s["stage"] == stage)
+            .map(|s| s["hits"].parse::<u64>().expect("a count"))
+    };
+    let procs = hits("harness.writer_procs").expect("the processes the window ran");
+    let each = hits("harness.writes_per_s_each").expect("the rate each offered");
+    assert_eq!(procs * each, 30, "{procs} processes at {each} a second");
+    let rows = read_csv(&out.join("writes.csv"));
+    assert!(
+        rows.len() >= 60,
+        "30 a second for a few seconds: {}",
+        rows.len()
+    );
+    let exact: Vec<_> = rows.iter().filter(|r| r["exact"] == "1").collect();
+    assert!(!exact.is_empty());
+    assert!(exact.iter().all(|r| r["kind"] == "exact"));
+    assert!(
+        rows.iter()
+            .filter(|r| r["exact"] == "0")
+            .all(|r| r["kind"] != "exact")
+    );
+    // Each process makes every 10th write exact: 1 in 10, to within the writes cut off by the window.
+    let share = exact.len() as f64 / rows.len() as f64;
+    assert!((0.05..=0.15).contains(&share), "the exact share is {share}");
+    // A stale tree rev is a conflict of the class that presents one, never of the others.
+    assert!(
+        rows.iter()
+            .filter(|r| r["outcome"] == "stale")
+            .all(|r| r["exact"] == "1")
+    );
 }

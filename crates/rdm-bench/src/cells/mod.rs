@@ -361,6 +361,12 @@ pub struct PathDef {
     pub writer: bool,
     /// Writer processes among `processes` (P4); 0 when the writer, if any, is a thread of the parent.
     pub writer_procs: u32,
+    /// Writes a second the writer processes offer together; 0 when each makes one a second. A window
+    /// that asks for a rate runs the most processes, up to `writer_procs`, that the memory allows and
+    /// that divide it, each offering its share at a phase of its own.
+    pub offered_per_s: u32,
+    /// Every n-th write of a writer process presents `expected_tree_rev`; 0 when none does.
+    pub exact_every: u32,
     pub ceiling: Ceiling,
     /// Iterations discarded.
     pub warmup: u32,
@@ -411,6 +417,8 @@ const fn latency(name: &'static str, family: Family, action: Action) -> PathDef 
         processes: 1,
         writer: false,
         writer_procs: 0,
+        offered_per_s: 0,
+        exact_every: 0,
         ceiling: Ceiling::None,
         warmup: 2,
         k: 10,
@@ -462,6 +470,17 @@ const fn procs_with_writers(name: &'static str, n: u32, writers: u32) -> PathDef
     }
 }
 
+/// A window of writer processes only, offering `per_s` writes a second together (C11, E2), 1 in
+/// `exact_every` of them presenting `expected_tree_rev`: up to `writers` processes, fewer where the
+/// memory says so.
+const fn procs_offering(name: &'static str, writers: u32, per_s: u32, exact_every: u32) -> PathDef {
+    PathDef {
+        offered_per_s: per_s,
+        exact_every,
+        ..procs_with_writers(name, writers, writers)
+    }
+}
+
 const fn ceiling_row(
     name: &'static str,
     ceiling: Ceiling,
@@ -491,7 +510,7 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
 }
 
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
-pub static PATHS: [PathDef; 60] = [
+pub static PATHS: [PathDef; 62] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
@@ -637,6 +656,11 @@ pub static PATHS: [PathDef; 60] = [
     procs("conc_procs_p30_w1", 30, true),
     // C5 and C8 of the write path: 26 readers and 4 writer processes.
     procs_with_writers("conc_procs_p30_w4", 30, 4),
+    // C10 and C12 against it: the same six-kind mix from one writer process, not the comments of one
+    // thread of the parent that `conc_procs_p30_w1` makes.
+    procs_with_writers("conc_procs_p30_wp1", 30, 1),
+    // C11 (capacity): 30 writes a second offered, 1 in 10 presenting `expected_tree_rev`, no readers.
+    procs_offering("conc_procs_c11_r30", 30, 30, 10),
     // Ceilings (P3): what each option could gain at most.
     ceiling_row(
         "ceiling_list_only",
@@ -857,6 +881,13 @@ pub struct Series {
     /// Slots of the writer processes' schedule (one write a second each) that went by while a write
     /// was still running, and were dropped rather than made up.
     pub write_slots_missed: u64,
+    /// Writes of the writer processes whose `expected_tree_rev` was no longer the campaign's.
+    pub writes_stale: u64,
+    /// Every write of the writer processes with its lock wait and hold.
+    pub write_rows: Vec<crate::csv::WriteRow>,
+    /// Writer processes of the window and the writes a second each offered (0: not a rate window).
+    pub writer_procs: u32,
+    pub writes_per_s_each: u32,
     /// The longest first read any reader of the window made when it opened, in ns: what the window's
     /// length was sized by (0 for a fixed window).
     pub longest_first_read_ns: u64,
@@ -979,6 +1010,19 @@ pub(crate) fn is_lock_timeout(e: &io::Error) -> bool {
     e.get_ref()
         .and_then(|inner| inner.downcast_ref::<StoreError>())
         .is_some_and(|s| matches!(s, StoreError::Locked { .. }))
+}
+
+/// Whether an error of [`store_error`] is the engine refusing a write because the `expected_tree_rev`
+/// it presented was no longer the campaign's: a conflict, not a refusal by the lock.
+pub(crate) fn is_stale(e: &io::Error) -> bool {
+    let stale = |s: &StoreError| match s {
+        StoreError::Stale { .. } => true,
+        StoreError::InBatch { source, .. } => matches!(**source, StoreError::Stale { .. }),
+        _ => false,
+    };
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<StoreError>())
+        .is_some_and(stale)
 }
 
 /// The error of a step run on the state of another family: a bug of the table, never of the

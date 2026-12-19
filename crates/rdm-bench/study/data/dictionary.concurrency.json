@@ -148,6 +148,8 @@
         "conc_procs_p30_w0",
         "conc_procs_p30_w1",
         "conc_procs_p30_w4",
+        "conc_procs_p30_wp1",
+        "conc_procs_c11_r30",
         "ceiling_list_only",
         "ceiling_list_stat_nodes",
         "ceiling_read_no_revalidate",

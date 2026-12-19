@@ -18,8 +18,8 @@ mod builders;
 
 use crate::cells::{Family, PathDef, registry};
 use crate::csv::{
-    READ_SETTING, Report, RunRow, StageRow, ThroughputRow, append_runs, append_stages,
-    append_throughput, write_runs, write_stages, write_throughput,
+    READ_SETTING, Report, RunRow, StageRow, ThroughputRow, WriteRow, append_runs, append_stages,
+    append_throughput, append_writes, write_runs, write_stages, write_throughput, write_writes,
 };
 use crate::generator::{
     Fnv1a, Meta, Spec, bench_home, generate_master, make_writable, master_path,
@@ -43,7 +43,7 @@ const EXPECTED: &str = include_str!("../study/cells_expected.csv");
 /// The grids of the write path, by name (`--cells NAME` in place of a file): written by
 /// `budget.py --emit-grid --grid NAME`, which owns their composition and prices them. The three dataset
 /// versions run one grid: three names for one file, until a leaf makes them differ.
-const NAMED_GRIDS: [(&str, &str); 4] = [
+const NAMED_GRIDS: [(&str, &str); 6] = [
     (
         "write_leaf_probe",
         include_str!("../study/grids/write_leaf_probe.csv"),
@@ -59,6 +59,14 @@ const NAMED_GRIDS: [(&str, &str); 4] = [
     (
         "write_path_after_b",
         include_str!("../study/grids/write_path.csv"),
+    ),
+    (
+        "write_path_concurrency",
+        include_str!("../study/grids/write_path_concurrency.csv"),
+    ),
+    (
+        "write_path_probe_p1",
+        include_str!("../study/grids/write_path_probe_p1.csv"),
     ),
 ];
 
@@ -1991,6 +1999,7 @@ struct Logged {
     run: RunRow,
     stages: Vec<StageRow>,
     throughput: Vec<ThroughputRow>,
+    writes: Vec<WriteRow>,
 }
 
 /// The writers of the three CSVs, flushed after every row so that a matrix that dies keeps what it
@@ -2000,6 +2009,7 @@ struct Outputs {
     runs: BufWriter<File>,
     stages: BufWriter<File>,
     throughput: BufWriter<File>,
+    writes: BufWriter<File>,
     log: Vec<Logged>,
 }
 
@@ -2014,12 +2024,14 @@ impl Outputs {
             runs: open("runs.csv")?,
             stages: open("stages.csv")?,
             throughput: open("throughput.csv")?,
+            writes: open("writes.csv")?,
             log: Vec::new(),
         };
         // Each file starts with its header, which an empty set of rows writes.
         write_runs(&mut out.runs, &[])?;
         write_stages(&mut out.stages, &[])?;
         write_throughput(&mut out.throughput, &[])?;
+        write_writes(&mut out.writes, &[])?;
         Ok(out)
     }
 
@@ -2028,17 +2040,21 @@ impl Outputs {
         run: &RunRow,
         stages: &[StageRow],
         throughput: &[ThroughputRow],
+        writes: &[WriteRow],
     ) -> io::Result<()> {
         append_runs(&mut self.runs, std::slice::from_ref(run))?;
         append_stages(&mut self.stages, stages)?;
         append_throughput(&mut self.throughput, throughput)?;
+        append_writes(&mut self.writes, writes)?;
         self.runs.flush()?;
         self.stages.flush()?;
         self.throughput.flush()?;
+        self.writes.flush()?;
         self.log.push(Logged {
             run: run.clone(),
             stages: stages.to_vec(),
             throughput: throughput.to_vec(),
+            writes: writes.to_vec(),
         });
         Ok(())
     }
@@ -2047,7 +2063,7 @@ impl Outputs {
     /// copy that was not the master is not a measurement.
     fn mark_dirty(&mut self, dirty: &[String]) -> io::Result<()> {
         let mut runs = Vec::new();
-        let (mut stages, mut throughput) = (Vec::new(), Vec::new());
+        let (mut stages, mut throughput, mut writes) = (Vec::new(), Vec::new(), Vec::new());
         for logged in &mut self.log {
             if dirty.contains(&logged.run.run_id) {
                 let run = &mut logged.run;
@@ -2062,10 +2078,12 @@ impl Outputs {
                 run.reads_per_s = None;
                 logged.stages.clear();
                 logged.throughput.clear();
+                logged.writes.clear();
             }
             runs.push(logged.run.clone());
             stages.extend(logged.stages.iter().cloned());
             throughput.extend(logged.throughput.iter().cloned());
+            writes.extend(logged.writes.iter().cloned());
         }
         write_runs(
             &mut BufWriter::new(File::create(self.dir.join("runs.csv"))?),
@@ -2078,6 +2096,10 @@ impl Outputs {
         write_throughput(
             &mut BufWriter::new(File::create(self.dir.join("throughput.csv"))?),
             &throughput,
+        )?;
+        write_writes(
+            &mut BufWriter::new(File::create(self.dir.join("writes.csv"))?),
+            &writes,
         )
     }
 }
@@ -2184,7 +2206,7 @@ impl Matrix<'_> {
     fn exclude(&mut self, mut row: RunRow, reason: &str) -> io::Result<()> {
         row.excluded = 1;
         row.exclusion_reason = Some(reason.to_owned());
-        self.out.append(&row, &[], &[])
+        self.out.append(&row, &[], &[], &[])
     }
 
     /// The session's cells that are not run at all: a skip, or a cell that already said it cannot run
@@ -2454,7 +2476,8 @@ impl Matrix<'_> {
         }
         let stages = report.stage_rows(&row.run_id);
         let throughput = report.throughput_rows(&row.run_id);
-        self.out.append(&row, &stages, &throughput)
+        let writes = report.writes_rows(&row.run_id);
+        self.out.append(&row, &stages, &throughput, &writes)
     }
 }
 
@@ -2974,8 +2997,8 @@ mod tests {
         // (`budget.py`'s `ci_grid` writes them): the cells CI alone must establish, each with `runs` 9
         // (nine replicate jobs of one dispatch), and on Windows the Defender cells with role `ci_defender`.
         let expected = |host: &str| match host {
-            "mac" => 151,
-            "dlb2" => 153,
+            "mac" => 153,
+            "dlb2" => 155,
             "bicmsi" => 100,
             "ubuntu" | "macos" => 15,
             _ => 17,
@@ -3291,7 +3314,8 @@ mod tests {
             ..StageRow::default()
         };
         for id in ["good", "dirty"] {
-            out.append(&run(id), &[stage(id)], &[]).expect("appends");
+            out.append(&run(id), &[stage(id)], &[], &[])
+                .expect("appends");
         }
         out.mark_dirty(&["dirty".to_owned()]).expect("rewrites");
         let text = std::fs::read_to_string(dir.path().join("runs.csv")).expect("runs");

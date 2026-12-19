@@ -251,6 +251,13 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
             println!("open_lock_retries={}", series.open_lock_retries);
             println!("open_lock_retry_ns={}", series.open_lock_retry_ns);
         }
+        if series.writer_procs > 0 {
+            println!("writer_procs={}", series.writer_procs);
+            println!("writes_per_s_each={}", series.writes_per_s_each);
+        }
+        for row in &series.write_rows {
+            println!("write={}", row.line());
+        }
         for (second, reads) in series.reads.iter().enumerate() {
             let writes = series.writes.get(second).copied().unwrap_or(0);
             println!("second={second} reads={reads} writes={writes}");
@@ -259,8 +266,12 @@ fn report(def: &PathDef, measured: &Measured, copy: Option<(&str, Duration)>) {
             let mut sorted = series.write_ns.clone();
             sorted.sort_unstable();
             let asked = u64::try_from(sorted.len()).unwrap_or(u64::MAX);
-            println!("writes_accepted={}", asked - series.writes_refused);
+            println!(
+                "writes_accepted={}",
+                asked - series.writes_refused - series.writes_stale
+            );
             println!("writes_refused={}", series.writes_refused);
+            println!("writes_stale={}", series.writes_stale);
             println!("write_slots_missed={}", series.write_slots_missed);
             for (name, p) in [("p50", 500), ("p99", 990)] {
                 println!("write_{name}_ns={}", csv::percentile_sorted(&sorted, p));

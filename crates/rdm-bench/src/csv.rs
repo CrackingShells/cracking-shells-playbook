@@ -79,6 +79,28 @@ pub const STAGES_HEADER: [&str; 13] = [
 /// Header of `throughput.csv`: one row per run and second of a concurrency cell.
 pub const THROUGHPUT_HEADER: [&str; 4] = ["run_id", "second", "reads", "writes"];
 
+/// Header of `writes.csv`: one row per write a writer process asked of the engine in a window.
+pub const WRITES_HEADER: [&str; 13] = [
+    "run_id",
+    "writer",
+    "seq",
+    "at_ns",
+    "ask_ns",
+    "wait_ns",
+    "hold_ns",
+    "hold_max_ns",
+    "takes",
+    "outcome",
+    "exact",
+    "kind",
+    "writer_procs",
+];
+
+/// How a write ended, in `writes.csv`'s `outcome`: the engine accepted it; refused it because the
+/// lock stayed held past its timeout; refused it because the `expected_tree_rev` it presented was
+/// no longer the campaign's (`Stale`: optimistic concurrency working, not a lock refusal); or failed.
+pub const OUTCOMES: [&str; 4] = ["accepted", "refused", "stale", "error"];
+
 /// A missing value, as the dictionary declares it.
 const NA: &str = "NA";
 
@@ -322,6 +344,124 @@ impl ThroughputRow {
     }
 }
 
+/// One write of a writer process, as its lock cost it: one row of `writes.csv`. The hold is the sum
+/// over the write's lock takes (what the other writers waited for); `hold_max_ns` is the longest
+/// single hold and `takes` how many there were.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WriteRow {
+    /// The run; empty until the matrix files it.
+    pub run_id: String,
+    /// The writer process, from 0 in its window.
+    pub writer: u32,
+    /// The slot of the writer's schedule the write was asked in.
+    pub seq: u64,
+    /// When the write was asked, from the writer's `go`, in ns.
+    pub at_ns: u64,
+    /// The time from the call to the answer, in ns.
+    pub ask_ns: u64,
+    /// Time waiting for the writer lock, in ns; a refused write's whole wait.
+    pub wait_ns: u64,
+    /// Time holding it, summed over the takes, in ns.
+    pub hold_ns: u64,
+    pub hold_max_ns: u64,
+    pub takes: u64,
+    /// One of [`OUTCOMES`].
+    pub outcome: String,
+    /// Whether the write presented `expected_tree_rev`.
+    pub exact: bool,
+    /// The kind of write: create, replace, move, comment, batch, delete or exact.
+    pub kind: String,
+    /// Writer processes of the window.
+    pub writer_procs: u32,
+}
+
+impl WriteRow {
+    fn cells(&self) -> Vec<String> {
+        vec![
+            self.run_id.clone(),
+            self.writer.to_string(),
+            self.seq.to_string(),
+            self.at_ns.to_string(),
+            self.ask_ns.to_string(),
+            self.wait_ns.to_string(),
+            self.hold_ns.to_string(),
+            self.hold_max_ns.to_string(),
+            self.takes.to_string(),
+            self.outcome.clone(),
+            u8::from(self.exact).to_string(),
+            self.kind.clone(),
+            self.writer_procs.to_string(),
+        ]
+    }
+
+    /// The line a writer process prints for a write: `<writer> seq=<n> at_ns=<n> ...`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "{} seq={} at_ns={} ask_ns={} wait_ns={} hold_ns={} hold_max_ns={} takes={} outcome={} exact={} kind={}",
+            self.writer,
+            self.seq,
+            self.at_ns,
+            self.ask_ns,
+            self.wait_ns,
+            self.hold_ns,
+            self.hold_max_ns,
+            self.takes,
+            self.outcome,
+            u8::from(self.exact),
+            self.kind
+        )
+    }
+
+    /// The row a [`WriteRow::line`] says.
+    ///
+    /// # Errors
+    ///
+    /// A field missing, not a number, or an outcome that is none of [`OUTCOMES`].
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let writer = value.split(' ').next().unwrap_or("");
+        let outcome = token(value, "outcome")?;
+        if !OUTCOMES.contains(&outcome) {
+            return Err(format!("outcome {outcome:?} is none of {OUTCOMES:?}"));
+        }
+        let n = |name: &str| number::<u64>(token(value, name)?, name);
+        Ok(Self {
+            run_id: String::new(),
+            writer: number(writer, "writer")?,
+            seq: n("seq")?,
+            at_ns: n("at_ns")?,
+            ask_ns: n("ask_ns")?,
+            wait_ns: n("wait_ns")?,
+            hold_ns: n("hold_ns")?,
+            hold_max_ns: n("hold_max_ns")?,
+            takes: n("takes")?,
+            outcome: outcome.to_owned(),
+            exact: token(value, "exact")? == "1",
+            kind: token(value, "kind")?.to_owned(),
+            writer_procs: 0,
+        })
+    }
+}
+
+/// Write `rows` as `writes.csv`, header first.
+///
+/// # Errors
+///
+/// Returns the error of the first failed write to `out`.
+pub fn write_writes(out: &mut impl Write, rows: &[WriteRow]) -> io::Result<()> {
+    write_header(out, &WRITES_HEADER)?;
+    append_writes(out, rows)
+}
+
+/// Append `rows` to a `writes.csv` whose header is already written.
+///
+/// # Errors
+///
+/// Returns the error of the first failed write to `out`.
+pub fn append_writes(out: &mut impl Write, rows: &[WriteRow]) -> io::Result<()> {
+    write_rows(out, rows.iter().map(WriteRow::cells))
+}
+
 /// Write `rows` as `runs.csv`, header first.
 ///
 /// # Errors
@@ -411,8 +551,14 @@ pub const ENGINE_WRITER_LOCK_WAIT_MAX: &str = "engine.writer_lock_wait_max";
 /// its 99th percentile and its longest, in `inclusive_ns`. Not blocks of the profiler either.
 pub const WRITES_ACCEPTED: &str = "harness.writes_accepted";
 pub const WRITES_REFUSED: &str = "harness.writes_refused_lock_timeout";
-/// The slots of the writers' schedule (one write a second each) that went by while a write was
-/// still running, in `hits`: dropped, not made up, so the offered rate stays one a second.
+/// The writes that presented an `expected_tree_rev` that was no longer the campaign's, in `hits`.
+pub const WRITES_STALE: &str = "harness.writes_stale_tree_rev";
+/// The writer processes of a window and the writes a second each offered, in `hits`: a window that
+/// asks for a rate (`conc_procs_c11_r30`) gets as many processes as the memory allows.
+pub const WRITER_PROCS: &str = "harness.writer_procs";
+pub const WRITES_PER_S_EACH: &str = "harness.writes_per_s_each";
+/// The slots of the writers' schedule that went by while a write was still running, in `hits`:
+/// dropped, not made up, so the offered rate stays what the window asked.
 pub const WRITE_SLOTS_MISSED: &str = "harness.write_slots_missed";
 /// The time the measured window ran past its nominal length, in `inclusive_ns`: a read that was
 /// still running when the window closed holds the window open, because readers have no deadline.
@@ -498,6 +644,11 @@ pub struct Report {
     /// What the writer processes got from the engine's lock: writes accepted and refused, and the
     /// latency of a write at p50, p99 and max in ns. `None` where the writers are not processes.
     pub write_outcomes: Option<WriteOutcomes>,
+    /// Every write of the writer processes, as each said it (`run_id` empty).
+    pub write_rows: Vec<WriteRow>,
+    /// Writer processes of the window and the writes a second each offered; 0 when not said.
+    pub writer_procs: u32,
+    pub writes_per_s_each: u32,
     /// The longest first read of the readers, in ns.
     pub longest_first_read_ns: u64,
     /// Refusals of the writers' opening tried again, and the time they took.
@@ -514,6 +665,8 @@ pub struct Report {
 pub struct WriteOutcomes {
     pub accepted: u64,
     pub refused: u64,
+    /// Writes that presented an `expected_tree_rev` that was no longer the campaign's.
+    pub stale: u64,
     pub slots_missed: u64,
     pub latency_ns: [u64; 3],
 }
@@ -598,6 +751,12 @@ impl Report {
                 "writes_refused" => {
                     report.write_outcomes.get_or_insert_default().refused = number(value, key)?;
                 }
+                "writes_stale" => {
+                    report.write_outcomes.get_or_insert_default().stale = number(value, key)?;
+                }
+                "writer_procs" => report.writer_procs = number(value, key)?,
+                "writes_per_s_each" => report.writes_per_s_each = number(value, key)?,
+                "write" => report.write_rows.push(WriteRow::parse(value)?),
                 "write_slots_missed" => {
                     report.write_outcomes.get_or_insert_default().slots_missed =
                         number(value, key)?;
@@ -710,6 +869,7 @@ impl Report {
             let counts = [
                 (WRITES_ACCEPTED, w.accepted),
                 (WRITES_REFUSED, w.refused),
+                (WRITES_STALE, w.stale),
                 (WRITE_SLOTS_MISSED, w.slots_missed),
             ];
             for (stage, hits) in counts {
@@ -723,12 +883,28 @@ impl Report {
                     ..StageRow::default()
                 });
             }
+            for (stage, hits) in [
+                (WRITER_PROCS, u64::from(self.writer_procs)),
+                (WRITES_PER_S_EACH, u64::from(self.writes_per_s_each)),
+            ] {
+                if hits > 0 {
+                    rows.push(StageRow {
+                        run_id: run_id.to_owned(),
+                        kind: "span".to_owned(),
+                        stage: stage.to_owned(),
+                        hits,
+                        inclusive_ns: 0.0,
+                        exclusive_ns: Some(0.0),
+                        ..StageRow::default()
+                    });
+                }
+            }
             for (stage, ns) in WRITE_LATENCY.iter().zip(w.latency_ns) {
                 rows.push(StageRow {
                     run_id: run_id.to_owned(),
                     kind: "span".to_owned(),
                     stage: (*stage).to_owned(),
-                    hits: w.accepted + w.refused,
+                    hits: w.accepted + w.refused + w.stale,
                     inclusive_ns: to_f64(ns),
                     exclusive_ns: Some(to_f64(ns)),
                     ..StageRow::default()
@@ -802,6 +978,23 @@ impl Report {
                 second,
                 reads,
                 writes,
+            })
+            .collect()
+    }
+
+    /// The rows of `writes.csv` of this run: the writes asked in its measurement window, with `at_ns`
+    /// counted from the end of the warm-up, as the seconds of [`Report::throughput_rows`] are.
+    #[must_use]
+    pub fn writes_rows(&self, run_id: &str) -> Vec<WriteRow> {
+        let dropped = u64::from(self.discard_s).saturating_mul(1_000_000_000);
+        self.write_rows
+            .iter()
+            .filter(|w| w.at_ns >= dropped)
+            .map(|w| WriteRow {
+                run_id: run_id.to_owned(),
+                at_ns: w.at_ns - dropped,
+                writer_procs: self.writer_procs,
+                ..w.clone()
             })
             .collect()
     }
@@ -965,6 +1158,58 @@ mod tests {
         assert_eq!(
             dictionary_names("dictionary.throughput.json"),
             THROUGHPUT_HEADER
+        );
+        assert_eq!(dictionary_names("dictionary.writes.json"), WRITES_HEADER);
+    }
+
+    fn a_write(outcome: &str, at_ns: u64) -> WriteRow {
+        WriteRow {
+            writer: 2,
+            seq: 7,
+            at_ns,
+            ask_ns: 900,
+            wait_ns: 300,
+            hold_ns: 500,
+            hold_max_ns: 400,
+            takes: 2,
+            outcome: outcome.to_owned(),
+            exact: true,
+            kind: "exact".to_owned(),
+            ..WriteRow::default()
+        }
+    }
+
+    #[test]
+    fn a_write_says_its_lock_cost_and_is_read_back_whole() {
+        let row = a_write("stale", 5);
+        let back = WriteRow::parse(&row.line()).expect("parses");
+        assert_eq!(back, row);
+        assert_eq!(row.cells().len(), WRITES_HEADER.len());
+        let text = row.line().replace("outcome=stale", "outcome=lost");
+        assert!(
+            WriteRow::parse(&text)
+                .expect_err("an unknown outcome")
+                .contains("lost")
+        );
+    }
+
+    #[test]
+    fn the_writes_of_a_run_start_after_its_warm_up_and_carry_the_writers_of_the_window() {
+        let report = Report {
+            discard_s: 5,
+            writer_procs: 4,
+            write_rows: vec![
+                a_write("accepted", 4_999_999_999),
+                a_write("refused", 5_000_000_100),
+            ],
+            ..Report::default()
+        };
+        let rows = report.writes_rows("r1");
+        assert_eq!(rows.len(), 1, "the warm-up write is dropped");
+        assert_eq!((rows[0].at_ns, rows[0].writer_procs), (100, 4));
+        assert_eq!(
+            (rows[0].run_id.as_str(), rows[0].outcome.as_str()),
+            ("r1", "refused")
         );
     }
 
