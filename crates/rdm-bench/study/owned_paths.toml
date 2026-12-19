@@ -156,7 +156,7 @@ globs = [
 kind = "leaf"
 level = 3
 globs = [
-    "__reports__/rdm_write_path/02-findings_baseline_v0.md",
+    "__reports__/rdm_write_path/03-findings_baseline_v0.md",
     "crates/rdm-bench/study/manifest.json",
     "__reports__/rdm_write_path/leaves/findings_baseline/**",
 ]
