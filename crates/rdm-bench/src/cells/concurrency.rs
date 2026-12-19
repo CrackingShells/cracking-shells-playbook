@@ -1180,6 +1180,13 @@ impl Reading {
         let trace = format!(" {:?}", rdm_engine::lock::observe::stats());
         #[cfg(not(feature = "lock-trace"))]
         let trace = "";
+        let (cpu_user, cpu_sys) = probe_cpu_ns();
+        probe_line(&format!(
+            "cpu role=reader pid={} user_ns={cpu_user} sys_ns={cpu_sys} {:?} {:?}",
+            std::process::id(),
+            self.reader.stats(),
+            self.reader.fallback_reason()
+        ));
         let line = format!(
             "snapshot_reader pid={} call={} {:?} fallback={:?}{trace}\n",
             std::process::id(),
@@ -1709,6 +1716,47 @@ fn schedule_of(per_s: u32, seconds: usize) -> (usize, Duration, Duration) {
     (seconds.saturating_mul(per), period, phase)
 }
 
+/// PROBE P1 (deleted after the run): append one line to the file `RDM_BENCH_PROBE_LOG` names.
+fn probe_line(line: &str) {
+    use std::io::Write as _;
+    if let Some(path) = std::env::var_os("RDM_BENCH_PROBE_LOG") {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| writeln!(f, "{line}"));
+    }
+}
+
+/// PROBE P1: this process's user and system CPU time, in ns.
+#[cfg(unix)]
+fn probe_cpu_ns() -> (u64, u64) {
+    // SAFETY: `getrusage` fills the struct it is given and reads nothing else.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        usage
+    };
+    let ns = |t: libc::timeval| (t.tv_sec as u64) * 1_000_000_000 + (t.tv_usec as u64) * 1_000;
+    (ns(usage.ru_utime), ns(usage.ru_stime))
+}
+
+#[cfg(not(unix))]
+fn probe_cpu_ns() -> (u64, u64) {
+    (0, 0)
+}
+
+/// PROBE P1: what the profiler counted since the last call, one line: `span w seq outcome name:hits:inclusive_ns ...`.
+#[cfg(feature = "profile")]
+fn probe_spans(who: &str, seq: u64, outcome: &str) {
+    let taken = stichotrope::take();
+    let mut line = format!("span w={who} seq={seq} outcome={outcome}");
+    for b in &taken.blocks {
+        line.push_str(&format!(" {}:{}:{}", b.name, b.hits, b.inclusive_ns));
+    }
+    probe_line(&line);
+}
+
 /// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
 /// `go <seconds>` it makes one write a second of the mix of [`Writing::once`] (the call rate of one
 /// agent, as the parent's own writer) and prints `second=<i> writes=<n>`, `max_rss_bytes=<n>`,
@@ -1762,6 +1810,9 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         writing.exact_every = u32::try_from(next()?).map_err(io::Error::other)?;
         trace_reset();
         let _ = rdm_engine::lock::take_writer_times();
+        #[cfg(feature = "profile")]
+        let _ = stichotrope::take();
+        let cpu_before = probe_cpu_ns();
         // The lock is the engine's, and with several writers a write can wait past its timeout:
         // that is an outcome of the window, kept with how long each write took and what its lock
         // cost it. Any other error still fails it, after its row is kept.
@@ -1776,6 +1827,16 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
                 let result = writer_fault(index, tick, writing.once(index, tick));
                 let ask_ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 let times = rdm_engine::lock::take_writer_times();
+                #[cfg(feature = "profile")]
+                probe_spans(
+                    &index.to_string(),
+                    tick as u64,
+                    match &result {
+                        Ok(false) => "none",
+                        Ok(true) => "accepted",
+                        Err(_) => "refused_or_error",
+                    },
+                );
                 let outcome = match &result {
                     Ok(false) => return Ok(None),
                     Ok(true) => "accepted",
@@ -1836,6 +1897,12 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         }
         let [reopens, swapped, dropped, busy] = trace_counts();
         writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
+        let cpu = probe_cpu_ns();
+        probe_line(&format!(
+            "cpu role=writer w={index} user_ns={} sys_ns={} rebuilds={reopens},{swapped},{dropped},{busy}",
+            cpu.0 - cpu_before.0,
+            cpu.1 - cpu_before.1
+        ));
         print_touched(&mut out, &mut writing)?;
         writeln!(out, "end")?;
         out.flush()?;
