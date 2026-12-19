@@ -502,6 +502,8 @@ impl Entries {
         if self.git.as_mut().is_some_and(GitStamp::moved) {
             self.verify_pending = true;
         }
+        #[cfg(feature = "lock-trace")]
+        crate::probe_p1::add(if self.verify_pending { 10 } else { 9 }, 1);
         if self.verify_pending {
             return self.verify_all(fs, root);
         }
@@ -549,6 +551,8 @@ impl Entries {
         root: &Path,
     ) -> Result<(), StoreError> {
         let moved = self.git.as_mut().is_some_and(GitStamp::moved);
+        #[cfg(feature = "lock-trace")]
+        crate::probe_p1::add(8, u64::from(moved));
         // `watch` is an `Option` (it is `None` until armed) and the lints deny
         // `expect` and `unreachable!`, so the unarmed case runs the node check.
         let Some(watch) = self.watch.as_mut() else {
@@ -560,6 +564,8 @@ impl Entries {
             self.verify_pending |= moved;
             self.revalidate_nodes(fs, root)
         } else {
+            #[cfg(feature = "lock-trace")]
+            crate::probe_p1::add(11, u64::from(!polled.names.is_empty()));
             let reread = if polled.names.is_empty() {
                 Ok(())
             } else {

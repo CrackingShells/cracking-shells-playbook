@@ -1752,6 +1752,19 @@ fn probe_cpu_ns() -> (u64, u64) {
 fn probe_spans(who: &str, seq: u64, outcome: &str, fs: [u64; 8]) {
     let taken = stichotrope::take();
     let mut line = format!("span w={who} seq={seq} outcome={outcome}");
+    #[cfg(feature = "lock-trace")]
+    {
+        let c = rdm_engine::probe_p1::take();
+        for (name, v) in [
+            "polls", "unsettled", "unarmed", "overflow", "burst", "error", "directory", "names",
+            "moved", "node_check", "verify_all", "rereads",
+        ]
+        .iter()
+        .zip(c)
+        {
+            line.push_str(&format!(" watch.{name}:{v}:0"));
+        }
+    }
     for (name, calls, extra) in [
         ("fs.stat", fs[0], fs[1]),
         ("fs.list_dir", fs[2], fs[3]),

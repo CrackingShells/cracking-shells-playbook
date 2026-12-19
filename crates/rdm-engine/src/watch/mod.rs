@@ -235,6 +235,12 @@ impl Watch {
     /// read.
     pub(crate) fn poll(&mut self, root: &Path) -> Polled {
         let mut lost = mem::take(&mut self.unsettled);
+        #[cfg(feature = "lock-trace")]
+        {
+            crate::probe_p1::add(0, 1);
+            crate::probe_p1::add(1, u64::from(lost));
+            crate::probe_p1::add(2, u64::from(self.backend.is_none()));
+        }
         if self.backend.is_none() {
             // Events before it armed are unaccounted for.
             self.backend = (self.arm)(root).ok();
@@ -248,6 +254,13 @@ impl Watch {
         };
         backend.drain(&mut self.reported);
         let gaps = mem::take(&mut self.reported.gaps);
+        #[cfg(feature = "lock-trace")]
+        {
+            for (slot, gap) in [(3, Gap::Overflow), (4, Gap::Burst), (5, Gap::Error), (6, Gap::Directory)] {
+                crate::probe_p1::add(slot, u64::from(gaps & gap.bit() != 0));
+            }
+            crate::probe_p1::add(7, self.reported.names.len() as u64);
+        }
         if gaps != 0 {
             lost = true;
             // The watches may no longer hold after these two: arm again before the check, with the
