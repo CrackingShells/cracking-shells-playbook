@@ -8,7 +8,6 @@ array operations over all resamples at once. Nothing loops over resamples.
 from __future__ import annotations
 
 import argparse
-import csv
 import enum
 import json
 import re

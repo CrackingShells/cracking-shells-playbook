@@ -128,6 +128,6 @@ A full regeneration differs from the committed table in 257 of 746 rows; a regen
 
 ## Created and deleted
 
-Created (all removed): probe code (commits 4629e11d, 29a334b6, 91d71ddd, 2dde6a1c, deleted by the next commit), remote `~/cp-probe` on dlb2, scratch tarballs and runs in the session scratchpad, the worktree's `target/`. Kept: `crates/rdm-bench/study/data/write_path/probe_p1/{mac,dlb2}` (logs, data, manifests), `p1_tables.py` (the tables of this report from `logs/probe.log`).
+Created (all removed): probe code (commits 4629e11d, 29a334b6, 91d71ddd, 2dde6a1c, deleted by the next commit), remote `~/cp-probe` on dlb2, scratch tarballs and runs in the session scratchpad, the worktree's `target/`. Kept: `crates/rdm-bench/study/data/write_path/probe_p1/{mac,dlb2}` (logs, data, manifests). The tables of this report come from each host's `logs/probe.log`, `readers.log` and `writes.csv`; the script that built them was scratch work and is not kept (it would need the deleted probe's line format).
 
 Memory and disk: shared `~/wp-home/masters` on dlb2 and the Mac's `.rdm-bench` masters were already there and are untouched.
