@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C1",
+    "C2",
+    "C6"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "00e50419a0af",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built per OS by the build job of each dispatch from the harness pin BENCH_HARNESS_SHA = 00e50419a0af (every row's harness_sha), origin real, gate-free (load_avg_1m recorded per row where the OS provides it), grid = crates/rdm-bench/study/grids/write_path_ci.csv (147 rows per runner: 123 battery cells profile off at 160, 500, 1.6k, 5k and 16k nodes x history 1 and 10, and the 24 stage-grid rows at 1.6k and 16k x 10 profile on, the rows of the runner's host), passed as --cells, --runs 1 per replicate job. One run of every cell per replicate job on its own VM (cluster_id is <run_id>-r<rep>-<on|off>); per replicate two matrices (-on, profile-on build, then -off), whose runs.csv, stages.csv and throughput.csv are concatenated by header, replicate by replicate in the order on, off; no row is dropped or edited. Matrix logs per replicate are in logs/ as r<rep>-matrix-on.log and r<rep>-matrix-off.log. CI gives per-OS numbers, never cross-OS claims. Windows hosted runners were not run: Eliott's ruling (2026-12-18) is that the write grid is not run on Windows CI until Windows is optimized on bic-msi (windows_profile); the windows rows of write_path_ci.csv are therefore not expected (windows_exclusion.txt). macOS: workflow_dispatch 50298276535 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/50298276535), head 47bf89bc3c8a on feat/rdm-write-path, run attempt 2 (earlier attempts' failed macOS bench jobs are not in this dataset), runner image macos-latest (Apple M1 (Virtual), APFS, 3 to 3.5 GB of memory available, av_state na); the masters were generated once on Linux by the masters job and shared with every replicate. bench (macos, r1..r8) succeeded, r9 was cancelled and is missing (an unavailable or cancelled macOS runner is not a CI failure, Eliott's ruling), so 8 replicates, 1176 rows (147 x 8). 24 rows are excluded with their reason: project_outline (16, needs GraphView) and conc_procs_p30_w4 at 16000 x 10 (8, one a replicate: 4 handles of about 1.2 GB each need about 4.8 GB, over 70% of the 3.0 to 3.5 GB available), so that cell has no macOS CI baseline. Projected, by budget.py --grid write_path_ci on the Mac's rows (baseline_close report section 3): 8m31 matrix + 11m57 generation = 20m28 a replicate job, a model value that the dispatch did not print; actual 22.2 to 43.2 min a job (ratio 1.1 to 2.1; the masters came from the shared job). throughput.csv is header-only (the only window cell is excluded), so the manifest declares runs and stages. Dispatch head 47bf89bc3c8ad11dff9cf17d2f2c4159cfdc0006; harness pin 00e50419a0af (00e50419a0af0f6c8303f76aa148fa56b2d9d634).",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "00e50419a0af",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries built per OS by the build job of each dispatch from the harness pin BENCH_HARNESS_SHA = 00e50419a0af (every row's harness_sha), origin real, gate-free (load_avg_1m recorded per row where the OS provides it), grid = crates/rdm-bench/study/grids/write_path_ci.csv (147 rows per runner: 123 battery cells profile off at 160, 500, 1.6k, 5k and 16k nodes x history 1 and 10, and the 24 stage-grid rows at 1.6k and 16k x 10 profile on, the rows of the runner's host), passed as --cells, --runs 1 per replicate job. One run of every cell per replicate job on its own VM (cluster_id is <run_id>-r<rep>-<on|off>); per replicate two matrices (-on, profile-on build, then -off), whose runs.csv, stages.csv and throughput.csv are concatenated by header, replicate by replicate in the order on, off; no row is dropped or edited. Matrix logs per replicate are in logs/ as r<rep>-matrix-on.log and r<rep>-matrix-off.log. CI gives per-OS numbers, never cross-OS claims. Windows hosted runners were not run: Eliott's ruling (2026-12-18) is that the write grid is not run on Windows CI until Windows is optimized on bic-msi (windows_profile); the windows rows of write_path_ci.csv are therefore not expected (windows_exclusion.txt). macOS: workflow_dispatch 50298276535 (https://github.com/CrackingShells/cracking-shells-playbook/actions/runs/50298276535), head 47bf89bc3c8a on feat/rdm-write-path, run attempt 2 (earlier attempts' failed macOS bench jobs are not in this dataset), runner image macos-latest (Apple M1 (Virtual), APFS, 3 to 3.5 GB of memory available, av_state na); the masters were generated once on Linux by the masters job and shared with every replicate. bench (macos, r1..r8) succeeded, r9 was cancelled and is missing (an unavailable or cancelled macOS runner is not a CI failure, Eliott's ruling), so 8 replicates, 1176 rows (147 x 8). 24 rows are excluded with their reason: project_outline (16, needs GraphView) and conc_procs_p30_w4 at 16000 x 10 (8, one a replicate: 4 handles of about 1.2 GB each need about 4.8 GB, over 70% of the 3.0 to 3.5 GB available), so that cell has no macOS CI baseline. Projected, by budget.py --grid write_path_ci on the Mac's rows (baseline_close report section 3): 8m31 matrix + 11m57 generation = 20m28 a replicate job, a model value that the dispatch did not print; actual 22.2 to 43.2 min a job (ratio 1.1 to 2.1; the masters came from the shared job). throughput.csv is header-only (the only window cell is excluded), so the manifest declares runs and stages. Dispatch head 47bf89bc3c8ad11dff9cf17d2f2c4159cfdc0006; harness pin 00e50419a0af (00e50419a0af0f6c8303f76aa148fa56b2d9d634).",
+        "dates": {
+          "start": "2026-12-18",
+          "end": "2026-12-18"
+        }
+      }
+    }
+  ]
+}

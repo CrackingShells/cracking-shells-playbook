@@ -1,0 +1,2 @@
+Windows hosted runner (host "windows" of grids/write_path_ci.csv): not run.
+Reason: Eliott's ruling of 2026-12-18, the write grid is not run on Windows CI until Windows is optimized on bic-msi (see __reports__/rdm_write_path/leaves/windows_profile/report.md). check_coverage.py is therefore run for the hosts ubuntu and macos only.
