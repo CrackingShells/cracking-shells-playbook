@@ -7,6 +7,7 @@
 **Success Gates**:
 - ⬜ [run] `cargo test --workspace --locked`, `cargo test --workspace --features rdm-engine/profile --locked` and `cargo +1.88 check --workspace --locked` pass
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py engine_write --base feat/rdm-write-path` passes
+- ⬜ [run] Windows' fixed write cost is owned here (report 03: of a 108 ms replace at 1.6k on bic-msi, `apply_plan.publish` is 18.4 ms, `apply_plan.intent` 11.5 ms and `lock.acquire` 7.6 ms). The leaf report gives the file operations per write (creates, writes, flushes, renames, deletes) for intent, publish and lock, and the op_cost test holds each at a constant independent of the campaign. Each operation that remains is justified by the crash-safety contract it serves, or removed. The bic-msi per-leaf run reports these three spans' change against `baseline_v3/bicmsi`
 - ⬜ [static] Every guard this leaf adds or strengthens was seen red against a named or injected bug; the leaf report's mutant table lists mutant, commit and failing test
 - ⬜ [static] Deletion list (R01 §5): a `colgrep` search scoped to the worktree finds none of this leaf's deleted symbols on the named path; confirms marked `// confirm:` are culled; probe code is deleted and its answer recorded
 - ⬜ [static] The leaf built only its rows of R01 §4; any other symbol is an entry of R01's deviation log, dated and agreed by the coordinator. The leaf report gives lines added and removed

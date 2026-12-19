@@ -6,6 +6,7 @@
 **Success Gates**:
 - ⬜ [run] `cargo test --workspace --locked`, `cargo test --workspace --features rdm-engine/profile --locked` and `cargo +1.88 check --workspace --locked` pass
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py snapshot_layout4 --base feat/rdm-write-path` passes
+- ⬜ [run] Snapshot publication's fixed cost on Windows is owned here (report 03: `run.publish_snapshot` is 16.3 ms of a 108 ms replace at 1.6k on bic-msi). The leaf report gives its file operations per publish and its span against `baseline_v3/bicmsi`, and holds the operation count constant in the campaign size
 - ⬜ [static] Every guard this leaf adds or strengthens was seen red against a named or injected bug; the leaf report's mutant table lists mutant, commit and failing test
 - ⬜ [static] Deletion list (R01 §5): a `colgrep` search scoped to the worktree finds none of this leaf's deleted symbols on the named path; confirms marked `// confirm:` are culled; probe code is deleted and its answer recorded
 - ⬜ [static] The leaf built only its rows of R01 §4; any other symbol is an entry of R01's deviation log, dated and agreed by the coordinator. The leaf report gives lines added and removed
