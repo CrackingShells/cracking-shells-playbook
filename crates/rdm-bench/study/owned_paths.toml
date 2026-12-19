@@ -141,6 +141,8 @@ kind = "leaf"
 level = 2
 globs = [
     "crates/rdm-bench/study/data/write_path/baseline/bicmsi/**",
+    "crates/rdm-bench/study/data/write_path/baseline_v2/bicmsi/**",
+    "crates/rdm-bench/study/data/write_path/baseline_v3/bicmsi/**",
     "__reports__/rdm_write_path/leaves/run_bicmsi/**",
 ]
 

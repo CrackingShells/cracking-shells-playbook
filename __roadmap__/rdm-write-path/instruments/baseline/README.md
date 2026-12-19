@@ -16,10 +16,10 @@ The `write_path/baseline` dataset exists on the Mac, dlb2, bic-msi and CI.
 ## Status
 ```mermaid
 graph TD
-    run_mac[Baseline run: Mac]:::planned
-    run_dlb2[Baseline run: dlb2]:::planned
-    run_bicmsi[Baseline run: bic-msi]:::planned
-    run_ci[Baseline run: CI]:::planned
+    run_mac[Baseline run: Mac]:::done
+    run_dlb2[Baseline run: dlb2]:::done
+    run_bicmsi[Baseline run: bic-msi]:::inprogress
+    run_ci[Baseline run: CI]:::done
     phase_a[Phase A]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,10 +31,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `run_mac.md` | 📄 Leaf Task | ⬜ Planned |
-| `run_dlb2.md` | 📄 Leaf Task | ⬜ Planned |
-| `run_bicmsi.md` | 📄 Leaf Task | ⬜ Planned |
-| `run_ci.md` | 📄 Leaf Task | ⬜ Planned |
+| `run_mac.md` | 📄 Leaf Task | ✅ Done |
+| `run_dlb2.md` | 📄 Leaf Task | ✅ Done |
+| `run_bicmsi.md` | 📄 Leaf Task | 🔄 In Progress |
+| `run_ci.md` | 📄 Leaf Task | ✅ Done |
 | `phase_a/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
