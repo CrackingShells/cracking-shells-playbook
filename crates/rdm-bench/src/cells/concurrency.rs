@@ -1813,6 +1813,7 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         #[cfg(feature = "profile")]
         let _ = stichotrope::take();
         let cpu_before = probe_cpu_ns();
+        probe_line(&format!("window w={index} seconds={seconds} per_s={per_s}"));
         // The lock is the engine's, and with several writers a write can wait past its timeout:
         // that is an outcome of the window, kept with how long each write took and what its lock
         // cost it. Any other error still fails it, after its row is kept.
