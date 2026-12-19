@@ -342,7 +342,7 @@ def _scenario(kind):
                 rates[f"conc_{label}{degree}_w{writers}"] = float(f"{rate:.4g}")
     # the cells of C9 to C12 that the grid of the write path added: the one-writer-process arm reads as a thread writer does,
     # the capacity cell has readers of no writer's pace (their own scenarios, `default_concurrency_planted`, plant the contrasts)
-    rates["conc_procs_p30_wp1"] = rates["conc_procs_p30_w1"]
+    rates["conc_procs_p27_wp1"] = rates["conc_procs_p30_w1"]
     rates["conc_procs_c11_r30"] = rates["conc_procs_p30_w1"]
     return {
         "origin": "simulated-null" if today else "simulated-effect",
@@ -843,7 +843,7 @@ _STRING_COLUMNS |= {"outcome"}
 def concurrency_scenario(name, *, c9_slope, c10_ratio, c12_ratio, c11_p99_of_line, c11_refusals, margins):
     """One scenario of C9 to C12 in the shape `_simulate` reads for runs, and `concurrency` for the writes."""
     per_node = {"1": 2, "10": 13}
-    rates = {"conc_procs_p30_w4": CONC_READS_PER_S * c12_ratio, "conc_procs_p30_wp1": CONC_READS_PER_S, "conc_procs_c11_r30": CONC_READS_PER_S}
+    rates = {"conc_procs_p30_w4": CONC_READS_PER_S * c12_ratio, "conc_procs_p27_wp1": CONC_READS_PER_S, "conc_procs_c11_r30": CONC_READS_PER_S}
     return {
         "origin": "simulated-effect" if name == "sim_conc_effect" else "simulated-null",
         "generator": "fitted",
@@ -891,7 +891,7 @@ def concurrency_cells(runs=16, hosts=WRITE_HOSTS):
         for nodes in CONC_SIZES:
             add("conc_procs_p30_w4", nodes)
         for nodes in (1600, 16000):
-            add("conc_procs_p30_wp1", nodes)
+            add("conc_procs_p27_wp1", nodes)
         add("conc_procs_c11_r30", 16000)
     return rows
 

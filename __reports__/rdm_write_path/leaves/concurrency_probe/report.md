@@ -86,9 +86,9 @@ Ceilings: C10 hold with 4 writers against 1: 0.25. C12 reads/s under writers: 0.
 
 So: on dlb2 n = 16 puts every margin under its ceiling; on the Mac the 16k reads/s margin stays over 0.10 at any n up to 16 (spread 0.33 and 0.17 is a Mac saturated by 26 readers, not a lack of runs). Power at the upper 80 % spread limits is about 0.30 to 0.31 everywhere, the known price of E3.
 
-### C12 design flag
+### C12 reader counts (decided by the coordinator, changed after P1)
 
-The w4 arm has 26 readers against 29 in wp1, a structural -10.3 % (26/29) of reads/s that alone consumes the 0.10 ceiling on a host where readers do not compete for CPU (dlb2 per-reader change is -9.2 % and -5.4 %). The coordinator should decide whether both arms use the same reader count (the cost is one fewer reader in wp1 or one more process in w4).
+P1's one-writer arm had 29 readers against 26 in the four-writer arm: a structural -10.3 % of reads/s, so P1's Mac and dlb2 C12 *means* are confounded (dlb2 per-reader change was only -9.2 % and -5.4 %). Their *spreads*, which the margins use, stand. Both arms now have 26 readers: the one-writer cell is `conc_procs_p27_wp1` (27 processes: 26 readers and 1 writer; it was `conc_procs_p30_wp1`), the four-writer cell stays `conc_procs_p30_w4`. The P1 data of the Mac and dlb2 keep the old name `conc_procs_p30_wp1` (their harness is 2dde6a1c); bic-msi's P1 also builds from 2dde6a1c, so the three hosts' P1 data share one harness, and the reader change lands on the tip after it. Guard: `the_two_arms_of_c12_have_the_same_26_readers`, seen red with the cell at 30 processes (`[26, 29]`).
 
 ## s* (saturation share of exact-revision writes), lambda = 30/s
 
@@ -112,6 +112,7 @@ Measured P1 runs: Mac 749 s, dlb2 about 520 s; both exit 0, no Mac sleep in the 
 
 ## Deviations from the brief
 
+- C12's one-writer arm has 26 readers like the four-writer arm (cell renamed `conc_procs_p27_wp1`); P1's C12 means on the Mac and dlb2 are confounded by the 29 against 26 readers, their spreads stand.
 - **D1** a fourth outcome `stale`: C11's "0 refused" counts lock timeouts only; `stale` is the exact-revision class's conflict rate.
 - **D2** W = min(30, what the memory gate and the leaves allow) writer processes at 30/W writes/s each, recorded in `writer_procs`. Writer memory today is the whole store, so W should rise after phase B.
 - **D3** the recorder is ungated and public; its doc comment quotes the cost numbers.

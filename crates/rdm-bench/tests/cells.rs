@@ -3335,7 +3335,7 @@ fn check_coverage_holds_writes_csv_to_the_window_of_writers_that_made_it() {
     let home = Home::new();
     let (grid, data) = baseline(
         home.path(),
-        &[("conc_procs_p30_wp1", 160, 10)],
+        &[("conc_procs_p27_wp1", 160, 10)],
         &["--runs", "1", "--window-s", "6"],
     );
     let writes = data.dir.join("writes.csv");
@@ -3348,7 +3348,7 @@ fn check_coverage_holds_writes_csv_to_the_window_of_writers_that_made_it() {
     write_table(&writes, &header, &[]);
     assert!(
         problems(&run())
-            .contains("no row of writes.csv for the writer processes of conc_procs_p30_wp1"),
+            .contains("no row of writes.csv for the writer processes of conc_procs_p27_wp1"),
         "{}",
         problems(&run())
     );
@@ -3501,7 +3501,7 @@ fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcom
     let out = home.path().join("out");
     let cells = [
         ("conc_procs_p30_w4", 160, 10),
-        ("conc_procs_p30_wp1", 160, 10),
+        ("conc_procs_p27_wp1", 160, 10),
     ];
     let grid = write_grid(home.path(), this_host(), &cells);
     let ran = matrix(

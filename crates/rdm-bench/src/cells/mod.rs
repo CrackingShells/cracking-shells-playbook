@@ -658,7 +658,7 @@ pub static PATHS: [PathDef; 62] = [
     procs_with_writers("conc_procs_p30_w4", 30, 4),
     // C10 and C12 against it: the same six-kind mix from one writer process, not the comments of one
     // thread of the parent that `conc_procs_p30_w1` makes.
-    procs_with_writers("conc_procs_p30_wp1", 30, 1),
+    procs_with_writers("conc_procs_p27_wp1", 27, 1),
     // C11 (capacity): 30 writes a second offered, 1 in 10 presenting `expected_tree_rev`, no readers.
     procs_offering("conc_procs_c11_r30", 30, 30, 10),
     // Ceilings (P3): what each option could gain at most.

@@ -685,9 +685,9 @@ def write_path_ci_grid(host, args):
     probe = argparse.Namespace(**{**vars(args), "probe_max": {}})
     return [dict(r, host=host, runs=args.ci_runs) for r in write_path_grid(model, args) + write_leaf_probe_grid(model, probe)]
 
-# The lock-hold contracts (concurrency_probe). `wp1` is one writer process among the 30; `c11` the capacity cell: 30 writes a second from as
+# The lock-hold contracts (concurrency_probe). `wp1` is one writer process among 26 readers, 27 processes (the four-writer arm has the same 26 readers); `c11` the capacity cell: 30 writes a second from as
 # many writer processes as the memory and the leaves allow, no reader (R06 section 7).
-CONC_ONE_WRITER = "conc_procs_p30_wp1"
+CONC_ONE_WRITER = "conc_procs_p27_wp1"
 CONC_CAPACITY = "conc_procs_c11_r30"
 CONC_HOLD_SIZES = (160, 500, 1600, 5000, 16000)   # C9: the hold against size
 CONC_RATIO_SIZES = (1600, 16000)                  # C10 and C12: four writers against one

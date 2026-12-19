@@ -565,7 +565,7 @@
         "conc_threads_t30_w1": 27.0,
         "conc_procs_p30_w1": 72.0,
         "conc_procs_p30_w4": 52.49,
-        "conc_procs_p30_wp1": 72.0,
+        "conc_procs_p27_wp1": 72.0,
         "conc_procs_c11_r30": 72.0
       },
       "throughput": {
@@ -1135,7 +1135,7 @@
         "conc_threads_t30_w1": 810.0,
         "conc_procs_p30_w1": 1260.0,
         "conc_procs_p30_w4": 918.5,
-        "conc_procs_p30_wp1": 1260.0,
+        "conc_procs_p27_wp1": 1260.0,
         "conc_procs_c11_r30": 1260.0
       },
       "throughput": {
@@ -1705,7 +1705,7 @@
         "conc_threads_t30_w1": 810.0,
         "conc_procs_p30_w1": 1260.0,
         "conc_procs_p30_w4": 918.5,
-        "conc_procs_p30_wp1": 1260.0,
+        "conc_procs_p27_wp1": 1260.0,
         "conc_procs_c11_r30": 1260.0
       },
       "throughput": {
@@ -1784,7 +1784,7 @@
         "planted_stat_ns": 50000,
         "reads_per_s": {
           "conc_procs_p30_w4": 736.0,
-          "conc_procs_p30_wp1": 800.0,
+          "conc_procs_p27_wp1": 800.0,
           "conc_procs_c11_r30": 800.0
         },
         "throughput": {
@@ -1851,7 +1851,7 @@
         "planted_stat_ns": 50000,
         "reads_per_s": {
           "conc_procs_p30_w4": 800.0,
-          "conc_procs_p30_wp1": 800.0,
+          "conc_procs_p27_wp1": 800.0,
           "conc_procs_c11_r30": 800.0
         },
         "throughput": {
@@ -1918,7 +1918,7 @@
         "planted_stat_ns": 50000,
         "reads_per_s": {
           "conc_procs_p30_w4": 800.0,
-          "conc_procs_p30_wp1": 800.0,
+          "conc_procs_p27_wp1": 800.0,
           "conc_procs_c11_r30": 800.0
         },
         "throughput": {

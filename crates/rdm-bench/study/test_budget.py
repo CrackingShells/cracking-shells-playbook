@@ -271,17 +271,17 @@ def test_the_projection_cell_is_declared_skipped_in_the_grid_and_checked_by_cove
 
 def test_the_capacity_cell_has_no_reader_and_a_writer_process_each_and_one_writer_costs_what_four_do():
     assert (budget.writer_procs("conc_procs_c11_r30"), budget.reader_procs("conc_procs_c11_r30")) == (30, 0)
-    assert (budget.writer_procs("conc_procs_p30_wp1"), budget.writer_procs("conc_procs_p30_w4")) == (1, 4)
+    assert (budget.writer_procs("conc_procs_p27_wp1"), budget.writer_procs("conc_procs_p30_w4")) == (1, 4)
     assert budget.writer_procs("conc_procs_p30_w1") == 0 and budget.writer_procs("conc_procs_p30_w0") == 0
-    assert all(budget.has_writer(p) for p in ("conc_procs_p30_wp1", "conc_procs_c11_r30", "conc_procs_p30_w4", "conc_procs_p4_w1"))
+    assert all(budget.has_writer(p) for p in ("conc_procs_p27_wp1", "conc_procs_c11_r30", "conc_procs_p30_w4", "conc_procs_p4_w1"))
     assert not budget.has_writer("conc_procs_p30_w0")
     args = budget.parse_args([])
     def per_run(host, path, build="on"):
         row = dict(host=host, nodes="16000", history="10", path=path, build_profile=build, runs="3", role="probe_p1", read_setting="any", drift_control="0")
         return budget.per_host(host, args.meas[host], args, [row])[1][0]["per_run"]
     for host in budget.HOSTS:
-        # same window and openings as four writers, but one writer process less to open; the capacity cell has 30 writers and no reader
-        assert per_run(host, "conc_procs_p30_wp1") == per_run(host, "conc_procs_p30_w4")  # both open their writers in one wave
+        # the same 26 readers to open and the same window as four writers, but three writer processes less; the capacity cell has 30 writers and no reader
+        assert per_run(host, "conc_procs_p27_wp1") <= per_run(host, "conc_procs_p30_w4")
         assert per_run(host, "conc_procs_c11_r30") < per_run(host, "conc_procs_p30_w4")
 
 

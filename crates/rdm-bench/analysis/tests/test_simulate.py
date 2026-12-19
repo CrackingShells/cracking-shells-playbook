@@ -565,7 +565,7 @@ def test_the_writes_table_has_the_columns_of_writes_csv_and_a_row_per_write_of_e
 def test_four_writers_hold_the_planted_multiple_of_one_writer_and_the_hold_follows_the_planted_slope():
     spec, null = _conc("sim_conc_null", runs=24)
     four = np.median(_holds(null, "conc_procs_p30_w4", 16000))
-    one = np.median(_holds(null, "conc_procs_p30_wp1", 16000))
+    one = np.median(_holds(null, "conc_procs_p27_wp1", 16000))
     assert four / one == pytest.approx(spec["concurrency"]["c10_ratio"], rel=0.06)
     small, large = (np.median(_holds(null, "conc_procs_p30_w4", n)) for n in (160, 16000))
     files = {n: float(null["runs"]["files"][null["runs"]["nodes"] == n][0]) for n in (160, 16000)}

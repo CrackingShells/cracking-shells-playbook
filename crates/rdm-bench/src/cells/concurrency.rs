@@ -1901,6 +1901,17 @@ mod tests {
         assert!(is_lock_timeout(&store_error(locked())) && !is_lock_timeout(&store_error(stale())));
     }
 
+    /// C12 asks whether writers slow readers, so its two arms differ in writer count only: 26 reader
+    /// processes in the one-writer arm as in the four-writer one.
+    #[test]
+    fn the_two_arms_of_c12_have_the_same_26_readers() {
+        let readers = |name: &str| {
+            let def = crate::cells::PATHS.iter().find(|d| d.name == name).expect("a cell of C12");
+            def.processes - def.writer_procs
+        };
+        assert_eq!([readers("conc_procs_p30_w4"), readers("conc_procs_p27_wp1")], [26, 26]);
+    }
+
     /// The writers of a window that asks for a rate are the most that divide it and fit the memory.
     #[test]
     fn a_window_that_asks_for_a_rate_runs_the_most_writers_that_divide_it_and_fit() {
