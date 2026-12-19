@@ -3,6 +3,7 @@
 **Goal**: `Store::run` mutates the campaign in place under an undo log, checks only what the batch changed, and validates what it read instead of statting every node.
 **Pre-conditions**:
 - [ ] `../campaign_index.md`, `../revisions.md` and `../change_journal.md` are `done`
+- [ ] `concurrency_probe`'s answer on watcher gaps is read: if a watcher gap must go through R2, the retake loop takes it too and the guard gets the row "write after a watcher gap"
 **Success Gates**:
 - ⬜ [run] `cargo test --workspace --locked`, `cargo test --workspace --features rdm-engine/profile --locked` and `cargo +1.88 check --workspace --locked` pass
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py engine_write --base feat/rdm-write-path` passes
@@ -17,7 +18,10 @@
 - ⬜ [run] The read-set guard passes, and went red against two mutants: validating only the touched files, and recovery not appending to the journal
 - ⬜ [run] The op-cost rows replace, create, rename, move, comment, delete a leaf, batch of 10, refused create and dry run are `Green`
 - ⬜ [static] FSEvents probe answered: on the Mac under load, with real notifications, does any injected edit escape `validate_reads`?
-**References**: [R01 §4.5, §2, §3.2](../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — `Working`, `rollback`, `check_scoped`, `read_set`, `validate_reads`, `commit`; `crates/rdm-engine/src/write.rs`, `crates/rdm-engine/src/store.rs`
+- ⬜ [run] The guard "no O(n) work under the writer lock" (R01 §8.1, A1) has the rows "write after a journal overrun" and "write after an outside create" `Green`, each seen red against a mutant that runs the fallback under the lock; the row "write after another writer's write" stays `Red` for `derived_views`
+- ⬜ [run] A write whose catch-up meets a second overrun is refused with `Locked` and counted in `journal.retries`; no write is lost or acknowledged twice (a guard with two handles and a journal forced to wrap during the off-lock pass)
+- ⬜ [static] `lock.rs`'s module doc states R1 to R5 beside the read side's table (doc only; E1)
+**References**: [R01 §4.5, §2, §3.2, §3.3](../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — `Working`, `rollback`, `check_scoped`, `read_set`, `validate_reads`, `commit`, the journal's error model; [R06 §5, §6, §10](../../../../../../../__reports__/rdm_write_path/02-architecture_concurrency_model_v0.md) — R1, R2 and E5 (amended 2026-12-20, A1); `crates/rdm-engine/src/write.rs`, `crates/rdm-engine/src/store.rs`
 
 ## Step 1: The undo log
 **Goal**: No write clones the campaign.
@@ -38,8 +42,8 @@ Write O3 first, with `check_whole` copied into the test as the reference. `Store
 ## Step 3: Validating what a write read
 **Goal**: A write is exact against other agents' writes without the node check.
 **Implementation Logic**:
-Write the read-set guard first (notifications suppressed, two handles: a read-set file changed, a phantom sibling created, a write through rdm, a torn and an overrun journal). `Store::read_set` replaces `touched`. `Store::validate_reads`: journal catch-up and reread; three directory stats against the journal header (a difference lists that directory by name only); stat of the read set; git stamp; a `Gap` falls back to the node check, counted in `journal.fallbacks`. `refresh_for_write` on macOS keeps `revalidate_nodes` only for a batch with `expected_tree_rev` or on a gap. `Journal::append` after `apply_plan` and in `recover_locked`. Run the FSEvents probe; delete its code.
-**Deliverables**: `crates/rdm-engine/src/write.rs`: fns `Store::read_set`, `Store::validate_reads`; `crates/rdm-engine/src/store.rs`: fn `refresh_for_write`, `recover_locked`'s append; `crates/rdm-engine/tests/read_set.rs`: test `a_write_sees_what_other_writers_changed`; spans `run.validate_reads`
+Write the read-set guard first (notifications suppressed, two handles: a read-set file changed, a phantom sibling created, a write through rdm, a torn and an overrun journal). `Store::read_set` replaces `touched`. `Store::validate_reads`: journal catch-up and reread; three directory stats against the journal header (a difference lists that directory by name only); stat of the read set; git stamp. A `Gap` follows R2 (amended 2026-12-20): release the lock, record `Journal::position()`, catch up off the lock (today's node check or stat pass, then `rebuild_if_stale`), queue, retake, apply `since(position)`; one repeat on a second overrun, then `Locked`, counted in `journal.fallbacks` and `journal.retries`. `refresh_for_write` on macOS keeps `revalidate_nodes` under the lock only for a batch with `expected_tree_rev` (E5: the ruling stands; those writes stay out of C11's hold line and are reported as their own class). Add the guard's overrun and outside-create rows; write R1 to R5 into `lock.rs`'s module doc. `Journal::append` after `apply_plan` and in `recover_locked`. Run the FSEvents probe; delete its code.
+**Deliverables**: `crates/rdm-engine/src/write.rs`: fns `Store::read_set`, `Store::validate_reads` (with R2's retake loop); `crates/rdm-engine/src/store.rs`: fn `refresh_for_write`, `recover_locked`'s append; `crates/rdm-engine/src/lock.rs`: module doc only; `crates/rdm-engine/tests/op_cost.rs`: the two rows; `crates/rdm-engine/tests/read_set.rs`: test `a_write_sees_what_other_writers_changed`; spans `run.validate_reads`
 **Consistency Checks**: `cargo test -p rdm-engine --features test-support --test read_set --locked` (expected: PASS)
 **Commit**: `perf(rdm-engine): validate the files a write read, not every node`
 

@@ -17,10 +17,10 @@ with one PR to `main` when phase B is done.
   campaign and with the number of writers (a full rebuild whenever another writer wrote first), which explains
   the 4-writer refusals on three hosts. It sets rules R1 to R5 (the hold costs the write; whole-campaign
   catch-up off the lock; FIFO waiters; readers unchanged; no whole store per writer), names design 01's gaps
-  (fallbacks under the lock, the journal ring's size), and proposes contracts C9 to C12, two guards and probe P1.
-  Decisions E1 to E5 are open.
+  (fallbacks under the lock, the journal ring's size), and adds contracts C9 to C12, a guard and probe P1.
+  Eliott decided E1 to E5 on 2026-12-20 (section 10); design 01 and the roadmap carry them (amendment A1).
 
 ## Status
 
-Approved (2026-12-17). The roadmap is `__roadmap__/rdm-write-path/`; amendment A4 to
-`__roadmap__/roadmap-mcp-rework/core/engine/` points M2a at it. No code yet.
+Approved (2026-12-17), amended by the concurrency model's decisions (2026-12-20). The roadmap is `__roadmap__/rdm-write-path/`; amendment A4 to
+`__roadmap__/roadmap-mcp-rework/core/engine/` points M2a at it. The instruments and the baseline are merged; phase A has not started.

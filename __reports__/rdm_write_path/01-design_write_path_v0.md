@@ -7,7 +7,7 @@ date: 2026-12-17
 version: v0
 source: __reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md (D1 to D5 approved 2026-12-17)
 status: approved
-decided: W1 to W6 and the three lines in section 9, approved as proposed by Eliott on 2026-12-17
+decided: W1 to W6 and the three lines in section 9, approved as proposed by Eliott on 2026-12-17; amended by the concurrency model's decisions E1 to E5 (2026-12-20), see section 10 and the deviation log
 ---
 
 ## What this means for the next step
@@ -115,8 +115,8 @@ A write costs **O(t + k + d + r + c)** plus O(\|S\|) for a delete. No term in n.
 
 Nothing new reaches a consumer. Refusals keep today's `StoreError` variants and their order of checks.
 
-- **A journal that cannot be read** (missing, torn, from another layout, or overrun) is not an error. The write falls back to today's macOS node check, or on other OSes to a full stat pass, and counts the fallback (`lock-trace`-style static, `journal.fallbacks`).
-- **A failure to append to the journal** after the effects are written marks the journal stale: a sequence gap. Every other process then falls back once. A failure never loses a write and never acknowledges one wrongly.
+- **A journal that cannot be read** (missing, torn, from another layout, or overrun) is not an error. The write releases the lock, catches up with the lock released (the node check on macOS, a full stat pass elsewhere, then the change set applied), and retakes the lock to apply the journal tail since the position it recorded before the pass (rule R2 of [02-architecture_concurrency_model_v0.md](02-architecture_concurrency_model_v0.md), amended 2026-12-20). It counts the fallback (`journal.fallbacks`). If the ring overran again during the pass, it repeats the pass once; a second overrun refuses the write with today's retryable `Locked`, counted (`journal.retries`). Nothing O(n) runs under the writer lock.
+- **A failure to append to the journal** after the effects are written marks the journal stale: a sequence gap. Every other process then takes R2's off-lock catch-up once. A failure never loses a write and never acknowledges one wrongly.
 
 ## 4. Module map and symbol table
 
@@ -172,8 +172,9 @@ Codec rules (`File` scope) stay in `State.file_diags`, as today. Per-node rules 
 
 | Symbol | Kind | Layout or signature | Algorithm and cost |
 |:--|:--|:--|:--|
-| `.rdm/journal` | file, **new** | header: magic, layout, `seq: u64`, and the three record directories' stats after the last rdm write (3 x 48 B `FileStat`). Then a ring of `JOURNAL_CAP = 1024` records of 96 B: `seq u64`, `kind u8`, name length u8, name (32 B, as `FileRec`), the file's `FileStat` after the write (48 B) | a write-ahead change log. Under the writer lock, append the files of one plan, then the directory stats. `pwrite` with no fsync (W3) |
+| `.rdm/journal` | file, **new** | header: magic, layout, `seq: u64`, and the three record directories' stats after the last rdm write (3 x 48 B `FileStat`). Then a ring of `JOURNAL_CAP` records of 96 B, sized by R2's rule (capacity ≥ λ × records per write × the longest off-lock pass; 8192 records, 786 KB, unless `concurrency_probe` measures otherwise; amended 2026-12-20): `seq u64`, `kind u8`, name length u8, name (32 B, as `FileRec`), the file's `FileStat` after the write (48 B) | a write-ahead change log. Under the writer lock, append the files of one plan, then the directory stats. `pwrite` with no fsync (W3) |
 | `Journal::since(seq) -> Since` | fn | `Since = Changes(Vec<(RecordKind,String)>) \| Gap` | O(c). `Gap` when the ring overran, the layout or magic differs, or the record is torn (each record carries its `seq`; a mismatch is torn) |
+| `Journal::position() -> Position` | fn, **new** (2026-12-20) | `Position { seq, dir_stats }`, read without the lock before an off-lock catch-up | O(1). R2: the tail `since(position.seq)` is applied under the lock |
 | `Journal::append(&Plan, dir_stats)` | fn | called by `Store::run` after `apply_plan`, and by `recover_locked` for redone intents | O(effects) |
 | `layout::JOURNAL_FILE` | const | `journal` | `layout.rs` owns every `.rdm` name |
 
@@ -185,8 +186,8 @@ Codec rules (`File` scope) stay in `State.file_diags`, as today. Per-node rules 
 | `Store::rollback(&mut self, Working)` | fn, **new** | replays the inverses newest first | O(t) |
 | `Store::check_scoped(&self, &Working, &Header)` | fn, **replaces** `check_whole` | header rules unchanged. For each `(file, rule)` the batch netted in, with `is_structural(rule)`: refuse unless it was present before. "Present before" = `count_now − net_added + net_removed > 0`. Root-family skip as today | O(delta log n). Provably equal to `check_whole`, because after = before − removed + added (O3 guards the implementation) |
 | `Store::read_set(&self, ops) -> BTreeSet<NodeId>` | fn, **replaces** `touched` | today's `touched()` plus, per op and from `scope_of`: siblings under the old and new parent, ancestors of the new parent, `named_roots`, targets of introduced references | O(t + k + d + r) |
-| `Store::validate_reads(&mut self, &read_set)` | fn, **new** | 1. `journal.since(last_seq)` → `entries.reread`. 2. Three directory stats against the journal header; a difference lists that directory by name only and applies new and gone names. 3. Stat each read-set file against its entry; reread what moved (the racy window as today). 4. Git stamp as today. A `Gap` falls back to the node check | O(c + read set), plus O(n) names only when someone outside rdm created or deleted a record file |
-| `refresh_for_write` | fn, **edited** | macOS: watcher poll as on other OSes, then `validate_reads`. The node check (`revalidate_nodes`) runs only for a batch that presents `expected_tree_rev`, or on a journal gap | — |
+| `Store::validate_reads(&mut self, &read_set)` | fn, **new** | 1. `journal.since(last_seq)` → `entries.reread`. 2. Three directory stats against the journal header; a difference lists that directory by name only and applies new and gone names. 3. Stat each read-set file against its entry; reread what moved (the racy window as today). 4. Git stamp as today. A `Gap` follows R2 (§3.3): the node check or stat pass runs with the lock released, then the tail is applied under it | O(c + read set), plus O(n) names only when someone outside rdm created or deleted a record file |
+| `refresh_for_write` | fn, **edited** | macOS: watcher poll as on other OSes, then `validate_reads`. The node check (`revalidate_nodes`) runs under the lock only for a batch that presents `expected_tree_rev` (E5); on a journal gap it runs with the lock released (R2) | — |
 | `plan()` | fn, **edited** | puts = `w.touched` whose node differs from the inverse's prior value, instead of a diff of every node | O(t) |
 | `write_through` | fn, **becomes** `Store::commit` | no campaign move. Patches `revisions`, `reverse`, `ops`, `file_diags` per touched record, as today, plus `Revisions` accumulators | O(t x d) |
 | `replay` | fn, **edited** | `tree_rev()` from the accumulator | O(1) |
@@ -253,7 +254,7 @@ A verifier searches for every symbol listed and expects none on the named path. 
 |:--|:--|
 | A rule's dirty-owner row is wrong, so a diagnostic goes stale | O1 compares with the reference `derive()` after every op of random sequences, merge damage included. The mutation check deletes one row at a time and expects red |
 | A directory's mtime does not move on some filesystem or OS for a create, rename or delete (NTFS directory timestamps, coarse granularity) | A probe in `change_journal` answers it on APFS, ext4 and NTFS before the design is built on it. If one fails, that OS keeps listing names on every write: O(n) names, no stats |
-| The journal and the effects disagree after a crash | The journal is appended after `apply_plan`, and `recover_locked` appends the effects it redoes. A process that died between the two leaves a sequence gap, which every other process meets as `Gap` and answers with one node check |
+| The journal and the effects disagree after a crash | The journal is appended after `apply_plan`, and `recover_locked` appends the effects it redoes. A process that died between the two leaves a sequence gap, which every other process meets as `Gap` and answers with one node check, run with the lock released (R2) |
 | Implementers add helpers instead of using the table | Symbol table, deletion lists, `hygiene.py`, and consolidation reviews `review_a` and `review_b` |
 | The op-cost guard misses a scan that neither allocates nor touches the disk | Its limit is stated in 8.1. Consolidation reviews read every loop on the write path |
 | Accumulators drift from `revs` | I4 is part of O1, checked after every op |
@@ -270,6 +271,7 @@ A verifier searches for every symbol listed and expects none on the named path. 
 | **O3: scoped equals whole** | "no write adds a defect" | integration: the same sequences, `check_whole` kept in the test as a reference | a rule missing from `is_structural`; the root-family skip |
 | **Read-set validation is exact** | agents writing concurrently on one checkout | integration with notifications suppressed (`refuse_watch`, `test-support`), two handles: one changes a read-set file, creates a phantom sibling, or writes through rdm; the other's write must refuse or see it. Also a torn and an overrun journal | validating only touched files; a journal not appended by recovery |
 | **C7: snapshot equals store; a store-free write equals a store write** | consumers of either backing | integration on random campaigns | a relation persisted wrong in LAYOUT 4 |
+| **No O(n) work under the writer lock** (2026-12-20, the concurrency model, R1 and R2) | 30 agents writing at once | the op-cost guard's two campaigns, with visits and `Fs` calls counted only while `Writer` is held; rows: a write after another writer's one-record write, after a journal overrun, after an outside create | today's `Entries::build` on a foreign change; the node check or a full stat pass run under the lock on a gap |
 
 ### 8.2 Existing guards, strengthened rather than duplicated
 
@@ -324,12 +326,16 @@ Each line is fixed before the data. Lines marked "agreed" were agreed by Eliott 
 | **C5, memory per process** | H0: peak RSS ≥ line | upper bound of peak RSS per process, 30 processes, 16k x 10 | **32 MB, agreed** (readers measured 7.6 to 10.1 MB) |
 | **C6, projection cost** | (a) H0: median > D4; (b) H0: history 1 and history 10 differ by more than ε | (a) upper bound of the median; (b) TOST on the log ratio | (a) 5 ms on Linux and the Mac, 50 ms on Windows (D4); (b) **ε = ±10 %, agreed** |
 | **C8, 30 agents with writers** | H0: reads/s < 300; any torn read | lower bound of reads/s; count of torn reads | 300/s (SQ3); 0 |
+| **C9, lock hold against size** (2026-12-20) | H0: slope ≥ 0.1 | the C1 estimator on the per-write hold, 160 to 16k × 10, 4 writers | 0.1 |
+| **C10, lock hold against writers** | H0: hold(4 writers) > (1 + δ) × hold(1 writer) | one-sided non-inferiority on the mean log ratio over runs, at 1.6k and 16k × 10 | δ by E3's rule from the phase A pilot, at most 0.25 |
+| **C11, lock capacity** | H0: any refusal, or hold p99 > the line, at λ = 30 writes/s | count of refusals over all writes; upper bound of the hold p99 over writes without `expected_tree_rev`; those (1 in 10) reported as their own class (E5) | 0; 17 ms on Linux and the Mac, 170 ms on Windows (E2) |
+| **C12, readers under writers** | H0: reads/s(4 writers) < (1 − δ) × reads/s(1 writer) | one-sided non-inferiority on the mean log ratio over runs, at 1.6k and 16k × 10 | δ by E3's rule from the phase A pilot, at most 0.10 |
 
 The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per contract: each contract is judged by its own line, and the claim is "every contract holds on every host". This is an intersection-union test, which needs no correction (Berger 1982), and every outcome is shown.
 
 ### 9.3 Known truth, protocol, n and budget
 
-- **Known truth.** Before any real run, `simulate.py` and `truth.py` plant a slope of 0.1 (H0) and 0 (the effect) for C1. They plant ratios of 1 + δ and 1 for C2(b), and ε and 0 for C6(b). Each reports the false-pass rate and power with its Monte Carlo interval. Manifests pass `study_contract.py check` with `RESULT=OK` on the simulated datasets first, then on every real one.
+- **Known truth.** Before any real run, `simulate.py` and `truth.py` plant a slope of 0.1 (H0) and 0 (the effect) for C1. They plant ratios of 1 + δ and 1 for C2(b), and ε and 0 for C6(b). `concurrency_probe` plants the same for C9 to C12. Each reports the false-pass rate and power with its Monte Carlo interval. Manifests pass `study_contract.py check` with `RESULT=OK` on the simulated datasets first, then on every real one.
 - **Protocol** (from the read-path campaign):
   - sessions, randomized cell order, `budget_k`;
   - load recorded as a covariate, with no idle gate;
@@ -337,7 +343,7 @@ The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per 
   - masters generated once and shipped.
 
   A fix after a tag starts a new dataset version on the touched platforms only.
-- **n.** Sized at `findings_baseline` from the baseline's variance per cell, by simulation at the lines above. Eliott agrees n and its source before rerun A.
+- **n.** Sized at `findings_baseline` from the baseline's variance per cell, by simulation at the lines above. Eliott agrees n and its source before rerun A. For C10 and C12 the order runs the other way: n is chosen against the budget, and the margin follows from n and the phase A engine's noise (decision 10).
 - **Budget.** `budget.py --emit` prices each version's grid per host. The matrix prints its projection and refuses above budget. A host whose projection exceeds its row goes to Eliott, priced, before it runs.
 - **Figures,** pre-specified and first rendered on the simulations:
   - slope plots against the line, per host and cell;
@@ -345,7 +351,7 @@ The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per 
   - a per-leaf progress column at each merge;
   - every outcome shown, nulls included.
 
-## 10. Eliott's decisions (approved as proposed, 2026-12-17)
+## 10. Eliott's decisions (approved as proposed 2026-12-17; amended 2026-12-20)
 
 1. **W1, keyed relations, not slots.** Maintained relations are keyed by stored ids, names and order keys, in memory and in LAYOUT 4. This replaces report 02's "ids as dense indices". Cost: about 0.7 MB more at 16k. What it buys: equality and byte identity across histories.
 2. **W2, paths computed, not stored.** Depth, path and the validated set come from an O(d) ancestor walk, so a directory move or rename has no subtree term. This replaces report 02's DRed row.
@@ -354,6 +360,14 @@ The battery spans 4 to 8 per host for each dataset. Multiplicity is handled per 
 5. **W5, revision hash.** A 256-bit modular sum unless you require chosen-collision resistance. The D3 probe measures both.
 6. **W6, merged leaf.** `campaign_index` owns the indexes and their diagnostics in one leaf, since every mutation updates both. This removes the planned `campaign_diagnostics` leaf and one level. The leaf count stays at ten, because `change_journal` is added.
 7. **The three lines:** C2 δ = 0.10; C5 32 MB per process; C6 ε = ±10 %.
+
+**Amended 2026-12-20, from [02-architecture_concurrency_model_v0.md](02-architecture_concurrency_model_v0.md) (E1 to E5):**
+
+8. **E1, the concurrency model.** R1 to R5: a write holds the lock for O(its effects + the changes since it last looked), never O(n); whole-campaign catch-up runs with the lock released and only the journal tail is applied under it; waiters are served in order; a reader's answer never waits on a write; a writer holds no whole store.
+9. **E2, the write rate.** λ = 30 writes/s at peak: hold p99 ≤ 17 ms at 16k × 10 on Linux and the Mac, 170 ms on Windows until the directory fan-out is decided (C11).
+10. **E3, the margins of C10 and C12.** As strict as the noise allows. δ is on the ratio scale. n is chosen first, against the budget; δ is then the smallest margin at which the one-sided test (α = 0.05) on the mean log ratio over runs has 80 % power when the true ratio is 1, from both arms' run-to-run spreads. Those spreads come from a pilot on the phase A engine in each `after_a` leaf (5 runs per arm, never pooled with the confirmatory runs, recorded before them). Ceilings: 0.25 (C10) and 0.10 (C12); a host over a ceiling goes to Eliott, priced. `after_b` keeps these margins. The formula is in report 02 §10.
+11. **E4, R2 in phase A.** `change_journal`, `engine_write` and `derived_views` are amended (deviation log); the instruments for C9 to C12 and probe P1 are a new leaf, `concurrency_probe`.
+12. **E5, `expected_tree_rev` on macOS.** The ruling stands. In C11's cell 1 write in 10 presents it (an assumption, open to Eliott until `concurrency_probe`'s design note); those writes count toward refusals, stay out of the hold line and are reported as their own class.
 
 ## 11. Roadmap handoff and deviation log
 
@@ -364,7 +378,7 @@ rdm-write-path/
   scaffold.md                                                     L0
   instruments/{bench_cells, oracles, analysis_truth}.md           L1
     baseline/{run_mac, run_dlb2, run_bicmsi, run_ci}.md           L2
-      phase_a/findings_baseline.md                                L3
+      phase_a/{findings_baseline, concurrency_probe}.md           L3
         build/{campaign_index, revisions, change_journal}.md      L4
           engine/engine_write.md                                  L5
             views/derived_views.md                                L6
@@ -395,6 +409,11 @@ rdm-write-path/
 | 2026-12-18 | new leaf `watch_removals` (instruments) | a long-lived macOS handle keeps listing nodes whose files were removed: FSEvents reports no removal for a name published by hard link, and `classify` drops the directory event it does deliver. The fix lands before the baseline | found by the bench_cells verifier behind a bench workaround; it predates this campaign and exposes every consumer, and the fix touches the publish step the baseline measures. The bench workaround is removed when bench_cells merges after it | coordinator, on the verifier's reproduction |
 | 2026-12-18 | every phase A leaf (rule) | each leaf places a visit site (`visit` or `visit_n(kind, n)`, test-support only) on every loop, scan, clone or positional insert over the containers it owns; its verifier checks that no such walk is uncounted. `revisions` owns the sites in `rev.rs` | the oracles verifier showed that the keystone counts only what has a site: a non-allocating recount, a per-entry hash or a Vec memmove would pass Green. A container newtype was rejected as invasive across every leaf's files; the C1 slope is the second line | coordinator, on the oracles verifier's report |
 | 2026-12-18 | `scaffold` | the new spans' `EXPECTED` rows are added by the leaf that adds each site, not frozen at the scaffold; the scaffold added only the four `snapshot.*` rows | `span_sites` requires a site for every row, so a row cannot precede its code | scaffold implementer, accepted |
+| 2026-12-20 | new leaf `concurrency_probe` (L3, beside `findings_baseline`; roadmap amendment A1) | a per-write lock-hold and wait series from the writer processes; a cell offering 30 writes/s; C9 to C12 in the battery with their known truth; a first margin estimate per n for C10 and C12 (the binding margins come from each `after_a` pilot, E3); the "no O(n) work under the writer lock" guard's first row; probe P1 on three hosts | the concurrency model: no instrument measured hold, wait or refusals, and the baseline cannot say why the Mac fails at 1.6k or what Windows' 261 to 284 s overrun is. P1 runs on today's engine, so its answer reaches the level that builds the journal | Eliott (E3, E4) |
+| 2026-12-20 | `change_journal` | `JOURNAL_CAP` sized by R2's rule (8192 unless P1 says otherwise); `Journal::position`; a guard that a position recorded before N < cap appends still yields the exact tail | the concurrency model, G3: at 2 or more records per write the 1024-record ring wraps in at most 17 s at 30 writes/s | Eliott (E4) |
+| 2026-12-20 | `engine_write` | `validate_reads` no longer falls back under the lock: on `Gap` it releases, catches up off the lock (today's node check or stat pass, then `rebuild_if_stale`), queues, retakes and applies the tail; one repeat on a second overrun, then `Locked`, counted. Writes R1 to R5 into `lock.rs`'s module doc (doc only). Adds the guard's overrun and outside-create rows, green at its merge | the concurrency model, G2 and E1 | Eliott (E1, E4) |
+| 2026-12-20 | `derived_views` | `State::apply` and the counted unknown-change fallback run with the writer lock released; `Entries::build` never runs under `Writer`. Flips the guard's "after another writer's write" row | the concurrency model, G1 | Eliott (E4) |
+| 2026-12-20 | `after_a_*` | a first step runs a pilot (1-writer and 4-writer cells at 1.6k and 16k × 10, 5 runs each) and fixes the host's C10 and C12 margins by E3's rule before the confirmatory runs; `after_b_*` keep them | E3 asks for margins at the noise floor, and only the phase A engine's noise says where that is | Eliott (E3) |
 
 ## Evidence
 

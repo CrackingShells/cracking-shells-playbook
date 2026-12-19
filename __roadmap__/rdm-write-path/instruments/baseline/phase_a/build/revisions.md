@@ -2,7 +2,7 @@
 
 **Goal**: `tree_rev` and every `subtree_rev` are read in O(1) from multiset-hash accumulators updated in O(d) per change.
 **Pre-conditions**:
-- [ ] `../findings_baseline.md` is `done`
+- [ ] `../findings_baseline.md` and `../concurrency_probe.md` are `done`
 **Success Gates**:
 - ⬜ [run] `cargo test --workspace --locked`, `cargo test --workspace --features rdm-engine/profile --locked` and `cargo +1.88 check --workspace --locked` pass
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py revisions --base feat/rdm-write-path` passes

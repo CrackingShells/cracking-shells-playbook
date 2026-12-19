@@ -14,8 +14,8 @@
 # coordinator. `scaffold` is level 0: it is the base every other level builds on. `shared` is
 # exempt from the disjointness check: the coordinator resolves its conflicts at rebase.
 #
-# The `[history.*]` entries at the end are the rdm-read-path campaign's, kept for the record.
-# Nothing reads them.
+# The `[history.*]` entries at the end are this campaign's merged integration fixes and the
+# rdm-read-path campaign's, kept for the record. Nothing reads them.
 
 [campaign]
 base = "feat/rdm-write-path"
@@ -204,6 +204,7 @@ globs = [
     "crates/rdm-engine/tests/read_set.rs",
     "crates/rdm-engine/tests/oracles.rs",
     "crates/rdm-engine/tests/op_cost.rs",
+    "crates/rdm-engine/src/lock.rs",
     "__reports__/rdm_write_path/leaves/engine_write/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]
@@ -214,6 +215,7 @@ level = 6
 globs = [
     "crates/rdm-engine/src/cache.rs",
     "crates/rdm-engine/src/store.rs",
+    "crates/rdm-engine/tests/op_cost.rs",
     "__reports__/rdm_write_path/leaves/derived_views/**",
 ]
 
@@ -379,7 +381,43 @@ globs = [
     "__reports__/rdm_write_path/leaves/knowledge_transfer/**",
 ]
 
-[owner.refusal_fix]
+[owner.concurrency_probe]
+kind = "leaf"
+# Amendment A1 (2026-12-20): the lock-hold series, the cells and known truth of C9 to C12, the first row
+# of the guard "no O(n) work under the writer lock", and probe P1. Level 3, beside findings_baseline.
+level = 3
+shared = ["crates/rdm-bench/study/dictionary.json"]
+globs = [
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/src/csv.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/cost_table.csv",
+    "crates/rdm-bench/study/grids/write_path*.csv",
+    "crates/rdm-bench/study/planted.json",
+    "crates/rdm-bench/study/check_coverage.py",
+    "crates/rdm-bench/study/data/dictionary.concurrency.json",
+    "crates/rdm-bench/study/data/write_path/probe_p1/**",
+    "crates/rdm-bench/analysis/rdm_analysis/battery.py",
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/analysis/rdm_analysis/truth.py",
+    "crates/rdm-bench/analysis/rdm_analysis/sizing.py",
+    "crates/rdm-bench/analysis/tests/test_battery.py",
+    "crates/rdm-bench/analysis/tests/test_simulate.py",
+    "crates/rdm-bench/analysis/tests/test_truth.py",
+    "crates/rdm-bench/analysis/tests/test_write_truth.py",
+    "crates/rdm-bench/analysis/tests/test_sizing.py",
+    "crates/rdm-engine/src/lock.rs",
+    "crates/rdm-engine/tests/op_cost.rs",
+    "__reports__/rdm_write_path/leaves/concurrency_probe/**",
+]
+
+# --- history: merged integration fixes of this campaign, not checked ---------------------------------
+# Retired 2026-12-20 (amendment A1): they are merged, and their globs at levels 3 to 5 would block the leaves
+# that now own those files.
+
+[history.refusal_fix]
 kind = "leaf"
 # Integration fix (2026-12-18): O2 found a refused batch that left files on disk; the cause was in
 # op_create, ahead of the engine_write leaf that later rewrites the refusal path. Integrated after
@@ -390,7 +428,7 @@ globs = [
     "crates/rdm-engine/tests/oracles.proptest-regressions",
 ]
 
-[owner.analysis_fix]
+[history.analysis_fix]
 kind = "leaf"
 # Integration fix (2026-12-18): bench_cells appended write cells to the study grid without planted
 # values, which turned the analysis suite red; no gate ran it until hygiene's `analysis` check.
@@ -402,7 +440,7 @@ globs = [
     "crates/rdm-bench/study/planted.json",
 ]
 
-[owner.bench_fix]
+[history.bench_fix]
 kind = "leaf"
 # Integration fix (2026-12-18): the baseline showed phantom writes, a window that could not fail and
 # writers whose deaths went unseen in the concurrency cells; bench_fix repairs the harness and
@@ -429,7 +467,7 @@ globs = [
     "__reports__/rdm_write_path/leaves/bench_fix/**",
 ]
 
-[owner.baseline_close]
+[history.baseline_close]
 kind = "leaf"
 # Integration fix (2026-12-18): the baselines' gates on the Mac and dlb2 could not all pass. The v2 data
 # could not be loaded or contract-checked, and the CI write grid had no price. baseline_close fixes the
@@ -449,7 +487,7 @@ globs = [
     "__reports__/rdm_write_path/leaves/baseline_close/**",
 ]
 
-[owner.windows_profile]
+[history.windows_profile]
 kind = "leaf"
 # Integration fix (2026-12-19): hosted Windows could not run the write grid at a reasonable cost (Eliott,
 # 2026-12-18: optimize on bic-msi first). windows_profile takes the Windows write baseline, profiles where

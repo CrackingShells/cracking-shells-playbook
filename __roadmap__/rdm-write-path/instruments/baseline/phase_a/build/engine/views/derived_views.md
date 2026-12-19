@@ -12,13 +12,14 @@
 - ⬜ [run] The guards of R01 §8.2 listed as unchanged pass unmodified
 - ⬜ [run] `cached_read_equals_cold_read` passes unmodified and now exercises `State::apply`; it went red against a mutant that skips the reverse-index delta
 - ⬜ [run] The op-cost row "read after one outside change" is `Green`
-- ⬜ [static] `Entries::build` is called only by `Store::open` and by the counted unknown-change fallback
-**References**: [R01 §4.6](../../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — `Entries::changes`, `State::apply`, `State::marks`, `Store::diagnostics`; `crates/rdm-engine/src/cache.rs`, `crates/rdm-engine/src/store.rs`
+- ⬜ [static] `Entries::build` is called only by `Store::open` and by the counted unknown-change fallback, and never while `Writer` is held (A1, R1 of R06)
+- ⬜ [run] The guard "no O(n) work under the writer lock" has every row `Green`: "write after another writer's write" flipped here, seen red against a mutant that calls `Entries::build` in `rebuild_if_stale`
+**References**: [R01 §4.6](../../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — `Entries::changes`, `State::apply`, `State::marks`, `Store::diagnostics`; [R06 §5, §6](../../../../../../../../__reports__/rdm_write_path/02-architecture_concurrency_model_v0.md) — R1, R2, gap G1 (amended 2026-12-20, A1); `crates/rdm-engine/src/cache.rs`, `crates/rdm-engine/src/store.rs`
 
 ## Step 1: One apply path
 **Goal**: Reads and writes patch `State` through `State::apply`.
 **Implementation Logic**:
-`Entries::changes` collects the records `walk`, `reread` and the journal catch-up saw `New` or `Gone`. Extract `State::apply` from `Store::commit`'s per-record patching, adding `Campaign::insert` or `remove`; `commit` calls it, leaving no copy behind. `rebuild_if_stale` calls `State::apply(entries.changes())`; `Entries::build` stays for `Store::open` and a counted fallback when the change set is unknown. Add `refresh.apply`.
+`Entries::changes` collects the records `walk`, `reread` and the journal catch-up saw `New` or `Gone`. Extract `State::apply` from `Store::commit`'s per-record patching, adding `Campaign::insert` or `remove`; `commit` calls it, leaving no copy behind. `rebuild_if_stale` calls `State::apply(entries.changes())`; `Entries::build` stays for `Store::open` and a counted fallback when the change set is unknown, and that fallback runs with the writer lock released, inside `engine_write`'s R2 loop (amended 2026-12-20). Flip the guard's last row. Add `refresh.apply`.
 **Deliverables**: `crates/rdm-engine/src/cache.rs`: fn `Entries::changes`, `rebuild_if_stale`; `crates/rdm-engine/src/store.rs`: fn `State::apply`; `Store::commit` calling it
 **Consistency Checks**: `cargo test -p rdm-engine --test cache --locked` (expected: PASS)
 **Commit**: `perf(rdm-engine): apply outside changes instead of rebuilding`

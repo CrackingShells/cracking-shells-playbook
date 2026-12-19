@@ -8,7 +8,7 @@ reviewer against the code and the data on 2026-12-20; its corrections are folded
 `../rdm_read_path_efficiency/10-architecture_concurrency_model_v0.md`, and it amends
 [01-design_write_path_v0.md](01-design_write_path_v0.md) where that design breaks a rule below. Date: 2026-12-20.
 
-decision-required: E1 to E5, section 10.
+Decided by Eliott on 2026-12-20: E1 to E5, section 10.
 
 ## What it means for the next step
 
@@ -186,11 +186,11 @@ has no 160-node write measured.
 
 ## 6. Design 01 against the rules
 
-| rule | what design 01 does | gap | proposed change (owner) |
+| rule | what design 01 does | gap | change (owner; decided by E4 and E5) |
 |:--|:--|:--|:--|
 | R1 | the journal catch-up (O(c)), the undo log in place of the clone, `check_scoped`, the commit by delta, `tree_rev` from the accumulator | **G1.** `Entries::build` "remains only for `Store::open` and when the change set is unknown (verification gap), counted", which would be under the lock in a write. **G2.** A journal gap or overrun falls back to the node check (macOS) or a full stat pass, under the lock: 146 ms on the Mac, and tens of seconds at Windows' large-directory stat cost | both go through R2: release, catch up off the lock, retake, apply the tail (`change_journal` for the fallback, `derived_views` for the off-lock apply, `engine_write` for the retake loop) |
 | R2 | absent: every catch-up is under the lock | **G3.** `JOURNAL_CAP = 1024` records, one per file written, at least 2 per write. A quiet agent finds the ring overrun after at most 17 s at 30 writes/s, 2.8 min at 3/s. So an overrun is the *common* case for an agent that writes now and then | the ring stays (bounded memory), and an overrun follows R2, so it costs that agent its own time, not everyone's hold. Size the ring by R2's rule: at 30 writes/s, 3 records each and a 51 s Windows verification pass, about 4 600 records (8 192 records of 96 B is 786 KB) (`change_journal`) |
-| R1, macOS | `expected_tree_rev` keeps the node check, opt-in (Eliott, 2026-12-17); design 01 states its O(n) cost | **G4**, a cost to budget rather than a gap: 146 ms at 16k on the Mac for each such write | keep the ruling and count it against the hold line, or move it off the lock (E5) |
+| R1, macOS | `expected_tree_rev` keeps the node check, opt-in (Eliott, 2026-12-17); design 01 states its O(n) cost | **G4**, a cost to budget rather than a gap: 146 ms at 16k on the Mac for each such write | the ruling stands (E5): such a write keeps the node check under the lock; its hold is reported as its own class, outside C11's line |
 | R3 | `fair_lock` in phase B | none: bench_fix showed fairness is second-order until holds are short | unchanged |
 | R4 | unchanged | none | — |
 | R5 | `storefree_write` in phase B | none | unchanged |
@@ -205,14 +205,14 @@ writer that failed.
 
 ## 7. Contracts added to the battery
 
-Each line is fixed before the data. A line marked "to agree" needs Eliott's number (E3).
+Each line is fixed before the data. The margins of C10 and C12 follow E3: a fixed rule applied to a pilot on the phase A engine before the confirmatory runs, under a ceiling.
 
 | contract | question | test | line |
 |:--|:--|:--|:--|
 | **C9, hold against size** | does the lock hold of an accepted write grow with the campaign? | the C1 slope estimator on the hold, 160 to 16k × 10, per host, 4 writers | upper bound of the slope < 0.1 |
-| **C10, hold against writers** | does a write hold the lock longer when others write? | non-inferiority of the hold with 4 writers against 1 writer, log ratio | δ to agree (proposed 0.25) |
-| **C11, capacity** | does the lock carry the agreed write rate without refusals? | at the agreed λ (E2), refused writes, and the upper bound of the 99th-percentile hold against ρ_max ÷ λ | 0 refused; hold p99 ≤ the capacity line |
-| **C12, readers under writers** | do writers cost readers their rate? | non-inferiority of reads/s with 4 writers against 1 writer, per host | δ to agree (proposed 0.10) |
+| **C10, hold against writers** | does a write hold the lock longer when others write? | non-inferiority of the hold with 4 writers against 1 writer, mean log ratio over runs, at 1.6k and 16k × 10 | hold ratio ≤ 1 + δ; δ per host by E3's rule, at most 0.25 |
+| **C11, capacity** | does the lock carry the agreed write rate without refusals? | at λ = 30/s (E2), refused writes, and the upper bound of the 99th-percentile hold against ρ_max ÷ λ; the 1 write in 10 that presents `expected_tree_rev` counts toward refusals and is reported as its own class, outside the hold line (E5) | 0 refused; hold p99 ≤ 17 ms (Linux, Mac), 170 ms (Windows) |
+| **C12, readers under writers** | do writers cost readers their rate? | non-inferiority of reads/s with 4 writers against 1 writer, mean log ratio over runs, at 1.6k and 16k × 10 | reads/s ratio ≥ 1 − δ; δ per host by E3's rule, at most 0.10 |
 
 C10 and C12 carry the same intersection-union reading as the rest of the battery: each holds on each host, so
 no multiplicity correction. Holds need a per-write series that the harness does not record today (section 9).
@@ -231,44 +231,65 @@ The keystone guard of design 01 stays and runs its one-writer case; the two guar
 cases rather than a second copy of it.
 
 **Probe P1** (answer recorded, code deleted): where do the Windows overrun and the readers' loss come from?
-- **Setup:** a `lock-trace` and profile build; `conc_procs_p30_w4` at 1.6k and 16k on bic-msi, and once on
-  the Mac and dlb2.
+- **Setup:** a `lock-trace` and profile build; the 4-writer and 1-writer cells (`conc_procs_p30_w4`,
+  `conc_procs_p30_w1`) at 1.6k and 16k × 10, 3 runs each, on the Mac, dlb2 and bic-msi.
 - **What it records:** per write, the hold, `entries.revalidate` time and the path that ran it (watcher
   report, node check after a gap, `verify_all` with `verify_pending` and the git stamp), and `entries.build`.
   On the reader side: patch misses, builder rebuilds, builds dropped at `Swap`, and the CPU of each role.
 - **The decision it feeds:** whether a watcher gap must also go through R2 in phase A, and what the Mac's
   1.6k failure and Windows' overrun are. It also tells whether C12 needs reader-side work beyond R1.
-- **Cost:** about 40 min of bic-msi time and 15 on each of the other hosts. It joins `findings_baseline`.
+- **Cost:** the 4-writer cells once were estimated at about 40 min of bic-msi time and 15 on each of the other
+  hosts; `budget.py` prices the whole P1 grid. It is a step of `concurrency_probe` (E4).
 
-## 9. Effect on the roadmap (proposed, for E4)
+## 9. Effect on the roadmap (decided by E4; roadmap amendment A1)
 
 | where | change |
 |:--|:--|
 | `change_journal` | an overrun or gap returns "catch up off the lock" rather than running the fallback in place; the ring is sized by R2's rule |
 | `derived_views` | `State::apply` runs with the lock released for a large or unknown change set, from a recorded journal position; `Entries::build` never runs under `Writer` |
 | `engine_write` | the retake loop of R2 (record the position, catch up off the lock, queue, take, apply the tail, validate the read set, commit; one repeat on an overrun, then `Locked`); the `expected_tree_rev` cost per E5 |
-| `oracles` (done) | the two guards above, added by `engine_write` and `derived_views` against their own code, since `oracles` has merged |
-| the harness | a per-write hold series from the writer processes, the 20-line span hook bench_fix probed, kept this time. This changes the harness, so it lands before the phase A reruns, which start a new run version anyway |
-| `findings_baseline` | section 3's table, probe P1, and the capacity arithmetic |
+| `oracles` (done) | it has merged, so the guard "no O(n) work under the writer lock" grows by rows: "write after another writer's one-record write" (the first guard above) added `Red` by `concurrency_probe`, the overrun and outside-create rows added `Green` by `engine_write`, the first row flipped by `derived_views` |
+| the harness | a per-write wait, hold and outcome series from the writer processes, the cells C9 to C12 need, and their known truth: `concurrency_probe`, before the journal level. It changes the harness, which the phase A reruns version anyway |
+| `findings_baseline` | section 3's table and n; probe P1 and the capacity arithmetic go to `concurrency_probe` |
+| `after_a_*` | a pilot on the phase A engine fixes each host's margins for C10 and C12 before the confirmatory runs (E3) |
 | `findings_a`, `findings_report` | C9 to C12 judged per host |
 | `fair_lock` | unchanged; it stays after phase A |
 
-## 10. Eliott decides
+## 10. Eliott's decisions (2026-12-20)
 
-1. **E1, the model.** Adopt R1 to R5 as the write path's concurrency model, kept in `lock.rs`'s module doc
-   beside the read side's table.
-2. **E2, the write rate.** The rate the lock must carry. Proposed: 30 agents at 1 write/s each at peak
-   (λ = 30/s), so a hold p99 ≤ 17 ms at 16k × 10 on Linux and the Mac. Windows' line follows D4's
-   precedent (ten times: 170 ms) until the directory fan-out is decided.
-3. **E3, the lines.** δ for C10 (proposed 0.25) and C12 (proposed 0.10).
-4. **E4, R2 in phase A.** Amend `change_journal`, `derived_views` and `engine_write` as in section 9.
-   Recommended: yes. Without it, design 01's two fallbacks keep the failure for every quiet agent and every
-   outside change.
-5. **E5, `expected_tree_rev` on macOS.** Either keep the node check under the lock as ruled, and count its
-   146 ms against the hold line for the writes that ask for it; or run it off the lock and check only the
-   three directory stats and the journal tail under it. That second option is no longer exact against a hand
-   edit of an existing file made during the gap. Recommended: keep the ruling. Few writes ask for it, and C11
-   will show its cost.
+1. **E1, the model: adopted.** R1 to R5 are the write path's concurrency model. `engine_write` writes them into
+   `lock.rs`'s module doc beside the read side's table.
+2. **E2, the write rate: adopted as proposed.** λ = 30 writes/s at peak (30 agents at 1 write/s each), so the
+   99th-percentile hold is at most 17 ms at 16k × 10 on Linux and the Mac, and 170 ms on Windows (D4's ten
+   times) until the directory fan-out is decided.
+3. **E3, the margins: as strict as the noise allows.** Eliott's words: the proposed margins "are a start
+   because I don't know what to expect", and the wish is "to be as strict as possible with 'within noise' the
+   target". The rule that follows:
+   - δ is a margin on the ratio scale: C10 holds when hold(4 writers) ÷ hold(1 writer) ≤ 1 + δ, C12 when
+     reads/s(4 writers) ÷ reads/s(1 writer) ≥ 1 − δ. The test is one-sided (α = 0.05) on the mean log ratio
+     over runs, the unit of replication, per host and per size (1.6k and 16k × 10);
+   - n comes first, chosen against the budget at `findings_baseline`. δ follows from it: the smallest margin
+     at which the test has 80 % power when the true ratio is 1. With s₄ and s₁ the run-to-run standard
+     deviations of the log values of each arm and SE = √(s₄²/n + s₁²/n), δ = exp((t₀.₉₅ + t₀.₈₀) · SE) − 1
+     for C10 and δ = 1 − exp(−(t₀.₉₅ + t₀.₈₀) · SE) for C12, at Welch's degrees of freedom computed from the pilot's s₄ and s₁ at the confirmatory n;
+   - the spreads come from the engine being judged. Today's hold lasts seconds and grows with n, so its noise
+     says nothing about a hold of milliseconds. Each `after_a` leaf first runs a pilot of 5 runs per arm,
+     labelled exploratory and never pooled with the confirmatory runs. It computes δ from the point estimates
+     of s₄ and s₁, the strictest choice: the risk is power under 80 %, so an inconclusive result, never a
+     false pass. It also reports the power at the upper 80 % bound of the spreads, and records δ and its
+     source in the evolution log before its first confirmatory run. `after_b` keeps the margins of `after_a`;
+   - 0.25 (C10) and 0.10 (C12) are ceilings, not targets. A host whose δ exceeds a ceiling stops before its
+     confirmatory runs and goes to Eliott, priced: more runs, a quieter cell, or a wider margin, his choice;
+   - `concurrency_probe` gives a first estimate from today's engine (P1 and `baseline_v2`) so that n is priced
+     knowing roughly what margin it buys. That estimate never sets the margin.
+4. **E4, R2 in phase A: adopted.** Section 9's amendments apply to `change_journal`, `engine_write` and
+   `derived_views`. The harness work, the C9 to C12 battery and probe P1 go to a new instrument leaf,
+   `concurrency_probe`, beside `findings_baseline` (amendment A1 of the roadmap).
+5. **E5, `expected_tree_rev` on macOS: the ruling stands.** A write that presents it keeps the node check
+   under the lock (146 ms at 16k on the Mac). In C11's 30 writes/s cell, 1 write in 10 presents it, an
+   assumption of the coordinator's that Eliott can change until `concurrency_probe`'s design note. Those writes
+   count toward refusals, stay out of the 17 ms line (which they could never meet on the Mac), and are reported
+   with their own hold p99 and wait, so their cost is visible and not averaged away.
 
 The allocator and the directory fan-out are judged after C9 to C12 are measured: they shorten what remains
 under the lock and do not change what is there.

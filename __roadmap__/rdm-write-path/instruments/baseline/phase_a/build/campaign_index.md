@@ -2,7 +2,7 @@
 
 **Goal**: `Campaign` maintains every derived relation and its structural diagnostics per mutation, in O(log n + k + d + r), with no `derive()`.
 **Pre-conditions**:
-- [ ] `../findings_baseline.md` is `done`
+- [ ] `../findings_baseline.md` and `../concurrency_probe.md` are `done`
 **Success Gates**:
 - ⬜ [run] `cargo test --workspace --locked`, `cargo test --workspace --features rdm-engine/profile --locked` and `cargo +1.88 check --workspace --locked` pass
 - ⬜ [run] `uv run crates/rdm-bench/study/hygiene.py campaign_index --base feat/rdm-write-path` passes

@@ -7,7 +7,7 @@ Depth 4. The three phase A leaves that touch disjoint files thanks to the scaffo
 The campaign, its revisions and the journal are maintained per change.
 
 ## Pre-conditions
-- [ ] `findings_baseline.md` is `done`
+- [ ] `findings_baseline.md` and `concurrency_probe.md` are `done`
 
 ## Success Gates
 - ⬜ The three leaves are `done`
