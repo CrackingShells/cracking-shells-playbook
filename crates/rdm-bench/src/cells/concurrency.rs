@@ -1720,11 +1720,12 @@ fn schedule_of(per_s: u32, seconds: usize) -> (usize, Duration, Duration) {
 fn probe_line(line: &str) {
     use std::io::Write as _;
     if let Some(path) = std::env::var_os("RDM_BENCH_PROBE_LOG") {
+        // One write call, so that lines of several processes do not mix.
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-            .and_then(|mut f| writeln!(f, "{line}"));
+            .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
     }
 }
 
@@ -1748,9 +1749,18 @@ fn probe_cpu_ns() -> (u64, u64) {
 
 /// PROBE P1: what the profiler counted since the last call, one line: `span w seq outcome name:hits:inclusive_ns ...`.
 #[cfg(feature = "profile")]
-fn probe_spans(who: &str, seq: u64, outcome: &str) {
+fn probe_spans(who: &str, seq: u64, outcome: &str, fs: [u64; 8]) {
     let taken = stichotrope::take();
     let mut line = format!("span w={who} seq={seq} outcome={outcome}");
+    for (name, calls, extra) in [
+        ("fs.stat", fs[0], fs[1]),
+        ("fs.list_dir", fs[2], fs[3]),
+        ("fs.read", fs[4], fs[5]),
+        ("fs.write_new", fs[6], 0),
+        ("fs.rename", fs[7], 0),
+    ] {
+        line.push_str(&format!(" {name}:{calls}:{extra}"));
+    }
     for b in &taken.blocks {
         line.push_str(&format!(" {}:{}:{}", b.name, b.hits, b.inclusive_ns));
     }
@@ -1825,7 +1835,9 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             write_loop_at(origin + phase, slots, period, |tick| {
                 let asked = Instant::now();
+                let fs_before = writing.fs.snapshot();
                 let result = writer_fault(index, tick, writing.once(index, tick));
+                let fs_after = writing.fs.snapshot();
                 let ask_ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 let times = rdm_engine::lock::take_writer_times();
                 #[cfg(feature = "profile")]
@@ -1837,6 +1849,16 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
                         Ok(true) => "accepted",
                         Err(_) => "refused_or_error",
                     },
+                    [
+                        fs_after.stat.calls - fs_before.stat.calls,
+                        fs_after.stat.ns - fs_before.stat.ns,
+                        fs_after.list_dir.calls - fs_before.list_dir.calls,
+                        fs_after.list_dir.items - fs_before.list_dir.items,
+                        fs_after.read.calls - fs_before.read.calls,
+                        fs_after.read.ns - fs_before.read.ns,
+                        fs_after.write_new.calls - fs_before.write_new.calls,
+                        fs_after.rename.calls - fs_before.rename.calls,
+                    ],
                 );
                 let outcome = match &result {
                     Ok(false) => return Ok(None),
