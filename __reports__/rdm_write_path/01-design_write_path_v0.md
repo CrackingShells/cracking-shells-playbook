@@ -439,6 +439,7 @@ rdm-write-path/
 | 2026-12-20 | `engine_write` → `derived_views` | `validate_reads` rereads the read set by digest (`reread_nodes`) instead of stat-then-reread | `Entries` keeps no per-file stat; a digest is at least as exact; cost measured per OS (`run.validate_reads`) and tightened by `derived_views` if it shows | coordinator |
 | 2026-12-20 | `engine_write` | a watcher `lost` event and a git move are `Gap`s and go through R2's off-lock catch-up and retake, not the node check under the lock | R1: nothing O(n) under the writer lock; the retake loop exists, so the two causes reuse it | coordinator |
 | 2026-12-20 | `engine_write` (in `derived_views`' `cache.rs`) | `Entries::poll_gap(&mut self, root) -> bool`: the watcher poll and `GitStamp::moved()` without the node check; a git move sets `verify_pending`; `revalidate_notified` becomes `poll_gap` then the node check | the O(1) detection lives in private fields of `Entries`; one function lets the two causes go through R2 | coordinator |
+| 2026-12-20 | `engine_write` → `derived_views` | `VisitKind::Shift` counts the cache tables' sorted-insert memmove; op-cost rows assert State and Campaign constant (`Green`, engine_write) and Shift constant (`Red` until `derived_views`) | the create row's 323 visits at 160 were `sync_kind`'s node loop (engine_write's) plus `Table::put`'s memmove (derived_views'); a row turned `Green` while still growing would hide the second | coordinator |
 
 ## Evidence
 
