@@ -916,7 +916,7 @@ def _concurrency_writes(planted, runs, rng):
             # the p99 of a log-normal is median x exp(2.3263 sigma): the median that puts the plain writes' p99 where it is planted
             median = spec["c11_p99_of_line"] * line / np.exp(2.3263 * sigma)
             per_s = 30.0 / procs
-            n_each = int(round(per_s * planted["throughput"]["window_s"]))
+            n_each = round(per_s * planted["throughput"]["window_s"])
             first_of_cell = host not in planted_refusals
             planted_refusals.add(host)
         else:
@@ -924,7 +924,7 @@ def _concurrency_writes(planted, runs, rng):
             procs = 4 if path.endswith("_w4") else 1
             median = spec["hold_ns"] * factor * (files / planted["ref_files"]) ** spec["c9_slope"] * (spec["c10_ratio"] if procs == 4 else 1.0) * run_effect
             per_s = CONC_WRITES_PER_S_EACH
-            n_each = int(round(per_s * planted["throughput"]["window_s"]))
+            n_each = round(per_s * planted["throughput"]["window_s"])
         for w in range(procs):
             phase = rng.integers(0, int(1e9 / per_s))
             seq = np.arange(n_each)

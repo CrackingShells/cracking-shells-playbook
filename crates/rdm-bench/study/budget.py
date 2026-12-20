@@ -689,6 +689,8 @@ def write_path_ci_grid(host, args):
 # many writer processes as the memory and the leaves allow, no reader (R06 section 7).
 CONC_ONE_WRITER = "conc_procs_p27_wp1"
 CONC_CAPACITY = "conc_procs_c11_r30"
+# Probe P1 ran at harness 2dde6a1c, where the one-writer arm had 29 readers and this name; its grid names the cell as it ran, so it reproduces the committed data.
+PROBE_P1_ONE_WRITER = "conc_procs_p30_wp1"
 CONC_HOLD_SIZES = (160, 500, 1600, 5000, 16000)   # C9: the hold against size
 CONC_RATIO_SIZES = (1600, 16000)                  # C10 and C12: four writers against one
 
@@ -697,8 +699,8 @@ def write_path_concurrency_grid(host, args):
     history 10, n runs as the battery."""
     rows = []
     def add(path, n):
-        rows.append(dict(host=host, nodes=str(n), history="10", path=path, build_profile="off", runs=args.battery_runs, role="battery",
-                         read_setting=ANY_SETTING, drift_control="0"))
+        rows.append({"host": host, "nodes": str(n), "history": "10", "path": path, "build_profile": "off", "runs": args.battery_runs,
+                     "role": "battery", "read_setting": ANY_SETTING, "drift_control": "0"})
     for n in CONC_HOLD_SIZES:
         add(WRITE_PATH_CONC, n)
     for n in CONC_RATIO_SIZES:
@@ -711,9 +713,9 @@ def write_path_probe_p1_grid(host, args):
     Windows overrun it explains is a 16k question, so bic-msi runs 16k too (a deviation from its 1.6k probe cap)."""
     rows = []
     for n in CONC_RATIO_SIZES:
-        for p in (CONC_ONE_WRITER, WRITE_PATH_CONC):
-            rows.append(dict(host=host, nodes=str(n), history="10", path=p, build_profile="on", runs=args.probe_runs, role="probe_p1",
-                             read_setting=ANY_SETTING, drift_control="0"))
+        for p in (PROBE_P1_ONE_WRITER, WRITE_PATH_CONC):
+            rows.append({"host": host, "nodes": str(n), "history": "10", "path": p, "build_profile": "on", "runs": args.probe_runs,
+                         "role": "probe_p1", "read_setting": ANY_SETTING, "drift_control": "0"})
     return rows
 
 GRIDS = {"write_leaf_probe": write_leaf_probe_grid, "write_path": write_path_grid, "write_path_ci": write_path_ci_grid,

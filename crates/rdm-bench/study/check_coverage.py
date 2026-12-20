@@ -52,6 +52,10 @@ import csv
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The one parser of a window cell's writer count (`_wN`, `_wpN`, `_rN`) is the budget's.
+from budget import writer_procs
+
 STUDY = Path(__file__).resolve().parent
 
 # Host -> the column of runs.csv that records its load: a kept row must have it.
@@ -158,9 +162,7 @@ def writes_problems(mine, writes_rows):
         elif row["outcome"] == "refused" and row["takes"] != "0":
             problems.append(f"a refused write of {row['run_id']} says it took the lock {row['takes']} times")
     for row in mine:
-        _, _, tail = row["path"].rpartition("_w")
-        has_writer_process = row["path"].startswith("conc_procs_") and (
-            (tail.isdigit() and int(tail) >= 2) or tail.startswith("p") or row["path"].endswith("_r30"))
+        has_writer_process = writer_procs(row["path"]) > 0
         if row["excluded"] == "0" and has_writer_process and row["run_id"] not in by_run:
             problems.append(f"no row of writes.csv for the writer processes of {row['path']} {row['run_id']}")
     return problems

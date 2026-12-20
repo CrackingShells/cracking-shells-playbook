@@ -1143,8 +1143,9 @@ def test_a_zero_median_is_an_inconclusive_row_with_a_note_not_a_crash():
 # --- C9 to C12: the lock hold, the capacity and the readers under writers -------------------------
 # A confirm is marked `# confirm` and culled before the commit; the guards below each name the bug they were seen red against.
 
-import numpy as np  # noqa: E402
-from rdm_analysis import simulate  # noqa: E402
+import numpy as np
+
+from rdm_analysis import simulate
 
 CONC_MARGINS = {(c, h): d for h in simulate.WRITE_HOSTS for c, d in (("C10", 0.20), ("C12", 0.08))}
 
@@ -1186,7 +1187,7 @@ def test_a_ratio_with_fewer_than_three_runs_an_arm_is_inconclusive():
 
 
 def test_a_host_with_no_recorded_margin_has_inconclusive_c10_and_c12_and_c9_and_c11_still_judged():
-    ds, writes = conc_dataset("sim_conc_effect")
+    ds, _ = conc_dataset("sim_conc_effect")
     result = battery.judge_concurrency(ds, margins={}, B=200)
     assert outcomes_of(result, "C10") == {battery.Outcome.INCONCLUSIVE}
     assert outcomes_of(result, "C12") == {battery.Outcome.INCONCLUSIVE}
@@ -1195,7 +1196,7 @@ def test_a_host_with_no_recorded_margin_has_inconclusive_c10_and_c12_and_c9_and_
 
 
 def test_a_margin_above_its_ceiling_is_not_judged_it_goes_to_the_owner():
-    ds, writes = conc_dataset("sim_conc_effect")
+    ds, _ = conc_dataset("sim_conc_effect")
     margins = {("C10", "mac"): battery.C10_CEILING + 0.01, ("C12", "mac"): battery.C12_CEILING + 0.01}
     result = battery.judge_concurrency(ds, margins=margins, B=200)
     assert outcomes_of(result, "C10") == {battery.Outcome.INCONCLUSIVE}
@@ -1203,14 +1204,14 @@ def test_a_margin_above_its_ceiling_is_not_judged_it_goes_to_the_owner():
 
 
 def test_the_effect_scenario_supports_every_contract():
-    ds, writes = conc_dataset("sim_conc_effect")
+    ds, _ = conc_dataset("sim_conc_effect")
     result = battery.judge_concurrency(ds, margins=CONC_MARGINS, B=200)
     for contract in battery.CONCURRENCY_CONTRACTS:
         assert outcomes_of(result, contract) == {battery.Outcome.SUPPORT}, contract
 
 
 def test_one_refused_write_of_the_capacity_cell_is_evidence_against_c11_and_a_stale_one_is_not():
-    ds, writes = conc_dataset("sim_conc_refusal")
+    ds, _ = conc_dataset("sim_conc_refusal")
     result = battery.judge_concurrency(ds, margins=CONC_MARGINS, B=200)
     refusal = [r for r in result.rows if r.contract == "C11" and "refused" in r.cell]
     assert [r.outcome for r in refusal] == [battery.Outcome.EVIDENCE_AGAINST]

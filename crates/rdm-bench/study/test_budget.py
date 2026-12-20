@@ -173,6 +173,8 @@ def test_write_path_grids_reproduce_their_files():
     """Each named grid of the write path is the file the harness embeds, byte for byte, and names only cells the harness registers."""
     registered = set(budget.WRITE_PATH_WRITES) | {budget.WRITE_PATH_CONC, budget.WRITE_PATH_PROJECTION}
     registered |= {budget.CONC_ONE_WRITER, budget.CONC_CAPACITY}
+    # Probe P1's grid is not embedded: it records the cell as it ran (`conc_procs_p30_wp1`, 29 readers), which the harness no longer registers.
+    registered_by_grid = {"write_path_probe_p1": registered | {budget.PROBE_P1_ONE_WRITER}}
     for name, file in (("write_leaf_probe", "write_leaf_probe.csv"), ("write_path", "write_path.csv"),
                        ("write_path_concurrency", "write_path_concurrency.csv"), ("write_path_probe_p1", "write_path_probe_p1.csv")):
         args = budget.parse_args(["--grid", name])
@@ -181,7 +183,7 @@ def test_write_path_grids_reproduce_their_files():
         with open(STUDY / "grids" / file, newline="") as fh:
             assert out.getvalue() == fh.read(), name
         rows = list(csv.DictReader(io.StringIO(out.getvalue())))
-        assert {r["path"] for r in rows} <= registered
+        assert {r["path"] for r in rows} <= registered_by_grid.get(name, registered)
         assert {r["host"] for r in rows} == set(budget.HOSTS)
 
 

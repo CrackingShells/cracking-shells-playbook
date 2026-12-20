@@ -1269,8 +1269,9 @@ struct Writing {
     open_retry_ns: u64,
     /// Every n-th write presents `expected_tree_rev` (0: none does).
     exact_every: u32,
-    /// The writes asked of the engine in this window so far: the n of "every n-th" counts these, not
-    /// the slots, which a write that overruns its slot makes the loop skip.
+    /// The writes asked of the engine in this window so far (a refused one counts, a delete of
+    /// nothing does not): the n of "every n-th" counts these, not the slots, which a write that
+    /// overruns its slot makes the loop skip.
     asked: u64,
     /// The kind of the write `once` last made or tried.
     kind: &'static str,
@@ -1370,16 +1371,29 @@ impl Writing {
     /// refused write leaves the writer as it was: a refused delete is tried again at the next delete
     /// tick, and the mix is no longer a strict cycle once writes are refused.
     fn once(&mut self, index: usize, tick: u64) -> io::Result<bool> {
+        // The exact write is the `exact_every`-th write asked of the engine: a write the engine
+        // refused counts (it was asked), a delete with nothing to delete does not (it made no call),
+        // and the slot the loop is at does not (a write that overruns makes it skip slots).
+        let done = if is_exact_turn(self.asked, self.exact_every) {
+            self.kind = "exact";
+            let header = producer_header(&format!("bench-w{index}-exact-{tick}"), Some("exact"));
+            self.exact_replace(&header, &format!("goal of write {tick}"))
+                .map(|()| true)
+        } else {
+            self.mix(index, tick)
+        };
+        if !matches!(done, Ok(false)) {
+            self.asked += 1;
+        }
+        done
+    }
+
+    /// The write of the mix that `tick % 6` names, which is not the exact one.
+    fn mix(&mut self, index: usize, tick: u64) -> io::Result<bool> {
         let op = |what: &str| format!("bench-w{index}-{what}-{tick}");
         let note = |what: &'static str| producer_header(&op(what), Some(what));
         let goal = format!("goal of write {tick}");
         let mut called = true;
-        let nth = self.asked;
-        self.asked += 1;
-        if is_exact_turn(nth, self.exact_every) {
-            self.kind = "exact";
-            return self.exact_replace(&note("exact"), &goal).map(|()| true);
-        }
         self.kind = match tick % 6 {
             0 if self.created.is_some() => "delete",
             0 => "create",
@@ -1915,37 +1929,32 @@ mod tests {
         assert!(is_lock_timeout(&store_error(locked())) && !is_lock_timeout(&store_error(stale())));
     }
 
-    /// A writer whose writes overrun their slots skips slots, and the exact write is still the 10th it
-    /// asked for: counted by slot, a writer that ran through every other slot never reached slot 9.
+    /// A writer whose writes overrun their slots skips slots, and the exact write is still the 10th
+    /// write it asked of the engine: driven through `once` with the ticks of a loop that skips slots,
+    /// half of them a delete of nothing. Counted by slot or by calls to `once` the exact write
+    /// would come early.
     #[test]
-    fn the_exact_write_is_the_nth_asked_and_not_the_nth_slot() {
-        let period = Duration::from_millis(10);
-        let mut asked = 0u64;
-        let mut turns = Vec::new();
-        // Twelve writes, each one overrunning its slot (15 ms against 10), then the loop is stopped by an error.
-        let stopped = write_loop_at(Instant::now(), 1000, period, |tick| {
-            if asked == 12 {
-                return Err(io::Error::other("enough"));
+    fn the_exact_write_is_the_nth_asked_of_the_engine_and_not_the_nth_slot() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let (_dir, mut w) = writer_on_a_campaign(root.path());
+        w.exact_every = 10;
+        let mut asked_of_engine = 0usize;
+        let mut exact_at = Vec::new();
+        let mut call = 0u64;
+        while asked_of_engine < 30 {
+            // The loop skips slots (the ticks jump by 6 and more), and every other call is a delete
+            // of nothing (tick 5 of the mix, no leaf made), which makes no call to the engine.
+            let tick = call * 6 + if call & 1 == 0 { 5 } else { 1 };
+            call += 1;
+            assert!(call < 200, "{exact_at:?}");
+            if w.once(0, tick).expect("a write") {
+                if w.kind == "exact" {
+                    exact_at.push(asked_of_engine);
+                }
+                asked_of_engine += 1;
             }
-            turns.push((tick, is_exact_turn(asked, 10)));
-            asked += 1;
-            std::thread::sleep(Duration::from_millis(15));
-            Ok(Some(true))
-        });
-        assert!(stopped.is_err());
-        let exact: Vec<_> = turns
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, e))| *e)
-            .map(|(n, (t, _))| (n, *t))
-            .collect();
-        assert_eq!(
-            exact.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            vec![9],
-            "{turns:?}"
-        );
-        // Each write ran through its slot, so the 10th write is at slot 18 or later and slot 9 never came.
-        assert!(exact[0].1 >= 18, "{turns:?}");
+        }
+        assert_eq!(exact_at, vec![9, 19, 29], "asked {asked_of_engine}");
     }
 
     /// C12 asks whether writers slow readers, so its two arms differ in writer count only: 26 reader

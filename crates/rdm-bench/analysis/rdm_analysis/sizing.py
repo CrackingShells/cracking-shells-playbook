@@ -316,7 +316,7 @@ def margin(contract: str, s4: float, s1: float, n: int, *, df_runs: int | None =
     """
     from scipy.stats import t
 
-    delta, se, df, reach = margin_delta(contract, s4, s1, n)
+    delta, se, df, _ = margin_delta(contract, s4, s1, n)
     dof = df_runs if df_runs is not None else n - 1
     up4, up1 = spread_upper_limit(s4, dof, level=0.80), spread_upper_limit(s1, dof, level=0.80)
     return Margin(contract, n, s4, s1, se, df, float(t.ppf(E3_ALPHA, df)), float(t.ppf(E3_POWER, df)), delta,

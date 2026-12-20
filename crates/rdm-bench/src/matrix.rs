@@ -43,7 +43,9 @@ const EXPECTED: &str = include_str!("../study/cells_expected.csv");
 /// The grids of the write path, by name (`--cells NAME` in place of a file): written by
 /// `budget.py --emit-grid --grid NAME`, which owns their composition and prices them. The three dataset
 /// versions run one grid: three names for one file, until a leaf makes them differ.
-const NAMED_GRIDS: [(&str, &str); 6] = [
+/// Probe P1's grid (`study/grids/write_path_probe_p1.csv`) is a record of what ran and is not embedded:
+/// its one-writer cell was retired with the probe, so no harness registers it any more.
+const NAMED_GRIDS: [(&str, &str); 5] = [
     (
         "write_leaf_probe",
         include_str!("../study/grids/write_leaf_probe.csv"),
@@ -63,10 +65,6 @@ const NAMED_GRIDS: [(&str, &str); 6] = [
     (
         "write_path_concurrency",
         include_str!("../study/grids/write_path_concurrency.csv"),
-    ),
-    (
-        "write_path_probe_p1",
-        include_str!("../study/grids/write_path_probe_p1.csv"),
     ),
 ];
 

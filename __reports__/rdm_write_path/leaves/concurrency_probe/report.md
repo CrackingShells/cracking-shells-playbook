@@ -1,14 +1,14 @@
 # Leaf report: `concurrency_probe` (where multi-writer holds go)
 
-Status: all three hosts done. bic-msi (Windows) ran P1 (1 h 31, exit 0) and the hold-timer A/B on 2026-12-20 after the coordinator's go; the Windows 261 to 284 s overrun is explained (section "The Windows overrun").
+Status: all three hosts done. bic-msi (Windows) ran P1 (1 h 31, exit 0) and the hold-timer A/B on 2026-12-20 after the coordinator's go; the Windows 252 to 285 s overrun is explained (section "The Windows overrun").
 
 ## What this means for `change_journal` and `engine_write`
 
-1. **A write holds `.rdm/lock` for as long as it takes to catch the store up, not to apply the write.** With one writer the hold at 1.6k files is 75 to 100 ms; with four writers it is 295 ms (dlb2) to 580 ms (Mac), and at 16k files 3.1 s (dlb2) and 4.2 s (Mac). The extra is the *rebuild* of the in-memory indexes after another process's write (72 to 76 % of the four-writer hold; the reverse index alone is 56 % on dlb2 and 57 % on Mac). `engine_write` gets its capacity from removing that rebuild from under the lock (an incremental patch from the journal instead of a rebuild), not from a faster apply.
+1. **A write holds `.rdm/lock` for as long as it takes to catch the store up, not to apply the write.** Medians of accepted writes: with one writer the hold at 1.6k files is 65 ms (Mac), 76 ms (dlb2) and 134 ms (bic-msi); with four writers 574, 291 and 933 ms. At 16k files one writer holds 1.45 s, 0.48 s and 0.78 s and four writers 5.68 s (Mac; its mean is 4.2 s), 3.13 s and 10.9 s. The extra is the *rebuild* of the in-memory indexes after another process's write: `entries.build` is 66 to 82 % of the four-writer hold (Mac 74 % at 1.6k and 66 % at 16k, dlb2 82 and 77 %, bic-msi 72 and 81 %), `run.refresh` 79 to 91 %, and the reverse index alone 49 to 60 %. `engine_write` gets its capacity from removing that rebuild from under the lock (an incremental patch from the journal instead of a rebuild), not from a faster apply.
 2. **30 writes/s cannot be met by any host at 1.6k files or above, with one writer or four.** It needs a hold under 33 ms; the best single-writer hold is 65 to 100 ms (the sustainable rate is 1/h: 10 to 11 writes/s at 1.6k, 0.45 to 1.3 writes/s at 16k). So the saturation share s* of exact-revision writes is 0 on every host and size: the lock is already saturated before any write is exact. Capacity (C11 "capacity at 30 writes/s") is therefore a target for the journal leaf, not a property of today's engine.
 3. **On Mac every write pays a full node check** (`revalidate_nodes`: 16,022 stats and 208,016 listed entries at 16k, 0.62 s of a 1.45 s one-writer hold), by design, because FSEvents delivers late. dlb2 (inotify) rereads about 13 reported names and never walks. `change_journal` should replace the Mac walk with its own record; that is the largest single piece of the Mac hold at 16k.
-5. **Windows: the hold is the same kind of rebuild at a larger scale, and the 261 to 284 s overrun is not a hold at all.** On bic-msi the four-writer hold at 16k is 10.9 s (dlb2 3.1 s, Mac 5.7 s), of which 79 % is the in-memory rebuild (`entries.build`, 8.6 s; the reverse index 6.3 s, 58 %); one writer holds 0.78 s. Windows never walks at catch-up (0 node checks, 0 full verifications), like dlb2. The overrun is one *reader* process: the one that takes the Builder role reopens the campaign and revalidates every file (208,046 files, each stat, read and decode; 250 of its 274 s), at about 1.2 ms a file, 80 % of it kernel time. The Mac does the same in 37 to 46 s and dlb2 in 11 to 13 s. `change_journal` removes it only if a reader's catch-up reads the journal instead of revalidating the tree; `engine_write` alone does not touch it.
 4. **Journal sizing (`JOURNAL_CAP`):** a write touches 1 to 12 new files (p50 3; comment 1, delete 2, create/move/replace 3, batch 12) and the watcher reports 0 to 107 names per catch-up (p99 about 80 on Mac at 1.6k, 32 on dlb2 at 16k). A cap of 128 records covers the longest observed catch-up; a catch-up longer than the cap falls back to the existing full pass.
+5. **Windows: the hold is the same kind of rebuild at a larger scale, and the 252 to 285 s overrun is not a hold at all.** On bic-msi the four-writer hold at 16k is 10.9 s (dlb2 3.1 s, Mac 5.7 s, medians), of which 81 % is the in-memory rebuild (`entries.build`); one writer holds 0.78 s. Windows never walks at catch-up (0 node checks, 0 full verifications), like dlb2. The overrun is one *reader* process: the one that takes the Builder role reopens the campaign and revalidates every file (208,046 files, each stat, read and decode; 250 of its 274 s), at about 1.2 ms a file, 80 % of it kernel time (the cause of that cost is untested; the host runs CrowdStrike). The Mac does the same in 37 to 46 s and dlb2 in 11 to 13 s. `change_journal` removes it only if a reader's catch-up reads the journal instead of revalidating the tree; `engine_write` alone does not touch it.
 
 ## Gates
 
@@ -22,9 +22,21 @@ Status: all three hosts done. bic-msi (Windows) ran P1 (1 h 31, exit 0) and the 
 | `known_truth.md` | PASS | committed in step 3 |
 | `study_contract.py check` | PASS | `RESULT=OK`, mac, dlb2 and bicmsi manifests (datasets runs, stages, throughput, writes) |
 | op_cost row Red, seen failing as Green | PASS | commit 274899e8 |
-| probe code deleted, data kept | see the commit after this report |
 
-The remaining gates (cargo test, profile feature, 1.88 check, hygiene, pytest, check_coverage) are listed in the commit that deletes the probe code and in the coordinator report.
+Gate results on the tip of this report (after the verifier's fixes):
+
+| Gate | Result |
+|:--|:--|
+| `cargo fmt --all -- --check` | clean |
+| `cargo test --workspace --locked` | 338 passed, 0 failed |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
+| `cargo +1.88 check --workspace --locked` | exit 0 |
+| `cargo test -p rdm-bench --features rdm-engine/profile --locked` | 126 passed, 0 failed |
+| analysis `pytest` (206) and `study/test_budget.py` (16) | 222 passed |
+| `hygiene.py concurrency_probe --base feat/rdm-write-path` | ok |
+| `study_contract.py check` of the mac, dlb2 and bicmsi manifests | `RESULT=OK` each |
+| `check_coverage.py`, bicmsi, `--runs 3` | 4 expected, 12 rows, 0 problems, 0 warnings |
+| `ruff check` run in `crates/rdm-bench/analysis` | 45 errors, the base branch's 45 (this leaf had added 10; fixed). `study/budget.py` 28 as on base, `study/check_coverage.py` clean |
 
 ## Mutant table
 
@@ -45,11 +57,13 @@ The remaining gates (cargo test, profile feature, 1.88 check, hygiene, pytest, c
 | S3 ceiling not applied | 5aa71edb | `test_a_margin_above_its_ceiling_is_not_judged_it_goes_to_the_owner` |
 | S4 to S10 direction of reads/s, E3 power quantile, E3 reads/s formula, minimum runs per arm, simulator not planting ratio, slope | 5aa71edb | `test_battery.py`, `test_simulate.py`, `test_truth.py`, `test_sizing.py` (see `known_truth.md`) |
 
+Verifier round: the exact-write guard now drives `Writing::once` with ticks of a loop that skips slots, half of them a delete of nothing (`the_exact_write_is_the_nth_asked_of_the_engine_and_not_the_nth_slot`); seen red with the call site counting slots (exact writes at calls 1, 2, 7, 8, ... instead of the 10th, 20th, 30th) and with `asked` counting every call to `once` (the exact write comes 5 engine writes early); the earlier unit test that passed its own counter is culled. `asked` now counts writes asked of the engine: a refused one counts, a delete of nothing does not.
+
 This step adds one guard: `margins_of_dataset(..., build="on")` reads the profile-on runs of P1 and the default does not mix them in (`test_margins_read_the_profile_setting_asked_for_and_nothing_else`); seen red when the `build` argument is not passed through to `arm_runs`.
 
 ## P1: what each host's hold is made of
 
-Medians of accepted writes in the measured window. w4 = four writer processes among 26 readers; wp1 = one writer among 29 readers (30 writes/s in total, 30/W each). Two runs per cell, 12 s windows.
+Medians of accepted writes in the measured window. w4 = four writer processes among 26 readers; wp1 = one writer among 29 readers (30 writes/s in total, 30/W each). Three runs per cell on every host; windows of 30 to 48 s on the Mac and dlb2, and on bic-msi 30 to 56 s at 1.6k and 252 to 285 s at 16k (the overrun below).
 
 | Host, files | Cell | Hold | Refresh | Node check or watcher reread | Rebuild (reverse index) | Waits and refusals |
 |:--|:--|--:|--:|--:|--:|:--|
@@ -69,15 +83,15 @@ Medians of accepted writes in the measured window. w4 = four writer processes am
 bic-msi ran three runs per cell (not two), 35 s windows, the full 1.6k and 16k grid, at commit 2dde6a1c.
 
 Answers:
-- **Does the hold grow with four writers?** Yes, 4 to 9 times at 1.6k and 3 to 6 times at 16k (table); on bic-msi 7 times at 1.6k (134 to 933 ms) and 14 times at 16k at the median (775 ms to 10.9 s; 5 times on the means, 1977 ms to 10,234 ms).
-- **Where does it go?** Into the rebuild after another process's write (72 to 76 %; bic-msi 88 % `run.refresh`, 79 % `entries.build` at 16k), not into the apply and not into fs writes (3 new files at p50).
+- **Does the hold grow with four writers?** Yes. On medians, at 1.6k 8.8 times on the Mac, 3.8 on dlb2 and 7.0 on bic-msi; at 16k 3.9 times on the Mac and 6.5 on dlb2, and 14 times on bic-msi (775 ms to 10.9 s; 5 times on the means, 1977 ms to 10,234 ms, because its one-writer holds are bimodal).
+- **Where does it go?** Into the rebuild after another process's write (`entries.build` 66 to 82 % of the hold, `run.refresh` 79 to 91 %, the reverse index 49 to 60 %, on all three hosts), not into the apply and not into fs writes (3 new files at p50).
 - **Is the catch-up walking the tree?** Mac: always (by design, every write). dlb2 and bic-msi: never (0 node checks, 0 verify-all in any cell).
 - **CPU per role.** Mac: each reader burns 14 to 15 s of a 35 s window, 92 to 94 % kernel; 26 readers use about 11 of 12 cores, so the Mac is saturated and its reads/s comparison measures CPU competition. Writer CPU 3.7 s. dlb2: readers one core each, 41 to 51 % system.
-- **Reads/s, one writer to four:** Mac 1.6k 30,421 to 28,150; Mac 16k 16,390 to 18,249; dlb2 1.6k 389,925 to 317,249 (-18.6 %); dlb2 16k 265,796 to 225,350 (-15.2 %).
-- **Reads/s on bic-msi:** 1.6k 5,520 (wp1) to 4,925 (w4), -11 %; 16k 4,015 to 284, -93 %: the readers spend the window in the rebuild.
-- **Windows 261 to 284 s overrun:** answered, see "The Windows overrun" below.
+- **Reads/s, one writer to four:** Mac 1.6k 30,421 to 28,150; Mac 16k 16,390 to 18,249; dlb2 1.6k 389,925 to 317,249 (-18.6 %); dlb2 16k 265,796 to 225,350 (-15.2 %). The one-writer arm had 29 readers and the four-writer arm 26, so these means are confounded by about -10 % and only their spreads stand.
+- **Reads/s on bic-msi:** 1.6k 5,520 (wp1) to 4,925 (w4), -11 %; 16k 4,015 to 284, -93 % (same 29 against 26 readers caveat): the readers spend the window in the rebuild.
+- **Windows 252 to 285 s overrun:** answered, see "The Windows overrun" below.
 
-## The Windows overrun (261 to 284 s of wall time for a 35 s window)
+## The Windows overrun (252 to 285 s of wall time for a 35 s window; `window_ns` of the six 16k runs)
 
 The window ends when every reader process has printed `end`, so one stuck reader call stretches the wall time. Three instrumented runs on bic-msi (a scratch build of 2dde6a1c that times every reader call; the patch is `probe_p1/bicmsi/logs/overrun/reader_call_timing.patch`, the lines are in the same folder):
 
@@ -88,13 +102,15 @@ The window ends when every reader process has printed `end`, so one stuck reader
 | 16k, one writer | 29 | 193 / 230 ms / **278.6 s** | 279.2 s |
 | 16k, one writer (second run, with spans) | 29 | | 269.4 s |
 
-Exactly one reader per window has one long call; the others stay under 0.3 s. It is the reader that won the **Builder** role of the shared snapshot for the first time. Every other reader answers from the stale snapshot meanwhile, so the rebuild of 16k files is done by one process. That process's spans (second run, per-reader spans and `GetProcessTimes` added): `cached.open` 258.6 s of its 273.7 s call (94 %); inside it `entries.revalidate` 252.9 s, made of 208,046 `load_file` (250.1 s: stat 65.9 s, read 172.1 s, decode 9.9 s, digest 0.2 s); `entries.build` 14.6 s (reverse index 10.7 s). Spans cover the call to 94 %, so the gate for adding process CPU (spans below 90 %) was not met; the CPU figures were taken anyway: user 39.2 s, kernel 218.2 s, together 94 % of the call. A normal reader uses 1.2 s user and 7.6 s kernel in the window. The host stays 5 to 15 % busy because one process is working. So the cost is kernel time per file (stat and read at about 0.3 and 0.8 ms each), the file-system filter path of this host with EDR on, paid 208,046 times by one process.
+Exactly one reader per window has one long call; the others stay under 0.3 s. It is the reader that won the **Builder** role of the shared snapshot for the first time. Every other reader answers from the stale snapshot meanwhile, so the rebuild of 16k files is done by one process. That process's spans (second run, per-reader spans and `GetProcessTimes` added): `cached.open` 258.6 s of its 273.7 s call (94 %); inside it `entries.revalidate` 252.9 s, made of 208,046 `load_file` (250.1 s: stat 65.9 s, read 172.1 s, decode 9.9 s, digest 0.2 s); `entries.build` 14.6 s (reverse index 10.7 s). Spans cover the call to 94 %, so the gate for adding process CPU (spans below 90 %) was not met; the CPU figures were taken anyway: user 39.2 s, kernel 218.2 s, together 94 % of the call. A normal reader uses 1.2 s user and 7.6 s kernel in the window. The host stays 5 to 15 % busy because one process is working. So the cost is kernel time per file (stat and read at about 0.3 and 0.8 ms each), paid 208,046 times by one process. That a file-system filter (the EDR, CrowdStrike) is the cause is untested: no run was made with it off.
 
-Across hosts, the Builder hold of the same event (readers.log, `hold_max_ns`, largest six): Mac 37 to 46 s, dlb2 11.5 to 13.2 s, bic-msi 256 to 287 s. The writer holds above (10.9 s at most) are a different cost: a writer's own rebuild under the lock, not this reader call. `change_journal` fixes the overrun only if the reader's first snapshot (and catch-up) replays the journal instead of revalidating every file; `engine_write` does not touch it.
+Across hosts, the Builder hold of the same event (readers.log, `hold_max_ns`, largest six): Mac 37 to 46 s, dlb2 11.5 to 13.2 s, bic-msi 256 to 287 s.
 
-## First margin estimates (E3 rule, profile-on P1 runs, two runs per cell)
+**For `change_journal`.** A reader's first snapshot costs 37 to 46 s on the Mac, 11.5 to 13.2 s on dlb2 and 256 to 287 s on bic-msi at 16k files. It is 208k `load_file` calls, 94 % of the call. The journal removes that cost only if a first open and a catch-up replay the journal instead of revalidating every file. The writer holds above (10.9 s at most) are a different cost: a writer's own rebuild under the lock, not this reader call. `change_journal` fixes the overrun only if the reader's first snapshot (and catch-up) replays the journal instead of revalidating every file; `engine_write` does not touch it.
 
-Ceilings: C10 hold with 4 writers against 1: 0.25. C12 reads/s under writers: 0.10. "OVER" is above its ceiling and so INCONCLUSIVE as built. Spreads are sd of the log of the per-run median hold (s4, s1 for C10) or of reads/s (C12). Two runs per cell is an upper-limit estimate of spread; treat as first estimates.
+## First margin estimates (E3 rule, profile-on P1 runs, three runs per cell)
+
+Ceilings: C10 hold with 4 writers against 1: 0.25. C12 reads/s under writers: 0.10. "OVER" is above its ceiling and so INCONCLUSIVE as built. Spreads are sd of the log of the per-run median hold (s4, s1 for C10) or of reads/s (C12). Three runs per cell give a spread with 2 degrees of freedom, taken at its upper 80 % limit; treat these as first estimates.
 
 | Host | Contract | Files | s4 | s1 | n=8 | n=12 | n=16 |
 |:--|:--|--:|--:|--:|--:|--:|--:|
@@ -111,7 +127,7 @@ Ceilings: C10 hold with 4 writers against 1: 0.25. C12 reads/s under writers: 0.
 | bic-msi | C10 | 16k | 0.005 | 0.049 | 0.050 | 0.039 | 0.033 |
 | bic-msi | C12 | 16k | 0.054 | 0.056 | 0.069 | 0.056 | 0.048 |
 
-bic-msi has three runs per cell (the others two) and every margin is under its ceiling even at n = 8 (C10 0.056 and 0.050 against 0.25, C12 0.064 and 0.069 against 0.10); its C12 means are confounded by the 29 against 26 readers like the other hosts. So: on dlb2 n = 16 puts every margin under its ceiling; on the Mac the 16k reads/s margin stays over 0.10 at any n up to 16 (spread 0.33 and 0.17 is a Mac saturated by 26 readers, not a lack of runs). Power at the upper 80 % spread limits is about 0.30 to 0.31 everywhere, the known price of E3.
+Every bic-msi margin is under its ceiling even at n = 8 (C10 0.056 and 0.050 against 0.25, C12 0.064 and 0.069 against 0.10); its C12 means are confounded by the 29 against 26 readers like the other hosts. So: on dlb2 n = 16 puts every margin under its ceiling; on the Mac the 16k reads/s margin stays over 0.10 at any n up to 16 (spread 0.33 and 0.17 is a Mac saturated by 26 readers, not a lack of runs). Power at the upper 80 % spread limits is about 0.30 to 0.31 everywhere, the known price of E3.
 
 ### C12 reader counts (decided by the coordinator, changed after P1)
 
@@ -133,7 +149,7 @@ h is the mean one-writer hold, h_e the mean four-writer hold (P1 has no exact wr
 
 ## Hold timer cost per host
 
-`lock::take_writer_times` (public, ungated, per D3). Mac: write p50 30.3 ms with the timer against 31.0 ms without; reads/s 31,257 against 31,224 (3.6 % spread per arm): no cost. dlb2, clean A/B at one commit (tip 4f9599f9; arm A has the timer's clock read at the take and its thread-local update stubbed out by a scratch patch never committed, arm B is the tip; 5 interleaved runs per arm, 1.6k files, history 10, `--k 20 --warmup 2 --window-s 12`): write p50 11.184 ms (sd 0.69 %) without the timer against 11.242 ms (sd 1.05 %) with it, +0.5 %, Welch t 0.9; reads/s 410,918 (sd 0.24 %) without against 410,437 (sd 0.11 %) with, -0.12 %, t 1.0. Neither is beyond noise: no timer cost on dlb2. (The earlier -0.32 % compared two different code sets and is superseded.) bic-msi (tip ec8b1467 against the same scratch stub, 5 interleaved runs per arm of 1.6k files, history 10, then a second batch of 20 interleaved runs per arm, `--k 20 --warmup 2`, one write path and one read path at once): the first five runs gave write p50 122.6 ms (sd 11.8 %) without against 130.1 ms (sd 17.2 %) with, +6.1 %, Welch t 0.63, reads/s 11,080 against 11,016, -0.6 %, t -0.24. The 20-run batch: write p50 mean 125.1 ms (sd 17.8 %) without against 125.9 ms (sd 19.2 %) with, +0.6 %, t 0.11, medians +2.7 %; 95 % interval of the difference -11 % to +13 %. The host's write latency is noisy (CrowdStrike, sd 12 to 19 %), so only a cost above about 12 % could show, and none does; the timer is two clock reads in a write of about 125 ms and the read path (no timer) is unchanged. Verdict: no detectable timer cost on bic-msi, resolved to about 12 %, as expected by construction (about 100 ns of 125 ms). The Mac and dlb2 verdicts are the tighter ones.
+`lock::take_writer_times` (public, ungated, per D3). Mac: write p50 30.3 ms with the timer against 31.0 ms without; reads/s 31,257 against 31,224 (3.6 % spread per arm): no cost. dlb2, clean A/B at one commit (tip 4f9599f9; arm A has the timer's clock read at the take and its thread-local update stubbed out by a scratch patch never committed, arm B is the tip; 5 interleaved runs per arm, 1.6k files, history 10, `--k 20 --warmup 2 --window-s 12`): write p50 11.184 ms (sd 0.69 %) without the timer against 11.242 ms (sd 1.05 %) with it, +0.5 %, Welch t 0.9; reads/s 410,918 (sd 0.24 %) without against 410,437 (sd 0.11 %) with, -0.12 %, t 1.0. Neither is beyond noise: no timer cost on dlb2. (The earlier -0.32 % compared two different code sets and is superseded.) bic-msi (tip ec8b1467 against the same scratch stub, 5 interleaved runs per arm of 1.6k files, history 10, then a second batch of 20 interleaved runs per arm, `--k 20 --warmup 2`, one write path and one read path at once): the first five runs gave write p50 122.6 ms (sd 11.8 %) without against 130.1 ms (sd 17.2 %) with, +6.1 %, Welch t 0.63, reads/s 11,080 against 11,016, -0.6 %, t -0.24. The 20-run batch: write p50 mean 125.1 ms (sd 17.8 %) without against 125.9 ms (sd 19.2 %) with, +0.6 %, t 0.11, medians +2.7 %; 95 % interval of the difference -11 % to +13 %. The host's write latency is noisy (sd 12 to 19 %; the cause is untested, CrowdStrike is active on the host), so only a cost above about 12 % could show, and none does; the timer is two clock reads in a write of about 125 ms and the read path (no timer) is unchanged. Verdict: no detectable timer cost on bic-msi, resolved to about 12 %, as expected by construction (about 100 ns of 125 ms). The Mac and dlb2 verdicts are the tighter ones.
 
 ## The one test failure of the gates: a defect of the exact-write schedule, fixed
 
