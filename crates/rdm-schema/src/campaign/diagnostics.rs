@@ -6,8 +6,18 @@
 //! `Diagnostic` order, as the reference derivation's sorted `Vec` did.
 //!
 //! An owner's diagnostics are computed through [`TreeRead`] alone (W4), so the same function
-//! serves the snapshot backing. The one read outside it is the children waiting under a node
-//! whatever its kind, or whether it exists, which `TreeRead::children` does not answer.
+//! serves the snapshot backing. The dirty-owner table, [`Campaign::dirty_owners`], is the one
+//! reader outside it, and it reads five things `TreeRead` does not answer:
+//!
+//! - `children`, the raw map: the children waiting under a node whatever its kind, or whether it
+//!   exists (`TreeRead::children` answers nothing for a missing or leaf parent);
+//! - `nodes[c]`, the node of each waiting child, for its name;
+//! - `refs.referrers`, the generic reverse index (also `TreeRead::referrers`);
+//! - `cycles.get`, the cycle a node is in (also `TreeRead::cycle_of`);
+//! - `slug`, the campaign's name, for the named-root test.
+//!
+//! A backing for `graph_view` therefore needs `waiting(&NodeId)`, the children under an id that
+//! may not exist, next to the generic `referrers` and `cycle_of`, to run the same table.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,6 +113,15 @@ fn diag(id: &NodeId, rule: Rule, detail: impl Into<String>) -> Diagnostic {
     }
 }
 
+/// `DuplicateId`: `n` records held `id`.
+pub(super) fn duplicate_diag(id: &NodeId, n: usize) -> Diagnostic {
+    diag(
+        id,
+        Rule::DuplicateId,
+        format!("{n} records hold the id {id}"),
+    )
+}
+
 /// What `owner` reports in the tree `tree` answers for: its diagnostics, appended to `out`.
 pub(super) fn owner_diags<T: TreeRead>(
     tree: &T,
@@ -111,117 +130,146 @@ pub(super) fn owner_diags<T: TreeRead>(
     out: &mut Vec<Diagnostic>,
 ) {
     match owner {
-        Owner::Root(id) => {
-            let mismatched = tree
-                .get(id)
-                .filter(|n| n.parent_id().is_none() && n.name() != slug);
-            if let Some(n) = mismatched {
-                out.push(diag(
-                    id,
-                    Rule::RootNameMismatch,
-                    format!("the parentless node is named `{}`, not `{slug}`", n.name()),
-                ));
-            }
-        }
-        Owner::RootFamily => {
-            let named: Vec<&NodeId> = tree.named_roots().collect();
-            match named.as_slice() {
-                [] => out.push(Diagnostic {
-                    file: "nodes/".to_owned(),
-                    rule: Rule::RootCount,
-                    detail: format!("no parentless node is named `{slug}`"),
-                }),
-                [_] => {}
-                [first, ..] => {
-                    let all: Vec<String> = named.iter().map(|id| id.to_string()).collect();
-                    out.push(diag(
-                        first,
-                        Rule::RootCount,
-                        format!(
-                            "{} parentless nodes are named `{slug}`: {}",
-                            named.len(),
-                            all.join(", ")
-                        ),
-                    ));
-                }
-            }
-        }
-        Owner::Parent(id) => {
-            let Some(p) = tree.get(id).and_then(Node::parent_id) else {
-                return;
-            };
-            match tree.get(p) {
-                None => out.push(diag(
-                    id,
-                    Rule::ParentMissing,
-                    format!("`parent_id` names no node: {p}"),
-                )),
-                Some(Node::Leaf(_)) => out.push(diag(
-                    id,
-                    Rule::ParentNotDirectory,
-                    format!("`parent_id` names a leaf: {p}"),
-                )),
-                Some(Node::Directory(_)) => {}
-            }
-        }
-        Owner::Cycle(smallest) => {
-            if tree.cycle_of(smallest) != Some(smallest) {
-                return;
-            }
-            let mut members: Vec<&NodeId> = vec![smallest];
-            let mut at = tree.parent(smallest);
-            while let Some(p) = at.filter(|p| *p != smallest) {
-                visit(VisitKind::Campaign);
-                members.push(p);
-                at = tree.parent(p);
-            }
-            members.sort();
-            let list: Vec<String> = members.iter().map(|m| m.to_string()).collect();
+        Owner::Root(id) => root_diags(tree, slug, id, out),
+        Owner::RootFamily => family_diags(tree, slug, out),
+        Owner::Parent(id) => parent_diags(tree, id, out),
+        Owner::Cycle(smallest) => cycle_diags(tree, smallest, out),
+        Owner::Group(parent, name) => group_diags(tree, parent, name, out),
+        Owner::Refs(id) => refs_diags(tree, id, out),
+    }
+}
+
+/// `RootNameMismatch` of `id`.
+pub(super) fn root_diags<T: TreeRead>(
+    tree: &T,
+    slug: &Name,
+    id: &NodeId,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mismatched = tree
+        .get(id)
+        .filter(|n| n.parent_id().is_none() && n.name() != slug);
+    if let Some(n) = mismatched {
+        out.push(diag(
+            id,
+            Rule::RootNameMismatch,
+            format!("the parentless node is named `{}`, not `{slug}`", n.name()),
+        ));
+    }
+}
+
+/// `RootCount`.
+pub(super) fn family_diags<T: TreeRead>(tree: &T, slug: &Name, out: &mut Vec<Diagnostic>) {
+    let named: Vec<&NodeId> = tree.named_roots().collect();
+    match named.as_slice() {
+        [] => out.push(Diagnostic {
+            file: "nodes/".to_owned(),
+            rule: Rule::RootCount,
+            detail: format!("no parentless node is named `{slug}`"),
+        }),
+        [_] => {}
+        [first, ..] => {
+            let all: Vec<String> = named.iter().map(|id| id.to_string()).collect();
             out.push(diag(
-                smallest,
-                Rule::Cycle,
-                format!("following `parent_id` cycles through {}", list.join(", ")),
+                first,
+                Rule::RootCount,
+                format!(
+                    "{} parentless nodes are named `{slug}`: {}",
+                    named.len(),
+                    all.join(", ")
+                ),
             ));
         }
-        Owner::Group(parent, name) => {
-            let group = tree.named(parent, name);
-            if group.len() < 2 || tree.get(parent).is_none() {
-                return;
-            }
-            let others: Vec<String> = group.iter().skip(1).map(node_file).collect();
+    }
+}
+
+/// `ParentMissing` and `ParentNotDirectory` of `id`.
+pub(super) fn parent_diags<T: TreeRead>(tree: &T, id: &NodeId, out: &mut Vec<Diagnostic>) {
+    let Some(p) = tree.get(id).and_then(Node::parent_id) else {
+        return;
+    };
+    match tree.get(p) {
+        None => out.push(diag(
+            id,
+            Rule::ParentMissing,
+            format!("`parent_id` names no node: {p}"),
+        )),
+        Some(Node::Leaf(_)) => out.push(diag(
+            id,
+            Rule::ParentNotDirectory,
+            format!("`parent_id` names a leaf: {p}"),
+        )),
+        Some(Node::Directory(_)) => {}
+    }
+}
+
+/// `Cycle`, reported by the smallest member of the cycle.
+pub(super) fn cycle_diags<T: TreeRead>(tree: &T, smallest: &NodeId, out: &mut Vec<Diagnostic>) {
+    if tree.cycle_of(smallest) != Some(smallest) {
+        return;
+    }
+    let mut members: Vec<&NodeId> = vec![smallest];
+    let mut at = tree.parent(smallest);
+    while let Some(p) = at.filter(|p| *p != smallest) {
+        visit(VisitKind::Campaign);
+        members.push(p);
+        at = tree.parent(p);
+    }
+    members.sort();
+    let list: Vec<String> = members.iter().map(|m| m.to_string()).collect();
+    out.push(diag(
+        smallest,
+        Rule::Cycle,
+        format!("following `parent_id` cycles through {}", list.join(", ")),
+    ));
+}
+
+/// `NameCollision` of the `(parent, name)` group: the group is walked once to name the others.
+pub(super) fn group_diags<T: TreeRead>(
+    tree: &T,
+    parent: &NodeId,
+    name: &Name,
+    out: &mut Vec<Diagnostic>,
+) {
+    let group = tree.named(parent, name);
+    visit_n(VisitKind::Campaign, group.len());
+    if group.len() < 2 || tree.get(parent).is_none() {
+        return;
+    }
+    let others: Vec<String> = group.iter().skip(1).map(node_file).collect();
+    out.push(diag(
+        &group[0],
+        Rule::NameCollision,
+        format!("the name `{name}` is also used by {}", others.join(", ")),
+    ));
+}
+
+/// `DanglingReference` and `ReferencesEmpty` of `id`.
+pub(super) fn refs_diags<T: TreeRead>(tree: &T, id: &NodeId, out: &mut Vec<Diagnostic>) {
+    let Some(node) = tree.get(id) else { return };
+    let mut check = |pointer: String, r: &Reference| {
+        if let Some(target) = r.node_id.as_ref().filter(|t| tree.get(t).is_none()) {
             out.push(diag(
-                &group[0],
-                Rule::NameCollision,
-                format!("the name `{name}` is also used by {}", others.join(", ")),
+                id,
+                Rule::DanglingReference,
+                format!("{pointer}/node_id names no node: {target}"),
             ));
         }
-        Owner::Refs(id) => {
-            let Some(node) = tree.get(id) else { return };
-            let mut check = |pointer: String, r: &Reference| {
-                if let Some(target) = r.node_id.as_ref().filter(|t| tree.get(t).is_none()) {
-                    out.push(diag(
-                        id,
-                        Rule::DanglingReference,
-                        format!("{pointer}/node_id names no node: {target}"),
-                    ));
-                }
-            };
-            let (own, steps): (&[Reference], &[Step]) = match node {
-                Node::Directory(d) => (&d.references, &[]),
-                Node::Leaf(l) => (&l.references, &l.steps),
-            };
-            for (i, r) in own.iter().enumerate() {
-                check(format!("/references/{i}"), r);
-            }
-            for (si, step) in steps.iter().enumerate() {
-                for (i, r) in step.references.iter().enumerate() {
-                    check(format!("/steps/{si}/references/{i}"), r);
-                }
-            }
-            if matches!(node, Node::Leaf(_)) && own.is_empty() {
-                out.push(diag(id, Rule::ReferencesEmpty, "the leaf has no reference"));
-            }
+    };
+    let (own, steps): (&[Reference], &[Step]) = match node {
+        Node::Directory(d) => (&d.references, &[]),
+        Node::Leaf(l) => (&l.references, &l.steps),
+    };
+    for (i, r) in own.iter().enumerate() {
+        check(format!("/references/{i}"), r);
+    }
+    for (si, step) in steps.iter().enumerate() {
+        for (i, r) in step.references.iter().enumerate() {
+            check(format!("/steps/{si}/references/{i}"), r);
         }
+    }
+    if matches!(node, Node::Leaf(_)) && own.is_empty() {
+        out.push(diag(id, Rule::ReferencesEmpty, "the leaf has no reference"));
     }
 }
 
@@ -317,22 +365,15 @@ impl Campaign {
     /// Sets how many records held `id` (`None`: one), and the `DuplicateId` it reports. The
     /// owner is the id alone: O(1).
     pub(super) fn set_duplicate(&mut self, id: &NodeId, count: Option<usize>) {
-        let report = |n: usize| {
-            diag(
-                id,
-                Rule::DuplicateId,
-                format!("{n} records hold the id {id}"),
-            )
-        };
         let old = match count {
             Some(n) => self.duplicates.insert(id.clone(), n),
             None => self.duplicates.remove(id),
         };
         if let Some(n) = old {
-            self.sub_diag(&report(n));
+            self.sub_diag(&duplicate_diag(id, n));
         }
         if let Some(n) = count {
-            self.add_diag(report(n));
+            self.add_diag(duplicate_diag(id, n));
         }
     }
 

@@ -6,12 +6,15 @@
 //! owners. A relation is an ordered map keyed by stored values (ids, names, order keys), so the
 //! same node set reached by two histories holds the same relations (R01 W1).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::diagnostics::{Owner, owner_diags};
+use super::diagnostics::{
+    Owner, Tracked, cycle_diags, duplicate_diag, family_diags, group_diags, owner_diags,
+    parent_diags, refs_diags, root_diags,
+};
 use super::{Campaign, Diagnostic};
-use crate::ids::NodeId;
-use crate::links::{Record, RecordRef};
+use crate::ids::{Name, NodeId};
+use crate::links::{Record, RecordRef, ReverseIndex};
 use crate::stored::Node;
 use crate::visits::{VisitKind, visit, visit_n};
 
@@ -20,7 +23,158 @@ pub(super) fn order_key(n: &Node) -> &str {
     n.order().map_or("", |o| o.as_str())
 }
 
+/// The campaign's cycles by one walk of every parent chain: each node is entered once, so the
+/// whole table is O(n). A member maps to the smallest member of its cycle.
+fn cycles_of(nodes: &BTreeMap<NodeId, Node>) -> BTreeMap<NodeId, NodeId> {
+    let mut seen: HashMap<&NodeId, bool> = HashMap::with_capacity(nodes.len());
+    let mut found: Vec<(NodeId, NodeId)> = Vec::new();
+    for start in nodes.keys() {
+        if seen.contains_key(start) {
+            continue;
+        }
+        let mut path: Vec<&NodeId> = Vec::new();
+        let mut at = start;
+        loop {
+            match seen.get(at) {
+                Some(true) => break,
+                Some(false) => {
+                    let from = path.iter().position(|p| *p == at).unwrap_or(0);
+                    let members = &path[from..];
+                    if let Some(smallest) = members.iter().min() {
+                        found.extend(members.iter().map(|m| ((*m).clone(), (*smallest).clone())));
+                    }
+                    break;
+                }
+                None => {
+                    seen.insert(at, false);
+                    path.push(at);
+                    match nodes.get(at).and_then(Node::parent_id) {
+                        Some(p) if nodes.contains_key(p) => at = p,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        for p in path {
+            seen.insert(p, true);
+        }
+    }
+    found.into_iter().collect()
+}
+
 impl Campaign {
+    /// The campaign of `nodes`, every relation and every diagnostic built in bulk (R01 4.3):
+    /// the nodes are sorted once for `children` and once for `names`, the cycles come from one
+    /// walk of the parent chains, `refs` is cut from one sorted run, and each owner's
+    /// diagnostics are computed once and counted. O(n log n), the cost of `derive` it replaces,
+    /// with no per-node insertion into a relation.
+    pub(super) fn bulk(
+        slug: Name,
+        nodes: BTreeMap<NodeId, Node>,
+        duplicates: BTreeMap<NodeId, usize>,
+    ) -> Self {
+        let mut kids: Vec<(&NodeId, &str, &NodeId)> = nodes
+            .iter()
+            .filter_map(|(id, n)| n.parent_id().map(|p| (p, order_key(n), id)))
+            .collect();
+        kids.sort_unstable();
+        let mut runs: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        let mut last: Option<&NodeId> = None;
+        for (parent, _, id) in &kids {
+            if last == Some(*parent) {
+                if let Some((_, list)) = runs.last_mut() {
+                    list.push((*id).clone());
+                }
+            } else {
+                runs.push(((*parent).clone(), vec![(*id).clone()]));
+                last = Some(*parent);
+            }
+        }
+        let children: BTreeMap<NodeId, Vec<NodeId>> = runs.into_iter().collect();
+
+        let mut grouped: Vec<(&NodeId, &Name, &NodeId)> = nodes
+            .iter()
+            .filter_map(|(id, n)| n.parent_id().map(|p| (p, n.name(), id)))
+            .collect();
+        grouped.sort_unstable();
+        let mut runs: Vec<((NodeId, Name), Vec<NodeId>)> = Vec::new();
+        let mut last: Option<(&NodeId, &Name)> = None;
+        for (parent, name, id) in &grouped {
+            if last == Some((*parent, *name)) {
+                if let Some((_, list)) = runs.last_mut() {
+                    list.push((*id).clone());
+                }
+            } else {
+                runs.push((((*parent).clone(), (*name).clone()), vec![(*id).clone()]));
+                last = Some((*parent, *name));
+            }
+        }
+        let names: BTreeMap<(NodeId, Name), Vec<NodeId>> = runs.into_iter().collect();
+
+        let parentless: BTreeSet<NodeId> = nodes
+            .iter()
+            .filter(|(_, n)| n.parent_id().is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let named_roots: BTreeSet<NodeId> = nodes
+            .iter()
+            .filter(|(_, n)| n.parent_id().is_none() && *n.name() == slug)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let cycles = cycles_of(&nodes);
+        let refs = ReverseIndex::from_records(nodes.values().map(Record::Node));
+
+        let mut campaign = Self {
+            slug,
+            nodes,
+            duplicates,
+            children,
+            parentless,
+            named_roots,
+            names,
+            cycles,
+            refs,
+            diags: BTreeMap::new(),
+            delta: Tracked::default(),
+        };
+        let mut owed: Vec<Diagnostic> = Vec::new();
+        family_diags(&campaign, &campaign.slug, &mut owed);
+        for (id, node) in &campaign.nodes {
+            if node.parent_id().is_none() {
+                root_diags(&campaign, &campaign.slug, id, &mut owed);
+            } else {
+                parent_diags(&campaign, id, &mut owed);
+            }
+            refs_diags(&campaign, id, &mut owed);
+        }
+        for (member, smallest) in &campaign.cycles {
+            if member == smallest {
+                cycle_diags(&campaign, smallest, &mut owed);
+            }
+        }
+        for ((parent, name), ids) in &campaign.names {
+            if ids.len() > 1 {
+                group_diags(&campaign, parent, name, &mut owed);
+            }
+        }
+        owed.extend(
+            campaign
+                .duplicates
+                .iter()
+                .map(|(id, n)| duplicate_diag(id, *n)),
+        );
+        owed.sort_unstable();
+        let mut counted: Vec<(Diagnostic, u32)> = Vec::new();
+        for d in owed {
+            match counted.last_mut() {
+                Some((last, n)) if *last == d => *n += 1,
+                _ => counted.push((d, 1)),
+            }
+        }
+        campaign.diags = counted.into_iter().collect();
+        campaign
+    }
+
     /// Replaces the node held under `id` by `new` (`None`: removes it), keeping every maintained
     /// relation and the diagnostics in step. Returns the node the id held. O(log n + k + d + r).
     pub(super) fn replace(&mut self, id: &NodeId, new: Option<Node>) -> Option<Node> {

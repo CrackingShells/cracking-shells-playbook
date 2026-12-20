@@ -21,7 +21,7 @@ mod diagnostics;
 mod index;
 
 pub use diagnostics::DiagDelta;
-use diagnostics::{Owner, Tracked};
+use diagnostics::Tracked;
 
 /// One warning: a defect the load reports and goes on from. An error is a `StoreError`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -223,42 +223,13 @@ impl Campaign {
         for (id, node) in &table {
             check_node(node).map_err(|f| StoreError::invalid(node_file(id), f.rule, f.detail))?;
         }
-        let mut campaign = Self::empty(expected_slug.clone());
-        for (id, count) in duplicates {
-            campaign.set_duplicate(&id, Some(count));
-        }
-        for (id, node) in table {
-            campaign.replace(&id, Some(node));
-        }
+        let mut campaign = Self::bulk(expected_slug.clone(), table, duplicates);
         campaign.mark();
         let diagnostics = campaign.diagnostics().cloned().collect();
         Ok(Opened {
             campaign,
             diagnostics,
         })
-    }
-
-    /// The campaign that holds no node: it reports the missing root.
-    fn empty(slug: Name) -> Self {
-        let mut campaign = Self {
-            slug,
-            nodes: BTreeMap::new(),
-            duplicates: BTreeMap::new(),
-            children: BTreeMap::new(),
-            parentless: BTreeSet::new(),
-            named_roots: BTreeSet::new(),
-            names: BTreeMap::new(),
-            cycles: BTreeMap::new(),
-            refs: ReverseIndex::default(),
-            diags: BTreeMap::new(),
-            delta: Tracked::default(),
-        };
-        let mut owed = Vec::new();
-        diagnostics::owner_diags(&campaign, &campaign.slug, &Owner::RootFamily, &mut owed);
-        for d in owed {
-            campaign.add_diag(d);
-        }
-        campaign
     }
 
     /// The campaign slug `open` was given.
