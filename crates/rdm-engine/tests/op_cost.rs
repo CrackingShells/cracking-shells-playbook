@@ -121,7 +121,7 @@ use Row::{Green, Red};
 /// What each op does today, in the order they are done: every op still scans, clones or derives
 /// the whole campaign. A leaf that makes one incremental changes its row to `Green`. A row is
 /// `Red` when the op grows in either neighbourhood.
-const EXPECTED_OPS: [(&str, Row); 19] = [
+const EXPECTED_OPS: [(&str, Row); 20] = [
     ("replace", Green),
     ("create", Green),
     ("rename", Green),
@@ -141,12 +141,13 @@ const EXPECTED_OPS: [(&str, Row); 19] = [
     ("write after an outside create", Green),
     ("write after a watcher loss", Green),
     ("write after a git move", Green),
+    ("write after another writer's write, counted whole", Red),
 ];
 
 /// The memmoves of the sorted tables of the cache (`VisitKind::Shift`), which the sorted `Vec`s of
 /// `cache.rs` pay on an insert or a remove at the front and which `derived_views` removes. Strict
 /// in both directions like [`EXPECTED_OPS`]; the rows that grow are expected-red and reported.
-const EXPECTED_SHIFT: [(&str, Row); 19] = [
+const EXPECTED_SHIFT: [(&str, Row); 20] = [
     ("replace", Green),
     ("create", Red),
     ("rename", Green),
@@ -166,6 +167,7 @@ const EXPECTED_SHIFT: [(&str, Row); 19] = [
     ("write after an outside create", Green),
     ("write after a watcher loss", Green),
     ("write after a git move", Green),
+    ("write after another writer's write, counted whole", Red),
 ];
 
 /// The words of growth that are allocations, which `snapshot::format::read_diagnostics` makes grow
@@ -175,7 +177,7 @@ const EXPECTED_SHIFT: [(&str, Row); 19] = [
 /// directions like [`EXPECTED_OPS`]: an op that writes is expected-red.
 const ALLOCATION_WORDS: [&str; 3] = ["allocations", "bytes allocated", "peak bytes"];
 
-const EXPECTED_ALLOC: [(&str, Row); 19] = [
+const EXPECTED_ALLOC: [(&str, Row); 20] = [
 
     ("replace", Red),
     ("create", Red),
@@ -196,6 +198,7 @@ const EXPECTED_ALLOC: [(&str, Row); 19] = [
     ("write after an outside create", Red),
     ("write after a watcher loss", Red),
     ("write after a git move", Red),
+    ("write after another writer's write, counted whole", Red),
 ];
 
 
@@ -451,13 +454,24 @@ impl Bench {
     /// counted is only what this thread did while it held the `Writer` lock (`lock::hold_probe`): the
     /// file system's calls, the visits and the allocations between the two edges of the hold.
     fn measure_held(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        self.another_writes();
+        self.measure_lock(op)
+    }
+
+    /// [`Bench::measure_held`] with everything the op does counted: the rebuild it runs off the
+    /// lock is O(n) until `derived_views` makes `Entries::build` incremental.
+    fn measure_after_other(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        self.another_writes();
+        self.measure(op)
+    }
+
+    fn another_writes(&self) {
         // Each handle its own seed: two with the same one would draw the same comment id.
         static OTHERS: AtomicU64 = AtomicU64::new(100);
         let seed = OTHERS.fetch_add(1, Ordering::Relaxed);
         let mut other =
             CachedCampaign::open(&self.root, &name("demo"), seeded_options(seed, None)).unwrap();
         other.comment(req(None, None, comment_on(3))).unwrap();
-        self.measure_lock(op)
     }
 
     /// `op`, counted only while this thread holds the `Writer` lock: what a write does under the
@@ -573,7 +587,7 @@ fn is_missing_parent(e: &StoreError) -> bool {
 }
 
 /// The ops, in the order [`EXPECTED_OPS`] names them. Each acts on the nodes of one `Site`.
-fn ops() -> [OpFn; 19] {
+fn ops() -> [OpFn; 20] {
     [
         |b, s| {
             b.measure(|st| {
@@ -740,6 +754,13 @@ fn ops() -> [OpFn; 19] {
             let branch = format!("moved{}", BRANCHES.fetch_add(1, Ordering::Relaxed));
             git(&b.root, &["switch", "-c", &branch]);
             b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
+        // The same write, counted whole: the rebuild it runs off the lock grows with the campaign
+        // until `derived_views` makes `Entries::build` incremental, which flips this row.
+        |b, s| {
+            b.measure_after_other(|st| {
                 st.comment(req(None, None, comment_on(s.leaf))).unwrap();
             })
         },

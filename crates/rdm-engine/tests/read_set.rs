@@ -177,6 +177,8 @@ fn a_write_rereads_the_siblings_of_what_it_places_not_only_what_it_touches() {
 /// The real file system, telling `seen` about each stat before it is made.
 struct Spy {
     seen: Box<dyn Fn(&Path) + Send + Sync>,
+    /// Whether the next file write fails.
+    refuse: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Fs for Spy {
@@ -184,6 +186,9 @@ impl Fs for Spy {
         RealFs.create_dir_all(p)
     }
     fn write_new(&self, p: &Path, b: &[u8]) -> std::io::Result<()> {
+        if (self.refuse)() {
+            return Err(std::io::Error::other("refused"));
+        }
         RealFs.write_new(p, b)
     }
     fn sync_file(&self, p: &Path, t: Durability) -> std::io::Result<()> {
@@ -229,6 +234,7 @@ fn the_journal_is_appended_before_the_intent_record_goes() {
     let (log, dir) = (Arc::clone(&at_stat), intents.clone());
     let comments: PathBuf = disk.root.join("_comments");
     let fs = Arc::new(Spy {
+        refuse: Box::new(|| false),
         seen: Box::new(move |p| {
             if p == comments {
                 let held = std::fs::read_dir(&dir)
@@ -409,6 +415,7 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (flag, root, watched) = (Arc::clone(&armed), disk.root.clone(), disk.root.join(file(4)));
     let fs = Arc::new(Spy {
+        refuse: Box::new(|| false),
         seen: Box::new(move |p| {
             if p == watched && flag.load(std::sync::atomic::Ordering::SeqCst) {
                 wrap_ring(&root);
@@ -462,4 +469,81 @@ fn a_retry_after_another_handle_made_the_write_replays_it_from_the_journal_alone
     let comments = std::fs::read_dir(disk.root.join("_comments")).unwrap().count();
     let mut cold = CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
     assert_eq!(cold.read().unwrap().comments().len(), comments);
+}
+
+/// The visits `write` makes between taking the writer lock and letting it go.
+fn visits_under_the_lock(write: impl FnOnce()) -> u64 {
+    use rdm_engine::lock::{HoldEdge, hold_probe};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let held = Rc::new(Cell::new(0_u64));
+    let seen = Rc::clone(&held);
+    hold_probe(Some(Box::new(move |edge| match edge {
+        HoldEdge::Taken => drop(rdm_schema::visits::take()),
+        // The memmoves of the sorted tables (`shift`) are `derived_views`'.
+        HoldEdge::Released => {
+            let v = rdm_schema::visits::take();
+            seen.set(v.campaign + v.state);
+        }
+    })));
+    write();
+    hold_probe(None);
+    held.get()
+}
+
+/// A campaign of 300 leaves: a rebuild of the views walks all of them, a write that adds a comment
+/// walks a few records.
+fn wide_disk() -> Disk {
+    let mut nodes = base();
+    nodes.extend((0..300).map(|i| leaf_n(100 + i, &format!("p{i}"), 2, "V")));
+    let disk = Disk::with(&nodes);
+    for dir in ["_comments", "_amendments", ".rdm/intent"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    age(&disk.root);
+    disk
+}
+
+#[test]
+fn the_views_are_not_rebuilt_under_the_writer_lock_after_another_writers_write() {
+    // Bug caught: `rebuild_if_stale` run under the lock after the catch-up applied another
+    // writer's change (R1, R2): every writer waits for an O(n) build.
+    let disk = wide_disk();
+    let mut b = handle(&disk.root, 2);
+    let mut a = handle(&disk.root, 1);
+    b.comment(req(None, None, comment(3))).unwrap();
+    a.comment(req(None, None, comment(3))).unwrap();
+    a.deafen_watch();
+    b.comment(req(None, None, comment(3))).unwrap();
+    let visits = visits_under_the_lock(|| {
+        a.comment(req(None, None, comment(3))).unwrap();
+    });
+    assert!(visits < 100, "the lock was held over {visits} visits");
+}
+
+#[test]
+fn the_views_are_not_rebuilt_under_the_writer_lock_after_a_write_that_failed() {
+    // Bug caught: the refresh after a failed apply run before the lock goes: it revalidates and
+    // rebuilds the whole campaign (O(n)) while every other writer waits.
+    let disk = wide_disk();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&armed);
+    let mut options = seeded_options(1, None);
+    options.fs = Arc::new(Spy {
+        seen: Box::new(|_| {}),
+        refuse: Box::new(move || flag.load(std::sync::atomic::Ordering::SeqCst)),
+    });
+    let mut a = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    a.read().unwrap();
+    a.comment(req(None, None, comment(3))).unwrap();
+    a.deafen_watch();
+    // The node the write replaces has an entry, so that the failure leaves one to read again.
+    let op = edit_goal(a.read().unwrap(), 4, "mine");
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut failed = false;
+    let visits = visits_under_the_lock(|| {
+        failed = a.replace(req(Some("n"), None, op)).is_err();
+    });
+    assert!(failed, "the write was to fail");
+    assert!(visits < 100, "the lock was held over {visits} visits");
 }

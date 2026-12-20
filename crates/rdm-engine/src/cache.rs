@@ -730,6 +730,10 @@ impl Entries {
     /// the op index and the diagnostics of the files.
     pub(crate) fn build(&mut self, slug: &Name) -> Result<State, StoreError> {
         crate::span!(crate::span::COMPUTE, "entries.build");
+        visit_n(
+            VisitKind::State,
+            self.nodes.rows.len() + self.comments.rows.len() + self.amendments.rows.len(),
+        );
         let opened = {
             crate::span!(crate::span::COMPUTE, "entries.build.campaign");
             Campaign::open(
