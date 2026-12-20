@@ -1,6 +1,7 @@
 //! The campaign model (`contracts.md`, `Campaign model`): the nodes of one campaign as a table
-//! by id, with everything about the tree derived from `parent_id`, `name` and `order`, never
-//! stored (I6), and the diagnostics of the load that produced it.
+//! by id, with everything about the tree kept in relations keyed by stored values (R01 W1) and
+//! maintained per mutation, never rebuilt (`index.rs`, `diagnostics.rs`). Depth, path and the
+//! validated set are computed by an ancestor walk and stored nowhere (R01 W2).
 //!
 //! Pure: no I/O. The engine's `Store` reads and decodes the files and calls [`Campaign::open`].
 
@@ -9,19 +10,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Rule, StoreError};
+use crate::error::StoreError;
 use crate::ids::{Name, NodeId};
-use crate::links::Referrer;
-use crate::stored::{Node, Reference};
+use crate::links::{Referrer, ReverseIndex};
+use crate::stored::Node;
 use crate::validate::check_node;
 use crate::visits::{VisitKind, visit, visit_n};
+
+mod diagnostics;
+mod index;
+
+pub use diagnostics::DiagDelta;
+use diagnostics::{Owner, Tracked};
 
 /// One warning: a defect the load reports and goes on from. An error is a `StoreError`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 pub struct Diagnostic {
     /// The file the defect is in, relative to the campaign root.
     pub file: String,
-    pub rule: Rule,
+    pub rule: crate::error::Rule,
     /// What is wrong; for `unknown_key`, the key's JSON pointer.
     pub detail: String,
 }
@@ -40,34 +47,88 @@ pub fn node_file(id: &NodeId) -> String {
     format!("nodes/{id}.json")
 }
 
-/// The nodes of one campaign, by id, and what is derived from them.
-#[derive(Debug, Clone, PartialEq)]
+/// The nodes of one campaign, by id, and the relations maintained over them. Every field is
+/// canonical (a function of the nodes and the duplicate counts alone, whatever history built it),
+/// so the derived equality is logical equality.
+#[derive(Debug, PartialEq)]
 pub struct Campaign {
     slug: Name,
     nodes: BTreeMap<NodeId, Node>,
-    /// Ids that two or more records held; only the first record is kept.
+    /// Ids that two or more records held, and how many; only the first record is kept.
     duplicates: BTreeMap<NodeId, usize>,
-    /// Children by parent, sorted by `(order, id)`.
+    /// Children by `parent_id`, a missing parent included, each list sorted by `(order, id)`.
     children: BTreeMap<NodeId, Vec<NodeId>>,
-    root: Option<NodeId>,
-    /// Depth and path of every validated node.
-    placed: BTreeMap<NodeId, (u32, String)>,
-    by_path: BTreeMap<String, NodeId>,
-    diagnostics: Vec<Diagnostic>,
+    /// The nodes with no `parent_id`.
+    parentless: BTreeSet<NodeId>,
+    /// The parentless nodes that carry the slug.
+    named_roots: BTreeSet<NodeId>,
+    /// The children of a parent that carry a name, sorted by id; more than one is a collision.
+    names: BTreeMap<(NodeId, Name), Vec<NodeId>>,
+    /// Each member of a `parent_id` cycle, with the smallest member of its cycle.
+    cycles: BTreeMap<NodeId, NodeId>,
+    /// Who points at each node, from node records.
+    refs: ReverseIndex,
+    /// Every structural and link diagnostic, with its multiplicity.
+    diags: BTreeMap<Diagnostic, u32>,
+    /// The net change of `diags` since [`Campaign::mark`]. Not part of equality: it is the
+    /// history of the handle, not the state of the campaign.
+    delta: Tracked,
+}
+
+impl Clone for Campaign {
+    /// A copy of every relation: O(n), counted as the nodes it copies, so that a write that
+    /// clones the campaign is seen by the op-cost guard.
+    fn clone(&self) -> Self {
+        visit_n(VisitKind::Campaign, self.nodes.len());
+        Self {
+            slug: self.slug.clone(),
+            nodes: self.nodes.clone(),
+            duplicates: self.duplicates.clone(),
+            children: self.children.clone(),
+            parentless: self.parentless.clone(),
+            named_roots: self.named_roots.clone(),
+            names: self.names.clone(),
+            cycles: self.cycles.clone(),
+            refs: self.refs.clone(),
+            diags: self.diags.clone(),
+            delta: self.delta.clone(),
+        }
+    }
 }
 
 /// What a mutator of [`Campaign`] returns so that it can be undone: for each id the mutation
-/// touched, the node it held before (`None`: the id was absent). Replaying it newest first through
-/// `insert` and `remove` restores the campaign, because everything derived is a function of the
-/// nodes.
-pub type Inverse = Vec<(NodeId, Option<Node>)>;
+/// touched, the node it held before (`None`: the id was absent), and the duplicate counts the
+/// mutation cleared. [`Campaign::undo`] replays it newest first through the mutators, because
+/// everything maintained is a function of the nodes and the duplicate counts (logical undo).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Inverse {
+    nodes: Vec<(NodeId, Option<Node>)>,
+    duplicates: Vec<(NodeId, usize)>,
+}
+
+impl Inverse {
+    /// The ids the mutation touched, each with the node it held before, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> &[(NodeId, Option<Node>)] {
+        &self.nodes
+    }
+
+    /// Whether the mutation changed nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.duplicates.is_empty()
+    }
+
+    fn append(&mut self, mut later: Inverse) {
+        self.nodes.append(&mut later.nodes);
+        self.duplicates.append(&mut later.duplicates);
+    }
+}
 
 /// The only surface the maintenance functions and the checks of the write path read (R01, W4): the
 /// tree as relations keyed by stored values, never by positions. [`Campaign`] answers from its
 /// in-memory indexes; the snapshot, with a write's pending changes over it, answers from sorted
 /// fixed-width records, so one algorithm serves both containers.
-///
-/// Declared here with no implementation: `campaign_index` implements it for [`Campaign`].
 pub trait TreeRead {
     /// A loaded node, validated or not.
     fn get(&self, id: &NodeId) -> Option<&Node>;
@@ -89,6 +150,42 @@ pub trait TreeRead {
     fn is_duplicate(&self, id: &NodeId) -> bool;
 }
 
+impl TreeRead for Campaign {
+    fn get(&self, id: &NodeId) -> Option<&Node> {
+        Campaign::get(self, id)
+    }
+    fn parent(&self, id: &NodeId) -> Option<&NodeId> {
+        Campaign::parent(self, id)
+    }
+    fn children(&self, id: &NodeId) -> &[NodeId] {
+        Campaign::children(self, id)
+    }
+    fn named(&self, parent: &NodeId, name: &Name) -> &[NodeId] {
+        self.names
+            .get(&(parent.clone(), name.clone()))
+            .map_or(&[], Vec::as_slice)
+    }
+    fn parentless(&self) -> impl Iterator<Item = &NodeId> {
+        self.parentless
+            .iter()
+            .inspect(|_| visit(VisitKind::Campaign))
+    }
+    fn named_roots(&self) -> impl Iterator<Item = &NodeId> {
+        self.named_roots
+            .iter()
+            .inspect(|_| visit(VisitKind::Campaign))
+    }
+    fn cycle_of(&self, id: &NodeId) -> Option<&NodeId> {
+        self.cycles.get(id)
+    }
+    fn referrers(&self, target: &NodeId) -> &[Referrer] {
+        self.refs.referrers(target)
+    }
+    fn is_duplicate(&self, id: &NodeId) -> bool {
+        self.duplicates.contains_key(id)
+    }
+}
+
 /// An opened campaign with the diagnostics of its load.
 #[must_use = "an opened campaign carries diagnostics; read them"]
 #[derive(Debug, Clone, PartialEq)]
@@ -97,21 +194,10 @@ pub struct Opened {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-fn order_key(n: &Node) -> &str {
-    n.order().map_or("", |o| o.as_str())
-}
-
-fn diag(id: &NodeId, rule: Rule, detail: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        file: node_file(id),
-        rule,
-        detail: detail.into(),
-    }
-}
-
 impl Campaign {
     /// The only constructor. `expected_slug` is the campaign's name as its caller knows it: the
-    /// root is the parentless node that carries it.
+    /// root is the parentless node that carries it. The nodes go through [`Campaign::insert`]'s
+    /// own path in id order, so a cold open and a write share one code path.
     ///
     /// # Errors
     /// `Invalid` naming `nodes/<id>.json` and the rule, for the first node (in id order) that
@@ -137,258 +223,42 @@ impl Campaign {
         for (id, node) in &table {
             check_node(node).map_err(|f| StoreError::invalid(node_file(id), f.rule, f.detail))?;
         }
-        let mut campaign = Self {
-            slug: expected_slug.clone(),
-            nodes: table,
-            duplicates,
-            children: BTreeMap::new(),
-            root: None,
-            placed: BTreeMap::new(),
-            by_path: BTreeMap::new(),
-            diagnostics: Vec::new(),
-        };
-        campaign.derive();
-        let diagnostics = campaign.diagnostics.clone();
+        let mut campaign = Self::empty(expected_slug.clone());
+        for (id, count) in duplicates {
+            campaign.set_duplicate(&id, Some(count));
+        }
+        for (id, node) in table {
+            campaign.replace(&id, Some(node));
+        }
+        campaign.mark();
+        let diagnostics = campaign.diagnostics().cloned().collect();
         Ok(Opened {
             campaign,
             diagnostics,
         })
     }
 
-    /// Rebuilds everything derived from the table: children, the root, the validated set with
-    /// depth and path, and the cross-file diagnostics.
-    fn derive(&mut self) {
-        // Every walk below is over the whole of a private map, which no accessor counts: each
-        // counts its own length (the `visit_n`s that follow).
-        visit_n(VisitKind::Campaign, self.nodes.len());
-        let mut children: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        for (id, node) in &self.nodes {
-            if let Some(p) = node.parent_id() {
-                children.entry(p.clone()).or_default().push(id.clone());
-            }
-        }
-        for list in children.values_mut() {
-            list.sort_by(|a, b| {
-                (order_key(&self.nodes[a]), a).cmp(&(order_key(&self.nodes[b]), b))
-            });
-        }
-        let mut diags = Vec::new();
-
-        visit_n(VisitKind::Campaign, self.duplicates.len());
-        for (id, n) in &self.duplicates {
-            diags.push(diag(
-                id,
-                Rule::DuplicateId,
-                format!("{n} records hold the id {id}"),
-            ));
-        }
-
-        // The root: the parentless node that carries the slug.
-        let parentless: Vec<&NodeId> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.parent_id().is_none())
-            .map(|(id, _)| id)
-            .collect();
-        let (named, others): (Vec<&NodeId>, Vec<&NodeId>) = parentless
-            .into_iter()
-            .partition(|id| self.nodes[*id].name() == &self.slug);
-        for id in &others {
-            diags.push(diag(
-                id,
-                Rule::RootNameMismatch,
-                format!(
-                    "the parentless node is named `{}`, not `{}`",
-                    self.nodes[*id].name(),
-                    self.slug
-                ),
-            ));
-        }
-        // Two roots after a merge of two inits: no arbitrary tree is validated.
-        let root = match named.as_slice() {
-            [only] if !self.duplicates.contains_key(*only) => Some((*only).clone()),
-            _ => None,
+    /// The campaign that holds no node: it reports the missing root.
+    fn empty(slug: Name) -> Self {
+        let mut campaign = Self {
+            slug,
+            nodes: BTreeMap::new(),
+            duplicates: BTreeMap::new(),
+            children: BTreeMap::new(),
+            parentless: BTreeSet::new(),
+            named_roots: BTreeSet::new(),
+            names: BTreeMap::new(),
+            cycles: BTreeMap::new(),
+            refs: ReverseIndex::default(),
+            diags: BTreeMap::new(),
+            delta: Tracked::default(),
         };
-        match named.len() {
-            0 => diags.push(Diagnostic {
-                file: "nodes/".to_owned(),
-                rule: Rule::RootCount,
-                detail: format!("no parentless node is named `{}`", self.slug),
-            }),
-            1 => {}
-            _ => {
-                let all: Vec<String> = named.iter().map(|id| id.to_string()).collect();
-                diags.push(diag(
-                    named[0],
-                    Rule::RootCount,
-                    format!(
-                        "{} parentless nodes are named `{}`: {}",
-                        named.len(),
-                        self.slug,
-                        all.join(", ")
-                    ),
-                ));
-            }
+        let mut owed = Vec::new();
+        diagnostics::owner_diags(&campaign, &campaign.slug, &Owner::RootFamily, &mut owed);
+        for d in owed {
+            campaign.add_diag(d);
         }
-
-        // A parent that is missing or is a leaf.
-        visit_n(VisitKind::Campaign, self.nodes.len());
-        for (id, node) in &self.nodes {
-            let Some(p) = node.parent_id() else { continue };
-            match self.nodes.get(p) {
-                None => diags.push(diag(
-                    id,
-                    Rule::ParentMissing,
-                    format!("`parent_id` names no node: {p}"),
-                )),
-                Some(Node::Leaf(_)) => {
-                    diags.push(diag(
-                        id,
-                        Rule::ParentNotDirectory,
-                        format!("`parent_id` names a leaf: {p}"),
-                    ));
-                }
-                Some(Node::Directory(_)) => {}
-            }
-        }
-
-        // Cycles in the `parent_id` chain: one diagnostic per cycle.
-        let mut settled: BTreeSet<&NodeId> = BTreeSet::new();
-        visit_n(VisitKind::Campaign, self.nodes.len());
-        for start in self.nodes.keys() {
-            let mut path: Vec<&NodeId> = Vec::new();
-            let mut at = Some(start);
-            while let Some(id) = at {
-                if settled.contains(id) {
-                    break;
-                }
-                if let Some(pos) = path.iter().position(|p| *p == id) {
-                    let mut members: Vec<&NodeId> = path[pos..].to_vec();
-                    members.sort();
-                    let list: Vec<String> = members.iter().map(|m| m.to_string()).collect();
-                    diags.push(diag(
-                        members[0],
-                        Rule::Cycle,
-                        format!("following `parent_id` cycles through {}", list.join(", ")),
-                    ));
-                    break;
-                }
-                path.push(id);
-                at = self
-                    .nodes
-                    .get(id)
-                    .and_then(Node::parent_id)
-                    .filter(|p| self.nodes.contains_key(*p));
-            }
-            settled.extend(path);
-        }
-
-        // Two siblings with one name.
-        let mut colliding: BTreeSet<NodeId> = BTreeSet::new();
-        visit_n(VisitKind::Campaign, children.len());
-        for (parent, list) in &children {
-            if !self.nodes.contains_key(parent) {
-                continue;
-            }
-            let mut by_name: BTreeMap<&str, Vec<&NodeId>> = BTreeMap::new();
-            for id in list {
-                by_name
-                    .entry(self.nodes[id].name().as_str())
-                    .or_default()
-                    .push(id);
-            }
-            for (name, mut group) in by_name {
-                if group.len() < 2 {
-                    continue;
-                }
-                group.sort();
-                let others: Vec<String> = group.iter().skip(1).map(|g| node_file(g)).collect();
-                diags.push(diag(
-                    group[0],
-                    Rule::NameCollision,
-                    format!("the name `{name}` is also used by {}", others.join(", ")),
-                ));
-                colliding.extend(group.into_iter().cloned());
-            }
-        }
-
-        // Validated: reachable from the root through directories, skipping colliding siblings.
-        let mut placed = BTreeMap::new();
-        let mut by_path = BTreeMap::new();
-        if let Some(r) = &root {
-            placed.insert(r.clone(), (0, String::new()));
-            by_path.insert(String::new(), r.clone());
-            let mut queue = vec![r.clone()];
-            while let Some(d) = queue.pop() {
-                visit(VisitKind::Campaign);
-                if !matches!(self.nodes[&d], Node::Directory(_)) {
-                    continue;
-                }
-                let (depth, path) = placed[&d].clone();
-                for c in children.get(&d).map_or(&[][..], Vec::as_slice) {
-                    if colliding.contains(c)
-                        || self.duplicates.contains_key(c)
-                        || placed.contains_key(c)
-                    {
-                        continue;
-                    }
-                    let name = self.nodes[c].name();
-                    let (cd, cp) = if d == *r {
-                        (0, name.to_string())
-                    } else {
-                        (depth + 1, format!("{path}/{name}"))
-                    };
-                    placed.insert(c.clone(), (cd, cp.clone()));
-                    by_path.insert(cp, c.clone());
-                    queue.push(c.clone());
-                }
-            }
-        }
-
-        // The warnings the link table gives.
-        visit_n(VisitKind::Campaign, self.nodes.len());
-        for (id, node) in &self.nodes {
-            let mut check = |pointer: String, r: &Reference| {
-                if let Some(target) = r.node_id.as_ref().filter(|t| !self.nodes.contains_key(*t)) {
-                    diags.push(diag(
-                        id,
-                        Rule::DanglingReference,
-                        format!("{pointer}/node_id names no node: {target}"),
-                    ));
-                }
-            };
-            let (own, steps): (&[Reference], &[crate::stored::Step]) = match node {
-                Node::Directory(d) => (&d.references, &[]),
-                Node::Leaf(l) => (&l.references, &l.steps),
-            };
-            for (i, r) in own.iter().enumerate() {
-                check(format!("/references/{i}"), r);
-            }
-            for (si, step) in steps.iter().enumerate() {
-                for (i, r) in step.references.iter().enumerate() {
-                    check(format!("/steps/{si}/references/{i}"), r);
-                }
-            }
-            if matches!(node, Node::Leaf(_)) && own.is_empty() {
-                diags.push(diag(id, Rule::ReferencesEmpty, "the leaf has no reference"));
-            }
-        }
-
-        diags.sort();
-        self.children = children;
-        self.root = root;
-        self.placed = placed;
-        self.by_path = by_path;
-        self.diagnostics = diags;
-    }
-
-    /// The diagnostics of the campaign, in `Diagnostic` order, kept on the value so every later read
-    /// can surface them again. An iterator, so that the incremental campaign can answer without
-    /// holding them in one `Vec`.
-    pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.diagnostics
-            .iter()
-            .inspect(|_| visit(VisitKind::Campaign))
+        campaign
     }
 
     /// The campaign slug `open` was given.
@@ -397,17 +267,15 @@ impl Campaign {
         &self.slug
     }
 
-    /// Whether the node is loaded and traces back to the root. A node that is loaded but
-    /// unvalidated, or not loaded, is not.
-    #[must_use]
-    pub fn is_validated(&self, id: &NodeId) -> bool {
-        self.placed.contains_key(id)
-    }
-
-    /// The validated root; `None` when no parentless node carries the slug.
+    /// The validated root: the one parentless node that carries the slug, when it is not a
+    /// duplicated id. `None` when no parentless node carries the slug, or more than one does.
     #[must_use]
     pub fn root(&self) -> Option<&NodeId> {
-        self.root.as_ref()
+        let mut roots = self.named_roots.iter();
+        match (roots.next(), roots.next()) {
+            (Some(only), None) if !self.duplicates.contains_key(only) => Some(only),
+            _ => None,
+        }
     }
 
     /// A loaded node, validated or not.
@@ -449,26 +317,6 @@ impl Campaign {
         }
     }
 
-    /// The number of directories between the root and the node (I1): a node directly under the
-    /// root has depth 0, and so does the root. `None` for an unvalidated node.
-    #[must_use]
-    pub fn depth(&self, id: &NodeId) -> Option<u32> {
-        self.placed.get(id).map(|p| p.0)
-    }
-
-    /// The names from the root's child down to the node, joined by `/`; `""` for the root.
-    /// `None` for an unvalidated node.
-    #[must_use]
-    pub fn path(&self, id: &NodeId) -> Option<String> {
-        self.placed.get(id).map(|p| p.1.clone())
-    }
-
-    /// The inverse of [`Campaign::path`], validated nodes only.
-    #[must_use]
-    pub fn resolve(&self, path: &str) -> Option<&NodeId> {
-        self.by_path.get(path)
-    }
-
     /// The node and every descendant, in pre-order, the node first. A node that is not loaded
     /// has none. Never visits a node twice, so a cycle ends.
     pub fn subtree(&self, id: &NodeId) -> impl Iterator<Item = &NodeId> {
@@ -488,27 +336,146 @@ impl Campaign {
         out.into_iter()
     }
 
-    /// Adds a node, or replaces the one with its id, and brings everything derived up to date.
-    /// The result equals a fresh [`Campaign::open`] of the same nodes. Returns the [`Inverse`]: the
-    /// value the id held before.
+    /// Adds a node, or replaces the one with its id, and brings every maintained relation up to
+    /// date: O(log n + k + d + r). The result equals a fresh [`Campaign::open`] of the same
+    /// nodes. A write on a duplicated id leaves one record holding it, so the duplicate count is
+    /// cleared; the [`Inverse`] restores it.
     pub fn insert(&mut self, node: Node) -> Inverse {
-        self.duplicates.remove(node.id());
+        crate::span!(crate::span::COMPUTE, "campaign.insert");
         let id = node.id().clone();
-        let prior = self.nodes.insert(id.clone(), node);
-        self.derive();
-        vec![(id, prior)]
+        let mut inverse = self.clear_duplicate(&id);
+        let prior = self.replace(&id, Some(node));
+        inverse.nodes.push((id, prior));
+        inverse
     }
 
-    /// Removes a node and every descendant and brings everything derived up to date. Returns the
-    /// removed ids, in pre-order, and the [`Inverse`]: each removed node as it was.
+    /// Removes one node. Its children stay, waiting under its id until a node with that id
+    /// returns: O(log n + k + r).
+    pub fn remove(&mut self, id: &NodeId) -> Inverse {
+        crate::span!(crate::span::COMPUTE, "campaign.remove");
+        let mut inverse = self.clear_duplicate(id);
+        if let Some(prior) = self.replace(id, None) {
+            inverse.nodes.push((id.clone(), Some(prior)));
+        }
+        inverse
+    }
+
+    /// Removes a node and every descendant, deepest first. Returns the removed ids, in
+    /// pre-order, and the [`Inverse`]: each removed node as it was. O(|S| (log n + r)).
     pub fn remove_subtree(&mut self, id: &NodeId) -> (Vec<NodeId>, Inverse) {
         let removed: Vec<NodeId> = self.subtree(id).cloned().collect();
-        let mut inverse = Inverse::with_capacity(removed.len());
-        for r in &removed {
-            inverse.push((r.clone(), self.nodes.remove(r)));
-            self.duplicates.remove(r);
+        let mut inverse = Inverse::default();
+        for r in removed.iter().rev() {
+            inverse.append(self.remove(r));
         }
-        self.derive();
         (removed, inverse)
+    }
+
+    /// Replays an [`Inverse`] newest first through the mutators, restoring the nodes and the
+    /// duplicate counts the mutation held: O(touched).
+    pub fn undo(&mut self, inverse: Inverse) {
+        for (id, prior) in inverse.nodes.into_iter().rev() {
+            self.replace(&id, prior);
+        }
+        for (id, count) in inverse.duplicates {
+            self.set_duplicate(&id, Some(count));
+        }
+    }
+
+    /// Drops the duplicate count of `id`, as a write leaves one record holding the id.
+    fn clear_duplicate(&mut self, id: &NodeId) -> Inverse {
+        let mut inverse = Inverse::default();
+        if let Some(count) = self.duplicates.get(id).copied() {
+            self.set_duplicate(id, None);
+            inverse.duplicates.push((id.clone(), count));
+        }
+        inverse
+    }
+}
+
+/// Paths, depth and the validated set are answered by walking to the root, never stored (R01 W2):
+/// O(d log n) for a node at depth d.
+impl Campaign {
+    /// Walks from `id` towards the root, handing each node below the root to `each`, and says
+    /// whether the walk got there. A hop is refused when the node is a duplicated id, a member
+    /// of a cycle, or has a name collision, or when its parent is missing or is not a directory.
+    fn climb<'a>(&'a self, id: &'a NodeId, mut each: impl FnMut(&'a Node)) -> bool {
+        let root = self.root();
+        let mut at = id;
+        loop {
+            visit(VisitKind::Campaign);
+            if Some(at) == root {
+                return true;
+            }
+            if self.duplicates.contains_key(at) || self.cycles.contains_key(at) {
+                return false;
+            }
+            let Some(node) = self.nodes.get(at) else {
+                return false;
+            };
+            each(node);
+            let Some(parent) = node.parent_id() else {
+                return false;
+            };
+            if !matches!(self.nodes.get(parent), Some(Node::Directory(_)))
+                || self.named_len(parent, node.name()) != 1
+            {
+                return false;
+            }
+            at = parent;
+        }
+    }
+
+    fn named_len(&self, parent: &NodeId, name: &Name) -> usize {
+        TreeRead::named(self, parent, name).len()
+    }
+
+    /// Whether the node is loaded and traces back to the root. A node that is loaded but
+    /// unvalidated, or not loaded, is not.
+    #[must_use]
+    pub fn is_validated(&self, id: &NodeId) -> bool {
+        self.climb(id, |_| {})
+    }
+
+    /// The number of directories between the root and the node (I1): a node directly under the
+    /// root has depth 0, and so does the root. `None` for an unvalidated node.
+    #[must_use]
+    pub fn depth(&self, id: &NodeId) -> Option<u32> {
+        let mut below = 0_u32;
+        self.climb(id, |_| below += 1)
+            .then(|| below.saturating_sub(1))
+    }
+
+    /// The names from the root's child down to the node, joined by `/`; `""` for the root.
+    /// `None` for an unvalidated node.
+    #[must_use]
+    pub fn path(&self, id: &NodeId) -> Option<String> {
+        let mut names: Vec<&str> = Vec::new();
+        self.climb(id, |n| names.push(n.name().as_str())).then(|| {
+            names.reverse();
+            names.join("/")
+        })
+    }
+
+    /// The inverse of [`Campaign::path`], validated nodes only: walks the names down from the
+    /// root through `names`.
+    #[must_use]
+    pub fn resolve(&self, path: &str) -> Option<&NodeId> {
+        let mut at = self.root()?;
+        if path.is_empty() {
+            return Some(at);
+        }
+        for segment in path.split('/') {
+            visit(VisitKind::Campaign);
+            let name = Name::parse(segment).ok()?;
+            if !matches!(self.nodes.get(at), Some(Node::Directory(_))) {
+                return None;
+            }
+            match TreeRead::named(self, at, &name) {
+                [only] if !self.duplicates.contains_key(only) => at = only,
+                _ => return None,
+            }
+        }
+        Some(at)
     }
 }

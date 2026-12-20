@@ -3,11 +3,6 @@
 //! shared op generator of `common/ops.rs`, and both pass on today's code, which derives
 //! everything on every write: their red is seen by mutation, and each leaf that replaces a
 //! derivation with a maintained structure reruns them.
-//!
-//! `a_write_on_a_duplicated_id_is_undone_to_the_same_campaign` is the one expected failure: R01's
-//! deviation log (2026-12-18) records that `Inverse` cannot restore a duplicate count, and
-//! `campaign_index` decides how. The test is `should_panic`, so it fails the day it stops
-//! failing and its leaf has to take the attribute off.
 
 mod common;
 
@@ -22,10 +17,9 @@ use proptest::prelude::*;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::rev;
 use rdm_engine::store::{OpIndex, Options, Store};
-use rdm_schema::campaign::{Campaign, Diagnostic, TreeRead};
+use rdm_schema::campaign::{Campaign, DiagDelta, Diagnostic};
 use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
-use rdm_schema::links::Referrer;
 use rdm_schema::links::ReverseIndex;
 use rdm_schema::ops::{BatchOp, CommentOp, CreateOp, DeleteOp, Op, ReplaceOp};
 use rdm_schema::stored::*;
@@ -108,6 +102,25 @@ fn observe(store: &mut CachedCampaign, root: &Path) -> Observed {
 // ---------------------------------------------------------------------------------------------
 // O1: maintained equals derived
 
+/// `before` with a delta applied: the diagnostics a campaign must hold when it held `before` at
+/// the mark.
+fn with_delta(before: &[Diagnostic], delta: &DiagDelta) -> Vec<Diagnostic> {
+    let mut counts: BTreeMap<Diagnostic, i64> = BTreeMap::new();
+    for d in before {
+        *counts.entry(d.clone()).or_insert(0) += 1;
+    }
+    for (d, n) in delta.added() {
+        *counts.entry(d.clone()).or_insert(0) += i64::from(n);
+    }
+    for (d, n) in delta.removed() {
+        *counts.entry(d.clone()).or_insert(0) -= i64::from(n);
+    }
+    counts
+        .into_iter()
+        .flat_map(|(d, n)| std::iter::repeat_n(d, usize::try_from(n).expect("a count below zero")))
+        .collect()
+}
+
 /// The first revision the store answers differently from a recomputation from the nodes: each
 /// `rev`, the `tree_rev`, and the `SubtreeRev` of every node (a leaf's is a subtree of one).
 fn revisions_disagree(
@@ -178,10 +191,35 @@ proptest! {
             with_duplicates(&nodes, &scenario.duplicates),
         );
         prop_assert_eq!(pure.disagreement(), None, "after open, with {:?}", scenario);
+        prop_assert_eq!(
+            tree_read_disagreement(&pure.slug, &pure.nodes, &pure.duplicates, &pure.campaign),
+            None,
+            "TreeRead after open, with {:?}",
+            scenario
+        );
         for step in &scenario.steps {
             if let Some(edit) = edit_of(step, &pure.campaign, &mut next) {
+                let before: Vec<Diagnostic> = pure.campaign.diagnostics().cloned().collect();
+                pure.campaign.mark();
                 pure.apply(&edit);
+                prop_assert_eq!(
+                    with_delta(&before, pure.campaign.diag_delta()),
+                    pure.campaign.diagnostics().cloned().collect::<Vec<_>>(),
+                    "the diagnostics before, with the delta since the mark, after {:?}",
+                    step
+                );
                 prop_assert_eq!(pure.disagreement(), None, "after {:?}", step);
+                prop_assert_eq!(
+                    tree_read_disagreement(
+                        &pure.slug,
+                        &pure.nodes,
+                        &pure.duplicates,
+                        &pure.campaign
+                    ),
+                    None,
+                    "TreeRead after {:?}",
+                    step
+                );
             }
         }
 
@@ -313,12 +351,9 @@ proptest! {
 }
 
 /// O2 at `Campaign`'s interface, for an id two records held. A write that is refused is undone
-/// by replaying its `Inverse` newest first (`campaign/mod.rs`, `Inverse`), and the campaign must
-/// be what it was: but the `Inverse` of an `insert` holds the prior node and not the number of
-/// records that held the id, so the duplicate count is lost. Expected red until `campaign_index`
-/// either carries the count or refuses a write on a duplicated id before it mutates.
+/// by `Campaign::undo` of its `Inverse`, and the campaign must be what it was, the duplicate
+/// count included: the `Inverse` carries the count the write cleared.
 #[test]
-#[should_panic(expected = "the undo lost the duplicate count")]
 fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
     let mut records = start();
     records.push(leaf_n(3, "alpha", 2, "V"));
@@ -340,16 +375,7 @@ fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
         l.goal = "another goal".into();
     }
     let inverse = campaign.insert(edited);
-    for (id, prior) in inverse.into_iter().rev() {
-        match prior {
-            Some(node) => {
-                campaign.insert(node);
-            }
-            None => {
-                campaign.remove_subtree(&id);
-            }
-        }
-    }
+    campaign.undo(inverse);
     assert_eq!(
         duplicated(&campaign),
         1,
@@ -361,135 +387,108 @@ fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// The `TreeRead` oracle, run once against a model
+// O2 at `Campaign`'s interface, over random sequences with merge damage and duplicated ids: every
+// mutator's `Inverse`, replayed by `undo` newest first, brings the campaign back to what it was
+// (equal as a whole, so every maintained relation is covered) and leaves no net delta.
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(64), ..ProptestConfig::default() })]
 
-/// A `TreeRead` over a `Campaign` for what `Campaign` answers today (`get`, `parent`,
-/// `children`) and tables computed here for the rest, which it does not implement yet: a model
-/// the oracle can be run against, so that the oracle is itself seen to answer, and to fail. When
-/// `campaign_index` implements `TreeRead` for `Campaign`, it instantiates
-/// `tree_read_disagreement` on `Campaign` after every op of O1 and this model goes.
-struct Model<'a> {
-    campaign: &'a Campaign,
-    named: BTreeMap<(NodeId, Name), Vec<NodeId>>,
-    parentless: Vec<NodeId>,
-    roots: Vec<NodeId>,
-    referrers: BTreeMap<NodeId, Vec<Referrer>>,
-}
-
-impl<'a> Model<'a> {
-    fn of(campaign: &'a Campaign) -> Self {
-        let mut named: BTreeMap<(NodeId, Name), Vec<NodeId>> = BTreeMap::new();
-        let (mut parentless, mut roots) = (Vec::new(), Vec::new());
-        for n in campaign.nodes() {
-            match n.parent_id() {
-                Some(p) => named
-                    .entry((p.clone(), n.name().clone()))
-                    .or_default()
-                    .push(n.id().clone()),
-                None => {
-                    parentless.push(n.id().clone());
-                    if n.name() == campaign.slug() {
-                        roots.push(n.id().clone());
+    #[test]
+    fn undoing_every_mutation_restores_the_campaign(scenario in arb_scenario(12)) {
+        let mut next = 100;
+        let nodes = damaged_start(&scenario.damage, &mut next);
+        let mut campaign = Campaign::open(
+            with_duplicates(&nodes, &scenario.duplicates),
+            &name("demo"),
+        )
+        .unwrap()
+        .campaign;
+        for step in &scenario.steps {
+            let Some(edit) = edit_of(step, &campaign, &mut next) else { continue };
+            let before = campaign.clone();
+            campaign.mark();
+            let mut inverses = Vec::new();
+            let mut pending = vec![edit];
+            while let Some(edit) = pending.pop() {
+                match edit {
+                    Edit::Put { node, .. } => inverses.push(campaign.insert(*node)),
+                    Edit::Move { id, parent, name } => {
+                        if let Some(n) = campaign.get(&id) {
+                            let moved = relocated(n, parent.as_ref(), name.as_ref());
+                            inverses.push(campaign.insert(moved));
+                        }
+                    }
+                    Edit::Remove(id) => inverses.push(campaign.remove_subtree(&id).1),
+                    Edit::Comment(_) => {}
+                    Edit::Batch(edits) => pending.extend(edits.into_iter().rev()),
+                    Edit::Outside(nodes) => {
+                        inverses.extend(nodes.into_iter().map(|n| campaign.insert(n)));
                     }
                 }
             }
-        }
-        let nodes: BTreeMap<NodeId, Node> = campaign
-            .nodes()
-            .map(|n| (n.id().clone(), n.clone()))
-            .collect();
-        let mut referrers: BTreeMap<NodeId, Vec<Referrer>> = BTreeMap::new();
-        for (target, record, at) in common::reference::scan_nodes(&nodes) {
-            let stem = record.strip_prefix("node:").unwrap();
-            referrers
-                .entry(NodeId::parse(&target).unwrap())
-                .or_default()
-                .push(Referrer {
-                    link: 0,
-                    from: rdm_schema::links::RecordRef::Node(NodeId::parse(stem).unwrap()),
-                    at,
-                });
-        }
-        for list in referrers.values_mut() {
-            list.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
-        }
-        Self {
-            campaign,
-            named,
-            parentless,
-            roots,
-            referrers,
+            let applied = campaign.clone();
+            for inverse in inverses.into_iter().rev() {
+                campaign.undo(inverse);
+            }
+            prop_assert_eq!(&campaign, &before, "undo after {:?}", step);
+            prop_assert!(campaign.diag_delta().is_empty(), "a net delta after the undo of {:?}", step);
+            campaign = applied;
         }
     }
 }
 
-impl TreeRead for Model<'_> {
-    fn get(&self, id: &NodeId) -> Option<&Node> {
-        self.campaign.get(id)
+// ---------------------------------------------------------------------------------------------
+// What `Campaign`'s own mutators and accessors cost
+
+/// The start campaign with `pad` leaves under a directory of their own, which no op below touches.
+fn padded(pad: u32) -> Campaign {
+    let mut nodes = start();
+    nodes.push(dir_n(50_000, "pad", Some(1), "z"));
+    for i in 1..=pad {
+        nodes.push(leaf_n(50_000 + i, &format!("p{i}"), 50_000, "V"));
     }
-    fn parent(&self, id: &NodeId) -> Option<&NodeId> {
-        self.campaign.parent(id)
-    }
-    fn children(&self, id: &NodeId) -> &[NodeId] {
-        self.campaign.children(id)
-    }
-    fn named(&self, parent: &NodeId, name: &Name) -> &[NodeId] {
-        self.named
-            .get(&(parent.clone(), name.clone()))
-            .map_or(&[], Vec::as_slice)
-    }
-    fn parentless(&self) -> impl Iterator<Item = &NodeId> {
-        self.parentless.iter()
-    }
-    fn named_roots(&self) -> impl Iterator<Item = &NodeId> {
-        self.roots.iter()
-    }
-    fn cycle_of(&self, _: &NodeId) -> Option<&NodeId> {
-        None
-    }
-    fn referrers(&self, target: &NodeId) -> &[Referrer] {
-        self.referrers.get(target).map_or(&[], Vec::as_slice)
-    }
-    fn is_duplicate(&self, _: &NodeId) -> bool {
-        false
-    }
+    Campaign::open(nodes, &name("demo")).unwrap().campaign
 }
 
+/// Every visit of each mutator and accessor, in a campaign of 160 nodes and in one of 16 000 with
+/// the same neighbourhood around the nodes the ops act on: the counts must be equal. The
+/// engine's loops over its own state are the op-cost guard's; this one is the campaign's alone.
 #[test]
-fn the_tree_read_oracle_answers_on_a_model_and_fails_on_a_wrong_one() {
-    let nodes = start();
-    let held: BTreeMap<NodeId, Node> = nodes.iter().map(|n| (n.id().clone(), n.clone())).collect();
-    let campaign = Campaign::open(nodes, &name("demo")).unwrap().campaign;
-    let none = BTreeMap::new();
-    let model = Model::of(&campaign);
-    assert_eq!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &model),
-        None
-    );
-
-    let mut missing_referrer = Model::of(&campaign);
-    missing_referrer.referrers.remove(&nid(3));
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &missing_referrer)
-            .is_some_and(|m| m.contains("referrers"))
-    );
-    let mut twin = Model::of(&campaign);
-    twin.named.clear();
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &twin)
-            .is_some_and(|m| m.contains("named"))
-    );
-    let mut no_root = Model::of(&campaign);
-    no_root.roots.clear();
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &no_root)
-            .is_some_and(|m| m.contains("named_roots"))
-    );
-    let mut duplicated = BTreeMap::new();
-    duplicated.insert(nid(3), 2);
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &duplicated, &model)
-            .is_some_and(|m| m.contains("is_duplicate"))
-    );
+fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
+    fn costs(pad: u32) -> Vec<(&'static str, u64)> {
+        let mut c = padded(pad);
+        let mut out = Vec::new();
+        let mut counted = |label: &'static str, run: &mut dyn FnMut(&mut Campaign)| {
+            let _ = rdm_schema::visits::take();
+            run(&mut c);
+            out.push((label, rdm_schema::visits::take().campaign));
+        };
+        let mut edited = leaf_n(3, "alpha", 2, "V");
+        if let Node::Leaf(l) = &mut edited {
+            l.goal = "another goal".into();
+        }
+        counted("replace", &mut |c| drop(c.insert(edited.clone())));
+        counted("create", &mut |c| drop(c.insert(leaf_n(90_001, "fresh", 2, "m"))));
+        counted("rename", &mut |c| drop(c.insert(leaf_n(4, "gamma", 2, "k"))));
+        counted("move", &mut |c| drop(c.insert(leaf_n(4, "gamma", 5, "k"))));
+        counted("collide", &mut |c| drop(c.insert(leaf_n(90_002, "gamma", 5, "m"))));
+        counted("remove a leaf", &mut |c| drop(c.remove(&nid(90_002))));
+        counted("remove a subtree", &mut |c| drop(c.remove_subtree(&nid(10))));
+        counted("insert and undo", &mut |c| {
+            let inverse = c.insert(leaf_n(90_003, "again", 2, "n"));
+            c.undo(inverse);
+        });
+        counted("accessors", &mut |c| {
+            let id = nid(90_001);
+            assert!(c.is_validated(&id));
+            assert_eq!(c.path(&id).as_deref(), Some("core/fresh"));
+            assert_eq!(c.depth(&id), Some(1));
+            assert_eq!(c.resolve("core/fresh"), Some(&id));
+            assert_eq!(c.diagnostics().count(), 0);
+            c.mark();
+            assert!(c.diag_delta().is_empty());
+        });
+        out
+    }
+    assert_eq!(costs(150), costs(15_840));
 }

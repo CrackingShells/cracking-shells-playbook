@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::campaign::Campaign;
 use crate::ids::{AmendmentId, CommentId, NodeId};
 use crate::stored::{Amendment, Comment, Node};
+use crate::visits::{VisitKind, visit_n};
 
 /// The file kind that holds a link field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -329,6 +330,7 @@ impl ReverseIndex {
         if let Some(old) = self.by_record.remove(&from) {
             for target in old {
                 if let Some(list) = self.by_target.get_mut(&target) {
+                    visit_n(VisitKind::Campaign, list.len());
                     list.retain(|r| r.from != from);
                     if list.is_empty() {
                         self.by_target.remove(&target);
@@ -345,6 +347,7 @@ impl ReverseIndex {
                 from: from.clone(),
                 at,
             });
+            visit_n(VisitKind::Campaign, list.len());
             list.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
             targets.push(target);
         }
