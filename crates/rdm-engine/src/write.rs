@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::SystemTime;
 
-use rdm_schema::campaign::{Campaign, Inverse, TreeRead};
+use rdm_schema::campaign::{Campaign, Diagnostic, Inverse, TreeRead};
 use rdm_schema::diff::{diff, is_state};
 use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev};
@@ -954,32 +954,8 @@ impl Store {
                 "a structure edit needs a note",
             ));
         }
-        // A write never adds a defect: what is damaged after was damaged before. The pairs of
-        // file and rule the batch added more of than it removed, kept when the pair was absent
-        // before the batch.
-        let campaign = &self.state.campaign;
-        let delta = campaign.diag_delta();
-        let mut net: BTreeMap<(&str, Rule), i64> = BTreeMap::new();
-        for (d, n) in delta.added() {
-            *net.entry((d.file.as_str(), d.rule)).or_insert(0) += i64::from(n);
-        }
-        for (d, n) in delta.removed() {
-            *net.entry((d.file.as_str(), d.rule)).or_insert(0) -= i64::from(n);
-        }
-        // While the campaign has no validated root, renaming a root is the repair of a root
-        // defect: the root rules are one family, so a rename that trades `root_count` for
-        // `root_name_mismatch` does not add a defect. With a validated root they follow the
-        // rule like every other code, so a write cannot take a sound root away.
-        let root_family = |r: Rule| matches!(r, Rule::RootCount | Rule::RootNameMismatch);
-        for (d, _) in delta.added() {
-            if (root_family(d.rule) && !w.root_before) || !is_structural(d.rule) {
-                continue;
-            }
-            let added = net[&(d.file.as_str(), d.rule)];
-            let before = i64::from(campaign.diag_count(&d.file, d.rule)) - added;
-            if added > 0 && before <= 0 {
-                return Err(StoreError::invalid(&d.file, d.rule, &d.detail));
-            }
+        if let Some(d) = added_defect(&self.state.campaign, w.root_before) {
+            return Err(StoreError::invalid(&d.file, d.rule, &d.detail));
         }
         Ok(())
     }
@@ -1934,6 +1910,43 @@ fn introduced_references_exist(
         }
     }
     Ok(())
+}
+
+/// The structural diagnostic a change added, if any: a write never adds a defect, so what is
+/// damaged after was damaged before. The pairs of file and rule the change since
+/// `Campaign::mark` added more of than it removed, kept when the pair was absent before.
+/// O(delta log D).
+fn added_defect(campaign: &Campaign, root_before: bool) -> Option<&Diagnostic> {
+    let delta = campaign.diag_delta();
+    let mut net: BTreeMap<(&str, Rule), i64> = BTreeMap::new();
+    for (d, n) in delta.added() {
+        *net.entry((d.file.as_str(), d.rule)).or_insert(0) += i64::from(n);
+    }
+    for (d, n) in delta.removed() {
+        *net.entry((d.file.as_str(), d.rule)).or_insert(0) -= i64::from(n);
+    }
+    // While the campaign has no validated root, renaming a root is the repair of a root defect:
+    // the root rules are one family, so a rename that trades `root_count` for
+    // `root_name_mismatch` does not add a defect. With a validated root they follow the rule
+    // like every other code, so a write cannot take a sound root away.
+    let root_family = |r: Rule| matches!(r, Rule::RootCount | Rule::RootNameMismatch);
+    delta.added().map(|(d, _)| d).find(|d| {
+        if (root_family(d.rule) && !root_before) || !is_structural(d.rule) {
+            return false;
+        }
+        let added = net[&(d.file.as_str(), d.rule)];
+        let before = i64::from(campaign.diag_count(&d.file, d.rule)) - added;
+        added > 0 && before <= 0
+    })
+}
+
+/// [`added_defect`] for the guards of the scoped check: the file and rule of the defect a change
+/// since `Campaign::mark` added.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[must_use]
+pub fn scoped_defect(campaign: &Campaign, root_before: bool) -> Option<(String, Rule)> {
+    added_defect(campaign, root_before).map(|d| (d.file.clone(), d.rule))
 }
 
 /// The structure of a change, handed to the revisions with the before-images the batch kept: the

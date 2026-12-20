@@ -867,6 +867,49 @@ fn a_collision_under_a_missing_parent_follows_the_parent() {
     }
 }
 
+/// The file and rule of every diagnostic the campaign holds.
+fn rule_keys(c: &Campaign) -> std::collections::BTreeSet<(String, Rule)> {
+    c.diagnostics().map(|d| (d.file.clone(), d.rule)).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(48), ..ProptestConfig::default() })]
+
+    /// O3, on deltas a client cannot make. Edits go through the campaign's own mutators, which
+    /// accept a second root, a name twin, a node under a leaf and a cycle, and `check_scoped`'s
+    /// judgement (`scoped_defect`, on the delta since the mark) must equal the whole check as it
+    /// was: some structural pair of file and rule present after and absent before (the root
+    /// family excepted while there was no validated root). Dropping `ParentNotDirectory`,
+    /// `NameCollision`, `RootCount` or `Cycle` from `is_structural` makes them disagree.
+    #[test]
+    fn scoped_defect_equals_whole_on_raw_deltas(steps in arb_ops(12)) {
+        let mut pure = Pure::open(&name("demo"), start());
+        let mut next = 100;
+        for step in &steps {
+            let Some(edit) = edit_of(step, &pure.campaign, &pure.graveyard, &mut next) else {
+                continue;
+            };
+            let held = rule_keys(&pure.campaign);
+            let root_before = pure.campaign.root().is_some();
+            pure.campaign.mark();
+            pure.apply(&edit);
+            let whole = rule_keys(&pure.campaign).into_iter().find(|(file, rule)| {
+                let family = matches!(rule, Rule::RootCount | Rule::RootNameMismatch);
+                reference_structural(*rule)
+                    && !(family && !root_before)
+                    && !held.contains(&(file.clone(), *rule))
+            });
+            let scoped = rdm_engine::write::scoped_defect(&pure.campaign, root_before);
+            prop_assert_eq!(
+                scoped.is_some(),
+                whole.is_some(),
+                "step {:?}: the scoped check says {:?}, the whole one {:?}",
+                step, scoped, whole
+            );
+        }
+    }
+}
+
 /// The owner of a collision group reads the whole group to name the others, and says so: the
 /// k of O(log n + k + d + r). Without the count a large group would be a scan the guard above
 /// cannot see.
