@@ -3,6 +3,7 @@
 //! by hand where a guard needs a state no append reaches (a torn record, another layout), which
 //! also pins the byte layout other processes read.
 
+use rdm_engine::RecordKind;
 use rdm_engine::fs::FileStat;
 use rdm_engine::journal::{JOURNAL_CAP, Journal, Since};
 use std::path::PathBuf;
@@ -65,17 +66,10 @@ fn node(n: u64) -> String {
     format!("nodes/N{n}.json")
 }
 
-/// What a `Since::Changes` holds, as `(kind, logical name)`. `RecordKind` is not nameable outside
-/// the crate (`layout` is private and `lib.rs` does not re-export it), so kinds are compared by
-/// their `Debug` text.
-type Seen = Vec<(String, String)>;
-
-fn seen(kind: &str, name: &str) -> (String, String) {
-    (kind.to_owned(), name.to_owned())
-}
+type Seen = Vec<(RecordKind, String)>;
 
 fn nodes(from: u64, to: u64) -> Seen {
-    (from..to).map(|n| seen("Node", &node(n))).collect()
+    (from..to).map(|n| (RecordKind::Node, node(n))).collect()
 }
 
 fn append(c: &Campaign, names: &[String]) {
@@ -85,10 +79,7 @@ fn append(c: &Campaign, names: &[String]) {
 
 fn changes(c: &Campaign, seq: u64) -> Seen {
     match c.journal.since(seq) {
-        Since::Changes(list) => list
-            .into_iter()
-            .map(|(kind, name)| (format!("{kind:?}"), name))
-            .collect(),
+        Since::Changes(list) => list,
         Since::Gap => panic!("a Gap for {seq}"),
     }
 }
@@ -121,9 +112,9 @@ fn a_round_trip_returns_the_records_in_order_and_the_stats_as_given() {
         .append(&[("_amendments/Ac.json", None)], dirs)
         .expect("the second write");
     let all = vec![
-        seen("Node", "nodes/Na.json"),
-        seen("Comment", "_comments/Cb.json"),
-        seen("Amendment", "_amendments/Ac.json"),
+        (RecordKind::Node, "nodes/Na.json".to_owned()),
+        (RecordKind::Comment, "_comments/Cb.json".to_owned()),
+        (RecordKind::Amendment, "_amendments/Ac.json".to_owned()),
     ];
     assert_eq!(changes(&c, before), all);
     assert_eq!(changes(&c, before + 1), all[1..].to_vec());
@@ -246,7 +237,7 @@ fn a_name_of_32_bytes_is_kept_whole_and_one_of_33_is_refused() {
     c.journal
         .append(&[(name.as_str(), None)], [None; 3])
         .expect("32 bytes");
-    assert_eq!(changes(&c, before), vec![seen("Comment", &name)]);
+    assert_eq!(changes(&c, before), vec![(RecordKind::Comment, name)]);
     let name = format!("_comments/{}", "c".repeat(33));
     assert!(
         c.journal
