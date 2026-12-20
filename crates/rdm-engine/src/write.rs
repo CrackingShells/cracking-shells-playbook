@@ -36,7 +36,7 @@ use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev::{self, Revisions};
 use crate::journal::Since;
-use crate::store::{Baseline, OpRef, Store, dir_stats, io_error};
+use crate::store::{Baseline, OpRef, Store, dir_stats, io_error, settled_dir_stats};
 use std::sync::Arc;
 
 fn request_fault(rule: Rule, detail: impl Into<String>) -> StoreError {
@@ -748,7 +748,7 @@ impl Store {
         if self.entries.poll_gap(&self.root) && pass.is_none() {
             return Ok(outside_gap);
         }
-        let dirs = dir_stats(&*self.options.fs, &self.root);
+        let dirs = settled_dir_stats(&*self.options.fs, &self.root);
         if dirs != expected {
             return Ok(outside_gap);
         }
@@ -817,7 +817,7 @@ impl Store {
         passes.made += 1;
         passes.baseline = Some(Baseline {
             seq: self.journal.position().map(|p| p.seq),
-            dirs: dir_stats(&*self.options.fs, &self.root),
+            dirs: settled_dir_stats(&*self.options.fs, &self.root),
         });
         if let Some(held) = passes.lock.take() {
             held.release();
@@ -858,8 +858,7 @@ impl Store {
             // One that cannot be dropped stays poisoned.
             self.poisoned = !self.forget_journal() && after_failure;
         }
-        wait_out_tick(&*fs, &self.root);
-        let dirs = dir_stats(&*fs, &self.root);
+        let dirs = settled_dir_stats(&*fs, &self.root);
         match self.journal.append(&files, dirs) {
             Ok(()) => {
                 // A write made on a state that is exact holds its own records; a recovery's
@@ -2232,29 +2231,6 @@ fn added_defect(campaign: &Campaign, root_before: bool) -> Option<&Diagnostic> {
 #[must_use]
 pub fn scoped_defect(campaign: &Campaign, root_before: bool) -> Option<(String, Rule)> {
     added_defect(campaign, root_before).map(|d| (d.file.clone(), d.rule))
-}
-
-/// NTFS stamps a directory with a 1 ms tick: a create that follows another inside it leaves the
-/// stat unchanged. Before the stats the journal records are taken, a write on Windows waits until
-/// the directories' modification times are more than 2 ms old, so no later change can share their
-/// tick (option B of the journal's probe). Other file systems stamp finely and wait for nothing.
-fn wait_out_tick(fs: &dyn Fs, root: &std::path::Path) {
-    if !cfg!(windows) {
-        return;
-    }
-    crate::span!(crate::span::IO, "run.tick_wait");
-    let tick = std::time::Duration::from_millis(2);
-    for _ in 0..8 {
-        let young = dir_stats(fs, root).iter().flatten().any(|d| {
-            SystemTime::now()
-                .duration_since(d.mtime)
-                .is_ok_and(|age| age < tick)
-        });
-        if !young {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
 }
 
 /// The structure of a change, handed to the revisions with the before-images the batch kept: the

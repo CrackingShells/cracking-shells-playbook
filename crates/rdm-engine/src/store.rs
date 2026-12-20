@@ -236,6 +236,85 @@ pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
     .map(|kind| fs.stat(&kind.dir_path(root)).ok())
 }
 
+/// NTFS stamps a directory with a 1 ms tick: a create that follows another inside it leaves the
+/// stat unchanged. A stat a baseline or a journal record keeps is taken after the directories'
+/// modification times are more than [`TICK`] old, so no later change can share their tick (option
+/// B of the journal's probe). Other file systems stamp finely and wait for nothing.
+pub(crate) fn settled_dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
+    dir_stats_after_tick(
+        fs,
+        root,
+        cfg!(windows),
+        SystemTime::now,
+        || std::thread::sleep(Duration::from_millis(1)),
+    )
+}
+
+/// How close to now a directory's modification time may be for a later change to share its tick.
+const TICK: Duration = Duration::from_millis(2);
+
+/// Whether a stat taken at `now` may share its tick with a later change: some directory was
+/// modified less than [`TICK`] ago.
+fn within_tick(stats: &[Option<FileStat>; 3], now: SystemTime) -> bool {
+    stats
+        .iter()
+        .flatten()
+        .any(|d| now.duration_since(d.mtime).is_ok_and(|age| age < TICK))
+}
+
+/// [`settled_dir_stats`] with the clock, the pause and whether the file system ticks given, so
+/// that the decision is driven on every OS: up to eight pauses, and the stats are taken again
+/// after each.
+fn dir_stats_after_tick(
+    fs: &dyn Fs,
+    root: &Path,
+    ticks: bool,
+    now: impl Fn() -> SystemTime,
+    pause: impl Fn(),
+) -> [Option<FileStat>; 3] {
+    let mut stats = dir_stats(fs, root);
+    if !ticks {
+        return stats;
+    }
+    crate::span!(crate::span::IO, "run.tick_wait");
+    for _ in 0..8 {
+        if !within_tick(&stats, now()) {
+            break;
+        }
+        pause();
+        stats = dir_stats(fs, root);
+    }
+    stats
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_directory_changed_within_a_tick_is_waited_for_and_one_changed_before_is_not() {
+        // Bug caught: a baseline or record stat taken inside the tick of the last change, which
+        // NTFS cannot tell from a later one. The clock is faked, so this runs on every OS.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("nodes")).unwrap();
+        let stat = dir_stats(&crate::fs::RealFs, root)[0].unwrap();
+        let pauses = Cell::new(0_u32);
+        let at = |after: Duration| move || stat.mtime + after;
+        let run = |ticks, after| {
+            pauses.set(0);
+            dir_stats_after_tick(&crate::fs::RealFs, root, ticks, at(after), || {
+                pauses.set(pauses.get() + 1);
+            });
+            pauses.get()
+        };
+        assert_eq!(run(true, Duration::from_millis(1)), 8, "young for the whole wait");
+        assert_eq!(run(true, Duration::from_millis(3)), 0, "older than a tick");
+        assert_eq!(run(false, Duration::from_millis(1)), 0, "a file system that does not tick");
+    }
+}
+
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
     StoreError::Io {
         file: file.to_owned(),
@@ -260,7 +339,7 @@ impl Store {
         // write between them and the walk is seen again by the first write and never missed.
         let baseline = Baseline {
             seq: journal.position().map(|p| p.seq),
-            dirs: dir_stats(&*options.fs, &root),
+            dirs: settled_dir_stats(&*options.fs, &root),
         };
         let mut entries = Entries::default();
         // The git stamp is taken before the first walk, so an operation between the walk and the
