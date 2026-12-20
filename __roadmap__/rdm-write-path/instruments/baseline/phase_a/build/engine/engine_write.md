@@ -24,6 +24,7 @@
 - ⬜ [static] `lock.rs`'s module doc states R1 to R5 beside the read side's table (doc only; E1)
 - ⬜ [run] The journal append follows the write's effects and precedes the removal of its intent record, and recovery re-appends a recovered intent's effects; seen red against a mutant that removes the intent first (added 2026-12-20, change_journal deviation 5)
 - ⬜ [run] On Windows, before taking the directory stats it records, a write waits out NTFS's mtime tick when the directory's mtime is within 2 ms of now (option B of `leaves/change_journal/probe_dir_stat.md`: 821 of 2000 tight creates left the stat unchanged); the wait is spanned and its p99 reported on bic-msi; an outside create 0.5 ms after a write is seen by the next writer in a test that runs on every OS (added 2026-12-20)
+- ⬜ [run] An `append` that returns `JournalPoisoned` (the journal could be neither deleted nor made unreadable) makes the store treat every held position as a `Gap`, so no later catch-up reads "nothing changed"; seen red against a mutant that ignores the error (added 2026-12-20, change_journal verification)
 **References**: [R01 §4.5, §2, §3.2, §3.3](../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — `Working`, `rollback`, `check_scoped`, `read_set`, `validate_reads`, `commit`, the journal's error model; [R06 §5, §6, §10](../../../../../../../__reports__/rdm_write_path/02-architecture_concurrency_model_v0.md) — R1, R2 and E5 (amended 2026-12-20, A1); `crates/rdm-engine/src/write.rs`, `crates/rdm-engine/src/store.rs`
 
 ## Step 1: The undo log
