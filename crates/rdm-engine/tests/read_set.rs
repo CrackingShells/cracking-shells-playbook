@@ -213,6 +213,7 @@ impl Fs for Spy {
         RealFs.read(p)
     }
     fn list_dir(&self, p: &Path) -> std::io::Result<Vec<String>> {
+        (self.seen)(p);
         RealFs.list_dir(p)
     }
     fn stat(&self, p: &Path) -> std::io::Result<FileStat> {
@@ -604,6 +605,11 @@ fn a_watcher_loss_or_a_git_move_sends_the_write_through_the_node_check() {
     unread_edit_is_seen_by("a git move", true, |d, _| git(&d.root, &["switch", "-c", "other"]));
 }
 
+thread_local! {
+    /// Whether this thread holds the writer lock (`lock::hold_probe`).
+    static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[test]
 fn a_change_that_lands_between_the_catch_up_and_the_retake_is_seen_by_the_write() {
     // Bug caught: a retake that does not apply the journal since the position recorded before
@@ -615,13 +621,17 @@ fn a_change_that_lands_between_the_catch_up_and_the_retake_is_seen_by_the_write(
     }
     age(&disk.root);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (flag, root, watched) = (Arc::clone(&armed), disk.root.clone(), disk.root.join(file(4)));
+    let (flag, root, last) = (Arc::clone(&armed), disk.root.clone(), disk.root.join("_amendments"));
     let mut options = seeded_options(1, None);
     options.fs = Arc::new(Spy {
         refuse: Box::new(|| false),
         seen: Box::new(move |p| {
-            // The node check of the catch-up stats this file: another handle writes now.
-            if p == watched && flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // The node check of the catch-up lists the amendments last: another handle writes now,
+            // too late for the check and early for the retake.
+            if p == last
+                && !HELD.get()
+                && flag.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
                 let mut other = handle(&root, 7);
                 other.comment(req(None, Some("op-y"), comment(3))).unwrap();
             }
@@ -632,8 +642,12 @@ fn a_change_that_lands_between_the_catch_up_and_the_retake_is_seen_by_the_write(
     a.comment(req(None, None, comment(3))).unwrap();
     a.deafen_watch();
     wrap_ring(&disk.root);
+    rdm_engine::lock::hold_probe(Some(Box::new(|edge| {
+        HELD.set(edge == rdm_engine::lock::HoldEdge::Taken);
+    })));
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let again = a.comment(req(None, Some("op-y"), comment(3))).unwrap();
+    rdm_engine::lock::hold_probe(None);
     assert!(again.replayed, "a second comment was written for the same op_id");
 }
 
