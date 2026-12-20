@@ -39,7 +39,8 @@ fn lines_hashed() -> u64 {
 }
 
 /// A multiplicative hash of a short id, for the one table `Revisions::build` keeps while it runs.
-/// Ids are written by the engine and checked on read; the table lives for one call.
+/// Ids are written by the engine and checked on read; the table lives for one call. It is
+/// unkeyed, so crafted colliding ids slow `build` but never make it wrong.
 #[derive(Default)]
 struct IdHasher(u64);
 
@@ -321,39 +322,19 @@ impl Revisions {
     /// once, when a store is opened or rebuilt, and one line hash per node.
     ///
     /// The nodes and the revs are both in id order and are walked together. Each line goes to the
-    /// tree and to the accumulator of its directory (a directory's own line to its own); then the directories, deepest
-    /// first, add their sums to their parents'. A campaign with a node that has no depth (a
-    /// `parent_id` cycle, an orphan) takes the slower way, [`Revisions::set`] per node.
+    /// tree and to the accumulator of its directory (a directory's own line to its own); then each
+    /// directory, once all the directories under it have, adds its sum to its parent's. A campaign
+    /// with a `parent_id` cycle takes the slower way, [`Revisions::set`] per node.
     pub(crate) fn build(revs: BTreeMap<NodeId, Rev>, campaign: &Campaign) -> Self {
         crate::span!(crate::span::COMPUTE, "rev.build");
-        let mut dirs: Vec<(u32, &Node)> = Vec::new();
-        let mut orderly = true;
-        for n in campaign.nodes() {
-            if matches!(n, Node::Directory(_)) {
-                match campaign.depth(n.id()) {
-                    Some(depth) => dirs.push((depth, n)),
-                    None => orderly = false,
-                }
-            }
-        }
-        if !orderly {
-            let mut built = Self {
-                revs: BTreeMap::new(),
-                tree: RevAcc::default(),
-                subtree: BTreeMap::new(),
-            };
-            for (id, rev) in revs {
-                built.set(campaign, &id, rev);
-            }
-            return built;
-        }
+        let dirs: Vec<&Node> = campaign
+            .nodes()
+            .filter(|n| matches!(n, Node::Directory(_)))
+            .collect();
         // The directories are in id order, as `campaign.nodes()` yields them. A leaf finds its
         // parent's slot by hash, which costs a fraction of a search in a map of strings.
-        let slot: HashMap<&NodeId, usize, BuildHasherDefault<IdHasher>> = dirs
-            .iter()
-            .enumerate()
-            .map(|(i, (_, n))| (n.id(), i))
-            .collect();
+        let slot: HashMap<&NodeId, usize, BuildHasherDefault<IdHasher>> =
+            dirs.iter().enumerate().map(|(i, n)| (n.id(), i)).collect();
         let mut sums = vec![RevAcc::default(); dirs.len()];
         let mut tree = RevAcc::default();
         let mut nodes = campaign.nodes().peekable();
@@ -374,31 +355,58 @@ impl Revisions {
                 sums[*i] += &line;
             }
         }
-        // Children come before parents: a directory is one level deeper than its parent, except
-        // that the root and its children are both at depth 0, and the root goes last.
-        let mut order: Vec<usize> = (0..dirs.len()).collect();
-        order.sort_by_key(|&i| {
-            let (depth, n) = &dirs[i];
-            (std::cmp::Reverse(*depth), n.parent_id().is_none())
-        });
-        for i in order {
+        // Children come before parents: a directory is added to its parent's sum once the sums
+        // of all its own directory children are in, which a count of the children still to come
+        // tells. A directory whose parent is not a directory of the campaign (missing, or a
+        // leaf) is a top, as in `ascend`. One that is never ready is in a `parent_id` cycle, which
+        // has no sums: the slower way is taken for the whole campaign.
+        let up: Vec<Option<usize>> = dirs
+            .iter()
+            .map(|n| n.parent_id().and_then(|p| slot.get(p)).copied())
+            .collect();
+        let mut pending = vec![0u32; dirs.len()];
+        for parent in up.iter().flatten() {
+            pending[*parent] += 1;
+        }
+        let mut ready: Vec<usize> = (0..dirs.len()).filter(|&i| pending[i] == 0).collect();
+        let mut done = 0;
+        while let Some(i) = ready.pop() {
             visit(VisitKind::State);
-            let Some(up) = dirs[i].1.parent_id().and_then(|p| slot.get(p)) else {
-                continue;
-            };
+            done += 1;
+            let Some(parent) = up[i] else { continue };
             let sum = sums[i];
-            sums[*up] += &sum;
+            sums[parent] += &sum;
+            pending[parent] -= 1;
+            if pending[parent] == 0 {
+                ready.push(parent);
+            }
+        }
+        if done != dirs.len() {
+            return Self::by_sets(revs, campaign);
         }
         let subtree = dirs
             .iter()
             .zip(sums)
-            .map(|((_, n), sum)| (n.id().clone(), sum))
+            .map(|(n, sum)| (n.id().clone(), sum))
             .collect();
         Self {
             revs,
             tree,
             subtree,
         }
+    }
+
+    /// [`Revisions::build`] by one [`Revisions::set`] per node: for a campaign with damage.
+    fn by_sets(revs: BTreeMap<NodeId, Rev>, campaign: &Campaign) -> Self {
+        let mut built = Self {
+            revs: BTreeMap::new(),
+            tree: RevAcc::default(),
+            subtree: BTreeMap::new(),
+        };
+        for (id, rev) in revs {
+            built.set(campaign, &id, rev);
+        }
+        built
     }
 
     /// Adds `delta` along the accumulators `id` belongs to in `campaign`, or takes it away.
@@ -634,8 +642,8 @@ impl Revisions {
 }
 
 /// Guards of the accumulators, at `Revisions`' own interface: a change that went through
-/// `remove`, `moved` and `set`, in the order of `Store::write_through`, leaves exactly what a
-/// build from the new nodes holds, and costs the nodes it touches.
+/// `restructure` and `set`, in the order of `Store::write_through`, leaves exactly what a build
+/// from the new nodes holds, and costs the nodes it touches.
 #[cfg(all(test, feature = "test-support"))]
 mod guards {
     use super::*;
@@ -717,23 +725,29 @@ mod guards {
         }
     }
 
+    /// What `held` answers equals the recomputation from the lines, and the accumulators equal a
+    /// build of the nodes of `new` from nothing.
+    fn agrees(held: &Revisions, new: &Campaign, after: &[Node]) {
+        let built = Revisions::build(revs_of(after), new);
+        assert_eq!(*held, built, "the accumulators by delta, and built");
+        assert_eq!(held.tree(), tree_rev(&held.revs));
+        for n in new.nodes() {
+            assert_eq!(
+                held.subtree(n.id(), new),
+                Some(subtree_rev(new.subtree(n.id()), &held.revs)),
+                "the subtree of {}",
+                n.id()
+            );
+        }
+    }
+
     /// The change `before` to `after` kept by delta equals the same nodes built from nothing, and
     /// every answer equals the recomputation from the lines.
     fn kept(before: &[Node], after: &[Node]) {
         let (old, new) = (open(before), open(after));
         let mut held = Revisions::build(revs_of(before), &old);
         through(&mut held, &old, &new);
-        let built = Revisions::build(revs_of(after), &new);
-        assert_eq!(held, built, "the accumulators by delta, and built");
-        assert_eq!(held.tree(), tree_rev(&held.revs));
-        for n in new.nodes() {
-            assert_eq!(
-                held.subtree(n.id(), &new),
-                Some(subtree_rev(new.subtree(n.id()), &held.revs)),
-                "the subtree of {}",
-                n.id()
-            );
-        }
+        agrees(&held, &new, after);
     }
 
     /// root 0; 1 and 2 under it; 3 under 1; 4 under 3; leaves 5 (in 4), 6 (in 2), 7 (in 3).
@@ -1036,4 +1050,270 @@ mod guards {
             }
         }
     }
+
+    /// Mutation scenarios the random guard below also reaches, fixed so that no seed decides them.
+    /// A moved directory with a leaf deleted from the tree, in the one batch: the ancestors of the
+    /// deleted leaf are the ancestors it has after the move, not before.
+    #[test]
+    fn a_node_deleted_in_the_batch_that_moves_its_ancestor_leaves_the_new_ancestors() {
+        kept(
+            &tree(),
+            &with(tree(), |n| {
+                reparent(n, 3, 2);
+                n.retain(|x| *x.id() != id(7));
+            }),
+        );
+    }
+
+    /// A directory that becomes a leaf with its child deleted, and a leaf that becomes a directory
+    /// with its child deleted, in one batch: the child is not placed anywhere.
+    #[test]
+    fn a_node_that_changes_kind_with_its_child_deleted_places_no_child() {
+        kept(
+            &tree(),
+            &with(tree(), |n| {
+                n.retain(|x| *x.id() != id(5));
+                let at = n.iter().position(|x| *x.id() == id(4)).unwrap();
+                n[at] = leaf(4, 3);
+            }),
+        );
+        let before = with(tree(), |n| n.push(leaf(14, 5)));
+        let after = with(tree(), |n| {
+            let at = n.iter().position(|x| *x.id() == id(5)).unwrap();
+            n[at] = dir(5, Some(4));
+        });
+        kept(&before, &after);
+    }
+
+    /// A cycle's directories all deleted at once, and a node moved into a damaged directory while
+    /// the leaf below it is deleted: the damaged components are summed again, not patched.
+    #[test]
+    fn a_deleted_cycle_and_a_move_into_a_damaged_component_are_summed_again() {
+        kept(
+            &damaged(),
+            &with(damaged(), |n| {
+                n.retain(|x| ![10, 11, 12, 13].iter().any(|k| *x.id() == id(*k)));
+            }),
+        );
+        kept(
+            &damaged(),
+            &with(damaged(), |n| {
+                reparent(n, 7, 12);
+                n.retain(|x| *x.id() != id(13));
+            }),
+        );
+    }
+
+    /// A small deterministic generator: a splitmix64 stream, so that case `k` is the same on every
+    /// machine and a failure names its seed.
+    struct Dice(u64);
+
+    impl Dice {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        /// A number below `n`.
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
+        }
+
+        fn chance(&mut self, percent: usize) -> bool {
+            self.below(100) < percent
+        }
+    }
+
+    /// One node of a model campaign: a directory or a leaf, its parent, and the version of its
+    /// content (its `rev` changes with it).
+    #[derive(Clone)]
+    struct Spec {
+        dir: bool,
+        parent: Option<u32>,
+        version: u32,
+    }
+
+    type Model = BTreeMap<u32, Spec>;
+
+    fn nodes_of(model: &Model) -> Vec<Node> {
+        model
+            .iter()
+            .map(|(n, s)| {
+                let node = match (s.dir, s.parent) {
+                    (true, p) => dir(*n, p),
+                    (false, p) => leaf(*n, p.unwrap_or(9999)),
+                };
+                if s.version == 0 {
+                    return node;
+                }
+                let mut value = serde_json::to_value(&node).unwrap();
+                value["title"] = json!(format!("v{}", s.version));
+                serde_json::from_value(value).unwrap()
+            })
+            .collect()
+    }
+
+    /// The ids at or below `top` by `parent`, each once, a cycle included.
+    fn below(model: &Model, top: u32) -> Vec<u32> {
+        let mut seen = vec![top];
+        let mut at = 0;
+        while at < seen.len() {
+            let up = seen[at];
+            at += 1;
+            for (n, s) in model {
+                if s.parent == Some(up) && !seen.contains(n) {
+                    seen.push(*n);
+                }
+            }
+        }
+        seen
+    }
+
+    /// A random campaign of 3 to 13 nodes under root 0. With `damage` a node may also have a
+    /// parent of any kind, in a cycle, missing, or none (a second root).
+    fn random_model(dice: &mut Dice, damage: bool) -> Model {
+        let count = 3 + dice.below(11);
+        let mut model = Model::new();
+        model.insert(
+            0,
+            Spec {
+                dir: true,
+                parent: None,
+                version: 0,
+            },
+        );
+        for i in 1..count {
+            let n = u32::try_from(i).unwrap();
+            let earlier: Vec<u32> = model
+                .iter()
+                .filter(|(_, s)| s.dir)
+                .map(|(k, _)| *k)
+                .collect();
+            let parent = if damage && dice.chance(30) {
+                match dice.below(3) {
+                    0 => Some(u32::try_from(dice.below(count)).unwrap()),
+                    1 => Some(50 + n),
+                    _ => None,
+                }
+            } else if dice.chance(10) {
+                Some(u32::try_from(dice.below(i)).unwrap())
+            } else {
+                Some(earlier[dice.below(earlier.len())])
+            };
+            let parent = parent.filter(|p| *p != n);
+            model.insert(
+                n,
+                Spec {
+                    dir: dice.chance(40),
+                    parent,
+                    version: 0,
+                },
+            );
+        }
+        model
+    }
+
+    /// One random change to `model`, as the ops do: a node reparented, a node that changes kind, a
+    /// subtree deleted, a node created, a node whose rev changes. Root 0 stays as it is.
+    fn random_op(dice: &mut Dice, model: &mut Model, damage: bool, fresh: &mut u32) {
+        let ids: Vec<u32> = model.keys().copied().filter(|n| *n != 0).collect();
+        let dirs: Vec<u32> = model
+            .iter()
+            .filter(|(_, s)| s.dir)
+            .map(|(k, _)| *k)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let x = ids[dice.below(ids.len())];
+        match dice.below(5) {
+            0 => {
+                let inside = below(model, x);
+                let target = if damage {
+                    let all: Vec<u32> = model.keys().copied().collect();
+                    match dice.below(6) {
+                        0 => None,
+                        1 => Some(50 + x),
+                        _ => Some(all[dice.below(all.len())]),
+                    }
+                } else {
+                    let ok: Vec<u32> = dirs
+                        .iter()
+                        .copied()
+                        .filter(|d| !inside.contains(d))
+                        .collect();
+                    Some(ok[dice.below(ok.len())])
+                };
+                if target != Some(x) {
+                    model.get_mut(&x).unwrap().parent = target;
+                }
+            }
+            1 => {
+                let s = model.get_mut(&x).unwrap();
+                s.dir = !s.dir;
+            }
+            2 => {
+                for gone in below(model, x) {
+                    model.remove(&gone);
+                }
+            }
+            3 => {
+                *fresh += 1;
+                let parent = dirs[dice.below(dirs.len())];
+                model.insert(
+                    *fresh,
+                    Spec {
+                        dir: dice.chance(40),
+                        parent: Some(parent),
+                        version: 0,
+                    },
+                );
+            }
+            _ => model.get_mut(&x).unwrap().version += 1,
+        }
+    }
+
+    /// The differential guard: random small campaigns, three rounds of one to six random changes
+    /// each, kept by `restructure` and `set` in the order `write_through` uses, must equal a build
+    /// of the new nodes, the full fold and the subtree fold of every node, after every round. In
+    /// the strict mode the campaign stays a tree under root 0 (the fast ways of `restructure`); in
+    /// the damage mode it starts and goes on with cycles, orphans and second roots (the slow ways).
+    /// A fixed generator: each case is a seed, the same everywhere.
+    #[test]
+    fn random_changes_kept_by_delta_equal_the_build_and_the_fold() {
+        for damage in [false, true] {
+            for case in 0..CASES {
+                let mut dice = Dice(case * 2 + u64::from(damage));
+                let mut model = random_model(&mut dice, damage);
+                let mut fresh = 100;
+                let mut nodes = nodes_of(&model);
+                let mut old = open(&nodes);
+                let mut held = Revisions::build(revs_of(&nodes), &old);
+                for round in 0..3 {
+                    for _ in 0..=dice.below(6) {
+                        random_op(&mut dice, &mut model, damage, &mut fresh);
+                    }
+                    let next = nodes_of(&model);
+                    let new = open(&next);
+                    through(&mut held, &old, &new);
+                    let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        agrees(&held, &new, &next);
+                    }));
+                    assert!(
+                        seen.is_ok(),
+                        "damage {damage}, case {case}, round {round} disagrees"
+                    );
+                    (nodes, old) = (next, new);
+                }
+                drop(nodes);
+            }
+        }
+    }
+
+    /// Cases of the differential guard per mode: the fewest that kill each planted mutant of
+    /// `restructure` (see the leaf's report) with a margin of at least five (the dearest, K, needs 172 in the damage mode).
+    const CASES: u64 = 1000;
 }
