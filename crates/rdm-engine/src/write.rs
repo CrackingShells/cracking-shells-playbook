@@ -1936,10 +1936,9 @@ fn introduced_references_exist(
     Ok(())
 }
 
-/// The structure of a change, handed to the revisions: the nodes that left, and those that changed
-/// parent or kind. Nothing to do for a change that only rewrote records in place. The campaign
-/// as it was is rebuilt in the small, from the before-images of what the batch changed and the
-/// ancestors (and, for a node that changed kind, the children) it had: O(touched d).
+/// The structure of a change, handed to the revisions with the before-images the batch kept: the
+/// nodes that left, and those that changed parent or kind. Nothing to do for a change that only
+/// rewrote records in place. O(touched d), and no campaign is rebuilt.
 fn restructure(revisions: &mut Revisions, after: &Campaign, w: &Working, plan: &Plan) {
     let moved = |n: &Node| {
         w.before
@@ -1953,53 +1952,9 @@ fn restructure(revisions: &mut Revisions, after: &Campaign, w: &Working, plan: &
     if plan.deletes.is_empty() && !plan.puts.iter().any(moved) {
         return;
     }
-    let image = |id: &NodeId| match w.before.get(id) {
-        Some(prior) => prior.as_ref(),
-        None => after.get(id),
-    };
-    let mut slice: BTreeMap<NodeId, Node> = BTreeMap::new();
-    let climb = |from: &NodeId, slice: &mut BTreeMap<NodeId, Node>| {
-        let mut at = Some(from.clone());
-        while let Some(id) = at.take() {
-            if slice.contains_key(&id) {
-                break;
-            }
-            let Some(node) = image(&id) else { break };
-            at = node.parent_id().cloned();
-            slice.insert(id, node.clone());
-        }
-    };
-    for (id, prior) in &w.before {
-        if prior.is_some() {
-            climb(id, &mut slice);
-        }
-    }
-    for n in plan.puts.iter().filter(|n| moved(n)) {
-        let was_dir = w
-            .before
-            .get(n.id())
-            .and_then(Option::as_ref)
-            .is_some_and(|old| std::mem::discriminant(old) != std::mem::discriminant(n));
-        if was_dir {
-            // The children it had: those still under it, and those the batch moved away.
-            let still = after.children(n.id()).iter();
-            let left = w
-                .before
-                .iter()
-                .filter(|(_, p)| p.as_ref().and_then(Node::parent_id) == Some(n.id()))
-                .map(|(id, _)| id);
-            for c in still.chain(left) {
-                climb(c, &mut slice);
-            }
-        }
-    }
-    let slug = after.slug().clone();
-    let Ok(opened) = Campaign::open(slice.into_values(), &slug) else {
-        return;
-    };
     revisions.restructure(
-        &opened.campaign,
         after,
+        &w.before,
         &plan.deletes,
         plan.puts.iter().map(Node::id),
     );
