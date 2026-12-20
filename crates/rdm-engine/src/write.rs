@@ -1345,7 +1345,7 @@ impl Store {
             for (done, effect) in plan.effects.iter().enumerate() {
                 if let Err(e) = self.apply_effect(effect, ExistingCreate::Collision) {
                     if matches!(e, StoreError::Invalid { .. }) {
-                        self.take_back(&plan.effects[..done], intent_ulid.as_deref(), outside);
+                        self.take_back(&plan.effects[..done], intent_ulid.as_deref());
                     }
                     return Err(e);
                 }
@@ -1363,9 +1363,11 @@ impl Store {
     /// A create collided with a file another writer made after the lock was taken: the refusal
     /// leaves no file behind. The creates come first in a plan and nothing else was written, so
     /// the `done` effects are all creates this write made: they are deleted, recorded in the
-    /// journal (the directories' stats moved) and the intent record goes, so that a recovery does
-    /// not redo a refused write. A failure to take back leaves the intent for the recovery.
-    fn take_back(&mut self, done: &[IntentEffect], intent_ulid: Option<&str>, outside: bool) {
+    /// journal (the directories' stats moved, and the file that collided is one the journal never
+    /// recorded, so the journal is dropped first: `forget_journal`) and the intent record goes, so
+    /// that a recovery does not redo a refused write. A failure to take back leaves the intent for
+    /// the recovery.
+    fn take_back(&mut self, done: &[IntentEffect], intent_ulid: Option<&str>) {
         let tier = self.options.durability;
         if !done
             .iter()
@@ -1379,7 +1381,9 @@ impl Store {
                 return;
             }
         }
-        self.journal_append(done, Appended::Written { outside });
+        // The collision is itself a change the journal never recorded: the stats it stamps would
+        // carry the outside file, so the journal is dropped first and everyone catches up.
+        self.journal_append(done, Appended::Written { outside: true });
         if let Some(ulid) = intent_ulid {
             let _ = intent::complete(self.fs(), &self.root, ulid, tier);
         }

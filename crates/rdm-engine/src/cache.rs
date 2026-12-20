@@ -165,6 +165,10 @@ pub(crate) struct Entries {
     /// A test drops what the watcher reports ([`CachedCampaign::deafen_watch`]).
     #[cfg(feature = "test-support")]
     deaf: bool,
+    /// A deaf watcher reports one loss, the next time a write polls it
+    /// ([`CachedCampaign::lose_watch`]).
+    #[cfg(feature = "test-support")]
+    lose: bool,
 }
 
 /// The file names of a directory, sorted, as the file system lists them: a missing directory has
@@ -593,7 +597,10 @@ impl Entries {
         let polled = watch.poll(root);
         #[cfg(feature = "test-support")]
         let polled = if self.deaf {
-            crate::watch::Polled::default()
+            crate::watch::Polled {
+                lost: std::mem::take(&mut self.lose),
+                ..crate::watch::Polled::default()
+            }
         } else {
             polled
         };
@@ -1009,6 +1016,13 @@ impl CachedCampaign {
     #[cfg(feature = "test-support")]
     pub fn deafen_watch(&mut self) {
         self.store.entries.deaf = true;
+    }
+
+    /// The deaf watcher reports one loss at the next write, as an overflow of the OS's queue
+    /// would: the write must run the node check and cannot take what it reads for complete.
+    #[cfg(feature = "test-support")]
+    pub fn lose_watch(&mut self) {
+        self.store.entries.lose = true;
     }
 
     /// Waits until the watcher has reported a marker file written in the root now, and with it
