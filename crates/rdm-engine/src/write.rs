@@ -754,15 +754,9 @@ impl Store {
                     return Ok(journal_gap);
                 }
                 Since::Changes(files) if !files.is_empty() => {
-                    // The journal names files logically (`nodes/<id>.json`); a name that is not
-                    // one is a journal that cannot be trusted, so a gap and never a skip.
-                    let mut named = BTreeSet::new();
-                    for (_, logical) in &files {
-                        let Some((record, file_name)) = RecordKind::from_logical(logical) else {
-                            return Ok(journal_gap);
-                        };
-                        named.insert((record, file_name.to_owned()));
-                    }
+                    let Some(named) = named_files(&files) else {
+                        return Ok(journal_gap);
+                    };
                     self.entries.reread(&*self.options.fs, &self.root, &named)?;
                 }
                 Since::Changes(_) => {}
@@ -1963,6 +1957,18 @@ fn place(
     ))
 }
 
+/// The files a journal record names, as the record directory and the file name each is read by. The
+/// journal names files logically (`nodes/<id>.json`); a name that is not one is a journal that
+/// cannot be trusted, so `None` (a gap) and never a skipped name.
+fn named_files(files: &[(RecordKind, String)]) -> Option<BTreeSet<(RecordKind, String)>> {
+    files
+        .iter()
+        .map(|(_, logical)| {
+            RecordKind::from_logical(logical).map(|(record, name)| (record, name.to_owned()))
+        })
+        .collect()
+}
+
 /// Rewrites the order keys of the validated siblings under `parent` with evenly spread ones; each
 /// rewritten key is a `set` of `/order` in the amendment.
 fn rebalance(c: &mut Campaign, w: &mut Working, parent: &NodeId, exclude: Option<&NodeId>) {
@@ -2248,4 +2254,20 @@ fn restructure(revisions: &mut Revisions, after: &Campaign, w: &Working, plan: &
         &plan.deletes,
         plan.puts.iter().map(Node::id),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_journal_name_that_is_not_a_record_file_is_a_gap_and_never_skipped() {
+        let record = |logical: &str| (RecordKind::Node, logical.to_owned());
+        let good = [record("nodes/a.json"), record("_comments/b.json")];
+        assert_eq!(named_files(&good).map(|n| n.len()), Some(2));
+        for bad in ["nodes", "notes/a.json", "/a.json", ""] {
+            let files = [record("nodes/a.json"), record(bad), record("nodes/c.json")];
+            assert_eq!(named_files(&files), None, "{bad:?} among good names");
+        }
+    }
 }
