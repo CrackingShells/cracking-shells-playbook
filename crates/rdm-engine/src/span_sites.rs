@@ -23,6 +23,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("rev.rs", include_str!("rev.rs")),
     ("write.rs", include_str!("write.rs")),
     ("lock.rs", include_str!("lock.rs")),
+    ("journal.rs", include_str!("journal.rs")),
     ("snapshot/format.rs", include_str!("snapshot/format.rs")),
     ("snapshot/live.rs", include_str!("snapshot/live.rs")),
     ("snapshot/mod.rs", include_str!("snapshot/mod.rs")),
@@ -87,6 +88,9 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ("write.rs", "run.write_through", "COMPUTE"),
     ("write.rs", "run.tree_rev", "COMPUTE"),
     ("lock.rs", "lock.acquire", "IO"),
+    // The change journal.
+    ("journal.rs", "journal.append", "IO"),
+    ("journal.rs", "journal.catch_up", "IO"),
     // The snapshot's writer.
     ("snapshot/publish.rs", "snapshot.find_files", "IO"),
     (
