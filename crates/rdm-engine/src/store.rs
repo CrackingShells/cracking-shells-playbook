@@ -287,34 +287,6 @@ fn dir_stats_after_tick(
     stats
 }
 
-#[cfg(test)]
-mod tick_tests {
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn a_directory_changed_within_a_tick_is_waited_for_and_one_changed_before_is_not() {
-        // Bug caught: a baseline or record stat taken inside the tick of the last change, which
-        // NTFS cannot tell from a later one. The clock is faked, so this runs on every OS.
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::create_dir(root.join("nodes")).unwrap();
-        let stat = dir_stats(&crate::fs::RealFs, root)[0].unwrap();
-        let pauses = Cell::new(0_u32);
-        let at = |after: Duration| move || stat.mtime + after;
-        let run = |ticks, after| {
-            pauses.set(0);
-            dir_stats_after_tick(&crate::fs::RealFs, root, ticks, at(after), || {
-                pauses.set(pauses.get() + 1);
-            });
-            pauses.get()
-        };
-        assert_eq!(run(true, Duration::from_millis(1)), 8, "young for the whole wait");
-        assert_eq!(run(true, Duration::from_millis(3)), 0, "older than a tick");
-        assert_eq!(run(false, Duration::from_millis(1)), 0, "a file system that does not tick");
-    }
-}
-
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
     StoreError::Io {
         file: file.to_owned(),
@@ -498,5 +470,33 @@ impl Store {
     #[must_use]
     pub fn subtree_rev(&self, id: &NodeId) -> Option<SubtreeRev> {
         self.state.revisions.subtree(id, &self.state.campaign)
+    }
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_directory_changed_within_a_tick_is_waited_for_and_one_changed_before_is_not() {
+        // Bug caught: a baseline or record stat taken inside the tick of the last change, which
+        // NTFS cannot tell from a later one. The clock is faked, so this runs on every OS.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("nodes")).unwrap();
+        let stat = dir_stats(&crate::fs::RealFs, root)[0].unwrap();
+        let pauses = Cell::new(0_u32);
+        let at = |after: Duration| move || stat.mtime + after;
+        let run = |ticks, after| {
+            pauses.set(0);
+            dir_stats_after_tick(&crate::fs::RealFs, root, ticks, at(after), || {
+                pauses.set(pauses.get() + 1);
+            });
+            pauses.get()
+        };
+        assert_eq!(run(true, Duration::from_millis(1)), 8, "young for the whole wait");
+        assert_eq!(run(true, Duration::from_millis(3)), 0, "older than a tick");
+        assert_eq!(run(false, Duration::from_millis(1)), 0, "a file system that does not tick");
     }
 }
