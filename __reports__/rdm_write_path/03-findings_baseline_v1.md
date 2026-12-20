@@ -324,7 +324,7 @@ type: three dot-and-interval panels (cost slope, batch slope, refusal ratio) per
 - [next run] Who owns Windows' fixed 63.5 ms of publish, intent and lock at 1600 nodes (58 % of a write)? Report 03's 1600-node stack is the leaf author's input.
 - [later] Run the lock-hold and readers-under-writers cells (C10, C12) once `derived_views` exists: on dlb2, 76 % of the hold is the entries rebuild; their n and margins follow E3's rule at each `after_a` pilot.
 
-TODO (evolution log, `crates/rdm-bench/study/manifest.json`): once the coordinator agrees, add one entry with the date, stage "after baseline", the method above (every-row power at least 0.8, each row at its size's UCL spread, at the stated truths, n set at each `after_a` pilot within the cap), today's floors (Mac 6 from 1.6k, about 34 all sizes; dlb2 32 and about 55; Windows slopes only; CI as run), the source (this report's every-row tables, `truth_every_row.csv` and `every_row_power.py`), `agreed_by`, `effect_on_claim`. Not written here: no n or margin is agreed by this report.
+Recorded (evolution log, `crates/rdm-bench/study/manifest.json`, 2026-12-20): n is set at each `after_a` pilot by the method above, never below today's floors; row-set scope is decided at the pilot.
 
 ## Pointers
 
