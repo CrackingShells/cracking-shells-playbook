@@ -30,8 +30,9 @@ with one PR to `main` when phase B is done.
   O(k) in the parent's fan-out. Real campaigns on this machine (167 campaigns, 2 440 nodes) have fan-out p50 2,
   p99 10 and max 19; the generator uses 20; k = n is a stress shape of the op-cost tests only. It prices
   (A) the exact reread, (B) a stat-gated reread (the signature rule reads already use), (C) notifications only
-  and (D) a hybrid, per OS, and what a miss causes: a `name_collision` diagnostic, not corruption. It recommends
-  (B). This is an exploratory probe and carries no claim; the decision is Eliott's.
+  and (D) a hybrid, per OS, and what a miss causes: a `name_collision` diagnostic, not corruption. Its recommendation
+  (B) is withdrawn (correction at the top): the fan-out data come from legacy trees the flat, id-addressed store
+  replaced, so k is unbounded, and the Windows prices measure the flat layout's large-directory cost.
 
 ## Status
 

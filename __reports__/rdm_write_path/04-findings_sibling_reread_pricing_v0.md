@@ -1,5 +1,11 @@
 # Sibling reread under the writer lock: what it costs, what the real data says
 
+## Correction (2026-12-20, after Eliott's review): the recommendation is withdrawn
+
+- **The fan-out data do not predict the redesigned store.** The store is flat and id-addressed (`architecture.md` §Data Model, Eliott 2026-11-25): every node is a file in one `nodes/` directory, and the tree is data (`parent_id`, `order`). The legacy `__roadmap__` trees measured in §2 were authored under depth-is-order, which forces nesting. No contract bounds a parent's number of children, and the study's sizes (1.6k to 16k) are far beyond any campaign measured here. So k is treated as unbounded. The wide-directory rows of `op_cost` are a real guard, not a stress shape to set aside.
+- **The Windows prices measure the flat layout, not the reread.** On NTFS every file operation costs 5 to 10 times more past about 1000 entries per directory (`leaves/windows_profile/report.md`, cause 3). The pending directory fan-out amendment would bring a stat from about 250 to about 24 us.
+- **What follows.** (A) and (B) are both O(k) under the lock, so neither is an end state. On Linux and Windows the kernel queues each event with the operation, so draining the watcher's names under the lock is exact, and gaps are caught up off the lock. macOS is the open case: the existing `Watch::await_delivery` barrier (feature `delivery`) makes a drain exact at the cost of one FSEvents delivery per write. That cost under load is unmeasured.
+
 ## So what
 Recommend **(B) stat-gated**: stat every sibling, reread only the ones whose signature moved. On Mac and Linux it is exactly as exact as today's reread, because the signature holds the ctime. It cuts the per-file cost 8x (Mac), 5.6x (Linux) and 3.7x (Windows).
 Real campaigns never reach the wide shape. Across 167 distinct campaigns (781 parent nodes) the largest fan-out is 19, p99 is 10, and the generator uses 20 everywhere. At those fan-outs even today's (A) costs 0.33 ms on Mac and 19 ms on Windows. The k = n cell is a stress shape that exists only in `op_cost.rs`, and only (C), O(1), removes it. (C) is unsafe on macOS, whose watcher can be late.
