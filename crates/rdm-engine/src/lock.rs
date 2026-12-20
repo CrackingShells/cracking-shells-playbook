@@ -81,7 +81,7 @@
 //! directories' timestamps tick coarsely, so a write waits out the tick (`run.tick_wait`) before
 //! it takes the stats it puts in the header.
 
-use crate::fs::{Durability, Fs, RealFs, atomic_replace};
+use crate::fs::{Fs, RealFs};
 use crate::layout;
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -399,13 +399,11 @@ impl Lock {
             edge(HoldEdge::Taken);
         }
         waited.taken(role);
-        let _ = atomic_replace(
-            &RealFs,
-            &holder_path,
-            &layout::tmp_dir(root),
-            holder_record,
-            Durability::Process,
-        );
+        // Best effort, in place: one open that truncates and one write. A reader that meets it
+        // half written parses garbage, which is an unknown holder; no crash makes it wrong for
+        // long, because the next take rewrites it, so it needs neither a temporary file, a rename
+        // nor an fsync.
+        let _ = std::fs::write(&holder_path, holder_record);
         Ok(Lock {
             file: Some(file),
             holder_path,
@@ -453,6 +451,23 @@ mod tests {
     }
 
     const MS: Duration = Duration::from_millis(1);
+
+    /// The record is written into the file that is there, not into a temporary file renamed over
+    /// it: a second name of the holder file (a hard link) sees the new bytes, and no temporary
+    /// directory is made.
+    #[test]
+    fn the_holder_record_is_written_in_place_with_no_temporary_file() {
+        let dir = campaign();
+        layout::make_rdm_dir(dir.path()).expect(".rdm");
+        let holder = layout::holder_path(dir.path());
+        std::fs::write(&holder, b"old").expect("an old record");
+        let alias = dir.path().join("alias");
+        std::fs::hard_link(&holder, &alias).expect("a second name");
+        let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"new").expect("the lock");
+        assert_eq!(std::fs::read(&alias).expect("alias"), b"new");
+        assert!(!layout::tmp_dir(dir.path()).exists(), "a temporary directory was made");
+        lock.release();
+    }
 
     #[test]
     fn a_writer_take_records_its_hold_and_nothing_else_is_recorded() {
