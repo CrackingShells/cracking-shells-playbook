@@ -6,7 +6,7 @@
 | Row | Built |
 |:--|:--|
 | `RevAcc` | `add`, `sub`, `finish` as specified, plus `AddAssign<&RevAcc>` and `SubAssign<&RevAcc>` (the coordinator ruled no veto): a move adds a whole accumulator. 4 little-endian `u64` limbs, 32 bytes. `finish` is the first 16 hex of the SHA-256 of the 32 bytes of the sum, so all 256 bits reach the 64 that are kept |
-| `Revisions` | fields `tree`, `subtree` (directories not in a `parent_id` cycle), fns `set`, `remove`, `moved`, readers `tree`, `subtree`. `revs` stays readable, and is changed only by `set` and `remove` |
+| `Revisions` | fields `tree`, `subtree` (directories not in a `parent_id` cycle), fns `set`, `restructure` (deletes and moves; was `remove` and `moved`), readers `tree`, `subtree`. `revs` stays readable, and is changed only by `set` and `remove` |
 | `rev::tree_rev`, `rev::subtree_rev` | kept as fns, bodies replaced by an unsorted fold into a `RevAcc` |
 | `snapshot/publish.rs` writer source | `Source::Writer(store)` takes `store.tree_rev()`; the reader source keeps its scan until `snapshot_layout4` |
 | span | `rev.delta` in `span_sites.rs`, on `set`, `remove`, `moved` |
@@ -47,20 +47,20 @@ A revision is 16 lowercase hex characters: the first 8 bytes of SHA-256 over the
 Both new values were computed outside the engine (`rev_values.py` in this directory, from the hash definition alone, no engine code); the Python result equals the engine's. Each `rev` is unchanged. Nothing else in the workspace pins a revision; any master or run that stored a `tree_rev` is stale by one value change (the data are not read by the code).
 
 ## Mutant table
-Mutants were applied by text substitution on the tree of `e4744bb8` and reverted; the guard tests are the `rev::guards` unit tests (`cargo test -p rdm-engine --lib --features test-support rev::`) unless the last column says otherwise.
+Mutants were applied by text substitution on the tree of `2342f0f6` and reverted; the guard tests are the `rev::guards` unit tests (`cargo test -p rdm-engine --lib --features test-support rev::`) unless the last column says otherwise.
 
 | Mutant | Commit | Failing tests |
 |:--|:--|:--|
-| M1 a move skips one new ancestor | e4744bb8 | `a_moved_directory_leaves_every_old_ancestor_and_reaches_every_new_one`, `a_moved_leaf_is_moved_with_its_one_line`, `a_node_moved_out_of_a_deleted_subtree_is_kept_and_the_rest_goes`, `two_moves_in_one_batch_that_nest_keep_every_accumulator`, `a_created_directory_and_a_node_moved_into_it_in_one_change`, `a_node_that_changes_kind_takes_or_gives_up_the_nodes_under_it`; and `oracles::maintained_equals_derived` |
-| M2 old places left in an arbitrary order | e4744bb8 | `two_moves_in_one_batch_that_nest_keep_every_accumulator` |
-| M4 a delete leaves the ancestors' accumulators | e4744bb8 | `a_node_moved_out_of_a_deleted_subtree_is_kept_and_the_rest_goes` |
-| M5 a move out of a cycle is not summed again | e4744bb8 | `a_move_that_breaks_a_cycle_and_one_that_closes_it_are_summed_again` |
-| M6 a rev change forgets its old line | e4744bb8 | 8 of the 10 guards, among them `a_changed_leaf_reaches_every_ancestor` |
-| M7 a change stops at the parent | e4744bb8 | 8 of the 10 guards, among them `a_changed_leaf_reaches_every_ancestor` |
-| M8 a move leaves the old ancestors | e4744bb8 | `a_moved_directory_leaves_every_old_ancestor_and_reaches_every_new_one`, `two_moves_in_one_batch_that_nest_keep_every_accumulator`, `a_moved_leaf_is_moved_with_its_one_line`, and 2 more |
-| M9 `tree()` rescans every line | e4744bb8 | `the_work_of_a_change_does_not_grow_with_the_campaign` |
-| M10 `subtree()` rescans the subtree | e4744bb8 | `the_work_of_a_change_does_not_grow_with_the_campaign` |
-| M11 a change of kind is not handled | e4744bb8 | `a_node_that_changes_kind_takes_or_gives_up_the_nodes_under_it` |
+| M1 a move skips one new ancestor | 2342f0f6 | `a_moved_directory_leaves_every_old_ancestor_and_reaches_every_new_one`, `a_moved_leaf_is_moved_with_its_one_line`, `a_node_moved_out_of_a_deleted_subtree_is_kept_and_the_rest_goes`, `two_moves_in_one_batch_that_nest_keep_every_accumulator`, `a_created_directory_and_a_node_moved_into_it_in_one_change`, `a_node_that_changes_kind_takes_or_gives_up_the_nodes_under_it`; and `oracles::maintained_equals_derived` |
+| M2 old places left in an arbitrary order | 2342f0f6 | `two_moves_in_one_batch_that_nest_keep_every_accumulator` |
+| M4 a delete leaves the ancestors' accumulators | 2342f0f6 | `a_node_moved_out_of_a_deleted_subtree_is_kept_and_the_rest_goes` |
+| M5 a move out of a cycle is not summed again | 2342f0f6 | `a_move_that_breaks_a_cycle_and_one_that_closes_it_are_summed_again` |
+| M6 a rev change forgets its old line | 2342f0f6 | 9 of the 10 guards, among them `a_changed_leaf_reaches_every_ancestor` |
+| M7 a change stops at the parent | 2342f0f6 | 9 of the 10 guards, among them `a_changed_leaf_reaches_every_ancestor` |
+| M8 a move leaves the old ancestors | 2342f0f6 | `a_moved_directory_leaves_every_old_ancestor_and_reaches_every_new_one`, `two_moves_in_one_batch_that_nest_keep_every_accumulator`, `a_moved_leaf_is_moved_with_its_one_line`, and 2 more |
+| M9 `tree()` rescans every line | 2342f0f6 | `the_work_of_a_change_does_not_grow_with_the_campaign` |
+| M10 `subtree()` rescans the subtree | 2342f0f6 | `the_work_of_a_change_does_not_grow_with_the_campaign` |
+| M11 a change of kind is not handled | 2342f0f6 | `a_node_that_changes_kind_takes_or_gives_up_the_nodes_under_it` |
 
 A first mutant, "attach in arbitrary order", survived, because the order into the new places does not matter (each adds a fixed amount); the sort was deleted rather than kept. M10 survived the first version of the op-count guard, which read a small subtree; it reads the root now.
 
@@ -99,8 +99,41 @@ Data stayed in the scratchpad. Same grid as the baseline's `write_leaf_probe` pa
 
 So the full revision fold, about 9.4 ms per write at 16k x 10 (4 % of the 230 ms in run_mac's table), is replaced by a delta of about 0.01 ms. Every other stage is within a few percent of the baseline (`sync_kind` +4 %, `run.clone` +6 %, `run.apply` +4 %), which is the loaded host and not this leaf: none of them runs revision code. Finding, not a gate failure: `write_batch_100_process` 16000 shows `apply_plan.publish` 20.6 -> 53.3 ms and `load_file.read` 2.3 -> 7.8 ms, stages this leaf does not touch; one run's host load, to be rechecked on a quiet host. Cost left per write at 16k x 10 is `sync_kind` (63 %), `run.apply`, `run.clone`: `engine_write`'s, as run_mac said.
 
+Mutants of the verification round, against `dfc4aaac`'s tree (`rev::guards`, 14 tests now):
+
+| Mutant | Commit | Failing tests |
+|:--|:--|:--|
+| I16 `tree()` loops over every line with no visit site | dfc4aaac | `the_work_of_a_change_does_not_grow_with_the_campaign` (lines hashed 12 at 100 leaves, more at 10,000), `a_deleted_subtree_is_taken_once_from_its_ancestors` |
+| I17 no `place` dedupe | dfc4aaac | `a_directory_that_becomes_a_leaf_and_its_child_moving_out_in_one_batch` |
+| D4 the old scan, `movers.iter().any(..)` with a visit per comparison | dfc4aaac | `a_batch_of_moves_costs_its_movers_and_no_more` (250 vs 1000 movers) |
+| D6 every deleted node removed one by one | dfc4aaac | `a_deleted_subtree_is_taken_once_from_its_ancestors` (lines hashed grow with S) |
+| D6 the deleted top is not taken from its ancestors | dfc4aaac | `a_deleted_subtree_is_taken_once_from_its_ancestors`, `a_node_moved_out_of_a_deleted_subtree_is_kept_and_the_rest_goes`, the op-count guard |
+| D2 `build` always takes the climbing way | dfc4aaac | `build_hashes_each_line_once_and_sums_every_directory` (walk bound 2n) |
+| LAYOUT left at 3 | c853e0b1 | `tests/revisions.rs::a_snapshot_of_layout_3_is_rebuilt_and_serves_the_current_tree_rev` (full publishes 0, expected 1) |
+
+The verifier's mutants I1 to I17: its 13 invented ones were killed by the guards of the first round. I13 hangs rather than going red (a loop the guards cannot bound, so the test run times out and counts as caught). I16 and I17 are the two that the verifier named for the new guards; both are red above. I1 to I15 are the verifier's, not rerun here.
+
+The guards changed in this round: the op-count guard's batch now has nesting moves, a deleted subtree, a kind change with a node created under it, a rev change and a create, and it compares the state elements walked and the lines hashed (`RevAcc::line` calls, counted under `test-support`) at 100 and 10,000 extra leaves. New: `a_batch_of_moves_costs_its_movers_and_no_more`, `a_deleted_subtree_is_taken_once_from_its_ancestors`, `a_directory_that_becomes_a_leaf_and_its_child_moving_out_in_one_batch`, `build_hashes_each_line_once_and_sums_every_directory`.
+
+## Verification round (coordinator's rulings D1 to D7)
+- **D1 layout.** `LAYOUT = 4` in `snapshot/mod.rs`, with the doc line. Phase B's layout is 5 (R01 and the snapshot_layout4 leaf record it). Guard in `tests/revisions.rs` (a new file, in the leaf's globs): the header of a published snapshot is set to the literal 3, the reader must rebuild it (one full publish) and serve the store's `tree_rev`. Red with the bump reverted. `plant_old_layout` writes `LAYOUT - 1`, which is 3 now but 2 if the bump were reverted, so the existing layout case cannot see the revert; the new guard writes the literal.
+- **D2 build.** `Revisions::build` is one pass: the nodes and the revs are walked together in id order, one line hash per node, each line goes to the tree and to its directory's slot (found by a multiplicative hash of the id, `IdHasher`, a private 10-line hasher used for the one table of the call), then the directories add into their parents deepest first. A campaign with a node that has no depth takes the old way (`set` per node). Span `rev.build`, registered in `span_sites.rs`. Release, Mac, medians of 5 process runs (each the median of 20 calls), `build` against `rev::tree_rev` over the same revs:
+
+| nodes | `tree_rev` fold, 5 medians (ms) | `build`, 5 medians (ms) | `build`, min to max over all calls |
+|--:|:--|:--|:--|
+| 1 600 | 0.062, 0.062, 0.062, 0.062, 0.063 | 0.109, 0.110, 0.110, 0.111, 0.113 | 0.109 to 0.129 |
+| 16 000 | 0.620, 0.620, 0.627, 0.627, 0.629 | 1.273, 1.293, 1.294, 1.342, 1.366 | 1.236 to 1.446 |
+
+The gate is not met as written: `build` is about 2.1 times the fold at 16 000 (1.8 at 1 600), and 10 times faster than the `set` loop it replaced (13.6 ms). The floor is the fold's own 0.62 ms of SHA-256, which `build` pays too; the rest is the 1 600 directory sums the fold does not make (a probe of the parent's slot per leaf, a sort by depth, 1 600 id clones for the map). The shapes tried: a `BTreeMap` of sums, 2.27 ms; a hash table of slots, 1.29 to 1.37 ms. Going lower means keeping the directory sums out of `build`, which is `derived_views`' to decide (it owns the rebuild that calls it). Flag for the coordinator, not a quiet change. Shape of the probe: a 3-level tree with one directory per ten nodes; the probe test is deleted.
+- **D4.** `place` keeps a `BTreeSet` of the ids placed and counts a visit per placement. 22 ms for 4 000 movers is gone: the guard checks 250 against 1 000 movers walk linearly.
+- **D6.** `Revisions::restructure(before, after, deleted, candidates)` replaces `remove` (now private) and `moved` (now `plan_moves` and `apply_moves`). The moves run first; each deleted top then takes its sum once from the tree and from the accumulators of its parent's ancestors in `after`, and the S entries go with no hashing: O(S + d). It falls back to the old order (every deleted node one by one, then the moves) only when a move touches a `parent_id` cycle or a deleted directory has no sum (a cycle member). The kind-change children that are deleted or created are no longer placed as movers: the deletion takes their lines and the creation adds them. `write.rs` calls `restructure` once.
+- **D5.** (a) `RevAcc::line` calls counted under `test-support`, asserted equal at 100 and 10 000 leaves; I16 red. (b) the widened batch: D4 and D6 are red against the old code (rows above) and green now. (c) the dir-becomes-leaf scenario; I17 red.
+- **D3 design docs.** `store.md` and `contracts.md` define `tree_rev` and `SubtreeRev` as multiset hashes, with the 2^-64 margin, and say the root's `SubtreeRev` and the `tree_rev` are one value. `contracts.md` no longer says "as tree_rev over the subtree".
+- **Flags.** `dictionary.json` (the coordinator's) may need `rev.delta` and `rev.build`. `simulate.py` and `planted.json` still name `rev.tree_rev` in the write stages: routed to the after_a refit. Deviation 2 grows: `moved` and `remove` are replaced by `restructure` (the three call sites are `write.rs`, the guards and nothing else).
+
+
 ## Lines
-Code, excluding the probe record and this report: 663 added, 45 removed (rev.rs +626/-23, of which the `rev::guards` unit tests are about 290 added lines; publish.rs +14/-8; write.rs +11/-6; store.rs tests +9/-7; cache.rs +2/-1; span_sites.rs +1).
+Code under `crates`, base 6c1ae42c to HEAD: +1050 / -48. Per file: rev.rs +963/-23 (the `rev::guards` module is 400 lines of it); tests/revisions.rs +50 (new); publish.rs +14/-8; write.rs +12/-6; store.rs +4/-9 (the pinned values and the comment that now points at `rev_values.py`; the earlier +9/-7 was before the comment was shortened); snapshot/mod.rs +3/-1; cache.rs +2/-1; span_sites.rs +2. Also added: `rev_values.py`, `probe_rev_hash.md`, this report, and the design-doc edits (`store.md` and `contracts.md`, +5/-5).
 
 ## SHAs
-Base `567c47ec` on `feat/rdm-write-path`. On `task/rdm-write-path-revisions`: `5a6c23d4` probe record, `6371a83a` accumulators, `160b5940` readers, `10cadc45` `rev_values.py`, `e8ed4d6d` store test comment (the 567c47ec rebase renumbered the earlier commits), then the commit of this report.
+On `task/rdm-write-path-revisions`, base `6c1ae42c`: `7bcbd3cb` probe record, `2342f0f6` accumulators, `e1486164` readers, `b1fc27a6` `rev_values.py`, `c5564e0f` store test comment, `1a231f0e` first report, `c853e0b1` layout 4 and its guard, `dfc4aaac` build, `place` and subtree delete, `16fe800e` design docs, then the commit of this report update.
