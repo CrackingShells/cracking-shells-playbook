@@ -202,7 +202,7 @@ mod off {
 
     /// Nothing: the build counts no events.
     #[derive(Clone, Copy, Debug, Default)]
-    pub(crate) struct Counts;
+    pub(crate) struct Counts {}
 
     impl Counts {
         #[inline(always)]
