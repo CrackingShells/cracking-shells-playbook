@@ -232,7 +232,7 @@ proptest! {
             scenario
         );
         for step in &scenario.steps {
-            if let Some(edit) = edit_of(step, &pure.campaign, &mut next) {
+            if let Some(edit) = edit_of(step, &pure.campaign, &pure.graveyard, &mut next) {
                 let before: Vec<Diagnostic> = pure.campaign.diagnostics().cloned().collect();
                 pure.campaign.mark();
                 pure.apply(&edit);
@@ -356,7 +356,7 @@ proptest! {
 
         let mut ops: Vec<Op> = Vec::new();
         for step in good.iter().take(4) {
-            let edit = edit_of(step, store.read().unwrap().campaign(), &mut next);
+            let edit = edit_of(step, store.read().unwrap().campaign(), &[], &mut next);
             ops.extend(edit.and_then(|e| to_op(&mut store, e)));
         }
         let at = fail.0 as usize % (ops.len() + 1);
@@ -438,8 +438,9 @@ proptest! {
         )
         .unwrap()
         .campaign;
+        let mut graveyard: Vec<Node> = Vec::new();
         for step in &scenario.steps {
-            let Some(edit) = edit_of(step, &campaign, &mut next) else { continue };
+            let Some(edit) = edit_of(step, &campaign, &graveyard, &mut next) else { continue };
             let before = campaign.clone();
             campaign.mark();
             let mut inverses = Vec::new();
@@ -453,7 +454,16 @@ proptest! {
                             inverses.push(campaign.insert(moved));
                         }
                     }
-                    Edit::Remove(id) => inverses.push(campaign.remove_subtree(&id).1),
+                    Edit::Remove(id) => {
+                        let inverse = campaign.remove_subtree(&id).1;
+                        graveyard.extend(inverse.entries().iter().filter_map(|(_, n)| n.clone()));
+                        inverses.push(inverse);
+                    }
+                    Edit::RemoveOne(id) => {
+                        let inverse = campaign.remove(&id);
+                        graveyard.extend(inverse.entries().iter().filter_map(|(_, n)| n.clone()));
+                        inverses.push(inverse);
+                    }
                     Edit::Comment(_) => {}
                     Edit::Batch(edits) => pending.extend(edits.into_iter().rev()),
                     Edit::Outside(nodes) => {
@@ -486,7 +496,8 @@ fn padded(pad: u32) -> Campaign {
 }
 
 /// Every visit of each mutator and accessor, in a campaign of 160 nodes and in one of 16 000 with
-/// the same neighbourhood around the nodes the ops act on: the counts must be equal. The
+/// the same neighbourhood around the nodes the ops act on: the counts must be equal (up to a log n on
+/// the hot target). The
 /// engine's loops over its own state are the op-cost guard's; this one is the campaign's alone.
 #[test]
 fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
@@ -521,6 +532,20 @@ fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
             let inverse = c.insert(leaf_n(90_003, "again", 2, "n"));
             c.undo(inverse);
         });
+        // The padding is also a hot target: every pad leaf has the pad directory as its parent,
+        // so it has as many referrers as the campaign has padding.
+        counted("create under the hot parent", &mut |c| {
+            drop(c.insert(with_reference(leaf_n(90_004, "hot", 50_000, "W"), 3)))
+        });
+        counted("refer to the hot node", &mut |c| {
+            drop(c.insert(with_reference(leaf_n(90_005, "ref", 2, "p"), 50_000)))
+        });
+        counted("remove a referrer of the hot node", &mut |c| {
+            drop(c.remove(&nid(90_005)))
+        });
+        counted("remove a child of the hot parent", &mut |c| {
+            drop(c.remove(&nid(90_004)))
+        });
         counted("accessors", &mut |c| {
             let id = nid(90_001);
             assert!(c.is_validated(&id));
@@ -533,7 +558,15 @@ fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
         });
         out
     }
-    assert_eq!(costs(150), costs(15_840));
+    // The rows on the hot target pay the binary search of its referrers, a log n; every other row
+    // is a constant. A slack of 40 holds the first and nowhere near the linear growth of 15 690.
+    for ((label, small), (_, big)) in costs(150).into_iter().zip(costs(15_840)) {
+        let slack = if label.contains("hot") { 40 } else { 0 };
+        assert!(
+            big <= small + slack,
+            "{label}: {small} visits at 160 nodes, {big} at 16 000"
+        );
+    }
 }
 
 /// Two siblings that share a name under a parent that does not exist are not yet a collision; the
@@ -554,13 +587,29 @@ fn a_collision_under_a_missing_parent_follows_the_parent() {
                 new: true,
             },
         ),
-        ("the parent goes", Edit::Remove(nid(60))),
+        (
+            "the parent goes, its children waiting",
+            Edit::RemoveOne(nid(60)),
+        ),
     ] {
         pure.campaign.mark();
         pure.apply(&edit);
         assert_eq!(pure.disagreement(), None, "{what}");
         assert_eq!(computed_paths_disagree(&pure), None, "{what}");
     }
+}
+
+/// The owner of a collision group reads the whole group to name the others, and says so: the
+/// k of O(log n + k + d + r). Without the count a large group would be a scan the guard above
+/// cannot see.
+#[test]
+fn a_collision_group_is_walked_and_counted() {
+    let mut nodes = start();
+    nodes.extend((1..=300).map(|i| leaf_n(70_000 + i, "twin", 5, "k")));
+    let mut c = Campaign::open(nodes, &name("demo")).unwrap().campaign;
+    let _ = rdm_schema::visits::take();
+    drop(c.insert(leaf_n(90_010, "twin", 5, "m")));
+    assert!(rdm_schema::visits::take().campaign >= 300);
 }
 
 /// A copy of the campaign is O(n) and says so to the visit counter, so that an op that clones it
