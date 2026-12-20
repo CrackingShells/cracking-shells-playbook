@@ -154,7 +154,7 @@ P1 = STUDY / "data" / "write_path" / "probe_p1"
 
 @pytest.mark.parametrize(
     ("host", "contract", "nodes", "n", "published"),
-    [("mac", "C10", 1600, 8, 0.071), ("mac", "C12", 16000, 8, 0.297), ("dlb2", "C12", 16000, 16, 0.098)],
+    [("mac", "C10", 1600, 8, 0.071), ("mac", "C12", 16000, 8, 0.297), ("dlb2", "C12", 16000, 16, 0.098), ("bicmsi", "C12", 16000, 8, 0.069), ("bicmsi", "C10", 1600, 8, 0.056)],
 )
 def test_a_published_margin_of_probe_p1_is_recomputed_from_its_committed_data(host, contract, nodes, n, published):
     """The report's table of first margin estimates, from the committed runs and writes of the host (harness 2dde6a1c, one-writer arm `conc_procs_p30_wp1`)."""
