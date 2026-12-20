@@ -5,7 +5,7 @@
 
 use rdm_engine::RecordKind;
 use rdm_engine::fs::FileStat;
-use rdm_engine::journal::{JOURNAL_CAP, Journal, JournalPoisoned, Since};
+use rdm_engine::journal::{JOURNAL_CAP, Journal, JournalPoisoned, Since, between_reads};
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -325,4 +325,30 @@ fn a_file_that_cannot_be_deleted_is_made_unreadable_in_place() {
     );
     assert_eq!(c.journal.since(before), Since::Gap);
     assert!(c.journal.position().is_none());
+}
+
+#[test]
+fn a_write_that_lands_between_the_two_reads_of_since_makes_a_gap() {
+    // `behind` is CAP - 1 when the records are read, so every slot is valid; one write later the
+    // header says CAP + 1 behind and the slot of the first record read now holds another record.
+    let c = campaign();
+    c.journal.append(&[], [None; 3]).expect("the file");
+    let before = c.seq();
+    let names: Vec<String> = (1..JOURNAL_CAP).map(node).collect();
+    append(&c, &names);
+    assert_eq!(
+        changes(&c, before),
+        nodes(1, JOURNAL_CAP),
+        "no write: the tail"
+    );
+    let writer = Journal::open(c.dir.path());
+    between_reads::set(move || {
+        writer
+            .append(
+                &[("nodes/Nz.json", None), ("nodes/Ny.json", None)],
+                [None; 3],
+            )
+            .expect("the write in between");
+    });
+    assert_eq!(c.journal.since(before), Since::Gap);
 }

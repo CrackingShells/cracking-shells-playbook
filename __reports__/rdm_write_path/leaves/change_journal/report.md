@@ -18,7 +18,7 @@
 |:--|:--|:--|
 | `cargo test --workspace --locked`, with `--features rdm-engine/profile`, `cargo +1.88 check --workspace --locked` | met, with one scope note | `cargo test -p rdm-engine -p rdm-schema --locked`: every suite ok, 0 failed; the same with `--features rdm-engine/profile`: 50 suites ok, 0 failed (includes `span_sites` with the two new spans); `cargo +1.88 check --workspace --locked`: exit 0; clippy `-D warnings` of rdm-engine, with and without `profile`: clean. **Not completed:** `cargo test --workspace`'s `rdm-bench` suite `tests/cells.rs` (the bench's own multi-process cell tests, 1 h+ on a host with load 12 to 28 from sibling builds); its first 70 unit tests and `ceilings_wide` passed. This leaf touches no `rdm-bench` file, so the coordinator's merge run covers it. |
 | `hygiene.py change_journal --base feat/rdm-write-path` | met | `hygiene ok` (ownership, lockfile and manifests unchanged, clippy with and without profile, markers) |
-| every guard seen red; mutant table | met, one exception | below, 20 mutants red; M21 (the header re-read) cannot be guarded deterministically |
+| every guard seen red; mutant table | met | below, 21 mutants, all red |
 | deletion list (none), no confirms left, probe code deleted | met | no `// confirm:` in the diff; `probes/dir_stat` never existed in the tree; deletion row of R01 §5 is "none" |
 | built only its rows of R01 §4.4 | met | `open`, `append`, `since`, `position`, `Position`, `JOURNAL_CAP`; private helpers inside `journal.rs` only (`runs`, `new_base`, the codecs); lines below |
 | R01 §8.2 guards listed as unchanged pass unmodified | met | no test file other than `tests/journal.rs` touched; they run in the workspace gate |
@@ -56,7 +56,7 @@ Little-endian; documented at the top of `journal.rs`. Header 168 B: magic `RDMJR
 
 ## Mutant table
 
-M1 to M13 were applied to b5a287fd (the journal and its tests landed together; the branch was rebased onto 98453228 after), M14 to M21 to the fix commit that follows bc31f06e; each was reverted. Command: `cargo test -p rdm-engine --test journal`.
+M1 to M13 were applied to b5a287fd (the journal and its tests landed together; the branch was rebased onto 98453228 after), M14 to M20 to the fix commit 7f303308, M21 to the commit after it; each was reverted. Command: `cargo test -p rdm-engine --test journal`.
 
 | Mutant | Commit | Failing test |
 |:--|:--|:--|
@@ -80,10 +80,9 @@ M1 to M13 were applied to b5a287fd (the journal and its tests landed together; t
 | M18 a failed poisoning returns the first error, not `JournalPoisoned` | fix | `an_append_that_cannot_poison_the_journal_says_so`, `a_file_that_cannot_be_deleted_is_made_unreadable_in_place`, the failed-append test |
 | M19 no in-place overwrite of the magic | fix | `a_file_that_cannot_be_deleted_is_made_unreadable_in_place` |
 | M20 no poisoning at all | fix | the same three as M18 |
-| M21 the header not re-read after the records | fix | **none: survives** (below) |
+| M21 the header not re-read after the records | fix 2 | `a_write_that_lands_between_the_two_reads_of_since_makes_a_gap`, through the `test-support` seam `journal::between_reads::set` (a thread-local closure run between the record reads and the re-read; absent from the product build, `check_default_build.py` G1 ok) |
 
 Not guarded:
-- **The header re-read after the records (M21).** The window is a writer landing its header between the reader's two reads. A test needs a write at that instant, and the module's I/O is one handle opened inside `changes_since`, with no seam; a thread race would be flaky, which is a defect. The check is two lines and documented. The re-read closes the torn read at `behind == CAP`, where a record the reader had already read could be overwritten before it returned.
 - The order "records before header". A crash between two writes cannot be injected without a seam in a module whose I/O is one handle; the order is documented and reviewed instead.
 
 ## Lines

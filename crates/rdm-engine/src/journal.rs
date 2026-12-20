@@ -72,6 +72,28 @@ pub struct Position {
     pub dir_stats: [Option<FileStat>; 3],
 }
 
+/// A test seam, under `test-support` only: a closure that `since` runs on its own thread between
+/// reading the records and re-reading the header, so a test can land a write exactly there.
+#[cfg(feature = "test-support")]
+pub mod between_reads {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `hook` once, in the next `since` of this thread, after the records are read.
+    pub fn set(hook: impl FnOnce() + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn run() {
+        if let Some(hook) = HOOK.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+    }
+}
+
 /// The error of an `append` that failed and could not make the journal say `Gap` either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JournalPoisoned;
@@ -138,6 +160,8 @@ impl Journal {
                 changes.push(decode_record(record, s)?);
             }
         }
+        #[cfg(feature = "test-support")]
+        between_reads::run();
         // A write that landed while the records were read may have overwritten one of them.
         let after = read_header(&file)?;
         if after.seq.checked_sub(seq)? > JOURNAL_CAP {
