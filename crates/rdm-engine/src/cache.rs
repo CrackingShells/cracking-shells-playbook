@@ -590,12 +590,13 @@ impl Entries {
             self.verify_pending |= moved;
             return true;
         };
-        #[allow(unused_mut)]
-        let mut polled = watch.poll(root);
+        let polled = watch.poll(root);
         #[cfg(feature = "test-support")]
-        if self.deaf {
-            polled = crate::watch::Polled::default();
-        }
+        let polled = if self.deaf {
+            crate::watch::Polled::default()
+        } else {
+            polled
+        };
         self.verify_pending |= moved && polled.lost;
         self.reported.extend(polled.names);
         polled.lost || moved
