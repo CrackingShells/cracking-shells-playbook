@@ -41,6 +41,44 @@
 //! The one invariant of the snapshot: under `.rdm/lock`, a publisher writes only to the file that
 //! is at `.rdm/snapshot` now. A writer opens the path at each publish; a reader checks the id in
 //! the header at the path before it patches, and reopens if the file was replaced.
+//!
+//! # What a write does under the `Writer` lock (R1 to R5)
+//!
+//! **R1, the hold costs the write.** Under `.rdm/lock` a write does work in proportion to its own
+//! effects plus the changes other writers made since this process last looked, never in the size
+//! of the campaign. It validates its read set (R2), plans, applies, appends to the journal and
+//! publishes. The node check of the whole campaign is not among them; only a batch that presents
+//! an `expected_tree_rev` keeps it, because that revision is exact only against every file (such
+//! writes are a class of their own).
+//!
+//! **R2, catch up off the lock, apply the tail under it.** The read set is the files the write
+//! touches, the children and ancestors of where it places a node, the roots and the targets of
+//! the references it adds. It is validated against the journal (`.rdm/journal`): the handle's held
+//! position and the three directories' stats against the journal's header, the records since that
+//! position reread, then the read set reread from the disk whatever the stats say. A position the
+//! journal cannot answer (a record ring that wrapped, a torn or poisoned journal, a lost watcher,
+//! a moved git stamp, an outside change the journal does not record) is a `Gap`: the write releases
+//! the lock, catches up off it (the node check, in `run.catch_up`) from a position and the stats
+//! recorded before the pass, retakes it and applies the tail since that position. If that is a
+//! gap again it repeats once, and a second repeat answers `Locked`. Each is counted, as
+//! `journal.fallbacks` and `journal.retries` in [`observe`].
+//!
+//! **R3, waiters are served in order.** Unchanged by this leaf: the queue is the lock's. A write
+//! that caught up retakes it as a new waiter and its timeout runs from there.
+//!
+//! **R4, a reader's answer never waits on a write.** Unchanged: the roles and holds above. The
+//! journal is read by no reader.
+//!
+//! **R5, a writer holds no whole store.** Not this leaf's: the shared snapshot and the undo log of
+//! the write are what a writer holds; what the snapshot publish still allocates under the lock is
+//! counted apart in `op_cost` (`EXPECTED_ALLOC`).
+//!
+//! The journal is appended after a write's effects and before its intent record is removed; a
+//! recovery that redoes an intent record appends too. It is derived data: deleting it makes every
+//! holder take one catch-up, and a write that caught up with a change the journal never recorded
+//! deletes it, so that the header's stats do not hide the change from others. On Windows the
+//! directories' timestamps tick coarsely, so a write waits out the tick (`run.tick_wait`) before
+//! it takes the stats it puts in the header.
 
 use crate::fs::{Durability, Fs, RealFs, atomic_replace};
 use crate::layout;

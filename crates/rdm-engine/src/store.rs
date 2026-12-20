@@ -208,9 +208,6 @@ pub struct Store {
     pub(crate) journal: Journal,
     /// What the state is known to hold, in the journal's terms; `None` when that is not known.
     pub(crate) baseline: Option<Baseline>,
-    /// An append failed and the journal could be neither deleted nor made unreadable: it may say
-    /// "nothing changed" for a write it missed, so every position is a gap until an append works.
-    pub(crate) journal_poisoned: bool,
 }
 
 /// A point of the change journal the state of a store holds everything up to: the sequence number
@@ -277,7 +274,6 @@ impl Store {
             pool: crate::snapshot::Pool::default(),
             journal,
             baseline: Some(baseline),
-            journal_poisoned: false,
         })
     }
 

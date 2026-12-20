@@ -727,11 +727,6 @@ impl Store {
         let Some(base) = pass.copied().or(self.baseline) else {
             return Ok(journal_gap);
         };
-        // A poisoned journal makes every position a gap; the catch-up of a pass has read every file
-        // since, and its own baseline is taken from the journal as it is now.
-        if self.journal_poisoned && pass.is_none() {
-            return Ok(journal_gap);
-        }
         let (since, expected) = match (base.seq, head) {
             // After a catch-up with nobody writing meanwhile, the directories must stand as they
             // did when it began; the header's stats are those of the last write, which an outside
@@ -814,7 +809,6 @@ impl Store {
         let dirs = dir_stats(&*fs, &self.root);
         match self.journal.append(&files, dirs) {
             Ok(()) => {
-                self.journal_poisoned = false;
                 // A write made on a state that is exact holds its own records; a recovery's
                 // records are read back by the next validation.
                 if matches!(by, Appended::Written { .. }) {
@@ -824,10 +818,9 @@ impl Store {
                     });
                 }
             }
-            Err(e) => {
-                self.journal_poisoned |= e
-                    .get_ref()
-                    .is_some_and(|inner| inner.is::<crate::journal::JournalPoisoned>());
+            Err(_) => {
+                // A `JournalPoisoned` or any other failure: the journal may not say what this
+                // write did, so no position is held on it (others see the stats or the file).
                 self.baseline = None;
             }
         }

@@ -16,7 +16,12 @@ use rdm_engine::codec::encode;
 use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
 use rdm_engine::journal::Journal;
 use rdm_schema::campaign::node_file;
-use rdm_schema::error::StoreError;
+use rdm_schema::error::{Rule, StoreError};
+
+/// A file whose stat changed less than two seconds ago is read again by every validation
+/// (`cache.rs`, `RACY_WINDOW`): after this wait only the forced reread of the read set can see an
+/// edit that moved no directory stat.
+const SETTLED: std::time::Duration = std::time::Duration::from_millis(2_100);
 
 fn handle(root: &Path, seed: u64) -> CachedCampaign {
     let mut h = CachedCampaign::open(root, &name("demo"), seeded_options(seed, None)).unwrap();
@@ -81,6 +86,7 @@ fn a_write_sees_what_other_writers_changed() {
     });
     stale_replace_is_refused("a same-size edit by hand, no directory stat moves", |d, _| {
         rewrite_in_place(&d.path(&file(4)), "a goal", "b goal");
+        std::thread::sleep(SETTLED);
     });
     stale_replace_is_refused("a torn journal", |d, b| {
         let op = edit_goal(b.read().unwrap(), 4, "theirs");
@@ -120,8 +126,11 @@ fn a_write_sees_a_sibling_made_outside_it_as_a_name_collision() {
     let (mut a, _b) = pair(&disk);
     let sibling = leaf_n(70, "twin", 2, "W");
     std::fs::write(disk.root.join(node_file(sibling.id())), encode(&sibling)).unwrap();
-    let made = a.create(req(None, None, create_op(leaf_n(71, "twin", 2, "X"), None)));
-    assert!(made.is_err(), "the name is taken: {made:?}");
+    let made = a.create(req(Some("n"), None, create_op(leaf_n(71, "twin", 2, "X"), None)));
+    assert!(
+        matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        "the name is taken: {made:?}"
+    );
     assert!(
         !disk.root.join(node_file(&nid(71))).exists(),
         "nothing was written"
@@ -156,9 +165,13 @@ fn a_write_rereads_the_siblings_of_what_it_places_not_only_what_it_touches() {
     // the create takes: the sibling is in the read set of the create, not among its files.
     let disk = Disk::with(&base());
     let (mut a, _b) = pair(&disk);
-    rewrite_in_place(&disk.path(&file(3)), "alpha", "gamma");
-    let made = a.create(req(None, None, create_op(leaf_n(71, "gamma", 2, "X"), None)));
-    assert!(made.is_err(), "the name is taken: {made:?}");
+    rewrite_in_place(&disk.path(&file(4)), "beta", "gamma");
+    std::thread::sleep(SETTLED);
+    let made = a.create(req(Some("n"), None, create_op(leaf_n(71, "gamma", 2, "X"), None)));
+    assert!(
+        matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        "the name is taken: {made:?}"
+    );
 }
 
 /// The real file system, telling `seen` about each stat before it is made.
