@@ -63,8 +63,9 @@
 //! gap again it repeats once, and a second repeat answers `Locked`. Each is counted, as
 //! `journal.fallbacks` and `journal.retries` in [`observe`].
 //!
-//! **R3, waiters are served in order.** Unchanged by this leaf: the queue is the lock's. A write
-//! that caught up retakes it as a new waiter and its timeout runs from there.
+//! **R3, waiters are served in order.** Not this leaf's, and not yet true: the lock is a plain
+//! `take` with backoff, so a waiter can be overtaken, and a write that caught up retakes it the
+//! same way, its timeout running from there. R3 comes with `fair_lock`.
 //!
 //! **R4, a reader's answer never waits on a write.** Unchanged: the roles and holds above. The
 //! journal is read by no reader.

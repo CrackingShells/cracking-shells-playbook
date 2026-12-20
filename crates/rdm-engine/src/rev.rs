@@ -705,7 +705,7 @@ impl Revisions {
 }
 
 /// Guards of the accumulators, at `Revisions`' own interface: a change that went through
-/// `restructure` and `set`, in the order of `Store::write_through`, leaves exactly what a build
+/// `restructure` and `set`, in the order of `Store::commit`, leaves exactly what a build
 /// from the new nodes holds, and costs the nodes it touches.
 #[cfg(all(test, feature = "test-support"))]
 mod guards {
@@ -771,7 +771,7 @@ mod guards {
         nodes.iter().map(|n| (n.id().clone(), rev(n))).collect()
     }
 
-    /// `write_through`'s revision steps for the change from `before` to `after`.
+    /// `Store::commit`'s revision steps for the change from `before` to `after`.
     fn through(held: &mut Revisions, before: &Campaign, after: &Campaign) {
         let mut images: BTreeMap<NodeId, Option<Node>> = BTreeMap::new();
         for n in before.nodes().filter(|n| after.get(n.id()) != Some(*n)) {
@@ -1363,7 +1363,7 @@ mod guards {
     }
 
     /// The differential guard: random small campaigns, three rounds of one to six random changes
-    /// each, kept by `restructure` and `set` in the order `write_through` uses, must equal a build
+    /// each, kept by `restructure` and `set` in the order `Store::commit` uses, must equal a build
     /// of the new nodes, the full fold and the subtree fold of every node, after every round. In
     /// the strict mode the campaign stays a tree under root 0 (the fast ways of `restructure`); in
     /// the damage mode it starts and goes on with cycles, orphans and second roots (the slow ways).

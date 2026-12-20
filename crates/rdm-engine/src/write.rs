@@ -288,7 +288,7 @@ impl Store {
     }
 
     /// Brings `.rdm/snapshot` up to the files of this write: after
-    /// `write_through`, with the lock still held. The snapshot is derived data and the write is
+    /// `commit`, with the lock still held. The snapshot is derived data and the write is
     /// already on disk, so a failure here is not the write's: a reader finds the files it did not
     /// reach by their signatures.
     fn publish_written(&mut self, plan: &Plan) {

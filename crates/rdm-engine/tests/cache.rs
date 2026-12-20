@@ -1013,7 +1013,7 @@ fn a_replayed_op_id_is_found_after_another_process_wrote_it() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// write_through_visible_to_cold_reader_on_return
+// a_write_is_on_disk_for_a_cold_reader_when_it_returns
 
 /// Every file with its size and modification time: a write that rewrote identical bytes shows.
 fn names_under(root: &Path) -> BTreeSet<String> {
@@ -1027,7 +1027,7 @@ fn names_under(root: &Path) -> BTreeSet<String> {
 }
 
 #[test]
-fn write_through_visible_to_cold_reader_on_return() {
+fn a_write_is_on_disk_for_a_cold_reader_when_it_returns() {
     // Bug caught: a write-behind cache that answers from memory and flushes later. A cold reader
     // (a fresh open, which shares nothing with the cache) that starts after the return must find
     // every file the operation was to write, with its content.
