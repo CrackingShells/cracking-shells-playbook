@@ -196,8 +196,10 @@ pub struct Opened {
 
 impl Campaign {
     /// The only constructor. `expected_slug` is the campaign's name as its caller knows it: the
-    /// root is the parentless node that carries it. The nodes go through [`Campaign::insert`]'s
-    /// own path in id order, so a cold open and a write share one code path.
+    /// root is the parentless node that carries it. The relations are built in bulk
+    /// (`Campaign::bulk`: sorted runs, one walk for the cycles, each owner's diagnostics once);
+    /// the mutators reach the same campaign one node at a time, which
+    /// `a_bulk_open_equals_the_same_nodes_inserted_one_by_one` holds.
     ///
     /// # Errors
     /// `Invalid` naming `nodes/<id>.json` and the rule, for the first node (in id order) that

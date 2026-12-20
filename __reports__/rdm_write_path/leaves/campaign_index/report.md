@@ -33,7 +33,7 @@ of the leaf share the diagnostics, index and path code, so they landed as three 
 ## Rows built (R01 4)
 
 - `Campaign` fields: `children`, `parentless`, `named_roots`, `names`, `cycles`, `refs`, `diags` (counts) and a delta tracked outside equality. `placed`, `by_path`, `root` and the `Vec` of diagnostics are gone.
-- Mutators `insert`, `remove`, `remove_subtree`, `undo` over the single primitive `replace` (`index.rs`); `open` builds in bulk (`Campaign::bulk`: one sort for `children` and `names`, one walk for the cycles, the reverse index from one sorted run, each owner's diagnostics once), checked equal to the mutator path by O1.
+- Mutators `insert`, `remove`, `remove_subtree`, `undo` over the single primitive `replace` (`index.rs`); `open` builds in bulk (`Campaign::bulk`: one sort for `children` and `names`, one walk for the cycles, the reverse index from one sorted run, each owner's diagnostics once), held equal to the mutator path by `a_bulk_open_equals_the_same_nodes_inserted_one_by_one` (below).
 - `ReverseIndex`: `build` and the engine's use of it share `from_records` (one sort); `replace_record` finds a record's run by binary search, O(log R + r). `links_of` reads a node's links from its typed fields (`node_links`); a unit test holds it equal to the declared pointers.
 - Computed `depth`, `path`, `resolve`, `is_validated` by an ancestor walk (`climb`).
 - Counted diagnostics: `Owner`, one commented row per rule of the 4.2 table in `dirty_owners`, `mark`, `diag_delta`, `DiagDelta`.
@@ -97,6 +97,27 @@ Second round, at `ca17a072`/`3c0a636b` (fixes of the verifier's findings):
 | B8 typed links read a leaf's parent on the directory row | the links unit test |
 | B9 bulk skips the root-name diagnostics | `maintained_equals_derived`, undo proptest |
 
+Third round (re-verifier's ordering mutants X1-X15). Four of them survived the second round, because O1 compares
+each path with the reference and never the bulk build with the incremental one. Added: the property
+`a_bulk_open_equals_the_same_nodes_inserted_one_by_one` (ids 1-9, parents 1-12 so parents go missing, self-parents, cycles with
+tails, three names, three order keys, 0-2 references, duplicate records; bulk equals an empty open plus shuffled inserts, equals
+removing every node and inserting again, equals a duplicate-bearing open followed by each first record) and two pinned
+cases, `a_large_group_of_siblings_opens_as_it_is_inserted` (400 siblings, two names, keys `k`, `m`, `V`, id order against reverse order;
+insertion sort hides a missing tiebreak below 20 elements) and `many_references_to_one_node_are_ordered_by_record_then_pointer` (12 references
+to one node plus a second referrer; `/references/10` sorts before `/references/2` as a string).
+
+| Mutant | Fails now |
+|:--|:--|
+| X2 `kids.sort_unstable()` loses the id tiebreak (`index.rs`) | the 400-sibling case |
+| X3 `grouped.sort_unstable()` loses the id tiebreak | the 400-sibling case |
+| X8 `replace_record` does not sort by `at` (`links.rs`) | the many-references case |
+| X9 `from_records` does not sort by `at` | the many-references case, `a_refusal_changes_nothing`, `maintained_equals_derived` |
+| children sorted without the order key (the X1/X4/X11 family) | five tests, the new property and both pinned cases among them |
+| N4 (again, with the new generator) | `maintained_equals_derived`, the new property, the undo proptest, the many-references case |
+| X7 | hangs: the run does not finish, which is a failure of the guards by timeout, not a red test |
+
+The other X rows (X1, X4-X7, X10-X15) are the re-verifier's and were killed or equivalent at its round; its list is in its report and is not repeated here.
+
 The verifier's own mutants N1-N18 (its list, not reproduced here) went red in the guards above, except N10
 (a hidden whole-campaign scan inside an operation, which survives by design: only visits are counted, and a scan
 that does not call `visit` is not seen; the `V1` row shows a counted scan is caught).
@@ -114,6 +135,8 @@ other agents running). Median (min-max) ms, n = 5; the 1.6k and 16k fan-out rows
 | 16k fan-out 20 | 30.2 (29.6-31.5) | 196.5 | 20.3 (20.0-22.5) | 19.5 (19.4-21.4) | 29.8 (29.6-31.9) |
 | 4k referrers of one node | 7.02 (7.01-7.21) | 78.5 | 5.99 (5.94-6.34) | | |
 | 16k referrers of one node | 30.9 (30.6-33.0) | 688 | 25.7 (25.6-27.4) | 25.3 (25.1-26.7) | 30.9 (30.7-34.1) |
+
+The re-verifier's open at 64k nodes: 151 ms at base, 97 ms now; with the hot target 156 ms at base, 124 ms now, linear.
 
 Open is no slower than base beyond noise (and 1.5 times faster at 16k). The hot target is linear: 4k to 16k referrers 5.99 to 25.7 ms (4.3 times).
 Two causes were behind the first version: per-node `replace` with a before-and-after diagnostic pass, and `links_of` serialising each
@@ -170,7 +193,7 @@ Finding: the stage that dominates a write is `sync_kind` at about 0.5 s, untouch
 | 2026-12-20 | `Rule` has 42 variants, not the 41 of the spec | counted by the exhaustive match in `scope_of` |
 | 2026-12-20 | `campaign.insert` and `campaign.remove` spans (in `rdm-schema`), registered in `span_sites.rs` and found by `seams.py` in `rdm-schema/src` | R01 profiles the mutators; `502e7426` |
 | 2026-12-20 | `links_of` reads `Record::Node` from typed fields (`node_links`), the generic pointer walk stays for comments and amendments | the JSON round trip was most of the cold open; guarded by a unit test against the declared pointers |
-| 2026-12-20 | O1's generator gains `Step::Orphan`, `Step::Revive` and `Edit::RemoveOne` (`Campaign::remove`) | the generator could not resolve an orphan, so mutant N4 was red only through the undo proptest; now red forward too |
+| 2026-12-20 | O1's generator gains `Step::Orphan`, `Step::Revive` and `Edit::RemoveOne` (`Campaign::remove`); Orphan prefers a node with children, Revive one whose children are waiting, weights 5 and 10 | the generator could not resolve an orphan, so mutant N4 was red only through the undo proptest; now red forward too; a default 64-case run resolves an orphan about 25-30 times (it was 0-3), counted by a scratch counter that is not kept |
 | 2026-12-20 | visit guard gains hot-target rows (create under, refer to, remove a referrer of, remove a child of the hot node) with a slack of 40 for the log factor, and a collision-group row | red against the old `retain` + `sort` and an uncounted group |
 | 2026-12-20 | `Campaign::clone` is hand-written and counts n visits | so an op that clones the campaign shows in `op_cost`; guarded by its own test |
 | 2026-12-20 | `oracles.rs`: test-only `Model`, its `TreeRead` impl and its test deleted | `Campaign` implements `TreeRead` now; part of the deletion list |

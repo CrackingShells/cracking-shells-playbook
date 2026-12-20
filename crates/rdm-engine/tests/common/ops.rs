@@ -144,8 +144,8 @@ pub fn arb_step() -> impl Strategy<Value = Step> {
         2 => b.prop_map(|id| Step::Delete { id }),
         1 => b.prop_map(|id| Step::KindChange { id }),
         2 => b.prop_map(|id| Step::Comment { id }),
-        2 => b.prop_map(|id| Step::Orphan { id }),
-        2 => b.prop_map(|pick| Step::Revive { pick }),
+        5 => b.prop_map(|id| Step::Orphan { id }),
+        10 => b.prop_map(|pick| Step::Revive { pick }),
         1 => (b, b, b).prop_map(|(dir, link, on)| Step::Batch { dir, link, on }),
         1 => arb_damage().prop_map(Step::Outside),
     ]
@@ -357,6 +357,7 @@ pub fn edit_of(
     let dirs = of_kind(true);
     let nth = |v: &[NodeId], x: u8| (!v.is_empty()).then(|| v[x as usize % v.len()].clone());
     let held = |id: &NodeId| campaign.get(id).cloned();
+    let has_children = |id: &NodeId| campaign.nodes().any(|n| n.parent_id() == Some(id));
     match step {
         Step::Create { dir, link } => {
             let parent = nth(&dirs, *dir)?;
@@ -437,12 +438,22 @@ pub fn edit_of(
             })
         }
         Step::Comment { id } => Some(Edit::Comment(pick(*id))),
-        Step::Orphan { id } => Some(Edit::RemoveOne(pick(*id))),
+        Step::Orphan { id } => {
+            // A node with children, when there is one: its children are left waiting.
+            let parents: Vec<NodeId> = dirs.iter().filter(|d| has_children(d)).cloned().collect();
+            Some(Edit::RemoveOne(
+                nth(&parents, *id).unwrap_or_else(|| pick(*id)),
+            ))
+        }
         Step::Revive { pick: x } => {
-            let gone: Vec<&Node> = graveyard
+            let mut gone: Vec<&Node> = graveyard
                 .iter()
                 .filter(|n| campaign.get(n.id()).is_none())
                 .collect();
+            // One whose children are waiting for it first: its appearing resolves them.
+            if gone.iter().any(|n| has_children(n.id())) {
+                gone.retain(|n| has_children(n.id()));
+            }
             let node = gone.get(*x as usize % gone.len().max(1))?;
             Some(Edit::Put {
                 node: Box::new((*node).clone()),

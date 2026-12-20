@@ -483,6 +483,220 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Bulk open equals the mutators
+
+/// One generated record: ids 1 to 9, parents 1 to 12 (so parents are missing, and a node can be
+/// its own parent), three names, three order keys, up to two references to nodes 1 to 12.
+#[derive(Debug, Clone)]
+struct Spec {
+    id: u32,
+    dir: bool,
+    /// 0: none (a directory then is a root; a leaf falls back to node 1).
+    parent: u32,
+    name: usize,
+    order: usize,
+    refs: Vec<u32>,
+}
+
+fn arb_spec() -> impl Strategy<Value = Spec> {
+    (
+        1u32..=9,
+        any::<bool>(),
+        0u32..=12,
+        0usize..3,
+        0usize..3,
+        prop::collection::vec(1u32..=12, 0..=2),
+    )
+        .prop_map(|(id, dir, parent, name, order, refs)| Spec {
+            id,
+            dir,
+            parent,
+            name,
+            order,
+            refs,
+        })
+}
+
+fn spec_node(s: &Spec) -> Node {
+    let nm = ["a", "b", "demo"][s.name];
+    let ord = ["k", "m", "V"][s.order];
+    let node = if s.dir {
+        dir_n(s.id, nm, (s.parent != 0).then_some(s.parent), ord)
+    } else {
+        leaf_n(s.id, nm, s.parent.max(1), ord)
+    };
+    s.refs.iter().fold(node, |n, t| refer(n, *t))
+}
+
+/// `node` with one more reference to the node numbered `target`, in a leaf or a directory.
+fn refer(node: Node, target: u32) -> Node {
+    let r = Reference {
+        label: None,
+        title: "ref".into(),
+        target: None,
+        note: None,
+        node_id: Some(nid(target)),
+        extra: Default::default(),
+    };
+    match node {
+        Node::Leaf(mut l) => {
+            l.references.push(r);
+            Node::Leaf(l)
+        }
+        Node::Directory(mut d) => {
+            d.references.push(r);
+            Node::Directory(d)
+        }
+    }
+}
+
+/// The first record of each id, in the order given.
+fn first_records(specs: &[Spec]) -> Vec<Node> {
+    let mut seen = std::collections::BTreeSet::new();
+    specs
+        .iter()
+        .filter(|s| seen.insert(s.id))
+        .map(spec_node)
+        .collect()
+}
+
+/// `0..n` ordered by `keys`: a permutation.
+fn permutation(keys: &[u16], n: usize) -> Vec<usize> {
+    let mut at: Vec<usize> = (0..n).collect();
+    at.sort_by_key(|i| keys[*i % keys.len()]);
+    at
+}
+
+fn nothing() -> Campaign {
+    Campaign::open(Vec::<Node>::new(), &name("demo"))
+        .unwrap()
+        .campaign
+}
+
+// `Campaign::open` builds every relation in bulk and the mutators build them one node at a time:
+// the two must give the same campaign, whatever the damage (missing parents, self-parents, cycles
+// with tails, collisions, dangling and repeated references, duplicated ids). O1 compares paths
+// against the reference; this compares the private relations of the two builders.
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(64), ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_bulk_open_equals_the_same_nodes_inserted_one_by_one(
+        specs in prop::collection::vec(arb_spec(), 1..=14),
+        keys in prop::collection::vec(any::<u16>(), 14),
+        keys2 in prop::collection::vec(any::<u16>(), 14),
+        dups in prop::collection::vec(any::<usize>(), 0..=4),
+    ) {
+        let records = first_records(&specs);
+        let bulk = match Campaign::open(records.clone(), &name("demo")) {
+            Ok(opened) => opened.campaign,
+            Err(_) => return Err(TestCaseError::reject("a record breaks a rule of its own")),
+        };
+        let shuffled = permutation(&keys, records.len());
+
+        // an empty open, then every record inserted in a shuffled order
+        let mut grown = nothing();
+        for i in &shuffled {
+            let _ = grown.insert(records[*i].clone());
+        }
+        prop_assert!(grown == bulk, "inserting one by one differs from opening in bulk");
+
+        // every node removed, then inserted again in another order
+        let mut emptied = bulk.clone();
+        for i in &shuffled {
+            let _ = emptied.remove(records[*i].id());
+        }
+        prop_assert!(emptied == nothing(), "removing every node left something behind");
+        for i in permutation(&keys2, records.len()) {
+            let _ = emptied.insert(records[i].clone());
+        }
+        prop_assert!(emptied == bulk, "removing and inserting again differs from opening in bulk");
+
+        // records held twice at open, then the first of each written: the clean campaign
+        let mut twice = records.clone();
+        for d in &dups {
+            let mut again = records[d % records.len()].clone();
+            if let Node::Leaf(l) = &mut again {
+                l.goal = "the second record".into();
+            }
+            twice.push(again);
+        }
+        let mut held_twice = Campaign::open(twice, &name("demo")).unwrap().campaign;
+        for i in &shuffled {
+            let _ = held_twice.insert(records[*i].clone());
+        }
+        prop_assert!(held_twice == bulk, "writing each first record of a duplicated id differs from the clean open");
+    }
+}
+
+/// Four hundred siblings under one parent, two names and mixed order keys, given in id order: a
+/// sort that drops the id tiebreak is hidden below twenty elements by insertion sort.
+#[test]
+fn a_large_group_of_siblings_opens_as_it_is_inserted() {
+    let mut records = vec![dir_n(1, "demo", None, ""), dir_n(2, "pad", Some(1), "V")];
+    for i in 0..400u32 {
+        let order = ["k", "m", "V"][(i % 3) as usize];
+        let nm = if i % 2 == 0 { "even" } else { "odd" };
+        records.push(leaf_n(100 + i, nm, 2, order));
+    }
+    let bulk = Campaign::open(records.clone(), &name("demo"))
+        .unwrap()
+        .campaign;
+    let mut grown = nothing();
+    for r in records.iter().rev() {
+        let _ = grown.insert(r.clone());
+    }
+    assert!(
+        grown == bulk,
+        "400 siblings inserted in reverse order differ from a bulk open in id order"
+    );
+}
+
+/// One leaf with twelve references to one node and a second referrer: the referrers of the target
+/// are ordered by `(from, at)` as strings (`/references/10` before `/references/2`), in the bulk
+/// build and in the mutator alike.
+#[test]
+fn many_references_to_one_node_are_ordered_by_record_then_pointer() {
+    use rdm_schema::campaign::TreeRead;
+    let mut many = leaf_n(4, "many", 2, "V");
+    for _ in 0..12 {
+        many = refer(many, 3);
+    }
+    let records = vec![
+        dir_n(1, "demo", None, ""),
+        dir_n(2, "d", Some(1), "V"),
+        leaf_n(3, "target", 2, "k"),
+        many,
+        refer(leaf_n(5, "other", 2, "m"), 3),
+    ];
+    let bulk = Campaign::open(records.clone(), &name("demo"))
+        .unwrap()
+        .campaign;
+    let mut grown = nothing();
+    for r in records.iter().rev() {
+        let _ = grown.insert(r.clone());
+    }
+    assert!(
+        grown == bulk,
+        "inserted one by one, the references differ from the bulk open"
+    );
+    for c in [&bulk, &grown] {
+        let at = c.referrers(&nid(3));
+        let mut sorted = at.to_vec();
+        sorted.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
+        assert_eq!(
+            at,
+            sorted.as_slice(),
+            "referrers are not ordered by (from, at)"
+        );
+        assert!(
+            at.len() >= 13,
+            "setup: the leaf's references were not all indexed"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // What `Campaign`'s own mutators and accessors cost
 
 /// The start campaign with `pad` leaves under a directory of their own, which no op below touches.
