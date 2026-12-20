@@ -279,7 +279,7 @@ def test_the_capacity_cell_has_no_reader_and_a_writer_process_each_and_one_write
     assert not budget.has_writer("conc_procs_p30_w0")
     args = budget.parse_args([])
     def per_run(host, path, build="on"):
-        row = dict(host=host, nodes="16000", history="10", path=path, build_profile=build, runs="3", role="probe_p1", read_setting="any", drift_control="0")
+        row = {"host": host, "nodes": "16000", "history": "10", "path": path, "build_profile": build, "runs": "3", "role": "probe_p1", "read_setting": "any", "drift_control": "0"}
         return budget.per_host(host, args.meas[host], args, [row])[1][0]["per_run"]
     for host in budget.HOSTS:
         # the same 26 readers to open and the same window as four writers, but three writer processes less; the capacity cell has 30 writers and no reader
