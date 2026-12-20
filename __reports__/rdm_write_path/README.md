@@ -25,6 +25,13 @@ with one PR to `main` when phase B is done.
   descriptive slopes and variance (exploratory), n by simulation with its sensitivity curve, battery runtime per
   n and host, and the known-truth rerun with the baseline's spreads. n is a method, with today's floors Mac 12 or 17, dlb2 32, Windows 12 for the slopes only,
   not agreed; its evolution-log entry is a TODO for the coordinator.
+- [04-findings_sibling_reread_pricing_v0.md](04-findings_sibling_reread_pricing_v0.md) (latest, 2026-12-20): what
+  the exact sibling reread costs. A create or move rereads every sibling file under the writer lock, which is
+  O(k) in the parent's fan-out. Real campaigns on this machine (167 campaigns, 2 440 nodes) have fan-out p50 2,
+  p99 10 and max 19; the generator uses 20; k = n is a stress shape of the op-cost tests only. It prices
+  (A) the exact reread, (B) a stat-gated reread (the signature rule reads already use), (C) notifications only
+  and (D) a hybrid, per OS, and what a miss causes: a `name_collision` diagnostic, not corruption. It recommends
+  (B). This is an exploratory probe and carries no claim; the decision is Eliott's.
 
 ## Status
 
