@@ -141,7 +141,7 @@ jobs:
       matrix:
         host: ${{ fromJSON(inputs.bench_hosts) }}
     env:
-      BENCH_HARNESS_SHA: 7cc8a78f87bb
+      BENCH_HARNESS_SHA: 568bb01ad026
       RDM_BENCH_SHA: 7cc8a78f87bb
     steps:
       - uses: actions/checkout@v4
@@ -186,7 +186,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      BENCH_HARNESS_SHA: 7cc8a78f87bb
+      BENCH_HARNESS_SHA: 568bb01ad026
       RDM_BENCH_SHA: 7cc8a78f87bb
       BENCH_GRID: ${{ inputs.bench_grid }}
       RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
@@ -238,7 +238,7 @@ jobs:
         host: ${{ fromJSON(inputs.bench_hosts) }}
         rep: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      BENCH_HARNESS_SHA: 7cc8a78f87bb
+      BENCH_HARNESS_SHA: 568bb01ad026
       RDM_BENCH_SHA: 7cc8a78f87bb
       BENCH_GRID: ${{ inputs.bench_grid }}
       BENCH_SKIP: ${{ inputs.bench_skip }}
