@@ -120,7 +120,7 @@ impl<T, A> Table<T, A> {
             Ok(i) => self.rows[i].1 = entry,
             Err(i) => {
                 // The insert shifts every row after `i`: a memmove that allocates nothing.
-                visit_n(VisitKind::State, self.rows.len() - i);
+                visit_n(VisitKind::Shift, self.rows.len() - i);
                 self.rows.insert(i, (name, entry));
             }
         }
@@ -129,7 +129,7 @@ impl<T, A> Table<T, A> {
     fn take(&mut self, name: &str) -> bool {
         self.find(name)
             .map(|i| {
-                visit_n(VisitKind::State, self.rows.len() - i);
+                visit_n(VisitKind::Shift, self.rows.len() - i);
                 self.rows.remove(i)
             })
             .is_ok()
@@ -376,7 +376,7 @@ fn sync_kind<T: Stored, A>(
         // Entries sorted before this name are no longer listed.
         let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
         if gone > 0 {
-            visit_n(VisitKind::State, table.rows.len() - i);
+            visit_n(VisitKind::Shift, table.rows.len() - i);
             table.rows.drain(i..i + gone);
             changed = true;
         }
@@ -409,14 +409,14 @@ fn sync_kind<T: Stored, A>(
         match loaded {
             Err(e) => {
                 if have {
-                    visit_n(VisitKind::State, table.rows.len() - i);
+                    visit_n(VisitKind::Shift, table.rows.len() - i);
                     table.rows.remove(i);
                 }
                 return Err(e);
             }
             Ok(Loaded::Gone) => {
                 if have {
-                    visit_n(VisitKind::State, table.rows.len() - i);
+                    visit_n(VisitKind::Shift, table.rows.len() - i);
                     table.rows.remove(i);
                     changed = true;
                 }
@@ -432,7 +432,7 @@ fn sync_kind<T: Stored, A>(
                 if have {
                     table.rows[i].1 = entry;
                 } else {
-                    visit_n(VisitKind::State, table.rows.len() - i);
+                    visit_n(VisitKind::Shift, table.rows.len() - i);
                     table.rows.insert(i, (name.clone(), entry));
                 }
                 i += 1;
@@ -1149,15 +1149,15 @@ mod sites {
         let _ = visits_taken();
         t.put("a-first".to_owned(), entry());
         assert_eq!(
-            visits_taken().state,
+            visits_taken().shift,
             500,
             "an insert at the front shifts every row"
         );
         t.put("z-last".to_owned(), entry());
-        assert_eq!(visits_taken().state, 0, "an insert at the back shifts none");
+        assert_eq!(visits_taken().shift, 0, "an insert at the back shifts none");
         assert!(t.take("a-first"));
         assert_eq!(
-            visits_taken().state,
+            visits_taken().shift,
             502,
             "a remove at the front shifts the others"
         );
