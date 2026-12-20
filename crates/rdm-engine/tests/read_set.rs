@@ -446,3 +446,20 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
     a.comment(req(None, None, comment(3))).unwrap();
     assert_eq!(comments(), before + 1, "one comment, not two");
 }
+
+#[test]
+fn a_retry_after_another_handle_made_the_write_replays_it_from_the_journal_alone() {
+    // Bug caught: the catch-up passed the journal's logical names (`_comments/<id>.json`) where
+    // the reread wants bare file names, dropped them, and still moved the baseline: the comment
+    // another handle wrote under this `op_id` stayed unseen and the retry wrote a second one.
+    // The watcher of A is deaf and no directory stat differs: only the journal says.
+    let disk = Disk::with(&base());
+    let (mut a, mut b) = pair(&disk);
+    let first = b.comment(req(None, Some("op-x"), comment(3))).unwrap();
+    assert!(!first.replayed);
+    let again = a.comment(req(None, Some("op-x"), comment(3))).unwrap();
+    assert!(again.replayed, "a second comment was written for the same op_id");
+    let comments = std::fs::read_dir(disk.root.join("_comments")).unwrap().count();
+    let mut cold = CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+    assert_eq!(cold.read().unwrap().comments().len(), comments);
+}

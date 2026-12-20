@@ -755,8 +755,16 @@ impl Store {
                     return Ok(journal_gap);
                 }
                 Since::Changes(files) if !files.is_empty() => {
-                    let files: BTreeSet<_> = files.into_iter().collect();
-                    self.entries.reread(&*self.options.fs, &self.root, &files)?;
+                    // The journal names files logically (`nodes/<id>.json`); a name that is not
+                    // one is a journal that cannot be trusted, so a gap and never a skip.
+                    let mut named = BTreeSet::new();
+                    for (_, logical) in &files {
+                        let Some((record, file_name)) = RecordKind::from_logical(logical) else {
+                            return Ok(journal_gap);
+                        };
+                        named.insert((record, file_name.to_owned()));
+                    }
+                    self.entries.reread(&*self.options.fs, &self.root, &named)?;
                     self.rebuild_if_stale()?;
                 }
                 Since::Changes(_) => {}
