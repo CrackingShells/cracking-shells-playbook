@@ -42,7 +42,7 @@ use common::campaign::*;
 use common::ops::{create_op, start, step_reference};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
-use rdm_engine::fs::{CountingFs, Fs};
+use rdm_engine::fs::{CountingFs, FileStat, Fs};
 use rdm_engine::lock::{self, HoldEdge};
 use rdm_schema::campaign::{Campaign, node_file};
 use rdm_schema::error::{Rule, StoreError};
@@ -121,7 +121,62 @@ use Row::{Green, Red};
 /// What each op does today, in the order they are done: every op still scans, clones or derives
 /// the whole campaign. A leaf that makes one incremental changes its row to `Green`. A row is
 /// `Red` when the op grows in either neighbourhood.
-const EXPECTED_OPS: [(&str, Row); 15] = [
+const EXPECTED_OPS: [(&str, Row); 19] = [
+    ("replace", Green),
+    ("create", Green),
+    ("rename", Green),
+    ("move", Green),
+    ("comment", Green),
+    ("delete a leaf", Green),
+    ("batch of 10", Green),
+    ("refused create", Green),
+    ("dry run", Green),
+    ("read after an outside change", Red),
+    ("create in a wide directory", Red),
+    ("move into a wide directory", Red),
+    ("create at the bottom of a deep chain", Green),
+    ("move a directory to the bottom of a deep chain", Green),
+    ("write after another writer's one-record write", Green),
+    ("write after a journal overrun", Green),
+    ("write after an outside create", Green),
+    ("write after a watcher loss", Green),
+    ("write after a git move", Green),
+];
+
+/// The memmoves of the sorted tables of the cache (`VisitKind::Shift`), which the sorted `Vec`s of
+/// `cache.rs` pay on an insert or a remove at the front and which `derived_views` removes. Strict
+/// in both directions like [`EXPECTED_OPS`]; the rows that grow are expected-red and reported.
+const EXPECTED_SHIFT: [(&str, Row); 19] = [
+    ("replace", Green),
+    ("create", Red),
+    ("rename", Green),
+    ("move", Green),
+    ("comment", Green),
+    ("delete a leaf", Red),
+    ("batch of 10", Red),
+    ("refused create", Green),
+    ("dry run", Green),
+    ("read after an outside change", Green),
+    ("create in a wide directory", Red),
+    ("move into a wide directory", Green),
+    ("create at the bottom of a deep chain", Red),
+    ("move a directory to the bottom of a deep chain", Green),
+    ("write after another writer's one-record write", Green),
+    ("write after a journal overrun", Green),
+    ("write after an outside create", Green),
+    ("write after a watcher loss", Green),
+    ("write after a git move", Green),
+];
+
+/// The words of growth that are allocations, which `snapshot::format::read_diagnostics` makes grow
+/// on every write: the snapshot a write publishes decodes the diagnostics of the whole campaign
+/// (one in eight pad leaves carries a warning, and each costs four allocations). `snapshot_layout4`
+/// owns it, so these are judged apart from the visits and the file system, strict in both
+/// directions like [`EXPECTED_OPS`]: an op that writes is expected-red.
+const ALLOCATION_WORDS: [&str; 3] = ["allocations", "bytes allocated", "peak bytes"];
+
+const EXPECTED_ALLOC: [(&str, Row); 19] = [
+
     ("replace", Red),
     ("create", Red),
     ("rename", Red),
@@ -129,15 +184,20 @@ const EXPECTED_OPS: [(&str, Row); 15] = [
     ("comment", Red),
     ("delete a leaf", Red),
     ("batch of 10", Red),
-    ("refused create", Red),
-    ("dry run", Red),
+    ("refused create", Green),
+    ("dry run", Green),
     ("read after an outside change", Red),
     ("create in a wide directory", Red),
     ("move into a wide directory", Red),
     ("create at the bottom of a deep chain", Red),
     ("move a directory to the bottom of a deep chain", Red),
     ("write after another writer's one-record write", Red),
+    ("write after a journal overrun", Red),
+    ("write after an outside create", Red),
+    ("write after a watcher loss", Red),
+    ("write after a git move", Red),
 ];
+
 
 // ---------------------------------------------------------------------------------------------
 // The counts
@@ -281,8 +341,12 @@ impl Cost {
                 grew.push(word);
             }
         }
-        if self.visits != large.visits {
+        let (a, b) = (self.visits, large.visits);
+        if (a.campaign, a.state) != (b.campaign, b.state) {
             grew.push("visits");
+        }
+        if a.shift != b.shift {
+            grew.push("shift");
         }
         let (a, b) = (self.allocated, large.allocated);
         if a.count.abs_diff(b.count) > ALLOCATION_SLACK {
@@ -352,6 +416,9 @@ struct Bench {
 
 fn bench(n: u32) -> Bench {
     let disk = Disk::with(&sized(n));
+    // A repository with no file in it: the git stamp is there to move (`write after a git move`).
+    git(&disk.root, &["init", "-b", "main"]);
+    git(&disk.root, &["commit", "--allow-empty", "-m", "base"]);
     let counting = Arc::new(CountingFs::new());
     let fs: Arc<dyn Fs + Send + Sync> = Arc::clone(&counting) as Arc<dyn Fs + Send + Sync>;
     let store =
@@ -390,6 +457,14 @@ impl Bench {
         let mut other =
             CachedCampaign::open(&self.root, &name("demo"), seeded_options(seed, None)).unwrap();
         other.comment(req(None, None, comment_on(3))).unwrap();
+        self.measure_lock(op)
+    }
+
+    /// `op`, counted only while this thread holds the `Writer` lock: what a write does under the
+    /// lock, which every other writer waits for. What it does before taking it and between two
+    /// holds (the catch-up of R2) is not counted.
+    fn measure_lock(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        after_delivery(&mut self.store);
         let held = Rc::new(RefCell::new(Held::default()));
         let (state, fs) = (Rc::clone(&held), Arc::clone(&self.fs));
         lock::hold_probe(Some(Box::new(move |edge| {
@@ -498,7 +573,7 @@ fn is_missing_parent(e: &StoreError) -> bool {
 }
 
 /// The ops, in the order [`EXPECTED_OPS`] names them. Each acts on the nodes of one `Site`.
-fn ops() -> [OpFn; 15] {
+fn ops() -> [OpFn; 19] {
     [
         |b, s| {
             b.measure(|st| {
@@ -627,6 +702,47 @@ fn ops() -> [OpFn; 15] {
                 st.comment(req(None, None, comment_on(s.leaf))).unwrap();
             })
         },
+        // The next four are a write after something its journal position cannot account for: the
+        // fallback (R2) runs off the lock, and what is counted is what the write does under it.
+        |b, _| {
+            // Other writers' records wrap the ring: the held position is older than the oldest
+            // record, a `Gap` however few files they name.
+            let journal = rdm_engine::journal::Journal::open(&b.root);
+            let dirs = journal.position().map_or([None, None, None], |p| p.dir_stats);
+            let names: Vec<String> = (0..1_000)
+                .map(|i| format!("nodes/n_{:08}.json", i + 1))
+                .collect();
+            let files: Vec<(&str, Option<FileStat>)> =
+                names.iter().map(|n| (n.as_str(), None)).collect();
+            for _ in 0..9 {
+                journal.append(&files, dirs).unwrap();
+            }
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(3))).unwrap();
+            })
+        },
+        |b, s| {
+            // A file made by hand, which no journal records.
+            let file = b.root.join(node_file(&nid(s.fresh + 30)));
+            std::fs::write(file, encode(&leaf_n(s.fresh + 30, "byhand", s.dir, "W"))).unwrap();
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
+        |b, s| {
+            b.store.inject_gap(rdm_engine::Gap::Overflow);
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
+        |b, s| {
+            static BRANCHES: AtomicU64 = AtomicU64::new(0);
+            let branch = format!("moved{}", BRANCHES.fetch_add(1, Ordering::Relaxed));
+            git(&b.root, &["switch", "-c", &branch]);
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
     ]
 }
 
@@ -697,6 +813,8 @@ fn op_cost_does_not_grow_with_the_campaign() {
     let measured = costs();
     let mut report = String::from("op | site | small | large | grows in\n");
     let mut wrong = Vec::new();
+    let mut expected_red = Vec::new();
+    let mut alloc_red = Vec::new();
     for ((label, expected), pairs) in EXPECTED_OPS.iter().zip(&measured) {
         for ((site, _), (small, large)) in SITES.iter().zip(pairs) {
             let (a, b) = (small.allocated, large.allocated);
@@ -715,8 +833,40 @@ fn op_cost_does_not_grow_with_the_campaign() {
                 small.growth(large).join(", "),
             );
         }
-        wrong.extend(verdict(label, *expected, &grown(pairs)));
+        let words = grown(pairs);
+        let main: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| *w != "shift" && !ALLOCATION_WORDS.contains(w))
+            .collect();
+        let allocs: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| ALLOCATION_WORDS.contains(w))
+            .collect();
+        let (_, expected_alloc) = EXPECTED_ALLOC
+            .iter()
+            .find(|(l, _)| l == label)
+            .expect("every op has an allocation row");
+        wrong.extend(
+            verdict(label, *expected_alloc, &allocs).map(|w| format!("{w} (allocations)")),
+        );
+        if *expected_alloc == Red {
+            alloc_red.push(*label);
+        }
+        wrong.extend(verdict(label, *expected, &main));
+        let shifts: &[&str] = if words.contains(&"shift") { &["shift"] } else { &[] };
+        let (_, expected_shift) = EXPECTED_SHIFT
+            .iter()
+            .find(|(l, _)| l == label)
+            .expect("every op has a shift row");
+        wrong.extend(verdict(label, *expected_shift, shifts).map(|w| format!("{w} (memmoves)")));
+        if *expected_shift == Red {
+            expected_red.push(*label);
+        }
     }
+    eprintln!("expected red, for snapshot_layout4 (the snapshot decodes every warning): {alloc_red:?}");
+    eprintln!("expected red, for derived_views (memmoves of the sorted tables): {expected_red:?}");
     eprintln!("{report}");
     assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
 }
@@ -728,6 +878,7 @@ fn op_cost_does_not_grow_with_the_campaign() {
 #[test]
 fn the_table_is_strict_in_both_directions() {
     assert_eq!(EXPECTED_OPS.len(), ops().len());
+    assert!(EXPECTED_OPS.iter().zip(&EXPECTED_SHIFT).all(|(a, b)| a.0 == b.0));
     assert!(verdict("op", Red, &["visits"]).is_none());
     assert!(verdict("op", Green, &[]).is_none());
     assert!(
@@ -788,6 +939,7 @@ fn growth_is_judged_on_each_count_and_the_slacks_are_exact() {
         "a listing of more names by the same number of calls is growth"
     );
     assert_eq!(more(&|c| c.visits.state = 1), ["visits"]);
+    assert_eq!(more(&|c| c.visits.shift = 1), ["shift"]);
     assert_eq!(more(&|c| c.visits.campaign = 1), ["visits"]);
     assert!(more(&|c| c.allocated.count += ALLOCATION_SLACK).is_empty());
     assert_eq!(
@@ -895,14 +1047,17 @@ fn a_create_no_longer_clones_or_walks_the_campaign_and_the_counters_say_so() {
         .create(note(create_op(leaf_n(31, "made", 2, "W"), None)))
         .unwrap();
     let created = take();
-    // The batch runs in place under an undo log: the campaign is neither cloned nor walked. The
-    // state counter still holds the cache's sorted-table memmoves and the node check of the
-    // refresh, which later steps and `derived_views` remove.
+    // The batch runs in place under an undo log: the campaign is neither cloned nor walked, and no
+    // node check runs under the lock (the state counter holds the few rows the write reads; the
+    // cache's memmoves are counted apart, as `Shift`).
     assert!(
         created.campaign < u64::from(SMALL),
         "a create no longer walks the whole campaign: {created:?}"
     );
-    assert!(refused > 0);
+    assert!(
+        created.state < u64::from(SMALL) && refused < u64::from(SMALL),
+        "no node check under the lock: {created:?} {refused}"
+    );
 }
 
 #[test]
