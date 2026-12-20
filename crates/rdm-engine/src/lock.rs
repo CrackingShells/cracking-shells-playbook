@@ -345,17 +345,26 @@ impl Lock {
         holder_record: &[u8],
     ) -> Result<Lock, LockError> {
         crate::span!(crate::span::IO, "lock.acquire");
-        // `create_dir`, not `create_dir_all`: a missing root is an error and creates nothing.
-        layout::make_rdm_dir(root).map_err(LockError::Io)?;
         let (lock_path, holder_path) = role.files(root);
         // Opened for writing only so that it can be created; its bytes are never touched.
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(LockError::Io)?;
+        let open = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+        };
+        // `.rdm` is made only when the open says it is not there: a store that has been written to
+        // before pays no `create_dir` per acquire. `create_dir`, not `create_dir_all`: a missing
+        // root is an error and creates nothing.
+        let file = match open() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                layout::make_rdm_dir(root).map_err(LockError::Io)?;
+                open().map_err(LockError::Io)?
+            }
+            opened => opened.map_err(LockError::Io)?,
+        };
 
         let waited = observe::Waited::start();
         let began = Instant::now();
