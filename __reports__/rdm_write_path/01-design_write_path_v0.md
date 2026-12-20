@@ -434,6 +434,10 @@ rdm-write-path/
 | 2026-12-20 | `campaign_index` | spans `campaign.insert` and `campaign.remove` in rdm-schema, registered in `span_sites.rs` with a `seams.py` lookup under `crates/rdm-schema/src` | the first span sites outside the engine | coordinator (verification D1) |
 | 2026-12-20 | `campaign_index` | the test-only `Model` deleted from `oracles.rs`; `tests/scope.rs` added | O1 runs on `Campaign` itself | coordinator |
 | 2026-12-20 | `campaign_index` (§3 depth) | real campaigns reach depth 19 (p99 18, `rdm-read-path`), not ≤ 6; generated masters ≤ 4 | O(d) ancestor work stays microseconds; no link-cut trees | coordinator |
+| 2026-12-20 | `engine_write` | `Campaign::diag_count(file, rule) -> u32`, a range over `diags` in `campaign/diagnostics.rs` | `check_scoped`'s "present before" test needs O(log D), not the O(D) `diagnostics()` walk | coordinator |
+| 2026-12-20 | `engine_write` | `Event::{JournalFallback, JournalRetry}` and `Trace.journal_{fallbacks,retries}` in `lock/observe.rs` | the crate's existing counter mechanism carries R01 §3.3's `journal.fallbacks` and `journal.retries` | coordinator |
+| 2026-12-20 | `engine_write` → `derived_views` | `validate_reads` rereads the read set by digest (`reread_nodes`) instead of stat-then-reread | `Entries` keeps no per-file stat; a digest is at least as exact; cost measured per OS (`run.validate_reads`) and tightened by `derived_views` if it shows | coordinator |
+| 2026-12-20 | `engine_write` | a watcher `lost` event and a git move are `Gap`s and go through R2's off-lock catch-up and retake, not the node check under the lock | R1: nothing O(n) under the writer lock; the retake loop exists, so the two causes reuse it | coordinator |
 
 ## Evidence
 

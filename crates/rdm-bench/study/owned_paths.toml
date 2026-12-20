@@ -227,6 +227,10 @@ globs = [
     "crates/rdm-engine/tests/oracles.rs",
     "crates/rdm-engine/tests/op_cost.rs",
     "crates/rdm-engine/src/lock.rs",
+    # Coordinator ruling 2026-12-20: `Campaign::diag_count` (O(log D)) for check_scoped, and the
+    # journal.fallbacks / journal.retries counters R01 §3.3 names.
+    "crates/rdm-schema/src/campaign/diagnostics.rs",
+    "crates/rdm-engine/src/lock/observe.rs",
     "__reports__/rdm_write_path/leaves/engine_write/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]
