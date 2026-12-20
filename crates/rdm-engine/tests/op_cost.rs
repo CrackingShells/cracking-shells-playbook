@@ -1036,6 +1036,9 @@ fn a_create_no_longer_clones_or_walks_the_campaign_and_the_counters_say_so() {
     let mut store =
         CachedCampaign::open(&disk.root, &name("demo"), seeded_options(7, None)).unwrap();
     store.comment(req(None, None, comment_on(3))).unwrap();
+    // The first comment made `_comments`: its appearance is a watcher gap (a catch-up off the
+    // lock, which this count would hold) once the OS has delivered it.
+    after_delivery(&mut store);
     store.read().unwrap();
     let _ = take();
     store
