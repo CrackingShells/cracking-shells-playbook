@@ -19,8 +19,14 @@ with one PR to `main` when phase B is done.
   catch-up off the lock; FIFO waiters; readers unchanged; no whole store per writer), names design 01's gaps
   (fallbacks under the lock, the journal ring's size), and adds contracts C9 to C12, a guard and probe P1.
   Eliott decided E1 to E5 on 2026-12-20 (section 10); design 01 and the roadmap carry them (amendment A1).
+- [03-findings_baseline_v1.md](03-findings_baseline_v1.md) (latest, 2026-12-20): where a write's time goes
+  on each host before phase A. Stacked stages per host (Mac's revalidation is 63 % of a write, Linux and Windows
+  at 16000 nodes are apply plus clone-and-write-through, Windows at 1600 nodes is 58 % publish, intent and lock),
+  descriptive slopes and variance (exploratory), n by simulation with its sensitivity curve, battery runtime per
+  n and host, and the known-truth rerun with the baseline's spreads. n is a method, with today's floors Mac 12 or 17, dlb2 32, Windows 12 for the slopes only,
+  not agreed; its evolution-log entry is a TODO for the coordinator.
 
 ## Status
 
 Approved (2026-12-17), amended by the concurrency model's decisions (2026-12-20). The roadmap is `__roadmap__/rdm-write-path/`; amendment A4 to
-`__roadmap__/roadmap-mcp-rework/core/engine/` points M2a at it. The instruments and the baseline are merged; phase A has not started.
+`__roadmap__/roadmap-mcp-rework/core/engine/` points M2a at it. The instruments and the baseline (four hosts, report 03) are merged; phase A has not started.

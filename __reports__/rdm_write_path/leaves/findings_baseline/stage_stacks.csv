@@ -1,0 +1,110 @@
+host_dataset,cell,nodes,history,profile_on_runs,profile_on_wall_ms,revalidation,apply,clone_write_through,revision_walks,plan_check,publish_intent_lock_other,sum_ms,unattributed_ms,sum_minus_wall_ms,top_stage_medians_ms
+Mac,write_batch_100_process,1600,10,3,408.1,13.2,289.1,4.7,1.0,0.5,89.9,398.5,0.09,-9.7,run.apply=289.1;run.publish_snapshot=60.8;apply_plan.publish=21.4;sync_kind=13.1;run.write_through=3.1;load_file.read=2.7
+Mac,write_batch_100_process,16000,10,3,4275.7,142.2,4047.8,26.1,9.4,4.1,47.4,4277.0,0.14,1.3,run.apply=4047.8;sync_kind=142.0;run.publish_snapshot=21.3;apply_plan.publish=20.6;run.clone=15.3;run.write_through=10.8
+Mac,write_batch_10_process,1600,10,3,52.6,13.4,29.4,2.6,0.9,0.3,6.0,52.6,0.01,0.1,run.apply=29.4;sync_kind=13.4;run.publish_snapshot=2.8;apply_plan.publish=2.1;run.clone=1.6;run.write_through=1.0
+Mac,write_batch_10_process,16000,10,3,592.3,142.8,407.7,23.0,9.4,4.3,6.1,593.3,0.01,1.0,run.apply=407.7;sync_kind=142.8;run.clone=14.1;run.write_through=8.9;snapshot.tree_rev=5.2;run.plan=4.3
+Mac,write_batch_1_process,1600,10,3,20.6,12.9,3.0,2.2,0.9,0.3,1.5,20.9,0.0,0.2,sync_kind=12.9;run.apply=3.0;run.clone=1.5;run.write_through=0.8;snapshot.tree_rev=0.5;run.publish_snapshot=0.5
+Mac,write_batch_1_process,16000,10,3,229.7,144.4,44.4,24.9,9.4,4.7,2.2,229.8,0.01,0.1,sync_kind=144.3;run.apply=44.4;run.clone=15.8;run.write_through=9.1;snapshot.tree_rev=5.2;run.plan=4.7
+Mac,write_comment_process,1600,10,3,15.6,12.3,0.0,2.1,0.2,0.3,0.8,15.6,0.0,0.0,sync_kind=12.3;run.clone=1.4;run.write_through=0.6;run.plan=0.3;apply_plan.publish=0.3;run.publish_snapshot=0.2
+Mac,write_comment_process,16000,10,3,173.6,142.9,0.0,22.7,2.1,4.7,1.4,173.8,0.0,0.1,sync_kind=142.9;run.clone=15.5;run.write_through=7.2;run.plan=4.7;rev.tree_rev=2.1;store.run=0.4
+Mac,write_create_process,1600,10,3,20.9,12.9,3.1,2.4,0.9,0.3,1.6,21.2,0.01,0.3,sync_kind=12.9;run.apply=3.1;run.clone=1.6;run.write_through=0.8;snapshot.tree_rev=0.5;rev.tree_rev=0.4
+Mac,write_create_process,16000,10,3,224.3,143.3,43.4,22.3,9.3,3.8,2.5,224.6,0.01,0.3,sync_kind=143.3;run.apply=43.4;run.clone=13.8;run.write_through=8.5;snapshot.tree_rev=5.1;rev.tree_rev=4.2
+Mac,write_delete_subtree_10_process,1600,10,3,22.8,13.2,3.3,2.7,1.0,0.3,2.3,22.8,0.0,-0.0,sync_kind=13.2;run.apply=3.3;run.clone=1.6;run.write_through=1.0;apply_plan.publish=0.6;snapshot.tree_rev=0.5
+Mac,write_delete_subtree_10_process,16000,10,3,230.7,142.6,44.3,25.7,9.2,4.7,3.7,230.2,0.0,-0.5,sync_kind=142.6;run.apply=44.3;run.clone=15.6;run.write_through=10.1;snapshot.tree_rev=5.0;run.plan=4.7
+Mac,write_dryrun_batch_10_process,1600,10,3,44.6,12.5,29.2,1.4,0.2,0.3,1.2,44.8,0.01,0.1,run.apply=29.2;sync_kind=12.5;run.clone=1.4;store.run=0.8;run.plan=0.3;rev.tree_rev=0.2
+Mac,write_dryrun_batch_10_process,16000,10,3,595.9,144.3,423.0,14.1,2.1,4.2,8.3,595.9,0.04,0.0,run.apply=423.0;sync_kind=144.3;run.clone=14.1;store.run=7.7;run.plan=4.2;rev.tree_rev=2.1
+Mac,write_move_dir_process,1600,10,3,20.9,13.0,3.0,2.3,0.9,0.3,1.5,21.1,0.0,0.2,sync_kind=13.0;run.apply=3.0;run.clone=1.5;run.write_through=0.8;snapshot.tree_rev=0.5;rev.tree_rev=0.4
+Mac,write_move_dir_process,16000,10,3,230.3,144.2,44.6,24.9,9.3,4.7,2.1,230.0,0.0,-0.4,sync_kind=144.2;run.apply=44.6;run.clone=15.9;run.write_through=9.1;snapshot.tree_rev=5.1;run.plan=4.7
+Mac,write_move_process,1600,10,3,21.1,12.9,3.0,2.3,1.0,0.3,1.5,21.1,0.0,-0.1,sync_kind=12.9;run.apply=3.0;run.clone=1.5;run.write_through=0.8;snapshot.tree_rev=0.6;run.publish_snapshot=0.5
+Mac,write_move_process,16000,10,3,230.1,145.5,44.8,24.7,10.0,4.8,2.1,231.9,0.0,1.7,sync_kind=145.5;run.apply=44.8;run.clone=15.7;run.write_through=9.0;snapshot.tree_rev=5.8;run.plan=4.8
+Mac,write_refused_batch_10_process,1600,10,3,43.9,12.3,29.1,1.4,0.0,0.0,1.2,44.0,0.02,0.1,run.apply=29.1;sync_kind=12.3;run.clone=1.4;store.run=0.8;lock.acquire=0.2;load_file.read=0.2
+Mac,write_refused_batch_10_process,16000,10,3,580.6,144.7,412.7,15.6,0.0,0.0,8.6,581.6,0.05,1.0,run.apply=412.7;sync_kind=144.6;run.clone=15.6;store.run=8.1;lock.acquire=0.3;load_file.read=0.2
+Mac,write_rename_dir_process,1600,10,3,21.1,13.1,3.0,2.4,0.9,0.3,1.5,21.2,0.0,0.2,sync_kind=13.1;run.apply=3.0;run.clone=1.6;run.write_through=0.8;snapshot.tree_rev=0.5;rev.tree_rev=0.4
+Mac,write_rename_dir_process,16000,10,3,230.5,143.9,45.0,25.5,9.6,4.7,2.1,230.8,0.0,0.2,sync_kind=143.9;run.apply=45.0;run.clone=16.2;run.write_through=9.3;snapshot.tree_rev=5.3;run.plan=4.7
+Mac,write_replace_process,1600,10,3,21.5,13.1,3.1,2.3,1.0,0.3,1.5,21.4,0.0,-0.1,sync_kind=13.1;run.apply=3.1;run.clone=1.5;run.write_through=0.8;snapshot.tree_rev=0.5;run.publish_snapshot=0.5
+Mac,write_replace_process,16000,10,3,230.1,145.1,44.6,23.9,9.4,4.5,2.1,229.7,0.0,-0.4,sync_kind=145.1;run.apply=44.6;run.clone=15.0;run.write_through=8.9;snapshot.tree_rev=5.2;run.plan=4.5
+dlb2,write_batch_100_process,1600,10,3,567.6,0.3,443.8,11.6,1.5,1.4,104.9,563.4,0.46,-4.3,run.apply=443.8;run.publish_snapshot=93.9;run.write_through=7.7;apply_plan.publish=4.3;run.clone=3.9;store.diagnostics=3.8
+dlb2,write_batch_100_process,16000,10,3,7483.0,0.2,7318.2,86.2,16.6,16.5,44.3,7482.0,0.41,-1.1,run.apply=7318.2;run.write_through=51.1;run.publish_snapshot=35.7;run.clone=35.1;run.plan=16.5;snapshot.tree_rev=8.8
+dlb2,write_batch_10_process,1600,10,3,58.4,0.0,44.3,6.3,1.3,1.0,5.3,58.3,0.07,-0.2,run.apply=44.3;run.publish_snapshot=4.2;run.write_through=3.5;run.clone=2.8;run.plan=1.0;snapshot.tree_rev=0.7
+dlb2,write_batch_10_process,16000,10,3,855.4,0.1,736.1,79.5,16.5,15.9,6.9,854.9,0.1,-0.5,run.apply=736.1;run.write_through=45.0;run.clone=34.5;run.plan=15.9;snapshot.tree_rev=8.8;rev.tree_rev=7.7
+dlb2,write_batch_1_process,1600,10,3,12.8,0.0,4.6,5.7,1.3,0.8,0.9,13.4,0.01,0.6,run.apply=4.6;run.write_through=3.1;run.clone=2.6;run.plan=0.8;snapshot.tree_rev=0.7;rev.tree_rev=0.6
+dlb2,write_batch_1_process,16000,10,3,180.6,0.0,76.2,72.1,16.0,14.5,3.0,181.8,0.01,1.2,run.apply=76.2;run.write_through=39.9;run.clone=32.3;run.plan=14.5;snapshot.tree_rev=8.6;rev.tree_rev=7.4
+dlb2,write_comment_process,1600,10,3,5.4,0.0,0.0,3.7,0.3,0.7,0.9,5.6,0.0,0.2,run.clone=2.2;run.write_through=1.5;run.publish_snapshot=0.7;run.plan=0.7;rev.tree_rev=0.3;store.run=0.1
+dlb2,write_comment_process,16000,10,3,84.6,0.0,0.0,58.8,3.0,15.2,8.4,85.4,0.0,0.9,run.clone=31.3;run.write_through=27.6;run.plan=15.2;run.publish_snapshot=7.3;rev.tree_rev=3.0;store.run=0.9
+dlb2,write_create_process,1600,10,3,12.3,0.0,4.3,5.3,1.3,0.8,0.8,12.4,0.01,0.1,run.apply=4.3;run.write_through=2.8;run.clone=2.5;run.plan=0.7;snapshot.tree_rev=0.7;rev.tree_rev=0.6
+dlb2,write_create_process,16000,10,3,170.2,0.0,74.3,65.3,13.8,12.8,2.9,169.2,0.01,-0.9,run.apply=74.3;run.write_through=37.1;run.clone=28.2;run.plan=12.8;snapshot.tree_rev=7.2;rev.tree_rev=6.6
+dlb2,write_delete_subtree_10_process,1600,10,3,14.9,0.1,4.5,6.1,1.3,1.1,1.4,14.5,0.0,-0.4,run.apply=4.5;run.write_through=3.5;run.clone=2.7;run.plan=1.1;snapshot.tree_rev=0.7;rev.tree_rev=0.6
+dlb2,write_delete_subtree_10_process,16000,10,3,184.6,0.1,73.3,75.1,16.1,16.6,4.6,185.8,0.01,1.1,run.apply=73.3;run.write_through=43.7;run.clone=31.3;run.plan=16.6;snapshot.tree_rev=8.4;rev.tree_rev=7.7
+dlb2,write_dryrun_batch_10_process,1600,10,3,49.0,0.0,43.4,2.4,0.3,0.7,1.2,48.0,0.9,-1.1,run.apply=43.4;run.clone=2.4;store.run=1.0;run.plan=0.7;rev.tree_rev=0.3;lock.acquire=0.1
+dlb2,write_dryrun_batch_10_process,16000,10,3,826.0,0.0,734.8,33.8,3.0,15.5,33.0,820.1,1.88,-5.9,run.apply=734.8;run.clone=33.8;store.run=32.8;run.plan=15.5;rev.tree_rev=3.0;lock.acquire=0.1
+dlb2,write_move_dir_process,1600,10,3,13.9,0.0,5.2,6.4,1.7,1.1,1.1,15.6,0.0,1.8,run.apply=5.2;run.write_through=3.3;run.clone=3.1;run.plan=1.1;snapshot.tree_rev=1.0;rev.tree_rev=0.8
+dlb2,write_move_dir_process,16000,10,3,197.2,0.0,75.1,82.5,16.6,19.0,3.6,196.9,0.0,-0.3,run.apply=75.1;run.write_through=45.3;run.clone=37.2;run.plan=19.0;snapshot.tree_rev=9.0;rev.tree_rev=7.6
+dlb2,write_move_process,1600,10,3,12.4,0.0,4.3,5.1,1.3,0.8,0.9,12.4,0.0,-0.0,run.apply=4.3;run.write_through=2.6;run.clone=2.5;run.plan=0.8;snapshot.tree_rev=0.7;rev.tree_rev=0.6
+dlb2,write_move_process,16000,10,3,185.4,0.0,75.9,75.2,15.9,15.2,3.0,185.2,0.0,-0.2,run.apply=75.9;run.write_through=41.9;run.clone=33.3;run.plan=15.2;snapshot.tree_rev=8.6;rev.tree_rev=7.3
+dlb2,write_refused_batch_10_process,1600,10,3,48.4,0.0,43.5,2.4,0.0,0.0,1.1,47.1,0.95,-1.2,run.apply=43.5;run.clone=2.4;store.run=1.0;lock.acquire=0.0;load_file.read=0.0;run.read_touched=0.0
+dlb2,write_refused_batch_10_process,16000,10,3,762.9,0.0,710.4,25.7,0.0,0.0,27.5,763.6,0.05,0.6,run.apply=710.4;store.run=27.3;run.clone=25.7;lock.acquire=0.1;cached.batch=0.0;run.read_touched=0.0
+dlb2,write_rename_dir_process,1600,10,3,12.9,0.0,4.5,5.5,1.4,0.8,0.8,13.0,0.0,0.0,run.apply=4.5;run.write_through=2.9;run.clone=2.6;run.plan=0.8;snapshot.tree_rev=0.7;rev.tree_rev=0.6
+dlb2,write_rename_dir_process,16000,10,3,168.2,0.0,74.6,64.9,13.8,12.6,2.2,168.1,0.0,-0.1,run.apply=74.6;run.write_through=36.8;run.clone=28.1;run.plan=12.6;snapshot.tree_rev=7.2;rev.tree_rev=6.6
+dlb2,write_replace_process,1600,10,3,12.6,0.0,4.4,5.3,1.3,0.8,0.9,12.6,0.01,0.0,run.apply=4.4;run.write_through=2.7;run.clone=2.6;run.plan=0.8;snapshot.tree_rev=0.7;rev.tree_rev=0.6
+dlb2,write_replace_process,16000,10,3,184.5,0.0,75.7,75.5,15.6,15.0,3.1,184.8,0.01,0.3,run.apply=75.7;run.write_through=42.2;run.clone=33.3;run.plan=15.0;snapshot.tree_rev=8.4;rev.tree_rev=7.2
+Windows v3,write_batch_100_process,1600,10,3,3283.6,1.2,1867.4,66.8,5.7,3.1,1340.7,3284.9,0.83,1.3,run.apply=1867.4;apply_plan.publish=931.2;run.publish_snapshot=284.7;load_file.read=57.0;run.write_through=54.4;load_file.stat=20.7
+Windows v3,write_batch_10_process,1600,10,3,408.9,0.4,186.5,23.6,5.7,2.4,184.4,402.9,0.09,-6.0,run.apply=186.5;apply_plan.publish=97.7;run.publish_snapshot=41.6;load_file.read=13.3;apply_plan.intent=13.1;run.write_through=12.0
+Windows v3,write_batch_1_process,1600,10,3,111.5,0.2,19.3,18.6,5.7,2.4,71.4,117.6,0.03,6.1,apply_plan.publish=21.3;run.publish_snapshot=20.9;run.apply=19.3;apply_plan.intent=12.7;run.clone=11.4;lock.acquire=8.5
+Windows v3,write_comment_process,1600,10,3,58.3,0.1,0.0,17.1,1.3,2.2,38.6,59.3,0.01,1.1,run.publish_snapshot=14.6;run.clone=11.6;apply_plan.publish=9.4;lock.acquire=8.0;run.write_through=5.5;store.run=4.1
+Windows v3,write_create_process,1600,10,3,109.1,0.1,19.0,19.1,6.0,2.3,63.0,109.6,0.04,0.5,run.apply=19.0;run.publish_snapshot=17.9;apply_plan.publish=17.7;run.clone=11.8;apply_plan.intent=10.5;lock.acquire=7.9
+Windows v3,write_delete_subtree_10_process,1600,10,3,130.9,0.4,19.4,19.5,5.7,2.6,81.7,129.2,0.02,-1.6,apply_plan.publish=23.0;run.apply=19.4;run.publish_snapshot=14.9;apply_plan.intent=13.8;run.clone=11.4;lock.acquire=9.2
+Windows v3,write_dryrun_batch_10_process,1600,10,3,231.5,0.2,190.7,11.0,1.4,2.5,25.4,231.1,0.09,-0.4,run.apply=190.7;run.clone=11.0;store.run=8.8;lock.acquire=8.0;load_file.read=6.0;run.plan=2.5
+Windows v3,write_move_dir_process,1600,10,3,105.7,0.2,19.8,19.1,6.2,2.5,65.4,113.2,0.02,7.5,apply_plan.publish=20.0;run.apply=19.8;run.publish_snapshot=15.9;apply_plan.intent=11.9;run.clone=11.7;lock.acquire=8.0
+Windows v3,write_move_process,1600,10,3,101.5,0.2,19.0,17.9,5.8,2.3,60.8,106.0,0.01,4.5,run.apply=19.0;run.publish_snapshot=17.2;apply_plan.publish=17.0;run.clone=11.0;apply_plan.intent=10.3;lock.acquire=7.8
+Windows v3,write_refused_batch_10_process,1600,10,3,237.6,0.2,198.0,11.2,0.0,0.0,30.2,239.6,0.12,2.1,run.apply=198.0;run.clone=11.2;lock.acquire=11.1;store.run=9.0;load_file.read=7.2;load_file.stat=2.8
+Windows v3,write_rename_dir_process,1600,10,3,106.6,0.2,19.0,18.2,6.0,2.3,59.0,104.7,0.02,-1.9,run.apply=19.0;apply_plan.publish=17.9;run.publish_snapshot=14.2;run.clone=11.3;apply_plan.intent=11.1;lock.acquire=7.4
+Windows v3,write_replace_process,1600,10,3,108.2,0.2,18.8,18.3,5.7,2.3,63.5,108.8,0.03,0.5,run.apply=18.8;apply_plan.publish=18.4;run.publish_snapshot=17.8;apply_plan.intent=11.5;run.clone=11.3;lock.acquire=8.5
+Windows v2,write_replace_process,16000,10,3,904.6,0.3,322.0,263.1,75.1,33.2,80.5,774.2,0.06,-130.4,run.apply=322.0;run.clone=155.1;run.write_through=108.0;snapshot.tree_rev=50.3;run.plan=33.2;rev.tree_rev=24.8
+CI Linux,write_batch_100_process,1600,10,9,534.2,0.3,428.9,9.2,1.2,1.3,102.4,543.2,0.28,9.0,run.apply=428.9;run.publish_snapshot=78.7;apply_plan.publish=17.9;run.write_through=6.1;run.clone=3.1;store.diagnostics=2.9
+CI Linux,write_batch_100_process,16000,10,9,7825.8,0.3,7710.9,61.3,12.5,10.9,49.0,7844.9,0.52,19.1,run.apply=7710.9;run.clone=31.4;run.write_through=29.8;run.publish_snapshot=28.8;apply_plan.publish=16.6;run.plan=10.9
+CI Linux,write_batch_10_process,1600,10,9,54.7,0.0,42.8,4.9,1.0,1.0,6.1,55.9,0.04,1.2,run.apply=42.8;run.publish_snapshot=3.5;run.write_through=2.7;run.clone=2.2;apply_plan.publish=2.1;run.plan=1.0
+CI Linux,write_batch_10_process,16000,10,9,843.5,0.1,754.0,59.9,12.6,12.0,6.7,845.3,0.08,1.8,run.apply=754.0;run.clone=32.1;run.write_through=27.9;run.plan=12.0;snapshot.tree_rev=8.3;rev.tree_rev=4.3
+CI Linux,write_batch_1_process,1600,10,9,10.3,0.0,4.2,3.6,1.0,0.6,1.1,10.5,0.01,0.2,run.apply=4.2;run.clone=1.9;run.write_through=1.7;snapshot.tree_rev=0.7;run.plan=0.6;run.publish_snapshot=0.5
+CI Linux,write_batch_1_process,16000,10,9,154.5,0.0,78.3,52.1,12.4,10.5,2.2,155.6,0.01,1.1,run.apply=78.3;run.clone=28.0;run.write_through=24.1;run.plan=10.5;snapshot.tree_rev=8.7;rev.tree_rev=3.7
+CI Linux,write_comment_process,1600,10,9,4.3,0.0,0.0,3.1,0.2,0.6,0.5,4.3,0.0,0.0,run.clone=1.9;run.write_through=1.2;run.plan=0.6;run.publish_snapshot=0.3;rev.tree_rev=0.2;store.run=0.1
+CI Linux,write_comment_process,16000,10,9,83.3,0.0,0.0,64.4,2.1,12.7,1.6,80.8,0.0,-2.5,run.clone=38.7;run.write_through=25.7;run.plan=12.7;rev.tree_rev=2.1;run.publish_snapshot=0.7;store.run=0.7
+CI Linux,write_create_process,1600,10,9,10.2,0.0,4.2,3.8,1.0,0.6,0.7,10.3,0.01,0.0,run.apply=4.2;run.clone=2.0;run.write_through=1.8;snapshot.tree_rev=0.7;run.plan=0.6;run.publish_snapshot=0.3
+CI Linux,write_create_process,16000,10,9,136.8,0.0,72.7,41.6,9.7,8.5,2.2,134.7,0.01,-2.1,run.apply=72.7;run.clone=22.4;run.write_through=19.2;run.plan=8.5;snapshot.tree_rev=6.3;rev.tree_rev=3.4
+CI Linux,write_delete_subtree_10_process,1600,10,9,10.4,0.1,4.3,3.4,1.0,0.6,1.2,10.6,0.0,0.2,run.apply=4.3;run.write_through=1.8;run.clone=1.7;snapshot.tree_rev=0.6;run.plan=0.6;run.publish_snapshot=0.5
+CI Linux,write_delete_subtree_10_process,16000,10,9,154.0,0.1,76.0,51.9,12.0,10.3,3.7,154.0,0.01,0.0,run.apply=76.0;run.clone=26.2;run.write_through=25.7;run.plan=10.3;snapshot.tree_rev=8.1;rev.tree_rev=3.9
+CI Linux,write_dryrun_batch_10_process,1600,10,9,47.6,0.0,42.1,2.2,0.2,0.9,1.7,47.2,0.07,-0.4,run.apply=42.1;run.clone=2.2;store.run=1.5;run.plan=0.9;rev.tree_rev=0.2;lock.acquire=0.1
+CI Linux,write_dryrun_batch_10_process,16000,10,9,823.7,0.0,757.2,39.9,1.9,13.5,30.8,843.3,0.4,19.6,run.apply=757.2;run.clone=39.9;store.run=30.5;run.plan=13.5;rev.tree_rev=1.9;lock.acquire=0.1
+CI Linux,write_move_dir_process,1600,10,9,10.4,0.0,4.2,3.6,1.0,0.6,1.0,10.5,0.0,0.1,run.apply=4.2;run.clone=2.0;run.write_through=1.7;snapshot.tree_rev=0.7;run.plan=0.6;run.publish_snapshot=0.4
+CI Linux,write_move_dir_process,16000,10,9,167.4,0.1,77.6,66.9,12.9,12.8,2.3,172.7,0.0,5.3,run.apply=77.6;run.clone=36.4;run.write_through=30.5;run.plan=12.8;snapshot.tree_rev=8.7;rev.tree_rev=4.2
+CI Linux,write_move_process,1600,10,9,9.9,0.0,4.1,3.3,1.0,0.5,1.1,10.0,0.0,0.1,run.apply=4.1;run.clone=1.8;run.write_through=1.6;snapshot.tree_rev=0.7;run.plan=0.5;run.publish_snapshot=0.5
+CI Linux,write_move_process,16000,10,9,149.9,0.0,75.0,53.3,11.6,10.9,2.1,152.9,0.0,3.0,run.apply=75.0;run.clone=28.7;run.write_through=24.5;run.plan=10.9;snapshot.tree_rev=7.8;rev.tree_rev=3.7
+CI Linux,write_refused_batch_10_process,1600,10,9,48.6,0.0,42.7,3.0,0.0,0.0,2.4,48.2,0.11,-0.4,run.apply=42.7;run.clone=3.0;store.run=2.2;lock.acquire=0.1;run.read_touched=0.0;cached.batch=0.0
+CI Linux,write_refused_batch_10_process,16000,10,9,781.9,0.1,725.3,25.3,0.0,0.0,18.4,769.1,0.1,-12.8,run.apply=725.3;run.clone=25.3;store.run=18.2;lock.acquire=0.1;run.read_touched=0.0;cached.batch=0.0
+CI Linux,write_rename_dir_process,1600,10,9,10.0,0.0,4.1,3.5,1.0,0.6,1.2,10.4,0.0,0.4,run.apply=4.1;run.clone=1.9;run.write_through=1.6;snapshot.tree_rev=0.7;run.plan=0.6;apply_plan.publish=0.5
+CI Linux,write_rename_dir_process,16000,10,9,162.5,0.0,77.3,66.8,13.9,12.6,2.0,172.6,0.0,10.1,run.apply=77.3;run.clone=37.1;run.write_through=29.7;run.plan=12.6;snapshot.tree_rev=9.7;rev.tree_rev=4.3
+CI Linux,write_replace_process,1600,10,9,10.3,0.0,4.2,3.6,1.0,0.6,1.1,10.5,0.01,0.3,run.apply=4.2;run.clone=1.9;run.write_through=1.7;snapshot.tree_rev=0.7;run.plan=0.6;run.publish_snapshot=0.5
+CI Linux,write_replace_process,16000,10,9,150.6,0.0,74.6,54.9,11.9,11.2,2.1,154.8,0.01,4.1,run.apply=74.6;run.clone=29.9;run.write_through=25.0;run.plan=11.2;snapshot.tree_rev=8.1;rev.tree_rev=3.7
+CI macOS,write_batch_100_process,1600,10,8,901.2,25.9,663.0,9.3,1.5,1.6,172.2,873.5,0.26,-27.8,run.apply=663.0;run.publish_snapshot=125.4;apply_plan.publish=34.7;sync_kind=25.7;run.write_through=7.0;store.diagnostics=3.9
+CI macOS,write_batch_100_process,16000,10,8,13524.1,875.7,12062.9,228.1,23.7,48.2,216.9,13455.4,1.09,-68.6,run.apply=12062.9;sync_kind=874.7;run.clone=114.4;run.write_through=113.7;run.publish_snapshot=65.1;apply_plan.publish=63.9
+CI macOS,write_batch_10_process,1600,10,8,87.9,19.7,53.2,4.7,1.4,0.8,11.8,91.6,0.02,3.7,run.apply=53.2;sync_kind=19.6;run.publish_snapshot=5.8;apply_plan.publish=3.6;run.write_through=2.4;run.clone=2.3
+CI macOS,write_batch_10_process,16000,10,8,1564.7,271.6,1123.8,47.4,14.8,9.5,12.5,1479.6,0.04,-85.1,run.apply=1123.8;sync_kind=271.5;run.write_through=23.9;run.clone=23.4;run.plan=9.5;snapshot.tree_rev=8.8
+CI macOS,write_batch_1_process,1600,10,8,30.4,17.6,4.6,3.5,1.2,0.8,2.6,30.4,0.01,0.0,sync_kind=17.6;run.apply=4.6;run.clone=2.0;run.write_through=1.5;run.publish_snapshot=1.0;run.plan=0.8
+CI macOS,write_batch_1_process,16000,10,8,376.4,228.5,96.4,38.2,12.6,7.4,3.8,387.0,0.01,10.6,sync_kind=228.5;run.apply=96.4;run.clone=20.2;run.write_through=18.1;snapshot.tree_rev=7.5;run.plan=7.4
+CI macOS,write_comment_process,1600,10,8,23.2,18.2,0.0,3.1,0.3,0.6,1.6,23.8,0.0,0.7,sync_kind=18.1;run.clone=1.9;run.write_through=1.2;run.plan=0.6;run.publish_snapshot=0.6;apply_plan.publish=0.4
+CI macOS,write_comment_process,16000,10,8,313.5,260.4,0.0,36.7,3.3,10.5,5.1,316.0,0.01,2.5,sync_kind=260.3;run.clone=22.1;run.write_through=14.6;run.plan=10.5;rev.tree_rev=3.3;apply_plan.publish=2.4
+CI macOS,write_create_process,1600,10,8,35.6,21.5,5.6,4.1,1.4,0.8,3.2,36.7,0.02,1.1,sync_kind=21.4;run.apply=5.6;run.clone=2.2;run.write_through=1.9;run.publish_snapshot=1.1;run.plan=0.8
+CI macOS,write_create_process,16000,10,8,414.3,245.5,93.1,39.4,13.0,8.9,10.6,410.4,0.02,-3.9,sync_kind=245.4;run.apply=93.1;run.write_through=20.7;run.clone=18.7;run.plan=8.9;snapshot.tree_rev=7.6
+CI macOS,write_delete_subtree_10_process,1600,10,8,37.5,20.6,5.7,4.7,1.4,0.9,4.2,37.6,0.0,0.0,sync_kind=20.5;run.apply=5.7;run.clone=2.5;run.write_through=2.2;run.publish_snapshot=1.2;apply_plan.publish=1.0
+CI macOS,write_delete_subtree_10_process,16000,10,8,446.2,466.6,93.5,71.8,12.2,8.4,23.1,675.7,0.01,229.5,sync_kind=466.4;run.apply=93.5;run.clone=45.2;run.write_through=26.7;run.publish_snapshot=8.4;run.plan=8.4
+CI macOS,write_dryrun_batch_10_process,1600,10,8,69.6,19.4,47.9,1.7,0.3,0.5,2.0,71.7,0.02,2.2,run.apply=47.9;sync_kind=19.3;run.clone=1.7;store.run=1.4;run.plan=0.5;lock.acquire=0.3
+CI macOS,write_dryrun_batch_10_process,16000,10,8,1366.9,261.1,1073.5,24.3,2.6,9.6,17.3,1388.4,0.04,21.5,run.apply=1073.5;sync_kind=261.0;run.clone=24.3;store.run=16.6;run.plan=9.6;rev.tree_rev=2.6
+CI macOS,write_move_dir_process,1600,10,8,37.6,21.7,5.5,3.7,1.4,0.7,3.0,36.1,0.0,-1.5,sync_kind=21.7;run.apply=5.5;run.clone=2.1;run.write_through=1.6;run.publish_snapshot=1.0;snapshot.tree_rev=0.7
+CI macOS,write_move_dir_process,16000,10,8,370.2,224.5,95.3,35.0,12.2,7.5,6.5,381.0,0.01,10.8,sync_kind=224.5;run.apply=95.3;run.clone=19.3;run.write_through=15.7;run.plan=7.5;snapshot.tree_rev=7.2
+CI macOS,write_move_process,1600,10,8,40.8,23.8,6.2,4.6,1.6,1.0,3.5,40.6,0.0,-0.2,sync_kind=23.8;run.apply=6.2;run.clone=2.5;run.write_through=2.0;run.publish_snapshot=1.4;run.plan=1.0
+CI macOS,write_move_process,16000,10,8,431.9,258.6,102.8,43.1,16.1,9.3,5.7,435.6,0.0,3.7,sync_kind=258.5;run.apply=102.8;run.clone=25.6;run.write_through=17.5;run.plan=9.3;snapshot.tree_rev=9.1
+CI macOS,write_refused_batch_10_process,1600,10,8,73.7,20.0,56.1,2.2,0.0,0.0,2.5,80.8,0.03,7.2,run.apply=56.1;sync_kind=19.9;run.clone=2.2;store.run=1.8;lock.acquire=0.3;load_file.read=0.2
+CI macOS,write_refused_batch_10_process,16000,10,8,1435.0,262.3,1128.4,24.0,0.0,0.0,16.6,1431.3,0.07,-3.8,run.apply=1128.4;sync_kind=262.2;run.clone=24.0;store.run=15.7;lock.acquire=0.5;load_file.read=0.2
+CI macOS,write_rename_dir_process,1600,10,8,34.7,21.2,5.3,3.6,1.4,0.8,3.0,35.4,0.0,0.6,sync_kind=21.2;run.apply=5.3;run.clone=2.1;run.write_through=1.6;run.publish_snapshot=1.0;run.plan=0.8
+CI macOS,write_rename_dir_process,16000,10,8,435.9,261.0,97.5,36.4,14.9,7.5,12.7,430.0,0.01,-5.9,sync_kind=260.9;run.apply=97.5;run.write_through=18.5;run.clone=17.9;snapshot.tree_rev=8.7;run.plan=7.5
+CI macOS,write_replace_process,1600,10,8,29.9,17.6,4.6,3.4,1.2,0.7,2.5,30.0,0.01,0.1,sync_kind=17.5;run.apply=4.6;run.clone=1.9;run.write_through=1.5;run.publish_snapshot=0.9;run.plan=0.7
+CI macOS,write_replace_process,16000,10,8,434.6,248.0,116.5,38.9,14.4,8.6,4.1,430.5,0.01,-4.1,sync_kind=247.9;run.apply=116.5;run.clone=22.5;run.write_through=16.4;run.plan=8.6;snapshot.tree_rev=8.1
