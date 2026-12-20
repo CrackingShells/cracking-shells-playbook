@@ -198,6 +198,9 @@ globs = [
     # Verification D1 and D3 (2026-12-20): the revision form changed, so the snapshot layout is bumped
     # (phase B's layout becomes 5) and the design docs that define the form are updated.
     "crates/rdm-engine/src/snapshot/mod.rs",
+    # Re-verification D1: a writer upgrading an old snapshot must invalidate its roots, not keep them.
+    "crates/rdm-engine/src/snapshot/format.rs",
+    "crates/rdm-engine/src/snapshot/test_support.rs",
     "__design__/rdm/store.md",
     "__design__/rdm/contracts.md",
 ]
