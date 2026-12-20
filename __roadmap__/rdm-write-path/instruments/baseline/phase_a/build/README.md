@@ -16,9 +16,9 @@ The campaign, its revisions and the journal are maintained per change.
 ## Status
 ```mermaid
 graph TD
-    campaign_index[Campaign index]:::planned
-    revisions[Revisions]:::planned
-    change_journal[Change journal]:::planned
+    campaign_index[Campaign index]:::inprogress
+    revisions[Revisions]:::inprogress
+    change_journal[Change journal]:::inprogress
     engine[Engine write]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -30,9 +30,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `campaign_index.md` | 📄 Leaf Task | ⬜ Planned |
-| `revisions.md` | 📄 Leaf Task | ⬜ Planned |
-| `change_journal.md` | 📄 Leaf Task | ⬜ Planned |
+| `campaign_index.md` | 📄 Leaf Task | 🔄 In Progress |
+| `revisions.md` | 📄 Leaf Task | 🔄 In Progress |
+| `change_journal.md` | 📄 Leaf Task | 🔄 In Progress |
 | `engine/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
