@@ -16,6 +16,7 @@
 - ⬜ [run] `a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound` passes with alternating writer processes added (finding 12), and went red against today's per-process page pool
 - ⬜ [static] The 48 B stat codec, the kind byte and the checked cursor have one home (`fs.rs` or `layout.rs`), used by both the snapshot and `journal.rs`; the journal's copies (about 45 lines, change_journal deviation 4) are deleted (added 2026-12-20)
 - ⬜ [run] The persisted layout number is **5**, not 4: `revisions` took LAYOUT 4 when it changed the revision form (2026-12-20). Every "LAYOUT 4" in this leaf and in R01 means the phase B layout, numbered 5; a LAYOUT-4 snapshot is rebuilt, never read as 5
+- ⬜ [run] A publish allocates independent of the campaign: `op_cost`'s `EXPECTED_ALLOC` rows (today `snapshot::format::read_diagnostics` decodes every warning, about 4 allocations each, 8000 more at 16k per write) turn `Green` and leave the table (engine_write's op_cost, 2026-12-20)
 **References**: [R01 §4.7](../../../../../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — the LAYOUT 4 sections and finding 12; [store.md §Snapshot](../../../../../../../../../../../__design__/rdm/store.md); `crates/rdm-engine/src/snapshot/{format,publish,txn,live}.rs`
 
 ## Step 1: Layout design note
