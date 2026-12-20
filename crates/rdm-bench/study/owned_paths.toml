@@ -184,6 +184,7 @@ globs = [
     "crates/rdm-engine/src/rev.rs",
     "crates/rdm-engine/src/snapshot/publish.rs",
     "crates/rdm-engine/tests/revisions.rs",
+    "crates/rdm-engine/tests/store.rs",
     "crates/rdm-engine/src/cache.rs",
     "crates/rdm-engine/src/write.rs",
     "probes/rev_hash/**",
