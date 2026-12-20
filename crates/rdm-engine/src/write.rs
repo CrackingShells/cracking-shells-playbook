@@ -549,50 +549,46 @@ impl Store {
                     });
                 }
             }
-            let (w, plan) = loop {
-                let mut w = Working {
-                    undo: Vec::new(),
-                    before: BTreeMap::new(),
-                    root_before: self.state.campaign.root().is_some(),
-                    created: Vec::new(),
-                    changes: Vec::new(),
-                    comments: Vec::new(),
-                    results: Vec::new(),
-                    structural: false,
-                    snapshot: serde_json::Map::new(),
-                    removed: Vec::new(),
-                };
-                self.state.campaign.mark();
-                let plan = match self.stage(&mut w, header, ops, in_batch, &wrap) {
-                    Ok(plan) => plan,
-                    Err(e) => {
-                        self.rollback(&mut w);
-                        return Err(e);
-                    }
-                };
-                // A file the plan rewrites that was not read from the disk yet (a sibling a rebalance
-                // renumbers) is read now; if it differs from its entry the request is computed again.
-                let extra: BTreeSet<NodeId> = plan
-                    .puts
-                    .iter()
-                    .map(|n| n.id().clone())
-                    .filter(|id| !read.contains(id))
-                    .collect();
-                if extra.is_empty() {
-                    break (w, plan);
+            let mut w = Working {
+                undo: Vec::new(),
+                before: BTreeMap::new(),
+                root_before: self.state.campaign.root().is_some(),
+                created: Vec::new(),
+                changes: Vec::new(),
+                comments: Vec::new(),
+                results: Vec::new(),
+                structural: false,
+                snapshot: serde_json::Map::new(),
+                removed: Vec::new(),
+            };
+            self.state.campaign.mark();
+            let plan = match self.stage(&mut w, header, ops, in_batch, &wrap) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    self.rollback(&mut w);
+                    return Err(e);
                 }
+            };
+            // A file the plan rewrites that was not read from the disk yet (a sibling a rebalance
+            // renumbers) is read now; if it differs from its entry the request is computed again.
+            let extra: BTreeSet<NodeId> = plan
+                .puts
+                .iter()
+                .map(|n| n.id().clone())
+                .filter(|id| !read.contains(id))
+                .collect();
+            if !extra.is_empty() {
                 self.entries
                     .reread_nodes(&*self.options.fs, &self.root, &extra)?;
                 read.extend(extra);
-                if !self.entries.is_stale() {
-                    break (w, plan);
+                if self.entries.is_stale() {
+                    // What was read differs from what the plan was computed on: the views are
+                    // rebuilt with the lock released and the write validated again.
+                    self.rollback(&mut w);
+                    self.catch_up(&mut passes, dry_run, false)?;
+                    continue 'attempt;
                 }
-                // What was read differs from what the plan was computed on: the views are rebuilt
-                // with the lock released and the write validated again.
-                self.rollback(&mut w);
-                self.catch_up(&mut passes, dry_run, false)?;
-                continue 'attempt;
-            };
+            }
             break 'attempt (w, plan, began);
         };
         let outside = passes.outside;
