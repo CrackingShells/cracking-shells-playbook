@@ -24,11 +24,11 @@ pub(crate) enum Event {
 }
 
 #[cfg(not(feature = "lock-trace"))]
-pub(crate) use off::event;
+pub(crate) use off::{Counts, event};
 #[cfg(not(feature = "lock-trace"))]
 pub(super) use off::{Held, Waited};
 #[cfg(feature = "lock-trace")]
-pub(crate) use on::event;
+pub(crate) use on::{Counts, event};
 #[cfg(feature = "lock-trace")]
 pub(super) use on::{Held, Waited};
 #[cfg(feature = "lock-trace")]
@@ -112,6 +112,26 @@ mod on {
         EVENTS[e as usize].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// What one handle's writes did on the journal path: the process-wide counters above are shared
+    /// by every handle and thread of the process, so a guard that reads them is at the mercy of
+    /// every other test. Each event is counted here and in the process's total.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Counts {
+        pub journal_fallbacks: u64,
+        pub journal_retries: u64,
+    }
+
+    impl Counts {
+        pub(crate) fn event(&mut self, e: Event) {
+            match e {
+                Event::JournalFallback => self.journal_fallbacks += 1,
+                Event::JournalRetry => self.journal_retries += 1,
+                _ => {}
+            }
+            event(e);
+        }
+    }
+
     /// What this process did with the locks of one role: how often it took one, how often it was
     /// refused, and its longest wait and hold in ns.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +199,15 @@ mod off {
     /// Nothing: the build counts no events.
     #[inline(always)]
     pub(crate) fn event(_: super::Event) {}
+
+    /// Nothing: the build counts no events.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) struct Counts;
+
+    impl Counts {
+        #[inline(always)]
+        pub(crate) fn event(&mut self, _: super::Event) {}
+    }
 
     /// Nothing: the build counts no waits.
     pub struct Waited;

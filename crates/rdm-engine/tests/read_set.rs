@@ -265,10 +265,6 @@ fn the_journal_is_appended_before_the_intent_record_goes() {
     );
 }
 
-/// The counters are the process's: the tests that read them take turns.
-#[cfg(feature = "lock-trace")]
-static COUNTED: Mutex<()> = Mutex::new(());
-
 #[cfg(feature = "lock-trace")]
 #[test]
 fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
@@ -276,7 +272,6 @@ fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
     // them. The directories' stats then differ from the header's, and every other handle takes a
     // catch-up (counted in `journal_fallbacks`) for a change the journal could have named.
     use rdm_engine::intent::{self, Intent, IntentEffect};
-    let _turn = COUNTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let disk = Disk::with(&base());
     let (mut a, mut b) = pair(&disk);
     let planted = leaf_n(70, "planted", 2, "W");
@@ -297,10 +292,10 @@ fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
     b.deafen_watch();
     b.comment(req(None, None, comment(3))).unwrap();
     assert!(disk.root.join(node_file(planted.id())).exists(), "redone");
-    rdm_engine::lock::observe::reset();
+    let before = a.read().unwrap().journal_counts();
     a.comment(req(None, None, comment(3))).unwrap();
-    let t = rdm_engine::lock::observe::stats();
-    assert_eq!((t.journal_fallbacks, t.journal_retries), (0, 0), "{t:?}");
+    let t = a.read().unwrap().journal_counts();
+    assert_eq!(t, before, "a catch-up was taken for a change the journal could have named");
 }
 
 #[test]
@@ -431,16 +426,21 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
     wrap_ring(&disk.root);
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "lock-trace")]
-    let _turn = COUNTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    #[cfg(feature = "lock-trace")]
-    rdm_engine::lock::observe::reset();
+    let counted = a.read().unwrap().journal_counts();
     let refused = a.comment(req(None, None, comment(3)));
     assert!(matches!(refused, Err(StoreError::Locked { .. })), "{refused:?}");
     assert_eq!(comments(), before, "a refused write wrote nothing");
     #[cfg(feature = "lock-trace")]
     {
-        let t = rdm_engine::lock::observe::stats();
-        assert_eq!((t.journal_fallbacks, t.journal_retries), (2, 1), "{t:?}");
+        let t = a.read().unwrap().journal_counts();
+        assert_eq!(
+            (
+                t.journal_fallbacks - counted.journal_fallbacks,
+                t.journal_retries - counted.journal_retries
+            ),
+            (2, 1),
+            "{t:?}"
+        );
     }
     armed.store(false, std::sync::atomic::Ordering::SeqCst);
     a.comment(req(None, None, comment(3))).unwrap();

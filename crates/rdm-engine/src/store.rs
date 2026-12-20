@@ -208,6 +208,9 @@ pub struct Store {
     pub(crate) journal: Journal,
     /// What the state is known to hold, in the journal's terms; `None` when that is not known.
     pub(crate) baseline: Option<Baseline>,
+    /// What this handle's writes did on the journal path, for a guard that must not hear the
+    /// other handles of the process.
+    pub(crate) counts: crate::lock::observe::Counts,
 }
 
 /// A point of the change journal the state of a store holds everything up to: the sequence number
@@ -274,6 +277,7 @@ impl Store {
             pool: crate::snapshot::Pool::default(),
             journal,
             baseline: Some(baseline),
+            counts: crate::lock::observe::Counts::default(),
         })
     }
 
@@ -318,6 +322,13 @@ impl Store {
             self.state = self.entries.build(&slug)?;
         }
         Ok(())
+    }
+
+    /// What this handle's writes did on the journal path (`lock-trace` only).
+    #[cfg(feature = "lock-trace")]
+    #[must_use]
+    pub fn journal_counts(&self) -> crate::lock::observe::Counts {
+        self.counts
     }
 
     /// The campaign root directory.

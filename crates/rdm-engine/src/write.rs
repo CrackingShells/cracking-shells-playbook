@@ -510,7 +510,7 @@ impl Store {
                 Validated::Gap { outside: o } => {
                     outside |= o;
                     if passes == 2 {
-                        crate::lock::observe::event(crate::lock::observe::Event::JournalRetry);
+                        self.counts.event(crate::lock::observe::Event::JournalRetry);
                         return Err(StoreError::Locked { holder: None });
                     }
                     passes += 1;
@@ -523,7 +523,7 @@ impl Store {
                     if let Some(held) = lock.take() {
                         held.release();
                     }
-                    crate::lock::observe::event(crate::lock::observe::Event::JournalFallback);
+                    self.counts.event(crate::lock::observe::Event::JournalFallback);
                     {
                         crate::span!(crate::span::CALL, "run.catch_up");
                         self.entries
