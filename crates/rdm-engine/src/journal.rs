@@ -72,6 +72,18 @@ pub struct Position {
     pub dir_stats: [Option<FileStat>; 3],
 }
 
+/// The error of an `append` that failed and could not make the journal say `Gap` either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalPoisoned;
+
+impl std::fmt::Display for JournalPoisoned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the change journal missed a write and could not be marked unreadable")
+    }
+}
+
+impl std::error::Error for JournalPoisoned {}
+
 /// The change journal of one campaign, the file `.rdm/journal`.
 #[derive(Debug)]
 pub struct Journal {
@@ -126,6 +138,11 @@ impl Journal {
                 changes.push(decode_record(record, s)?);
             }
         }
+        // A write that landed while the records were read may have overwritten one of them.
+        let after = read_header(&file)?;
+        if after.seq.checked_sub(seq)? > JOURNAL_CAP {
+            return None;
+        }
         Some(changes)
     }
 
@@ -140,8 +157,11 @@ impl Journal {
     ///
     /// # Errors
     /// A name that is not a record file of a campaign of 32 bytes or fewer, or an I/O error. Either
-    /// way the journal file is deleted (best effort), so that every process finds a `Gap` and none
-    /// takes the missed write for "nothing changed".
+    /// way the journal is made to answer `Gap` for every position: its file is deleted or, when that
+    /// fails, its magic is overwritten in place, so that no process takes the missed write for
+    /// "nothing changed". When neither works the error is a [`JournalPoisoned`] (check it with
+    /// `err.get_ref().is_some_and(|e| e.is::<JournalPoisoned>())`): the journal may still say
+    /// "nothing changed", so the caller must treat every position as a `Gap` from then on.
     pub fn append(
         &self,
         files: &[(&str, Option<FileStat>)],
@@ -149,10 +169,26 @@ impl Journal {
     ) -> io::Result<()> {
         crate::span!(crate::span::IO, "journal.append");
         let appended = self.write_records(files, &dir_stats);
-        if appended.is_err() {
-            let _ = std::fs::remove_file(&self.path);
+        match appended {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if self.poison() {
+                    Err(error)
+                } else {
+                    Err(io::Error::other(JournalPoisoned))
+                }
+            }
         }
-        appended
+    }
+
+    /// Makes every later read a `Gap`: deletes the file, else overwrites its magic. Whether it did.
+    fn poison(&self) -> bool {
+        std::fs::remove_file(&self.path).is_ok()
+            || OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|file| write_at(&file, 0, &[0_u8; 8]))
+                .is_ok()
     }
 
     fn write_records(

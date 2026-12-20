@@ -5,7 +5,7 @@
 
 use rdm_engine::RecordKind;
 use rdm_engine::fs::FileStat;
-use rdm_engine::journal::{JOURNAL_CAP, Journal, Since};
+use rdm_engine::journal::{JOURNAL_CAP, Journal, JournalPoisoned, Since};
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -244,4 +244,85 @@ fn a_name_of_32_bytes_is_kept_whole_and_one_of_33_is_refused() {
             .append(&[(name.as_str(), None)], [None; 3])
             .is_err()
     );
+}
+
+/// Where the record `seq` is in the file.
+fn record_at(seq: u64) -> usize {
+    HEADER_LEN + usize::try_from(seq % JOURNAL_CAP).unwrap() * RECORD_LEN
+}
+
+#[test]
+fn a_record_that_is_not_the_one_asked_for_makes_a_gap() {
+    let c = campaign();
+    c.plant(3 * JOURNAL_CAP);
+    let before = c.seq();
+    let names: Vec<String> = (1..=JOURNAL_CAP).map(node).collect();
+    append(&c, &names);
+    let intact = c.bytes();
+    assert_eq!(
+        changes(&c, before),
+        nodes(1, JOURNAL_CAP + 1),
+        "a full ring"
+    );
+    let first = record_at(before + 1);
+    let damage: [(&str, usize, Vec<u8>); 5] = [
+        (
+            "a slot of the previous lap",
+            first,
+            (before + 1 - JOURNAL_CAP).to_le_bytes().to_vec(),
+        ),
+        ("a name length of 33", first + 9, vec![33]),
+        ("a name length of 48", first + 9, vec![48]),
+        ("a kind past the last", first + 8, vec![3]),
+        ("a kind of 255", first + 8, vec![255]),
+    ];
+    for (what, at, bytes) in damage {
+        std::fs::write(c.file(), &intact).unwrap();
+        c.overwrite(at, &bytes);
+        assert_eq!(c.journal.since(before), Since::Gap, "{what}");
+    }
+}
+
+#[test]
+fn a_header_with_a_seq_no_writer_wrote_is_a_gap_and_has_no_position() {
+    let c = campaign();
+    c.plant(1 << 62);
+    assert_eq!(c.journal.since(1 << 62), Since::Gap);
+    assert_eq!(c.journal.since(0), Since::Gap);
+    assert!(c.journal.position().is_none());
+}
+
+#[test]
+fn an_append_that_cannot_poison_the_journal_says_so() {
+    let c = campaign();
+    std::fs::create_dir(c.file()).expect("a directory where the journal file goes");
+    let error = c.journal.append(&[], [None; 3]).expect_err("an append");
+    assert!(
+        error.get_ref().is_some_and(|e| e.is::<JournalPoisoned>()),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_deleted_is_made_unreadable_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = campaign();
+    c.journal.append(&[], [None; 3]).expect("the file");
+    let before = c.seq();
+    let rdm = c.dir.path().join(".rdm");
+    std::fs::set_permissions(&rdm, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = std::fs::File::create(rdm.join("probe")).is_ok();
+    let error = c.journal.append(&[("elsewhere/x.json", None)], [None; 3]);
+    std::fs::set_permissions(&rdm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable {
+        return; // a user the directory's mode does not bind (root): nothing to test
+    }
+    let error = error.expect_err("a refused name");
+    assert!(
+        error.get_ref().is_none_or(|e| !e.is::<JournalPoisoned>()),
+        "{error:?}"
+    );
+    assert_eq!(c.journal.since(before), Since::Gap);
+    assert!(c.journal.position().is_none());
 }
