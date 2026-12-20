@@ -74,3 +74,129 @@ Guards of step 3 that need no mutant: a write through rdm, a same-size in-place 
 - A directory that appears (`_comments` on the first comment, `.rdm/intent`) raises a watcher `Gap::Directory` in every other handle, which takes one catch-up and drops the journal. Once per campaign; the tests create them first.
 - `op_cost`: the benches now hold an empty git repository (so the git move row has a stamp), and `EXPECTED_ALLOC` is a new table.
 - `crates/rdm-bench/analysis/rdm_analysis/simulate.py` still names the removed spans `run.clone`, `run.check_whole`, `run.write_through` and `run.read_touched` (synthetic data, not mine).
+
+## 3. Step 5: the per-leaf probe (Mac, dlb2, bic-msi), 2026-12-20, head 67d1d97f
+
+**So what.** The stages this leaf owns dropped as R01 §4 says on the Mac: a replace costs 21.4 ms attributed at 1.6k and 229.7 ms at 16k before, and 1.47 ms and 2.75 ms now, and every write cell lands within 1.0 to 7.9 ms apart from batch of 100 (the snapshot's per-warning cost, `snapshot_layout4`'s). Four things did not go as designed and the coordinator should read them before the merge: (1) `run.commit` still grows about linearly with the campaign (0.13 ms at 1.6k, 1.32 ms at 16k, for a replace); (2) on bic-msi the fixed write cost did not drop (replace 108.2 to 87.2 ms median, all of it from removed O(n) stages; intent, publish and lock are the same or worse, the file operations per write are identical to the baseline, and `journal.append` adds 7 to 9 ms); (3) eight of the twelve write cells fail the harness's system-call signature on a real run, because a write now rereads its whole read set and the cells' read ceiling is the old path's; (4) `seams.py` does not pass on the profile-on probe. For `derived_views`: a stat is 7 to 10 times cheaper than a reread of the same file on the Mac and 4 times on dlb2 (Python probe), and 3 times cheaper inside the engine on bic-msi; it saves up to a fifth of a cheap write on the Mac and about 2 % of one on Windows (tables 3 and 4).
+
+**What was run.** Mac: `rdm-bench matrix --host mac --grid write_leaf_probe` (priced first by `budget.py --emit-grid --grid write_leaf_probe --probe-runs 3`: Mac 5 m 18, dlb2 4 m 01, bic-msi 13 m 05, all inside their caps; Mac actual 2 m 46, bic-msi actual 7 m 47), release, profile on, 24 cells (12 write paths at 1.6k and 16k, history 10), n = 3, origin real, built from 67d1d97f3ce8 into a private target directory. Masters are the shipped ones (generator g1e2fdc9d80265a58). No Mac sleep or wake in the window (19:35 to 19:38, `pmset -g log`). Mac load average 1.4 to 2.3, bic-msi `cpu_busy_pct` at most 14.8.
+- **A first run of the unmodified harness failed 36 of 72 runs on the system-call signature** (finding 3 below): 8 of the 12 write cells have no kept run, and one more run was excluded by a watcher timeout. The numbers below come from a second run of the same grid, same commit, with one scratch-only change in a copy of the tree: `ceiling_for_reads` in `crates/rdm-bench/src/cells/mod.rs` no longer fails a write that reads more than the old path (72 of 72 runs kept, `signature_ok` 1). No file of the worktree was touched; the same patched binary ran on bic-msi (36 of 36 kept). Both datasets are probes and carry no claim.
+- **`gain_table --per-stage` was not used**: it needs a manifest per dataset and a probe produces none. As in the `revisions` leaf, `stages.csv` medians are compared directly: per cell, the median over runs of the span's exclusive time (summed over tracks) divided by that run's `store.run` hits, against `baseline/mac` (profile-on rows, same cells) for the Mac and `baseline_v3/bicmsi` for Windows. Per-write is used because writes per run differ (the baseline took 1 to 4 on the slow cells, now 10).
+- Stage names: `run.clone` is now `run.rollback`, `run.check_whole` is `run.check_scoped`, `run.write_through` is `run.commit`, `run.read_touched` is `run.validate_reads`; `rev.tree_rev` and `snapshot.tree_rev` give way to `rev.delta`.
+
+### Table 1: every stage of a replace, ms per write (Mac)
+| Stage | 1.6k before | 1.6k now | 16k before | 16k now |
+|:--|--:|--:|--:|--:|
+| `sync_kind` (the node check under the lock) | 13.14 | gone | 145.08 | gone |
+| `run.apply` | 3.12 | 0.04 | 44.63 | 0.04 |
+| `run.clone` to `run.rollback` | 1.54 | gone | 15.00 | gone |
+| `run.write_through` to `run.commit` | 0.81 | 0.13 | 8.92 | **1.32** |
+| `snapshot.tree_rev` | 0.50 | gone | 5.15 | gone |
+| `rev.tree_rev` | 0.45 | gone (`rev.delta` under 0.01) | 4.23 | gone |
+| `run.plan` | 0.31 | 0.00 | 4.53 | 0.01 |
+| `run.publish_snapshot` | 0.46 | 0.39 | 0.49 | 0.46 |
+| `apply_plan.publish` | 0.37 | 0.29 | 0.39 | 0.29 |
+| `apply_plan.intent` | 0.31 | 0.19 | 0.39 | 0.18 |
+| `lock.acquire` | 0.16 | 0.15 | 0.19 | 0.15 |
+| `store.run` (exclusive) | 0.14 | 0.11 | 0.45 | 0.12 |
+| `run.check_scoped` (was `check_whole`) | under 0.01 | under 0.01 | under 0.01 | under 0.01 |
+| `run.validate_reads` (was `read_touched`) | 0.003 | 0.037 | 0.011 | 0.034 |
+| `journal.append` (new) | | 0.05 | | not listed (under 0.05) |
+| **attributed total** | **21.4** | **1.47** | **229.7** | **2.75** |
+
+### Table 2: the renamed stages and the totals, every write cell, ms per write (Mac, before to now)
+| Cell | n | rollback | commit | validate_reads | apply | sync_kind | total |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| replace | 1.6k | 1.54 to 0 | 0.81 to 0.13 | 0.003 to 0.037 | 3.12 to 0.04 | 13.1 to 0 | 21.4 to 1.47 |
+| replace | 16k | 15.0 to 0 | 8.92 to 1.32 | 0.011 to 0.034 | 44.6 to 0.04 | 145 to 0 | 229.7 to 2.75 |
+| create | 1.6k / 16k | 1.56 / 13.8 to 0 | 0.80 / 8.47 to 0.14 / 1.45 | 0.005 / 0.016 to 0.047 / 0.056 | 3.06 / 43.4 to 0.02 | 12.9 / 143 to 0 | 21.2 / 224.6 to 1.64 / 3.30 |
+| move | 1.6k / 16k | 1.52 / 15.7 to 0 | 0.77 / 8.97 to 0.14 / 1.33 | 0.005 / 0.019 to 0.046 / 0.061 | 3.04 / 44.8 to 0.01 / 0.02 | 12.9 / 145 to 0 | 21.1 / 231.9 to 1.87 / 3.20 |
+| move_dir | 1.6k / 16k | 1.55 / 15.9 to 0 | 0.78 / 9.06 to 0.13 / 1.33 | 0.007 / 0.023 to 0.032 / 0.033 | 3.04 / 44.7 to 0.01 | 13.0 / 144 to 0 | 21.1 / 230.0 to 1.50 / 2.87 |
+| rename_dir | 1.6k / 16k | 1.57 / 16.2 to 0 | 0.79 / 9.29 to 0.13 / 1.32 | 0.006 / 0.019 to 0.030 / 0.032 | 3.03 / 45.0 to 0.00 / 0.01 | 13.1 / 144 to 0 | 21.2 / 230.8 to 1.57 / 2.72 |
+| comment | 1.6k / 16k | 1.43 / 15.5 to 0 | 0.64 / 7.24 to 0.03 / 0.19 | 0.003 / 0.010 to 0.024 / 0.025 | 0.01 to 0 | 12.3 / 143 to 0 | 15.6 / 173.8 to 0.83 / 0.96 |
+| delete_subtree_10 | 1.6k / 16k | 1.64 / 15.6 to 0 | 1.04 / 10.1 to 0.32 / 2.40 | 0.022 / 0.065 to 0.049 / 0.080 | 3.28 / 44.3 to 0.04 / 0.05 | 13.2 / 143 to 0 | 22.8 / 230.2 to 2.85 / 5.87 |
+| batch_1 | 1.6k / 16k | 1.47 / 15.8 to 0 | 0.77 / 9.08 to 0.14 / 1.32 | 0.003 / 0.011 to 0.034 / 0.033 | 3.03 / 44.4 to 0.04 | 12.9 / 144 to 0 | 20.9 / 229.8 to 1.44 / 2.75 |
+| batch_10 | 1.6k / 16k | 1.56 / 14.1 to 0 | 1.04 / 8.93 to 0.30 / 1.50 | 0.011 / 0.023 to 0.115 / 0.125 | 29.4 / 408 to 0.35 / 0.36 | 13.4 / 143 to 0 | 52.6 / 593.3 to 6.31 / 7.91 |
+| batch_100 | 1.6k / 16k | 1.63 / 15.3 to 0 | 3.11 / 10.8 to 1.89 / 3.10 | 0.095 / 0.145 to 0.969 / 0.993 | 289 / 4048 to 3.4 / 3.6 | 13.1 / 142 to 0 | 398.5 / 4277 to 173.7 / 147.1 (see below) |
+| dryrun_batch_10 | 1.6k / 16k | 1.39 / 14.1 to 0.05 / 0.06 | n/a | 0.011 / 0.024 to 0.116 / 0.115 | 29.2 / 423 to 0.34 / 0.35 | 12.5 / 144 to 0 | 44.8 / 595.9 to 1.01 / 1.00 |
+| refused_batch_10 | 1.6k / 16k | 1.39 / 15.6 to 0.05 / 0.06 | n/a | 0.014 / 0.040 to 0.136 / 0.146 | 29.1 / 413 to 0.34 / 0.34 | 12.3 / 145 to 0 | 44.0 / 581.6 to 1.33 / 1.42 |
+
+`run.check_scoped` is under 0.001 ms in every cell (batch_100: 0.001). Dropped as designed: `sync_kind`, `run.apply`, `run.clone`, `rev.tree_rev`, `snapshot.tree_rev`, `run.plan`, `run.rollback` (now only on a refusal or a dry run, 0.05 ms), `store.run`. The `load_file.read` of a move rose from 0.07 to 0.36 ms and of a refused batch from 0.18 to 0.45 ms: the forced reread of the read set (table 3).
+
+### Table 3: `run.validate_reads` (Mac, microseconds of the span's inclusive time per write; "files" is `load_file.read` hits per write, the read-set size; worst is the largest single call of 30, the nearest to a p99)
+| Cell | files | 1.6k p50 (us) | 1.6k worst (us) | 16k p50 (us) | 16k worst (us) |
+|:--|--:|--:|--:|--:|--:|
+| replace | 1 | 75 | 114 | 67 | 85 |
+| comment | 1 | 60 | 118 | 60 | 84 |
+| batch_1 | 1 | 69 | 97 | 67 | 87 |
+| move_dir, rename_dir | 5 | 157, 161 | 264, 268 | 132, 131 | 183, 177 |
+| create | 8.5 | 226 | 376 | 223 | 342 |
+| batch_10, dryrun_batch_10 | 10 | 302, 288 | 506, 412 | 315, 284 | 516, 404 |
+| delete_subtree_10 | 16.5 | 398 | 697 | 387 | 653 |
+| move | 23 to 24 | 483 | 725 | 508 | 560 |
+| refused_batch_10 | 31 to 33 | 668 | 849 | 753 | 875 |
+| batch_100 | 100 | 2710 | 3070 | 2740 | 3361 |
+
+The p50 is the median over runs of a run's mean per call, the worst is the largest of 30 calls (3 runs of 10), so neither is a true percentile over many calls; both are flat in the campaign size (1.6k against 16k) and linear in the files read: about 27 us per file at batch of 100, a fixed 45 to 60 us for the three directory stats and the journal position. It is 2 to 5 % of a one-file write, 25 to 50 % of a move, a dry run or a refusal (which do nothing else), and under 2 % of a batch of 100.
+
+### Table 4: the cost of a stat of the same files, against a reread
+Python probe (`os.stat` and open-read-close of a random sample of the shipped master's record files, 30 repeats, warm; 1.6k and 16k masters agree), per file:
+| Host | stat | reread (open, read) | ratio | stat of 1000 files, p50 / p99 |
+|:--|--:|--:|--:|:--|
+| Mac (APFS) | 1.6 to 2.1 us | 15.5 to 19.4 us | 8 to 10 | 1.6 ms / 3.7 ms (1.6k), 2.1 ms / 5.1 ms (16k) |
+| dlb2 (ext4) | 1.0 to 1.1 us | 4.5 to 4.8 us | 4 to 4.6 | 1.1 ms / 1.2 ms |
+| bic-msi (NTFS, Falcon on) | 19 to 22 us | 94 to 99 us (n up to 100); 463 to 850 us at 1000 files | 5 | 21 ms / 34 ms (1.6k), 22 ms / 26 ms (16k) |
+
+Inside the engine, from the probe's own spans (`load_file.*` exclusive per file, cells create, move, batch, refused at 1.6k): Mac stat 2.0 us, read 15.2 us, digest 0.3 us; bic-msi stat 275 us, read 734 us, digest 1.5 us. Windows' engine figures are 10 to 14 times the Python ones: a first touch of a file under Falcon against the probe's warm repeats, so the engine's are the ones that apply. dlb2 was not run through the matrix (the brief asked for the stat cost only).
+
+What this decides for the `derived_views` gate: replacing the forced reread by a per-file stat would save, per file, about 13 us on the Mac, 3.5 us on dlb2 and 0.46 ms (engine) on bic-msi. That is 0.35 ms of a 1.9 ms move on the Mac (18 %), 0.6 ms of a 1.3 ms refused batch (45 %), 0.03 ms of a replace (2 %); on bic-msi 10 files of a create save about 4 ms of an 81 ms write (5 %), and a replace under 1 %. The Mac's cheap writes and the refusals are where it matters; Windows is dominated by its fixed cost (below).
+
+### Table 5: bic-msi, replace at 1.6k, ms per write (`baseline_v3/bicmsi` against now; the create cell, whose I/O spans are stable to 5 %, in the last column)
+| Span | before | now | change | create before to now |
+|:--|--:|--:|--:|--:|
+| `apply_plan.publish` | 18.41 | 22.85 | +24 % | 17.70 to 18.42 |
+| `run.publish_snapshot` | 16.33 | 18.49 | +13 % | 17.91 to 16.05 |
+| `apply_plan.intent` | 11.48 | 13.20 | +15 % | 10.53 to 10.06 |
+| `lock.acquire` | 7.56 | 11.51 | +52 % | 7.94 to 7.94 |
+| `run.apply` | 18.71 | 0.45 | gone | 19.01 to 0.17 |
+| `run.rollback` | 11.27 | gone | | 11.74 to gone |
+| `run.commit` | 6.99 | 2.46 | -65 % | 7.34 to 1.97 |
+| `snapshot.tree_rev` + `rev.tree_rev` | 5.50 | gone | | 5.97 to gone |
+| `run.plan` | 2.25 | 0.03 | | 2.31 to 0.02 |
+| `journal.append` (new) | | 9.12 | | 7.34 |
+| `run.apply_plan` exclusive (new) | 0.01 | 2.53 | | 2.44 |
+| `run.validate_reads` exclusive | 0.04 | 2.11 | | 1.81 |
+| `journal.catch_up` (new) | | 0.94 | | 0.64 |
+| `run.tick_wait` (new) | | 0.63 | | 0.70 |
+| **attributed total** | **105.9** | **91.2** | | 109.4 to 80.9 |
+| run median (runs.csv) | 108.2 | 87.2 | -19 % | 109.1 to 78.5 |
+
+Run medians of the other cells (before to now, ms): create 109.1 to 78.5, comment 58.3 to 49.1, batch_1 111.5 to 80.0, move_dir 105.7 to 75.8, rename_dir 106.6 to 79.6, move 101.5 to 95.6, dry-run batch 231.5 to 58.9, refused batch 237.6 to 47.5, batch_10 408.9 to 215.8, batch_100 3284 to 2129, delete_subtree_10 130.9 to 159.7. The last is a loaded cell: every span of it, `lock.acquire` included, ran 1.5 to 2 times its baseline, so it is not read. The replace cell's lock and intent increases are in the same noise band (create's are not).
+
+**Reading it.** The 15 to 30 ms bic-msi gained are the removed O(n) stages (`run.apply`, `run.rollback`, `run.commit`, the revision folds, `run.plan`); the I/O the gate names (publish, intent, lock) did not move for create and rose for replace, and this leaf added 7 to 9 ms of `journal.append`, 2 ms of `validate_reads`, 2.5 ms of unspanned work in `run.apply_plan`, 0.6 to 0.9 ms of `journal.catch_up` and 0.6 to 0.7 ms of tick wait. So the "fixed write cost owned here" is not reduced, and the file operations behind it were not touched.
+
+### Table 6: file operations per write on bic-msi (replace at 1.6k, durability process, counted from `CountingFs` over the run and, for the lock, from `lock.rs`, which calls `std::fs` and is not counted)
+| Phase | creates (dirs / files) | writes | flushes (calls, no-ops at tier process; `sync_dir` is a no-op on Windows at every tier) | renames / links | deletes | other |
+|:--|:--|--:|--:|:--|--:|:--|
+| intent (begin and complete) | 2 `create_dir_all` / 1 temp file | 1 | 1 `sync_file`, 3 `sync_dir` | 1 rename | 1 | 1 read (existence check) |
+| publish (two effects: a put and a create) | 4 `create_dir_all` / 2 temp files | 2 | 2 `sync_file`, 4 `sync_dir` | 1 rename, 1 hard link | 1 (the temp name after the link) | none |
+| lock (`acquire` and release) | 1 `create_dir` (exists), 1 `create_dir_all` / 1 lock-file open, 1 temp file for the holder record | 1 | 0 | 1 rename | 1 (holder record) | 1 `LockFileEx`, 1 `UnlockFileEx` |
+| the write in all | 6 `create_dir_all` | 3 `write_new` | 3 `sync_file`, 7 `sync_dir` | 2 rename, 1 `hard_link` | 2 `remove_file` | read 3 (5 before), `list_dir` 2, stat 14 (5 before) |
+
+The whole-write row is `CountingFs` and is identical to `baseline_v3/bicmsi` in every method except read (5 to 3) and stat (5 to 14: the three directory stats, the journal's stats, the tick wait's stats). The split by phase is from the code (`intent::begin/complete`, `apply_plan`, `Lock::acquire_as`) and adds up to those totals. Create: the same but read 10.5, stat 22.5. These counts are constant in the campaign (op_cost holds them); none was removed by this leaf. By contract: the intent is what lets recovery finish a batch of two or more effects; the temp file and rename make each file whole or absent; the hard link is how a create refuses to replace a name. The lock's holder record (about 4 of the lock's ~9 calls: directory, temp file, rename, delete) is advisory and best effort in the code (`let _ = atomic_replace`), so it is the one group no crash-safety contract asks for; whether to drop it is the coordinator's.
+
+### Table 7: the NTFS tick wait (bic-msi, `run.tick_wait`, option B)
+230 spans over 10 write paths (every write on Windows enters it; a dry run does not). Per call: p50 (median of run means) 0.70 ms, mean 0.87 ms, smallest 0.21 ms, largest 3.2 ms (the p99 of 230 calls is about 3.0 ms, from run maxima: 2.4 to 3.2 ms in the five cells with the largest). It is 0.7 to 1.2 % of a write, against a 170 ms hold line. How often it slept cannot be counted from the spans (no per-call counter): a call that does not sleep costs 0.2 to 0.55 ms (three stats on Windows), the mean is 0.87 ms and each sleep adds at least 1 ms, so it slept in at most about 35 % of writes, probably 15 to 30 %.
+
+### Findings for the coordinator (what did not drop, or broke)
+1. **`run.commit` is not O(touched).** Replace 0.13 ms at 1.6k to 1.32 ms at 16k, comment 0.03 to 0.19, batch_10 0.30 to 1.50, create 0.14 to 1.45: about a tenfold rise for a tenfold campaign, with the campaign and state visit counters of op_cost constant. It also grows on a replace and a comment, which move nothing in `EXPECTED_SHIFT`, so it is not only the sorted tables' memmove. Cause not found (no instrumentation inside `commit`); candidates are a copy of a campaign-sized table when a snapshot still shares it, and a walk the counters do not see. It is now the largest stage left at 16k (48 % of a replace).
+2. **bic-msi's fixed write cost is not lower** (table 5), and the file operations are unchanged (table 6). The leaf's gate ("report the change in the three spans") is a report, and the report says: no gain, and `journal.append` plus validation added 11 ms.
+3. **The harness signature rejects eight write cells.** `ceiling_for_reads` holds a write's `read` calls to the old path's: create 3 to 4, delete_subtree_10 13 to 14, move_dir and rename_dir 4 to 5 against 7, move 4 against 25 or 26, refused batch 12 against 32 to 34, on the first write. The forced reread of the read set (the deviation this report flags) is what reads more. `bench_cells`' model needs a new ceiling before the after-A matrix, or those cells yield no data. The harness worked as designed; no product change is implied.
+4. **`seams.py` fails on this probe**, `python3 -I seams.py --data <probe> --cells <probe grid> --host mac`: `check_names`, `check_units` and `check_take_shape` PASS; `check_calls` fails for the dry-run and refused cells (`load_file.stat` hits are 100 or 320 or 340 where `CountingFs` counts 130, 350 or 370: the three directory stats of `validate_reads` are an `Fs` call with no `load_file.stat` span, 3 per write); `check_stage_sites` fails on `snapshot.diagnostics_edit`, which is in `span_sites.rs` as a tuple rustfmt broke over four lines, which the check's line match does not see. The other failures (no window cell, no build-off path at two sizes, `check_today`, `check_data`, `check_analysis_runs`) come from running it on a probe grid that has none of the study's other cells; the baseline's seams runs used its full grid. Either the three stat calls get their own span or `check_calls` learns them; either is a change outside this leaf.
+5. **batch_100 `run.publish_snapshot` is 114 to 140 ms per write**, against 21 and 61 before, with the baseline's writes per run at 1 to 3 and now 10: each write adds 100 nodes whose warnings the publish decodes (`snapshot_layout4`'s cost), so a run of 10 averages over a larger campaign. Not this leaf's; not comparable with the baseline on writes per run.
+6. **Not read**: Windows delete_subtree_10 (loaded), and the Mac probe's `load_file.read` rise on move and refused (table 3 explains it).
+
+### Made and removed
+- Mac, in `/private/tmp/claude-501/s/543988991217/scratchpad/ew_probe/`: a target directory (release, profile on), two shipped masters cloned with `cp -c` (1.6k and 16k, history 10), the run copies the matrix made, the unmodified and the scratch-patched trees and binaries, the CSVs and logs. All deleted at the end; only tables are kept, here.
+- dlb2: `~/ew_statcost.py`, run and removed; nothing else.
+- bic-msi: `ew-src`, `ew-target`, `ew-run`, `ew-src.tgz`, the build and run scripts and logs, `rdm-bench-ew-on.exe`, `ew-statcost.py`, and the working copy `wp-home\work\n1600-h10-...` with its `.method` file; the two build launches that died with their ssh session left only the partial target, also removed. `wp-home\masters` (30 entries) and every `gen16k*` untouched (read for the stat probe only); free space back to 348.2 GB.
