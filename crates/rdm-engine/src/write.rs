@@ -849,14 +849,14 @@ impl Store {
             self.poisoned = !self.forget_journal() && after_failure;
         }
         let dirs = settled_dir_stats(&*fs, &self.root);
-        match self.journal.append(&files, dirs) {
-            Ok(()) => {
+        match self.journal.append_positioned(&files, dirs) {
+            Ok(position) => {
                 // A write made on a state that is exact holds its own records; a recovery's
                 // records are read back by the next validation.
                 if matches!(by, Appended::Written { .. }) {
-                    self.baseline = self.journal.position().map(|p| Baseline {
-                        seq: Some(p.seq),
-                        dirs: p.dir_stats,
+                    self.baseline = Some(Baseline {
+                        seq: Some(position.seq),
+                        dirs: position.dir_stats,
                     });
                 }
             }

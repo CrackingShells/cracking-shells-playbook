@@ -191,10 +191,24 @@ impl Journal {
         files: &[(&str, Option<FileStat>)],
         dir_stats: [Option<FileStat>; 3],
     ) -> io::Result<()> {
+        self.append_positioned(files, dir_stats).map(drop)
+    }
+
+    /// [`append`](Self::append), answering where the journal stands after it, as
+    /// [`position`](Self::position) would read it from the file: the writer holds the lock, so it
+    /// is the header it has just written, and the caller needs no second open and read of the
+    /// file for it.
+    ///
+    /// # Errors
+    /// As [`append`](Self::append).
+    pub(crate) fn append_positioned(
+        &self,
+        files: &[(&str, Option<FileStat>)],
+        dir_stats: [Option<FileStat>; 3],
+    ) -> io::Result<Position> {
         crate::span!(crate::span::IO, "journal.append");
-        let appended = self.write_records(files, &dir_stats);
-        match appended {
-            Ok(()) => Ok(()),
+        match self.write_records(files, &dir_stats) {
+            Ok(position) => Ok(position),
             Err(error) => {
                 if self.poison() {
                     Err(error)
@@ -219,7 +233,7 @@ impl Journal {
         &self,
         files: &[(&str, Option<FileStat>)],
         dir_stats: &[Option<FileStat>; 3],
-    ) -> io::Result<()> {
+    ) -> io::Result<Position> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -244,7 +258,13 @@ impl Journal {
             write_at(&file, record_offset(first % JOURNAL_CAP), chunk)?;
             done += bytes;
         }
-        write_at(&file, 0, &encode_header(last + count, dir_stats))
+        let header = encode_header(last + count, dir_stats);
+        write_at(&file, 0, &header)?;
+        let written = parse_header(&header).ok_or(io::ErrorKind::InvalidData)?;
+        Ok(Position {
+            seq: written.seq,
+            dir_stats: written.dir_stats,
+        })
     }
 }
 
@@ -288,7 +308,11 @@ struct Header {
 fn read_header(file: &File) -> Option<Header> {
     let mut buf = [0_u8; HEADER_LEN];
     read_at(file, 0, &mut buf).ok()?;
-    let mut at = Cursor(&buf);
+    parse_header(&buf)
+}
+
+fn parse_header(buf: &[u8]) -> Option<Header> {
+    let mut at = Cursor(buf);
     if at.take(8)? != MAGIC || at.u64()? != LAYOUT {
         return None;
     }
@@ -428,4 +452,29 @@ fn read_at(mut file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
 fn write_at(mut file: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(offset))?;
     file.write_all(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_position_an_append_answers_is_the_one_the_file_says() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(dir.path().join(".rdm")).expect("the .rdm directory");
+        let journal = Journal::open(dir.path());
+        let stat = |n: u32| FileStat {
+            identity: u64::from(n),
+            mtime: std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000 + u64::from(n), n),
+            size: u64::from(n),
+            ctime: Some((i64::from(n), 7)),
+        };
+        let dirs = [Some(stat(1)), None, Some(stat(3))];
+        let files = [("nodes/a.json", Some(stat(4))), ("_comments/b.json", None)];
+        for _ in 0..3 {
+            let answered = journal.append_positioned(&files, dirs).expect("appends");
+            let read = journal.position().expect("a journal that reads");
+            assert_eq!(answered, read);
+        }
+    }
 }
