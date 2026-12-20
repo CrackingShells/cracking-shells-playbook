@@ -1615,15 +1615,10 @@ impl Store {
                     "the new parent does not trace back to the root",
                 ));
             }
-            visit_n(VisitKind::State, self.state.campaign.children(parent).len());
-            if self.state.campaign.children(parent).iter().any(|c| {
-                *c != id
-                    && self
-                        .state
-                        .campaign
-                        .get(c)
-                        .is_some_and(|n| n.name() == &name)
-            }) {
+            // The index of `(parent, name)` groups, not a walk of the siblings: O(group).
+            let group = self.state.campaign.named(parent, &name);
+            visit_n(VisitKind::State, group.len());
+            if group.iter().any(|c| *c != id) {
                 return Err(node_fault(
                     &id,
                     Rule::NameCollision,
@@ -1826,11 +1821,9 @@ fn op_create(
                     "the parent does not trace back to the root",
                 ));
             }
-            visit_n(VisitKind::State, c.children(&parent).len());
-            if c.children(&parent)
-                .iter()
-                .any(|k| c.get(k).is_some_and(|n| n.name() == node.name()))
-            {
+            let group = c.named(&parent, node.name());
+            visit_n(VisitKind::State, group.len());
+            if !group.is_empty() {
                 return Err(node_fault(
                     &id,
                     Rule::NameCollision,

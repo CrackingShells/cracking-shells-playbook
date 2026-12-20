@@ -1193,6 +1193,52 @@ fn a_scan_that_stops_at_its_hit_is_seen_from_the_back_and_not_from_the_front() {
     );
 }
 
+/// Bug caught: the name check of a create and of a move walked every sibling of the parent to
+/// compare names (`write.rs`), so a refusal in a wide directory cost the directory. It asks the
+/// `(parent, name)` index now, whose group is the nodes that already carry the name. The padding
+/// of the large campaign is one directory of 16 000 leaves, the first of them named `p0`; a create
+/// and a move take that name and are refused at the check, before anything reads the siblings, so
+/// what they count is the check and not the placement or the validation.
+#[test]
+fn a_name_collision_in_a_wide_directory_costs_the_group_and_not_the_siblings() {
+    let refused = |e: &StoreError| {
+        matches!(
+            e,
+            StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            }
+        )
+    };
+    let mut counts = Vec::new();
+    for n in [SMALL, LARGE] {
+        let mut b = bench(n);
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        std::thread::sleep(RACY_WAIT);
+        b.settle();
+        let created = b.measure(|st| {
+            let op = create_op(leaf_n(FRONT.fresh, "p0", PAD, "W"), None);
+            assert!(refused(&st.create(note(op)).unwrap_err()));
+        });
+        let moved = b.measure(|st| {
+            let op = relocate(st, FRONT.leaf, Some(PAD), Some("p0"));
+            assert!(refused(&st.move_node(note(op)).unwrap_err()));
+        });
+        counts.push([created.visits, moved.visits]);
+    }
+    for (what, (small, large)) in ["create", "move"]
+        .into_iter()
+        .zip(counts[0].iter().zip(&counts[1]))
+    {
+        assert_eq!(
+            (small.campaign, small.state),
+            (large.campaign, large.state),
+            "a refused {what} in a wide directory walks the directory"
+        );
+    }
+}
+
 /// The sources of the crates the engine's counters live in, outside the watcher, which owns the
 /// one thread the engine starts.
 fn product_sources() -> Vec<PathBuf> {
