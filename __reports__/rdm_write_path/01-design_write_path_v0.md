@@ -444,6 +444,7 @@ rdm-write-path/
 | 2026-12-20 | `engine_write` | a failed journal append marks the store poisoned; its next successful append forgets the journal first, so every other holder takes a `Gap` | verification: a healed append made the header match the disk and another holder created a duplicate name | coordinator |
 | 2026-12-20 | `engine_write` | `lock/observe.rs` counters move to the handle | process-global counters made two `lock-trace` guards fail 6 runs in 10 | coordinator |
 | 2026-12-20 | `engine_write` (open) | the read set rereads every sibling of a placed node, O(k) under the lock in directory width; kept exact as designed, priced per OS with the real fan-out distribution for Eliott | the wide-directory rows (k = n) reread 16k files per create; R01 §3.3's exactness against an in-place outside edit with no notification needs each sibling's content | coordinator → Eliott |
+| 2026-12-20 | `engine_write` | the open sibling-reread row closes: the read set is validated by draining the handle's watcher under the lock and rereading only the files it names, O(changes) at any width; on macOS the marker barrier runs on that watcher before the lock, woken by a condition variable; `watch/` joins `engine_write`'s globs | the flat store bounds no parent's children, so any O(k) reread is unbounded under the lock; probe `05-findings_macos_delivery_barrier_v0.md`: marker 0 misses in 7 751, p50 11 to 13 ms, p99 12 to 18 ms, off the lock; FlushSync missed every trial | coordinator (E5's macOS node check stays until Eliott rules) |
 
 ## Evidence
 

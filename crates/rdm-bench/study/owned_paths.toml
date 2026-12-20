@@ -249,6 +249,10 @@ globs = [
     "crates/rdm-engine/tests/cache.rs",
     "crates/rdm-bench/src/cells/mod.rs",
     "crates/rdm-bench/study/seams.py",
+    # Coordinator ruling 2026-12-20, after the macOS delivery-barrier probe (report 05): the read set
+    # is validated by draining the watcher, and macOS runs the marker barrier before the lock.
+    "crates/rdm-engine/src/watch/**",
+    "__design__/rdm/store.md",
     "__reports__/rdm_write_path/leaves/engine_write/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]

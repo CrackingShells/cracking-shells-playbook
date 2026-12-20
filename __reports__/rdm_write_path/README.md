@@ -33,6 +33,10 @@ with one PR to `main` when phase B is done.
   and (D) a hybrid, per OS, and what a miss causes: a `name_collision` diagnostic, not corruption. Its recommendation
   (B) is withdrawn (correction at the top): the fan-out data come from legacy trees the flat, id-addressed store
   replaced, so k is unbounded, and the Windows prices measure the flat layout's large-directory cost.
+- [05-findings_macos_delivery_barrier_v0.md](05-findings_macos_delivery_barrier_v0.md) (2026-12-20): the probe of an exact
+  "delivered" barrier on macOS, and the coordinator's ruling. A write validates its read set by draining its
+  watcher under the lock, so it costs O(changes) at any width. On macOS the marker barrier runs before the lock:
+  0 misses in 7 751 trials, 11 to 13 ms of latency and none of hold. Raw data in `data/macos_barrier/`.
 
 ## Status
 
