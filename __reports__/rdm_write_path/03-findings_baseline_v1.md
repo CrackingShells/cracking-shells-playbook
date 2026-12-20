@@ -28,16 +28,15 @@ Names of the contracts of design 01, used below: cost slope against size (C1, li
 - **Windows at 1600 nodes (v3, measured under the same conditions as the baseline) differs:** publish, intent, lock and snapshot publication are 63.5 of 108.8 ms (58 %: `apply_plan.publish` 18.4, `run.publish_snapshot` 17.8, `apply_plan.intent` 11.5, `lock.acquire` 8.5 ms); apply and clone-and-write-through are 17 % each. No level 4 to 6 leaf removes this fixed cost, so on Windows phase A's gain shrinks with the campaign.
 - **macOS:** revalidation is 58 to 63 % of a write (145 ms lab, 248 ms hosted). The Mac's "unattributed ~140 ms" is `sync_kind`, the `list_dir` and `stat` of the whole campaign (16 005 stats per write): design 01's inference was right. **63 % is an upper bound on what `change_journal` plus `engine_write` (no more `refresh_for_write`) can remove from one write on the Mac.** The per-write stack says nothing about the journal's concurrency role, which probe P1 measures.
 - **Refusal and dry run today (16000 nodes, profile-off):** the ratio against an accepted batch of 10 is 0.84 to 1.01 at history 10 (0.84 to 1.14 over both histories). A refused batch is already 10 to 16 % cheaper on dlb2 (0.898), CI Linux (0.839) and CI macOS (0.876), 7 % on Windows (0.926) and 3 % on the Mac (0.971). C2b starts near its margin and is a guard for what `engine_write` must keep.
-- **n: today's floor, every-row power at least 0.8, at the stated true values.** The earlier per-row sizing (Mac 6, dlb2 17, Windows 4) is withdrawn: it understated n by 2 to 3 times for the ratio contracts.
+- **n: today's floor, every-row power at least 0.8, each row at its own size's spread (upper 95 % limit, UCL).** The earlier per-row sizing (Mac 6, dlb2 17, Windows 4) is withdrawn, and so is the first every-row table of this report: it used one pooled spread per host, but the noise falls steeply with size (Mac 0.126 at 160 nodes, 0.019 at 16000; Windows 0.71 and 0.146), and the small sizes decide every-row power. Floors in runs per cell, at true cost slope 0 or 0.05, batch slope 0.8, refusal and history ratios 1.0 (point-sd floor in brackets):
 
-  | Host (spread) | C1 cost slope (true slope 0 / 0.05) | C2a batch slope | C2b refusal ratio (true 1.0), rows from 1.6k / all | C6b history equivalence (true 1.0) | Floor n | Battery on today's engine | Cap |
-  |---|---|---|---|---|---|---|---|
-  | Mac (0.0612) | 4 / 4 | 4 | 12 / 17 | 12 | 12 (rows from 1.6k) or 17 (all sizes) | 1 h 23 or 1 h 58 | 1 h |
-  | dlb2 (0.0979) | 4 / 6 | 4 | 32 / 32 | 24 | 32 | 1 h 42 | 1 h |
-  | Windows, 16000-node spread (0.1459) | 6 / 12 | 4 | not reached at 32 (0.21 / 0.09) | not reached at 32 (0.52) | slopes: 12; ratio contracts: above 32 | 17 h 50 at n=12 | 7 h 30 |
-  | Windows, pooled spread (0.468) | 24 / above 32 | 8 | not reached | not reached | slopes: above 32 | | 7 h 30 |
+  | Host | rows from 1.6k up | all sizes (160 to 16000) | what sets the all-sizes floor | battery on today's engine (cap) |
+  |---|---|---|---|---|
+  | Mac | 6 (6) | about 34 (0.78 at 32, 0.95 at 48) (24) | refusal ratio (C2b) at 160 and 500 nodes | 6: 42 m; 48: 5 h 35 (1 h) |
+  | dlb2 | 32 (24) | about 55 (0.70 at 48, 0.87 at 64) (above 32) | refusal ratio at 160 to 1600 nodes; history ratio (C6b) 32 (24) | 32: 1 h 42; 64: 3 h 23 (1 h) |
+  | Windows | batch slope (C2a) 12 (12); cost slope (C1) 32 for slope 0, above 64 for slope 0.05 | batch slope 24 (12); ratios not reached at 64 | spread 0.5 to 0.74 at 160 to 1600 nodes | model 17 h 50 at n=12, 47 h 14 at 32 (7 h 30) |
 
-  The battery cost is `budget.py`'s price (probe 3 runs, `--window-s 35`) of today's engine. Every floor is over its cap on today's write cost, and phase A makes a write far cheaper, so today's price is not the binding one; each `after_a` pilot re-prices it. At a true ratio of 1.05 (not 1.0) the ratio contracts reach 0.5 on the Mac only at n=32 and 0.0 on dlb2 and Windows: C2b and C6b are only judgeable if phase A leaves the refusal and history ratios at about 1.0 or below.
+  Reading: the rows from 1.6k up are cheap on the Mac (6) and reachable on dlb2 (32, over its 1 h cap on today's engine); every Windows ratio contract is out of reach at 64 runs (0.00 to 0.01) on today's noise, and its slopes need 32 or more. At a true ratio of 1.05 instead of 1.0 only the Mac's rows from 1.6k are judgeable (C2b 24 at the UCL, 12 at the point sd) and its C6b (history equivalence) at 6; on dlb2 C2b stays at 0.03 (all rows) and 0.28 (rows from 1.6k) at n=64 and C6b reaches 0.71, so C2b and C6b on dlb2 are judgeable only if phase A leaves the ratios at 1.0 or below. The battery cost is `budget.py`'s price (probe 3 runs, `--window-s 35`) of today's engine; phase A makes a write far cheaper, so today's price is not the binding one, and each `after_a` pilot re-prices it. n=48 and n=64 are extrapolated linearly from `budget.py`'s n=3 and 4 prices (6 m 59 per run on the Mac, 3 m 10 on dlb2).
 - **Verdicts today ("before" column):** cost slope against size: evidence against on all 16 rows of every host. Batch slope: support on all rows except 2 of 10 on dlb2 and 1 of 10 on CI Linux (against) and 1 on CI Linux (inconclusive). Refusal ratio: support on all 20 rows on Mac and dlb2, inconclusive on 5 (Windows), 5 (CI Linux) and 6 (CI macOS) of 20. The history equivalence has no rows yet (needs `project_outline`, which needs GraphView).
 - The Windows baseline is complete (run version 3, `baseline_v3/bicmsi`, harness `7cc8a78f87bb`, 399 kept rows, all signatures OK, n = 3). Its profile-on stage grid is at 1600 nodes; the 16000-node split is `windows_profile`'s.
 
@@ -142,7 +141,15 @@ The line of the cost slope is 0.1; every Mac, Linux and macOS cell is near 1. Wi
 
 **The Windows tail is unexplained.** 13 of 120 cells have one run above 1.5 times the cell median (5 at 1600 nodes, 3 at 5000, 3 at 16000, 2 at 160); 3 of the 24 cells at 16000 nodes contain one. The cpu busy percentage is the same in the 13 tail runs and the 347 other runs (median 7.8 against 7.9 %, mean 8.3 against 8.2 %), so host load as recorded does not explain it; 5 of the 13 tail runs fall in the first 40 runs of the session, which is an observation and not a tested cause. `write_replace_process` at 16000 nodes: 641, 647, 648 ms (CV 0.5 %).
 
-Pooled spread used for sizing (upper 95 % limit of the sd of the log per-run median, over write cells): Mac 0.0612 (0.0193 from 16000-node cells alone, 0.0951 from 500 nodes and under), dlb2 0.0979, CI Linux 0.1875, CI macOS 0.1922, Windows 0.468 (0.146 from 16000-node cells alone, 0.496 from 1600, 0.684 from 500 nodes and under), replacing the read path's placeholders (0.2301, 0.356, 0.9457).
+Spread used for sizing, per size (upper 95 % limit of the pooled sd of the log per-run median over the host's 12 write cells at two histories, 24 cells and 48 df per size; the point sd is in `truth_every_row.csv`):
+
+| Host | 160 | 500 | 1600 | 5000 | 16000 | pooled over sizes |
+|---|---|---|---|---|---|---|
+| Mac | 0.126 | 0.067 | 0.026 | 0.043 | 0.019 | 0.0612 |
+| dlb2 | 0.161 | 0.086 | 0.059 | 0.080 | 0.127 | 0.0979 |
+| Windows | 0.708 | 0.741 | 0.496 | 0.198 | 0.146 | 0.468 |
+
+CI Linux 0.1875 and CI macOS 0.1922 are pooled only (hosted runners, run as they are). These replace the read path's placeholders (0.2301, 0.356, 0.9457). The pooled number hides the spread's fall with size, which sets n for every contract that carries rows at 160 and 500 nodes.
 
 ### Concurrency v2, `conc_procs_p30_w4` (4 writers, 26 readers, 30 writes/s offered, profile-off, 3 runs)
 
@@ -160,7 +167,7 @@ Hosted macOS cannot run `conc_procs_p30_w4` at 16000 nodes: four handles of abou
 
 ### n per cell, per-row sizing (`rdm_analysis.sizing`, 80 % power per row, one-sided 5 %)
 
-This is the per-row view the tool gives; it understates n for a contract with several rows, and the floor of the headline is the every-row view below. The 10 % rule (a half-width under 10 % of the margin) gives hundreds of runs for the ratio contracts and is not usable. Groups are (contract, expected true value, history, size set); numbers are the largest n among them (median in brackets).
+This is the per-row view the tool gives, at one pooled spread per host (it reads one spread per group, so it also hides the fall with size; a per-size spread is a function to lift into `sizing` after `concurrency_probe` merges). It understates n for a contract with several rows, and the floor of the headline is the every-row view below. The 10 % rule (a half-width under 10 % of the margin) gives hundreds of runs for the ratio contracts and is not usable. Groups are (contract, expected true value, history, size set); numbers are the largest n among them (median in brackets).
 
 | Contract, assumption | Mac | dlb2 | Windows | CI Linux | CI macOS |
 |---|---|---|---|---|---|
@@ -186,61 +193,68 @@ Sensitivity curve, cost slope against size: half-width of the 90 % slope interva
 
 Under a 1.5 times larger spread the Mac at n=8 detects 0.019 and dlb2 at n=32 detects 0.025. Windows cannot resolve the line of 0.1 at any n to 32 on its worst spread.
 
-### Every-row power by simulation: the verdict's power (`truth_every_row.csv`)
+### Every-row power by simulation: the verdict's power (`truth_every_row.csv`, generator `every_row_power.py`)
 
-Method: the known-truth simulation of `rdm_analysis.truth` (planted lognormal noise at the host's spread, the battery's bootstrap 2000 draws, 200 simulations per cell; each simulation carries three independent host copies, so 600 verdicts per cell), on the real grid: 5 sizes, 2 histories, 8 cost-slope cells for the slope rows. Planted truths: cost slope against size 0 (first column) or 0.05; batch slope 0.8; refusal ratio 1.0 or 1.05; history equivalence ratio 1.0 or 1.05. "all" is every row of the contract (C2a 10 rows, C2b 20 rows, C6b 2 rows); "from 1.6k" keeps the rows at 1600 nodes and up (C2a 6, C2b 12). The simulated grid has 6 cost-slope rows per host (3 paths); the real grid has 16, so the C1 columns are the per-row rate raised to the 16th power (assuming independent rows, which the simulation draws). The history equivalence rows are the 2 of `project_outline`, which cannot be measured until GraphView exists. Entries are the share of simulated verdicts in which every row supports.
+Method: the known-truth simulation, with each size at its own spread. `every_row_power.py` calls `simulate._simulate` once per size with that size's spread (the UCL of the 24 cells at that size, or the point sd), concatenates the sizes into one dataset, loads it and runs `battery.judge_write_path` (bootstrap 2000 draws). The noise is Student-t (4 degrees of freedom) at that spread. The grid is the real one: 5 sizes, 2 histories, 3 cost-slope paths, the batch of 1 / 100, refusal and dry-run cells at every size, `project_outline` at 1600 and 16000 for the history equivalence. 300 simulations per cell, each with three host copies at the same spreads, so 900 verdicts per cell. Planted truths: cost slope 0 or 0.05; batch slope 0.8; refusal and history ratios 1.0 or 1.05. "all" is every row of the contract (C2a 10 rows, C2b 20, C6b 2); "from 1.6k" keeps the rows at 1600 nodes and up (C2a 6, C2b 12; C6b has only those two rows). Entries are the share of simulated verdicts in which every row supports. The simulated grid has 6 cost-slope rows per host and the real one 16, so the C1 columns (marked *) are the per-row rate raised to the 16th power (independent rows); the direct 6-row value is in the CSV.
 
-Mac (spread 0.0612):
+Monte Carlo error: for 900 verdicts the standard error is at most 0.017 (at 0.5; 0.010 at 0.8 and 0.2, smaller near 0 and 1), so a floor read off the 0.8 line is good to one step of the n grid; the C1 columns amplify the per-row error and are good to about 0.03. Values are shown to two decimals; do not read the second as signal where the standard error is above 0.01. Wilson bounds of every cell are in the CSV.
 
-| n | C1 slope 0 | C1 slope 0.05 | C2a 0.8 all | C2a 0.8 from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
+Mac, upper-limit spread (UCL) per size:
+
+| n | C1 slope 0* | C1 slope 0.05* | C2a all | C2a from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 4 | 1.00 | 0.90 | 1.00 | 1.00 | 0.00 | 0.03 | 0.00 | 0.00 | 0.21 | 0.06 |
-| 6 | 1.00 | 0.98 | 1.00 | 1.00 | 0.04 | 0.15 | 0.00 | 0.00 | 0.44 | 0.09 |
-| 8 | 1.00 | 1.00 | 1.00 | 1.00 | 0.24 | 0.41 | 0.00 | 0.00 | 0.72 | 0.20 |
-| 12 | 1.00 | 1.00 | 1.00 | 1.00 | 0.71 | 0.80 | 0.00 | 0.01 | 0.92 | 0.36 |
-| 17 | 1.00 | 1.00 | 1.00 | 1.00 | 0.94 | 0.96 | 0.00 | 0.05 | 0.98 | 0.51 |
-| 24 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.08 | 0.22 | 1.00 | 0.72 |
-| 32 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.30 | 0.50 | 1.00 | 0.88 |
+| 6 | 0.99 | 0.85 | 1.00 | 1.00 | 0.01 | 0.84 | 0.00 | 0.09 | 0.99 | 0.88 |
+| 8 | 1.00 | 0.99 | 1.00 | 1.00 | 0.05 | 0.97 | 0.00 | 0.27 | 1.00 | 0.96 |
+| 12 | 1.00 | 1.00 | 1.00 | 1.00 | 0.16 | 1.00 | 0.00 | 0.62 | 1.00 | 1.00 |
+| 17 | 1.00 | 1.00 | 1.00 | 1.00 | 0.31 | 1.00 | 0.01 | 0.78 | 1.00 | 1.00 |
+| 24 | 1.00 | 1.00 | 1.00 | 1.00 | 0.60 | 1.00 | 0.03 | 0.96 | 1.00 | 1.00 |
+| 32 | 1.00 | 1.00 | 1.00 | 1.00 | 0.78 | 1.00 | 0.06 | 1.00 | 1.00 | 1.00 |
+| 48 | 1.00 | 1.00 | 1.00 | 1.00 | 0.95 | 1.00 | 0.17 | 1.00 | 1.00 | 1.00 |
 
-dlb2 (spread 0.0979):
+dlb2, upper-limit spread (UCL) per size:
 
-| n | C1 slope 0 | C1 slope 0.05 | C2a 0.8 all | C2a 0.8 from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
+| n | C1 slope 0* | C1 slope 0.05* | C2a all | C2a from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 4 | 0.95 | 0.36 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.02 | 0.01 |
-| 6 | 0.99 | 0.81 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.02 | 0.01 |
-| 8 | 1.00 | 0.98 | 1.00 | 1.00 | 0.00 | 0.01 | 0.00 | 0.00 | 0.11 | 0.03 |
-| 12 | 1.00 | 1.00 | 1.00 | 1.00 | 0.02 | 0.09 | 0.00 | 0.00 | 0.33 | 0.08 |
-| 17 | 1.00 | 1.00 | 1.00 | 1.00 | 0.12 | 0.31 | 0.00 | 0.00 | 0.60 | 0.14 |
-| 24 | 1.00 | 1.00 | 1.00 | 1.00 | 0.56 | 0.67 | 0.00 | 0.00 | 0.89 | 0.25 |
-| 32 | 1.00 | 1.00 | 1.00 | 1.00 | 0.83 | 0.89 | 0.00 | 0.01 | 0.97 | 0.37 |
+| 8 | 1.00 | 0.68 | 1.00 | 1.00 | 0.00 | 0.03 | 0.00 | 0.00 | 0.11 | 0.03 |
+| 12 | 1.00 | 0.98 | 1.00 | 1.00 | 0.00 | 0.13 | 0.00 | 0.00 | 0.26 | 0.10 |
+| 17 | 1.00 | 1.00 | 1.00 | 1.00 | 0.02 | 0.29 | 0.00 | 0.00 | 0.43 | 0.16 |
+| 24 | 1.00 | 1.00 | 1.00 | 1.00 | 0.16 | 0.61 | 0.00 | 0.00 | 0.72 | 0.31 |
+| 32 | 1.00 | 1.00 | 1.00 | 1.00 | 0.39 | 0.82 | 0.00 | 0.03 | 0.87 | 0.42 |
+| 48 | 1.00 | 1.00 | 1.00 | 1.00 | 0.70 | 0.95 | 0.00 | 0.13 | 0.97 | 0.61 |
+| 64 | 1.00 | 1.00 | 1.00 | 1.00 | 0.87 | 0.99 | 0.03 | 0.28 | 1.00 | 0.71 |
 
-Windows at the 16000-node spread (0.1459, the typical quiet cell):
+Windows, upper-limit spread (UCL) per size:
 
-| n | C1 slope 0 | C1 slope 0.05 | C2a 0.8 all | C2a 0.8 from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
+| n | C1 slope 0* | C1 slope 0.05* | C2a all | C2a from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 4 | 0.79 | 0.02 | 0.99 | 0.99 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 6 | 0.97 | 0.15 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 8 | 1.00 | 0.54 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 12 | 1.00 | 0.96 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.01 | 0.02 |
-| 17 | 1.00 | 0.99 | 1.00 | 1.00 | 0.00 | 0.01 | 0.00 | 0.00 | 0.08 | 0.03 |
-| 24 | 1.00 | 1.00 | 1.00 | 1.00 | 0.02 | 0.06 | 0.00 | 0.00 | 0.30 | 0.09 |
-| 32 | 1.00 | 1.00 | 1.00 | 1.00 | 0.09 | 0.21 | 0.00 | 0.00 | 0.52 | 0.15 |
+| 12 | 0.03 | 0.00 | 0.76 | 0.99 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 24 | 0.63 | 0.00 | 0.99 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 32 | 0.90 | 0.00 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 48 | 1.00 | 0.04 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 64 | 0.99 | 0.20 | 1.00 | 1.00 | 0.00 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 |
 
-Windows at the pooled spread (0.468, tail included):
+Floors for every host, at the UCL spread and at the point sd (the range a reader should hold; ">N" means not reached at the largest n tried: Mac 48, dlb2 64, Windows 64 at the UCL, 24 / 32 / 48 at the point sd):
 
-| n | C1 slope 0 | C1 slope 0.05 | C2a 0.8 all | C2a 0.8 from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
+| Floor n (first tested n with power 0.8 or more) | C1 slope 0* | C1 slope 0.05* | C2a all | C2a from 1.6k | C2b 1.0 all | C2b 1.0 from 1.6k | C2b 1.05 all | C2b 1.05 from 1.6k | C6b 1.0 | C6b 1.05 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 4 | 0.00 | 0.00 | 0.17 | 0.35 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 6 | 0.00 | 0.00 | 0.45 | 0.61 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 8 | 0.00 | 0.00 | 0.80 | 0.89 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 12 | 0.09 | 0.00 | 0.98 | 0.99 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 17 | 0.36 | 0.00 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 24 | 0.86 | 0.00 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| 32 | 0.99 | 0.01 | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Mac, UCL | 6 | 6 | 6 | 6 | 48 | 6 | >48 | 24 | 6 | 6 |
+| Mac, point sd | 6 | 6 | 6 | 6 | 24 | 6 | >24 | 12 | 6 | 6 |
+| dlb2, UCL | 8 | 12 | 8 | 8 | 64 | 32 | >64 | >64 | 32 | >64 |
+| dlb2, point sd | 8 | 8 | 8 | 8 | >32 | 24 | >32 | >32 | 24 | >32 |
+| Windows, UCL | 32 | >64 | 24 | 12 | >64 | >64 | >64 | >64 | >64 | >64 |
+| Windows, point sd | 24 | >48 | 12 | 12 | >48 | >48 | >48 | >48 | >48 | >48 |
 
-Reading: the cost and batch slopes need 4 to 12 runs on the quiet hosts; the two ratio contracts need 12 (Mac) to 32 (dlb2) runs at a true ratio of 1.0, and nothing tried at 1.05 reaches 0.8 except C6b on the Mac at n=32 (0.88). The previous per-row figures (for example Mac n=6 with 0.806 on the refusal ratio) are per-row power: the every-row power at n=6 is 0.15 for rows from 1.6k and 0.04 for all rows.
+Reading:
+- **The small sizes decide.** On the Mac the refusal ratio over all rows needs about 34 runs (0.78 at 32, 0.95 at 48); over the rows from 1.6k up it needs 6, because the spread at 160 and 500 nodes (0.126, 0.067) is five to seven times the spread at 16000 (0.019). On dlb2 the same contrast is about 55 against 32, on Windows 0.00 against 0.01 at 64.
+- **Every contract except the refusal ratio is cheap on the quiet hosts:** the Mac clears cost slope, batch slope and history equivalence at 6 runs, and dlb2 clears them at 8 (cost slope 0.05: 12; history equivalence: 32).
+- **Windows carries only the slopes**, and only at 32 or more (cost slope at true 0), 12 to 24 (batch slope). Its ratio contracts and its cost slope at true 0.05 (0.20 at n=64) are out of reach on today's noise.
+- The previous per-row figures and the first every-row table understated the floors: Mac C2b over all rows is about 34 and not 17 (that table used one pooled spread of 0.0612), dlb2 about 55 and not 32, and Windows' "slopes at 12" was unsupported (cost slope every-row power 0.03 at n=12).
 
-False pass (same runs, planted on the lines: slope 0.1, batch 1.0, ratios 1.10): the per-row false-pass rate is at most 0.05 at every n from 6 up, for every host and contract (`truth_every_row.csv`, Wilson bounds in the file). At n=4 the bootstrap is slightly anti-conservative: 16 of the 28 per-row rates at n=4 read 0.051 to 0.057 (Wilson upper bound up to 0.068), so n=4 is not a floor for a verdict. The every-row false pass (the share of simulated datasets in which every row of a contract supports while the truth is on the line) is at most 0.019 as a Wilson upper bound over all 196 cells, far under 0.05, because it needs every row to pass at once.
+False pass (same runs, planted on the lines: cost slope 0.1, batch slope 1.0, ratios 1.10; UCL spreads, 36 cells at n of 6 or more): the per-row false-pass rate is at most 0.046 (Windows cost slope, n=64), with Wilson 95 % upper bounds up to 0.053. The per-row bound is the informative one: it must stay near 0.05, and it does. The every-row false pass (every row of a contract supports while the truth is on the line) is at most 0.002, Wilson upper bound 0.008, because it needs every row to pass at once. The earlier 5 % runs at n=4 (not repeated here) read 0.051 to 0.057 per row, so n=4 is no floor.
+
+What this means for the `after_a` pilots: today the small sizes dominate every-row cost, on Windows overwhelmingly. A row set from 1.6k up is the cheap option (Mac 6 against about 34, dlb2 32 against about 55), but it is a change to the contracts' scope: the coordinator decides it at the pilot, with the numbers, and this report does not adopt it. Windows' spread at 160 to 1600 nodes (0.5 to 0.74) is the obstacle to any Windows all-row verdict on the ratio contracts. The pilot on the phase A engine remeasures each size's spread, since phase A changes the cost and perhaps the noise of the small sizes most.
+
+To lift into `sizing` after `concurrency_probe` merges (kept in `every_row_power.py` for now): `size_spreads` (a pooled sd and UCL per host and size) and `simulate_per_size` (one dataset whose sizes carry different spreads).
 
 ### Runtime of the profile-off battery per n and host (`budget.py --emit-grid /dev/null --grid write_path --battery-runs N --probe-runs 3 --window-s 35`)
 
@@ -254,7 +268,7 @@ False pass (same runs, planted on the lines: slope 0.1, batch 1.0, ratios 1.10):
 
 ### Known-truth rerun with the baseline's spreads, per row (500 simulations, bootstrap 10 000, `rdm_analysis.truth --write-path`)
 
-The earlier per-row table, kept for continuity with `analysis_truth`. False-pass rate on the line (nominal at most 0.05) and per-row power when the truth is well inside the line (cost slope 0, batch slope 0.5, ratios 1.0).
+The earlier per-row table at one pooled spread per host, kept for continuity with `analysis_truth` (per-row power overstates a verdict's power: see above). False-pass rate on the line (nominal at most 0.05) and per-row power when the truth is well inside the line (cost slope 0, batch slope 0.5, ratios 1.0).
 
 | Spread (host), runs | False pass: C1 / C2a / C2b / C6b | Power per row: C1 / C2b / C6b |
 |---|---|---|
@@ -297,19 +311,20 @@ type: three dot-and-interval panels (cost slope, batch slope, refusal ratio) per
 ## Contradictions & Surprises
 
 - The Windows 16000-node stage split and the Windows run are not the same measurement: `windows_profile`'s profile-on runs read 665, 905 and 923 ms for the replace; baseline v3 profile-off reads 641 to 648 ms. The 16000-node split is flagged; the 1600-node split is v3.
-- The per-row sizing the first version of this report used understated n by 2 to 3 times for the ratio contracts: Mac 6 and dlb2 17 give every-row power 0.15 and 0.12 on the refusal ratio.
+- Two earlier versions of n here were too low: the per-row sizing (Mac 6, dlb2 17) understated the ratio contracts by 2 to 3 times, and the first every-row table, which used one pooled spread per host, understated the all-row floors again (Mac 17 against about 34, dlb2 32 against about 55) and called Windows' slopes reachable at 12.
 - The leaf texts for the baseline runs give a coverage and a seams gate that cannot pass as worded: the default coverage grid is the read path's cell list, and the seams data mode is a read-path check; `baseline_close`'s corrected commands pass.
 - The model over-projects the hosted Linux runner (0.52 to 0.69) and the Windows v3 run (0.52 to 0.54), and under-projects hosted macOS (1.08 to 2.11). The dispatch prints no projection, so that gate is "not met as worded".
 
 ## Steering Questions
 
-- [now] The method for n (for the coordinator to agree on Eliott's delegation): size n at each `after_a` pilot on the phase A engine so that the every-row power of every contract the host carries is at least 0.8, at the stated true values (cost slope 0 and 0.05, batch slope 0.8, refusal and history ratios 1.0), within the host's cap; carry only the contracts that clear 0.8 within the cap and report the rest as inconclusive by design. Today's floors are Mac 12 (rows from 1.6k) or 17 (all sizes), dlb2 32, Windows 12 for the slopes only.
-- [next run] Which true value does phase A plant for the refusal and history ratios? At 1.05 nothing is judgeable below n=32 on any host; at 1.0 the Mac needs 12 and dlb2 32. A refusal early-out (refused 10 to 16 % cheaper already on three hosts) moves the truth below 1.0 and cuts n.
-- [next run] The Windows tail (13 of 120 cells, one slow run, cpu busy the same): find its cause (the first 40 runs hold 5 of the 13) before n is sized, because it sets Windows' spread, 0.468 against 0.146, and with it whether Windows carries any contract beyond the batch slope.
+- [now] The method for n (for the coordinator to agree on Eliott's delegation): size n at each `after_a` pilot on the phase A engine so that the every-row power of every contract the host carries is at least 0.8, each row at its own size's spread (UCL), at the stated true values (cost slope 0 and 0.05, batch slope 0.8, refusal and history ratios 1.0), within the host's cap; carry only the contracts that clear 0.8 within the cap and report the rest as inconclusive by design. Today's floors, rows from 1.6k up and all sizes: Mac 6 and about 34, dlb2 32 and about 55, Windows slopes only (batch slope 12 to 24, cost slope 32 or more).
+- [now] Row-set scope: do the ratio contracts (C2b, C6b) carry the rows below 1.6k? It halves n on the Mac and dlb2 and is the only way a Windows ratio verdict could exist, but it is a change to the contracts' scope: the coordinator decides at the pilot with the pilot's per-size spreads, not here.
+- [next run] Which true value does phase A plant for the refusal and history ratios? At 1.05 only the Mac's rows from 1.6k are judgeable (24); at 1.0 the Mac needs 6 and dlb2 32 on those rows. A refusal early-out (refused 10 to 16 % cheaper already on three hosts) moves the truth below 1.0 and cuts n.
+- [next run] The Windows tail (13 of 120 cells, one slow run, cpu busy the same): find its cause (the first 40 runs hold 5 of the 13) before n is sized, because it sets Windows' spread at 160 to 1600 nodes (0.5 to 0.74 against 0.146 at 16000), and with it whether Windows carries any contract beyond the batch slope.
 - [next run] Who owns Windows' fixed 63.5 ms of publish, intent and lock at 1600 nodes (58 % of a write)? Report 03's 1600-node stack is the leaf author's input.
 - [later] Run the lock-hold and readers-under-writers cells (C10, C12) once `derived_views` exists: on dlb2, 76 % of the hold is the entries rebuild; their n and margins follow E3's rule at each `after_a` pilot.
 
-TODO (evolution log, `crates/rdm-bench/study/manifest.json`): once the coordinator agrees, add one entry with the date, stage "after baseline", the method above (every-row power at least 0.8 at the stated truths, n set at each `after_a` pilot within the cap), today's floors (Mac 12 or 17, dlb2 32, Windows 12 for the slopes only, CI as run), the source (this report's every-row tables and `truth_every_row.csv`), `agreed_by`, `effect_on_claim`. Not written here: no n or margin is agreed by this report.
+TODO (evolution log, `crates/rdm-bench/study/manifest.json`): once the coordinator agrees, add one entry with the date, stage "after baseline", the method above (every-row power at least 0.8, each row at its size's UCL spread, at the stated truths, n set at each `after_a` pilot within the cap), today's floors (Mac 6 from 1.6k, about 34 all sizes; dlb2 32 and about 55; Windows slopes only; CI as run), the source (this report's every-row tables, `truth_every_row.csv` and `every_row_power.py`), `agreed_by`, `effect_on_claim`. Not written here: no n or margin is agreed by this report.
 
 ## Pointers
 
@@ -317,7 +332,7 @@ TODO (evolution log, `crates/rdm-bench/study/manifest.json`): once the coordinat
 - `__reports__/rdm_write_path/02-architecture_concurrency_model_v0.md`
 - `__reports__/rdm_write_path/leaves/run_ci/report.md`; `__reports__/rdm_write_path/leaves/run_bicmsi/report_v2.md`
 - `__reports__/rdm_write_path/leaves/{bench_fix,baseline_close,windows_profile,analysis_truth}/report.md`
-- Data of this report: `__reports__/rdm_write_path/leaves/findings_baseline/{stage_stacks.csv,profile_off_medians.csv,todays_verdicts.csv,truth_every_row.csv,stage_stack_by_host.png,slopes_against_lines.png}`
+- Data of this report: `__reports__/rdm_write_path/leaves/findings_baseline/{stage_stacks.csv,profile_off_medians.csv,todays_verdicts.csv,truth_every_row.csv,every_row_power.py,stage_stack_by_host.png,slopes_against_lines.png}`
 - `crates/rdm-bench/study/data/write_path/baseline/{mac,dlb2,ci/ubuntu,ci/macos}/`, `baseline_v3/bicmsi/`, `baseline_v2/{mac,dlb2,bicmsi}/`
 - `crates/rdm-bench/analysis/rdm_analysis/{sizing,truth}.py`, `crates/rdm-bench/study/budget.py`
 - Roadmap leaf: `__roadmap__/rdm-write-path/instruments/baseline/phase_a/findings_baseline.md`
