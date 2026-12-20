@@ -195,6 +195,11 @@ globs = [
     "crates/rdm-engine/src/write.rs",
     "probes/rev_hash/**",
     "__reports__/rdm_write_path/leaves/revisions/**",
+    # Verification D1 and D3 (2026-12-20): the revision form changed, so the snapshot layout is bumped
+    # (phase B's layout becomes 5) and the design docs that define the form are updated.
+    "crates/rdm-engine/src/snapshot/mod.rs",
+    "__design__/rdm/store.md",
+    "__design__/rdm/contracts.md",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]
 

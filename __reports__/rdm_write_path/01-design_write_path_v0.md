@@ -420,6 +420,7 @@ rdm-write-path/
 | 2026-12-20 | `change_journal` → `engine_write` | journal append after the effects and before the intent record's removal; recovery re-appends; an append returning `JournalPoisoned` makes every held position a `Gap` | the header never moving is what keeps a crash from reading "nothing changed" | coordinator; gates on `engine_write` |
 | 2026-12-20 | `change_journal` → `engine_write` (W3, §7 fallback replaced on Windows) | on Windows a write waits out NTFS's directory mtime tick (within 2 ms of now) before taking the stats it records | NTFS left the stat unchanged for 821 of 2000 tight creates (1 ms tick); listing names on every write would break R1 | coordinator (option B of `leaves/change_journal/probe_dir_stat.md`) |
 | 2026-12-20 | `change_journal` | `journal::between_reads`, a test-support-only hook between `since`'s record reads and its header re-read | the re-read closes a torn read under R2's off-lock catch-up; the hook makes its guard deterministic | coordinator |
+| 2026-12-20 | `revisions` (and `snapshot_layout4`) | `LAYOUT` 3 → 4 in `snapshot/mod.rs`; phase B's layout is numbered 5 | the revision form changed (modular sum of SHA-256 line hashes), so a snapshot left by an older build holds an old-form `tree_rev` that a client would send back as `expected_tree_rev` and be refused as stale until a node write rewrote it; a layout bump makes the old snapshot rebuild | coordinator (revisions verification D1) |
 
 ## Evidence
 
