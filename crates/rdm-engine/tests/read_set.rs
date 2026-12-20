@@ -302,3 +302,147 @@ fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
     let t = rdm_engine::lock::observe::stats();
     assert_eq!((t.journal_fallbacks, t.journal_retries), (0, 0), "{t:?}");
 }
+
+#[test]
+fn a_refused_batch_leaves_no_file_behind() {
+    // Bug caught: a batch whose second create finds a file another hand made after the lock was
+    // taken (nothing a validation could have seen) and stops, leaving the first create on the
+    // disk and its intent record for a recovery that can never complete it. The refusal leaves
+    // the campaign as it was, no record is left, and the next write is not blocked by one.
+    use common::hooked::{options_with, race_at_link};
+    for (label, collides) in [("the first create", 20), ("the second create", 21)] {
+        let disk = Disk::with(&base());
+        let (fs, armed) = race_at_link(false, &disk.root.join(file(collides)), b"external");
+        let mut h = CachedCampaign::open(&disk.root, &name("demo"), options_with(fs)).unwrap();
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ops = vec![
+            rdm_schema::ops::Op::Create(create_op(leaf_n(20, "one", 2, "X"), None)),
+            rdm_schema::ops::Op::Create(create_op(leaf_n(21, "two", 2, "Y"), None)),
+        ];
+        let refused = h
+            .batch(req(
+                Some("n"),
+                None,
+                rdm_schema::ops::BatchOp {
+                    expected_tree_rev: None,
+                    ops,
+                    dry_run: false,
+                },
+            ))
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                StoreError::Invalid { rule: Rule::DuplicateId, .. }
+                    | StoreError::InBatch { .. }
+            ),
+            "{label}: {refused:?}"
+        );
+        for n in [20, 21] {
+            let path = disk.root.join(file(n));
+            if n == collides {
+                assert_eq!(std::fs::read(&path).unwrap(), b"external", "{label}");
+            } else {
+                assert!(!path.exists(), "{label}: node {n} was left behind");
+            }
+        }
+        let left: Vec<_> = std::fs::read_dir(disk.root.join(".rdm").join("intent"))
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{label}: an intent record is left: {left:?}");
+        // The external file is not a campaign node; the next write, by any handle, is not blocked.
+        std::fs::remove_file(disk.root.join(file(collides))).unwrap();
+        let mut next = handle(&disk.root, 5);
+        next.comment(req(None, None, comment(3))).unwrap();
+        assert!(
+            !disk.root.join(file(if collides == 20 { 21 } else { 20 })).exists(),
+            "{label}: nothing resurrected"
+        );
+    }
+}
+
+#[test]
+fn a_file_made_half_a_millisecond_after_a_write_is_not_taken_for_part_of_it() {
+    // Bug caught: the stats taken for the journal's header before the directory's clock has
+    // ticked. A file made outside within a tick of a write leaves the directory's mtime where the
+    // header has it, and the next write takes the directory for unchanged. On Windows the tick is
+    // coarse and the write waits it out (`run.tick_wait`); elsewhere the stats move at once. The
+    // test runs on every OS: it must not depend on which.
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair(&disk);
+    for round in 0..20_u32 {
+        a.comment(req(None, None, comment(3))).unwrap();
+        std::thread::sleep(std::time::Duration::from_micros(500));
+        let outsider = leaf_n(100 + round, &format!("out{round}"), 2, "W");
+        std::fs::write(disk.root.join(node_file(outsider.id())), encode(&outsider)).unwrap();
+        let made = a.create(req(
+            Some("n"),
+            None,
+            create_op(leaf_n(200 + round, &format!("out{round}"), 2, "X"), None),
+        ));
+        assert!(
+            matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+            "round {round}: the outside file was not seen: {made:?}"
+        );
+    }
+}
+
+/// Appends enough records to the journal of `root` to wrap its ring, naming no real file.
+fn wrap_ring(root: &Path) {
+    let journal = Journal::open(root);
+    let dirs = journal.position().unwrap().dir_stats;
+    let names: Vec<String> = (0..1_000).map(|i| format!("nodes/{}", file(1_000 + i))).collect();
+    let files: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
+    for _ in 0..9 {
+        journal.append(&files, dirs).unwrap();
+    }
+}
+
+#[test]
+fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_nothing() {
+    // Bug caught: a retry loop with no end, or one that applies a write twice. The journal wraps
+    // before the write (a gap), and again during each of the two catch-ups the write makes off
+    // the lock (the hook runs when the node check stats a node file, which only a catch-up does),
+    // so the position each pass recorded is gone when the lock is retaken: after the second
+    // repeat the write is refused with the retryable `Locked`, having written nothing, and the
+    // next write, with the ring quiet, makes one comment and no more.
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments", ".rdm/intent"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    age(&disk.root);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, root, watched) = (Arc::clone(&armed), disk.root.clone(), disk.root.join(file(4)));
+    let fs = Arc::new(Spy {
+        seen: Box::new(move |p| {
+            if p == watched && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                wrap_ring(&root);
+            }
+        }),
+    });
+    let mut options = seeded_options(1, None);
+    options.fs = fs;
+    let mut a = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    a.read().unwrap();
+    a.comment(req(None, None, comment(3))).unwrap();
+    a.deafen_watch();
+    let comments = || std::fs::read_dir(disk.root.join("_comments")).unwrap().count();
+    let before = comments();
+    wrap_ring(&disk.root);
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(feature = "lock-trace")]
+    let _turn = COUNTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(feature = "lock-trace")]
+    rdm_engine::lock::observe::reset();
+    let refused = a.comment(req(None, None, comment(3)));
+    assert!(matches!(refused, Err(StoreError::Locked { .. })), "{refused:?}");
+    assert_eq!(comments(), before, "a refused write wrote nothing");
+    #[cfg(feature = "lock-trace")]
+    {
+        let t = rdm_engine::lock::observe::stats();
+        assert_eq!((t.journal_fallbacks, t.journal_retries), (2, 1), "{t:?}");
+    }
+    armed.store(false, std::sync::atomic::Ordering::SeqCst);
+    a.comment(req(None, None, comment(3))).unwrap();
+    assert_eq!(comments(), before + 1, "one comment, not two");
+}
