@@ -7,7 +7,8 @@
 //! rev adds a delta to the accumulators of the node's ancestors, O(d), and a read is O(1). The
 //! width and the sum were fixed by the probe of `leaves/revisions/probe_rev_hash.md` (W5).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::{AddAssign, SubAssign};
 
 use crate::codec::encode;
@@ -25,6 +26,38 @@ fn hex16(hash: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    static LINES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The line hashes this thread computed since the last call, which clears the count: the SHA-256
+/// work of the revisions, which the visit counters do not see.
+#[cfg(all(test, feature = "test-support"))]
+fn lines_hashed() -> u64 {
+    LINES.with(std::cell::Cell::take)
+}
+
+/// A multiplicative hash of a short id, for the one table `Revisions::build` keeps while it runs.
+/// Ids are written by the engine and checked on read; the table lives for one call.
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word))
+                .wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// A multiset hash of `<id> <rev>\n` lines: the sum modulo 2^256 of the SHA-256 of each, as four
 /// little-endian limbs. 32 bytes; `add` and `sub` cost one line hash and four limb additions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +66,8 @@ pub(crate) struct RevAcc([u64; 4]);
 impl RevAcc {
     /// The hash of the line `<id> <rev>\n`, as limbs.
     fn line(id: &NodeId, rev: &Rev) -> [u64; 4] {
+        #[cfg(feature = "test-support")]
+        LINES.with(|n| n.set(n.get() + 1));
         let mut h = Sha256::new();
         h.update(id.as_str().as_bytes());
         h.update(b" ");
@@ -174,6 +209,95 @@ fn ascend<'a>(campaign: &'a Campaign, id: &'a NodeId) -> (Vec<&'a NodeId>, Optio
     (chain, None)
 }
 
+/// A node that changes place, with its ancestors before and after, nearest first.
+struct Mover<'a> {
+    id: &'a NodeId,
+    from: Vec<&'a NodeId>,
+    to: Vec<&'a NodeId>,
+}
+
+/// What a change moves, found without changing anything: the movers, the nodes whose components
+/// are damaged (a cycle on either side) and the nodes that changed kind, with whether each is a
+/// directory now.
+struct Moves<'a> {
+    movers: Vec<Mover<'a>>,
+    damaged: Vec<&'a NodeId>,
+    kind_changed: Vec<(&'a NodeId, bool)>,
+}
+
+/// The nodes of a change placed so far: each is placed once, however many reasons name it.
+struct Placing<'a> {
+    before: &'a Campaign,
+    after: &'a Campaign,
+    placed: BTreeSet<&'a NodeId>,
+    moves: Moves<'a>,
+}
+
+impl<'a> Placing<'a> {
+    /// Where `id` sits before and after: a mover, or damage to sum again.
+    fn place(&mut self, id: &'a NodeId) {
+        visit(VisitKind::State);
+        if !self.placed.insert(id) {
+            return;
+        }
+        let (from, old_cycle) = ascend(self.before, id);
+        let (to, new_cycle) = ascend(self.after, id);
+        if old_cycle.is_some() || new_cycle.is_some() {
+            self.moves.damaged.extend(
+                from.iter()
+                    .chain(&to)
+                    .copied()
+                    .chain(old_cycle)
+                    .chain(new_cycle),
+            );
+        } else {
+            self.moves.movers.push(Mover { id, from, to });
+        }
+    }
+}
+
+/// The moves of the change from `before` to `after`, among `candidates`.
+fn plan_moves<'a>(
+    before: &'a Campaign,
+    after: &'a Campaign,
+    candidates: impl Iterator<Item = &'a NodeId>,
+) -> Moves<'a> {
+    let mut placing = Placing {
+        before,
+        after,
+        placed: BTreeSet::new(),
+        moves: Moves {
+            movers: Vec::new(),
+            damaged: Vec::new(),
+            kind_changed: Vec::new(),
+        },
+    };
+    for id in candidates {
+        let (Some(old), Some(new)) = (before.get(id), after.get(id)) else {
+            continue;
+        };
+        if std::mem::discriminant(old) != std::mem::discriminant(new) {
+            // A leaf became a directory or the reverse: the nodes under it were tops, or are now,
+            // so each is a move of its own, and the accumulator of the node itself is made or
+            // dropped. A node under it that is deleted or created is not a move: the deletion
+            // takes its lines, and its creation adds them.
+            placing
+                .moves
+                .kind_changed
+                .push((id, matches!(new, Node::Directory(_))));
+            for c in before.children(id).iter().chain(after.children(id)) {
+                if before.get(c).is_some() && after.get(c).is_some() {
+                    placing.place(c);
+                }
+            }
+        }
+        if old.parent_id() != new.parent_id() {
+            placing.place(id);
+        }
+    }
+    placing.moves
+}
+
 /// The revisions of the nodes as read, and the `tree_rev` and `SubtreeRev`s derived from them: the
 /// one owner of both, so that the value a read gives and the value a write presents come from one
 /// place.
@@ -193,18 +317,88 @@ pub(crate) struct Revisions {
 }
 
 impl Revisions {
-    /// The revisions of `revs`, accumulators included, for the nodes of `campaign`: O(n d), once,
-    /// when a store is opened or rebuilt.
+    /// The revisions of `revs`, accumulators included, for the nodes of `campaign`: O(n log n),
+    /// once, when a store is opened or rebuilt, and one line hash per node.
+    ///
+    /// The nodes and the revs are both in id order and are walked together. Each line goes to the
+    /// tree and to the accumulator of its directory (a directory's own line to its own); then the directories, deepest
+    /// first, add their sums to their parents'. A campaign with a node that has no depth (a
+    /// `parent_id` cycle, an orphan) takes the slower way, [`Revisions::set`] per node.
     pub(crate) fn build(revs: BTreeMap<NodeId, Rev>, campaign: &Campaign) -> Self {
-        let mut built = Self {
-            revs: BTreeMap::new(),
-            tree: RevAcc::default(),
-            subtree: BTreeMap::new(),
-        };
-        for (id, rev) in revs {
-            built.set(campaign, &id, rev);
+        crate::span!(crate::span::COMPUTE, "rev.build");
+        let mut dirs: Vec<(u32, &Node)> = Vec::new();
+        let mut orderly = true;
+        for n in campaign.nodes() {
+            if matches!(n, Node::Directory(_)) {
+                match campaign.depth(n.id()) {
+                    Some(depth) => dirs.push((depth, n)),
+                    None => orderly = false,
+                }
+            }
         }
-        built
+        if !orderly {
+            let mut built = Self {
+                revs: BTreeMap::new(),
+                tree: RevAcc::default(),
+                subtree: BTreeMap::new(),
+            };
+            for (id, rev) in revs {
+                built.set(campaign, &id, rev);
+            }
+            return built;
+        }
+        // The directories are in id order, as `campaign.nodes()` yields them. A leaf finds its
+        // parent's slot by hash, which costs a fraction of a search in a map of strings.
+        let slot: HashMap<&NodeId, usize, BuildHasherDefault<IdHasher>> = dirs
+            .iter()
+            .enumerate()
+            .map(|(i, (_, n))| (n.id(), i))
+            .collect();
+        let mut sums = vec![RevAcc::default(); dirs.len()];
+        let mut tree = RevAcc::default();
+        let mut nodes = campaign.nodes().peekable();
+        for (id, rev) in &revs {
+            visit(VisitKind::State);
+            let line = RevAcc(RevAcc::line(id, rev));
+            tree += &line;
+            while nodes.next_if(|n| n.id() < id).is_some() {}
+            let Some(n) = nodes.next_if(|n| n.id() == id) else {
+                continue;
+            };
+            let at = if let Node::Directory(_) = n {
+                slot.get(id)
+            } else {
+                n.parent_id().and_then(|p| slot.get(p))
+            };
+            if let Some(i) = at {
+                sums[*i] += &line;
+            }
+        }
+        // Children come before parents: a directory is one level deeper than its parent, except
+        // that the root and its children are both at depth 0, and the root goes last.
+        let mut order: Vec<usize> = (0..dirs.len()).collect();
+        order.sort_by_key(|&i| {
+            let (depth, n) = &dirs[i];
+            (std::cmp::Reverse(*depth), n.parent_id().is_none())
+        });
+        for i in order {
+            visit(VisitKind::State);
+            let Some(up) = dirs[i].1.parent_id().and_then(|p| slot.get(p)) else {
+                continue;
+            };
+            let sum = sums[i];
+            sums[*up] += &sum;
+        }
+        let subtree = dirs
+            .iter()
+            .zip(sums)
+            .map(|((_, n), sum)| (n.id().clone(), sum))
+            .collect();
+        Self {
+            revs,
+            tree,
+            subtree,
+        }
     }
 
     /// Adds `delta` along the accumulators `id` belongs to in `campaign`, or takes it away.
@@ -241,8 +435,8 @@ impl Revisions {
 
     /// Forgets the node `id`, which `campaign` (the campaign before the change) held: its line is
     /// taken from the tree and from each of its ancestors, and its own accumulator is dropped.
-    /// O(d); a deleted subtree calls it once per node.
-    pub(crate) fn remove(&mut self, campaign: &Campaign, id: &NodeId) {
+    /// O(d). [`Revisions::restructure`] calls it per node when it cannot take a subtree at once.
+    fn remove(&mut self, campaign: &Campaign, id: &NodeId) {
         crate::span!(crate::span::COMPUTE, "rev.delta");
         let Some(rev) = self.revs.remove(id) else {
             return;
@@ -253,69 +447,82 @@ impl Revisions {
         self.subtree.remove(id);
     }
 
-    /// The nodes among `candidates` whose parent differs between `before` and `after` change
-    /// place: each one's accumulator, with those of its descendants, is taken from the old
-    /// ancestors and added to the new ones. O(m d log m) for m moves. It runs before [`set`] and
-    /// after [`remove`] of the same change, so that it moves what the old revs summed to.
+    /// The structure of a change, before any rev is set: the nodes of `deleted` leave, and the
+    /// nodes among `candidates` whose parent differs between `before` and `after` (or that changed
+    /// kind) change place. `before` and `after` are the campaigns around the change. O(S + m d
+    /// log m) for S deleted nodes and m moves, and no line is hashed but a leaf's that is deleted
+    /// as a top.
     ///
-    /// A move whose old or new place is in a `parent_id` cycle has no accumulator to move: the
-    /// components it touches are summed again, O(the component), which only damage costs.
-    pub(crate) fn moved<'a>(
+    /// The moves run first. A node moved out of a deleted subtree leaves its accumulator on the way
+    /// (deepest first), so what the deleted top holds afterwards is exactly the deleted lines. Each
+    /// deleted top then takes that sum once from the tree and from the accumulators that hold it
+    /// now (the ancestors of its parent in `after`), and the S entries go with no hashing.
+    ///
+    /// A move into or out of a `parent_id` cycle is summed again, and a deleted cycle member has
+    /// no sum to take: for those the deleted nodes go one by one, then the moves. Only damage
+    /// costs that.
+    pub(crate) fn restructure<'a>(
         &mut self,
         before: &'a Campaign,
         after: &'a Campaign,
+        deleted: &[NodeId],
         candidates: impl Iterator<Item = &'a NodeId>,
     ) {
         crate::span!(crate::span::COMPUTE, "rev.delta");
-        struct Mover<'a> {
-            id: &'a NodeId,
-            from: Vec<&'a NodeId>,
-            to: Vec<&'a NodeId>,
-        }
-        /// Where `id` sits before and after: a mover, or damage to sum again.
-        fn place<'a>(
-            (before, after): (&'a Campaign, &'a Campaign),
-            id: &'a NodeId,
-            movers: &mut Vec<Mover<'a>>,
-            damaged: &mut Vec<&'a NodeId>,
-        ) {
-            if movers.iter().any(|m| m.id == id) {
-                return;
+        let moves = plan_moves(before, after, candidates);
+        let summed = deleted.iter().all(|id| {
+            !matches!(before.get(id), Some(Node::Directory(_))) || self.subtree.contains_key(id)
+        });
+        if moves.damaged.is_empty() && summed {
+            self.apply_moves(after, moves);
+            self.drop_deleted(before, after, deleted);
+        } else {
+            for id in deleted {
+                self.remove(before, id);
             }
-            let (from, old_cycle) = ascend(before, id);
-            let (to, new_cycle) = ascend(after, id);
-            if old_cycle.is_some() || new_cycle.is_some() {
-                damaged.extend(
-                    from.iter()
-                        .chain(&to)
-                        .copied()
-                        .chain(old_cycle)
-                        .chain(new_cycle),
-                );
-            } else {
-                movers.push(Mover { id, from, to });
-            }
+            self.apply_moves(after, moves);
         }
-        let mut movers = Vec::new();
-        let mut damaged = Vec::new();
-        let mut kind_changed = Vec::new();
-        for id in candidates {
-            let (Some(old), Some(new)) = (before.get(id), after.get(id)) else {
+    }
+
+    /// Takes the deleted nodes away once their movers have left: see [`Revisions::restructure`].
+    fn drop_deleted(&mut self, before: &Campaign, after: &Campaign, deleted: &[NodeId]) {
+        let gone: BTreeSet<&NodeId> = deleted.iter().collect();
+        for id in deleted {
+            visit(VisitKind::State);
+            let parent = before
+                .parent(id)
+                .filter(|p| matches!(before.get(p), Some(Node::Directory(_))));
+            if parent.is_some_and(|p| gone.contains(p)) {
                 continue;
-            };
-            if std::mem::discriminant(old) != std::mem::discriminant(new) {
-                // A leaf became a directory or the reverse: the nodes under it were tops, or are
-                // now, so each is a move of its own, and the accumulator of the node itself is
-                // made or dropped.
-                kind_changed.push((id, matches!(new, Node::Directory(_))));
-                for c in before.children(id).iter().chain(after.children(id)) {
-                    place((before, after), c, &mut movers, &mut damaged);
+            }
+            let sum = self.carried(id);
+            self.tree -= &sum;
+            if let Some(p) = parent {
+                for a in ascend(after, p).0 {
+                    if matches!(after.get(a), Some(Node::Directory(_)))
+                        && let Some(acc) = self.subtree.get_mut(a)
+                    {
+                        *acc -= &sum;
+                    }
                 }
             }
-            if old.parent_id() != new.parent_id() {
-                place((before, after), id, &mut movers, &mut damaged);
-            }
         }
+        for id in deleted {
+            self.revs.remove(id);
+            self.subtree.remove(id);
+        }
+    }
+
+    /// Moves what [`plan_moves`] found: each mover's accumulator is taken from the old ancestors
+    /// and added to the new ones. A move whose old or new place is in a `parent_id` cycle has no
+    /// accumulator to move: the components it touches are summed again, O(the component), which
+    /// only damage costs.
+    fn apply_moves(&mut self, after: &Campaign, moves: Moves<'_>) {
+        let Moves {
+            mut movers,
+            damaged,
+            kind_changed,
+        } = moves;
         // Deepest first out of the old places, so that a mover inside another has left its
         // ancestor's accumulator before that ancestor leaves its own, and carries what remains.
         // Into the new places the order does not matter: each adds a fixed amount.
@@ -504,10 +711,7 @@ mod guards {
             .nodes()
             .filter(|n| before.get(n.id()) != Some(*n))
             .collect();
-        for g in &gone {
-            held.remove(before, g);
-        }
-        held.moved(before, after, changed.iter().map(|n| n.id()));
+        held.restructure(before, after, &gone, changed.iter().map(|n| n.id()));
         for n in changed {
             held.set(after, n.id(), rev(n));
         }
@@ -672,31 +876,164 @@ mod guards {
         nodes
     }
 
+    /// What a change costs in revision work: the state elements walked (the helper's own scan of
+    /// the two campaigns is not counted), and the lines hashed. Also
+    /// checks the result against a build from nothing.
+    fn work(before: &[Node], after: &[Node]) -> (u64, u64) {
+        let (old, new) = (open(before), open(after));
+        let mut held = Revisions::build(revs_of(before), &old);
+        let _ = (take(), lines_hashed());
+        through(&mut held, &old, &new);
+        let _ = (held.tree(), held.subtree(&id(0), &new));
+        let seen = (take().state, lines_hashed());
+        assert_eq!(held, Revisions::build(revs_of(after), &new));
+        seen
+    }
+
     /// An op's revision work is its ancestors and nothing of the campaign: the same neighbourhood
-    /// in a campaign a hundred times larger walks the same number of elements.
+    /// in a campaign a hundred times larger walks the same number of elements and hashes the same
+    /// number of lines. The batch has moves that nest, a subtree deleted, a node that changes kind
+    /// with a node created under it, a change of rev and a create. The lines are counted apart
+    /// because a hidden scan of the tree hashes every line without passing a visit site.
     #[test]
     fn the_work_of_a_change_does_not_grow_with_the_campaign() {
-        let mut walked = Vec::new();
+        let mut seen = Vec::new();
         for pad in [100, 10_000] {
-            let before = padded(pad);
-            let old = open(&before);
-            let mut held = Revisions::build(revs_of(&before), &old);
-            let after = with(before, |n| {
-                changed_title(n, 5);
+            let before = with(padded(pad), |n| {
+                n.push(dir(8, Some(1)));
+                n.push(leaf(9, 8));
+                n.push(leaf(10, 8));
+            });
+            let after = with(before.clone(), |n| {
                 reparent(n, 3, 2);
-                n.retain(|x| *x.id() != id(6));
+                reparent(n, 5, 1);
+                n.retain(|x| ![id(8), id(9), id(10)].contains(x.id()));
+                let at = n.iter().position(|x| *x.id() == id(6)).unwrap();
+                n[at] = dir(6, Some(2));
+                n.push(leaf(11, 6));
+                changed_title(n, 7);
                 n.push(leaf(30, 4));
             });
-            let new = open(&after);
-            let _ = take();
-            through(&mut held, &old, &new);
-            let _ = (held.tree(), held.subtree(&id(0), &new));
-            walked.push(take().state);
+            seen.push(work(&before, &after));
         }
         assert_eq!(
-            walked[0], walked[1],
-            "revision visits at 100 and 10000 extra leaves"
+            seen[0], seen[1],
+            "revision visits and line hashes at 100 and 10000 extra leaves"
         );
-        assert!(walked[0] > 0, "the walk is counted");
+        assert!(seen[0].0 > 0 && seen[0].1 > 0, "the work is counted");
+    }
+
+    /// A batch of `m` leaves all moved from one directory to another.
+    fn moving(m: u32) -> (Vec<Node>, Vec<Node>) {
+        let mut before = tree();
+        before.extend((0..m).map(|i| leaf(100 + i, 2)));
+        let after = with(before.clone(), |n| {
+            for i in 0..m {
+                reparent(n, 100 + i, 1);
+            }
+        });
+        (before, after)
+    }
+
+    /// The work of a batch of moves is linear in the moves: four times the movers is four times the
+    /// walk, not sixteen. (A placement that looks each id up among those placed by a scan walks
+    /// each of them once per mover.)
+    #[test]
+    fn a_batch_of_moves_costs_its_movers_and_no_more() {
+        let walked = |m| {
+            let (before, after) = moving(m);
+            work(&before, &after).0
+        };
+        let (small, large) = (walked(250), walked(1000));
+        assert!(
+            large <= small * 4 + 50,
+            "{small} elements for 250 moves, {large} for 1000"
+        );
+    }
+
+    /// A subtree of `s` leaves under one directory, to be deleted with the directory.
+    fn doomed(s: u32) -> (Vec<Node>, Vec<Node>) {
+        let mut before = tree();
+        before.push(dir(40, Some(2)));
+        before.extend((0..s).map(|i| leaf(100 + i, 40)));
+        let after = with(before.clone(), |n| {
+            n.retain(|x| x.parent_id() != Some(&id(40)) && *x.id() != id(40));
+        });
+        (before, after)
+    }
+
+    /// Deleting a subtree hashes no line and costs its nodes plus the ancestors of its top: a
+    /// hundred times the nodes is at most a hundred times the walk, and the same lines.
+    #[test]
+    fn a_deleted_subtree_is_taken_once_from_its_ancestors() {
+        let walked = |s| {
+            let (before, after) = doomed(s);
+            work(&before, &after)
+        };
+        let (small, large) = (walked(10), walked(1000));
+        assert_eq!(
+            small.1, large.1,
+            "lines hashed for 10 and 1000 deleted nodes"
+        );
+        assert_eq!(small.1, 0, "a directory goes with its sum, not its lines");
+        assert!(
+            large.0 <= small.0 * 100,
+            "{} elements for 10 nodes, {} for 1000",
+            small.0,
+            large.0
+        );
+    }
+
+    /// A directory becomes a leaf and its child moves out in the same batch: the child is a mover
+    /// for two reasons and must be moved once.
+    #[test]
+    fn a_directory_that_becomes_a_leaf_and_its_child_moving_out_in_one_batch() {
+        kept(
+            &tree(),
+            &with(tree(), |n| {
+                let at = n.iter().position(|x| *x.id() == id(4)).unwrap();
+                n[at] = leaf(4, 3);
+                reparent(n, 5, 2);
+            }),
+        );
+    }
+
+    /// A chain of `depth` directories under the root, each with a leaf.
+    fn deep(depth: u32) -> Vec<Node> {
+        let mut nodes = vec![dir(0, None)];
+        for i in 1..=depth {
+            nodes.push(dir(i, Some(i - 1)));
+            nodes.push(leaf(1000 + i, i));
+        }
+        nodes
+    }
+
+    /// `build` hashes each line once and walks each node and each directory once, whatever the
+    /// depth (a build that climbs from every node walks a chain's depth for each), and sums every
+    /// directory as the fold does; a campaign with a cycle takes its slower way and ends at the
+    /// same sums.
+    #[test]
+    fn build_hashes_each_line_once_and_sums_every_directory() {
+        for nodes in [tree(), padded(300), deep(60), damaged()] {
+            let c = open(&nodes);
+            let revs = revs_of(&nodes);
+            let _ = (lines_hashed(), take());
+            let built = Revisions::build(revs.clone(), &c);
+            let (hashed, walked) = (lines_hashed(), take().state);
+            if nodes.len() != damaged().len() {
+                let n = u64::try_from(revs.len()).unwrap();
+                assert_eq!(hashed, n, "one hash per node");
+                assert!(walked <= 2 * n, "{walked} elements walked for {n} nodes");
+            }
+            assert_eq!(built.tree(), tree_rev(&revs));
+            for n in c.nodes() {
+                assert_eq!(
+                    built.subtree(n.id(), &c),
+                    Some(subtree_rev(c.subtree(n.id()), &revs)),
+                    "the subtree of {}",
+                    n.id()
+                );
+            }
+        }
     }
 }

@@ -1063,11 +1063,12 @@ impl Store {
         let (st, entries) = (&mut self.state, &mut self.entries);
         let mut in_step = true;
         let before = std::mem::replace(&mut st.campaign, campaign);
-        for id in &plan.deletes {
-            st.revisions.remove(&before, id);
-        }
-        st.revisions
-            .moved(&before, &st.campaign, plan.puts.iter().map(Node::id));
+        st.revisions.restructure(
+            &before,
+            &st.campaign,
+            &plan.deletes,
+            plan.puts.iter().map(Node::id),
+        );
         for n in plan.creates.iter().chain(&plan.puts) {
             let id = n.id().clone();
             let rev = rev::rev(n);
