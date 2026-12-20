@@ -173,6 +173,7 @@ globs = [
     "crates/rdm-schema/src/scope.rs",
     "crates/rdm-schema/src/links.rs",
     "crates/rdm-schema/tests/**",
+    "crates/rdm-engine/tests/oracles.rs",
     "__reports__/rdm_write_path/leaves/campaign_index/**",
 ]
 
