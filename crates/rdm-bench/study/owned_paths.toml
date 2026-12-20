@@ -231,6 +231,9 @@ globs = [
     # journal.fallbacks / journal.retries counters R01 §3.3 names.
     "crates/rdm-schema/src/campaign/diagnostics.rs",
     "crates/rdm-engine/src/lock/observe.rs",
+    # Coordinator ruling 2026-12-20: `Entries::poll_gap` only, so a watcher loss and a git move
+    # are detected in O(1) and caught up off the lock; the rest of cache.rs is derived_views'.
+    "crates/rdm-engine/src/cache.rs",
     "__reports__/rdm_write_path/leaves/engine_write/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]
