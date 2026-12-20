@@ -313,14 +313,15 @@ pub(crate) struct Baseline {
 }
 
 /// The stats of the three record directories, in the order node, comment, amendment; `None` for
-/// one that is not there.
+/// one that is not there. Each stat is a `load_file.stat` span, like the stat of a record file, so
+/// that the profile's span hits and `CountingFs`'s calls count the same stats.
 pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
     [
         RecordKind::Node,
         RecordKind::Comment,
         RecordKind::Amendment,
     ]
-    .map(|kind| fs.stat(&kind.dir_path(root)).ok())
+    .map(|kind| crate::cache::stat_counted(fs, &kind.dir_path(root)).ok())
 }
 
 /// NTFS stamps a directory with a 1 ms tick: a create that follows another inside it leaves the

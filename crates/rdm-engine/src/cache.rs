@@ -265,6 +265,14 @@ enum Loaded<T, A> {
     New(Entry<T, A>),
 }
 
+/// One stat, as the `load_file.stat` span: the single site of the stats the engine makes outside a
+/// write (a record file's, the record directories'), so that the profile's hits and the calls of
+/// `CountingFs` count the same stats.
+pub(crate) fn stat_counted(fs: &dyn Fs, path: &Path) -> io::Result<FileStat> {
+    crate::span!(crate::span::IO, "load_file.stat");
+    fs.stat(path)
+}
+
 /// Looks at one file: stat, and read it again unless its entry is clean and its signature
 /// unchanged (`force` reads regardless, for the files a write touches). A file that is gone is
 /// absent and never an `Io` error (`store.md`, §Cache, revalidation step 4).
@@ -279,13 +287,10 @@ fn load_file<T: Stored, A>(
 ) -> Result<Loaded<T, A>, StoreError> {
     crate::span!(crate::span::CALL, "load_file");
     let file = kind.record.logical_of_file(name);
-    let stat = {
-        crate::span!(crate::span::IO, "load_file.stat");
-        match fs.stat(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
-            Err(e) => return Err(io_error(&file, &e)),
-        }
+    let stat = match stat_counted(fs, path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
+        Err(e) => return Err(io_error(&file, &e)),
     };
     if !force
         && let Some(e) = prev
