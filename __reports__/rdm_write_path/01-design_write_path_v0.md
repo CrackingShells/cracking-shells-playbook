@@ -426,6 +426,14 @@ rdm-write-path/
 | 2026-12-20 | `revisions` | `tree_rev`/`SubtreeRev` are a modular sum of SHA-256 line hashes, no domain strings; `__design__/rdm/{store,contracts}.md` updated | the probe: 136 ns per update against LtHash's 8.7 us, the same 64-bit margin | coordinator |
 | 2026-12-20 | `revisions` | `Snap::create` zeroes the root slots when it rewrites an old header | a writer otherwise patched a layout-3 file lightly and kept its old-form `tree_rev` | coordinator (re-verification D1) |
 | 2026-12-20 | `revisions` → `derived_views` | `Revisions::build` stays about 1.8× the full fold at 16k (1.1 against 0.62 ms), from its leaf slot probes | accepted: it runs only on a rebuild; `derived_views` keeps it off the refresh path (gate) | coordinator |
+| 2026-12-20 | `campaign_index` | `Inverse` is a struct carrying the cleared duplicate counts, with `entries()` and `is_empty()` | resolves the 2026-12-18 row: undo restores `Campaign.duplicates` exactly | coordinator |
+| 2026-12-20 | `campaign_index` → `graph_view` | `dirty_owners` reads `children` (waiting entries), `nodes[c]`, `refs.referrers`, `cycles.get` and `slug` outside `TreeRead` | sound on `Campaign`; the snapshot backing needs them on `TreeRead` (gate on `graph_view`) | coordinator |
+| 2026-12-20 | `campaign_index` | `Rule` has 42 variants, not 41; `scope_of` matches all of them with no wildcard | the table was one short | coordinator |
+| 2026-12-20 | `campaign_index` | `Campaign::clone` is hand-written and counts n visits | so the op-cost guard sees the engine's clone until `engine_write` deletes it | coordinator |
+| 2026-12-20 | `campaign_index` | `Campaign::open` builds in bulk (`Campaign::bulk`), and `ReverseIndex` keeps `(from, at)` runs per target: O(log R + r) per link | per-node insert made a cold open 5.7× slower and quadratic in one target's referrers | coordinator (verification D2, D3) |
+| 2026-12-20 | `campaign_index` | spans `campaign.insert` and `campaign.remove` in rdm-schema, registered in `span_sites.rs` with a `seams.py` lookup under `crates/rdm-schema/src` | the first span sites outside the engine | coordinator (verification D1) |
+| 2026-12-20 | `campaign_index` | the test-only `Model` deleted from `oracles.rs`; `tests/scope.rs` added | O1 runs on `Campaign` itself | coordinator |
+| 2026-12-20 | `campaign_index` (§3 depth) | real campaigns reach depth 19 (p99 18, `rdm-read-path`), not ≤ 6; generated masters ≤ 4 | O(d) ancestor work stays microseconds; no link-cut trees | coordinator |
 
 ## Evidence
 

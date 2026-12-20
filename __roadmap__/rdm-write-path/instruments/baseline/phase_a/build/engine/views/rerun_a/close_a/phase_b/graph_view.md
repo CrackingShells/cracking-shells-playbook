@@ -12,6 +12,7 @@
 - ⬜ [run] The guards of R01 §8.2 listed as unchanged pass unmodified
 - ⬜ [run] `cargo test -p rdm-engine --test graph_view` passes: every `GraphView` answer of the `Store` backing equals the corresponding `Store` call on random campaigns
 - ⬜ [run] The `project_outline` cell's exclusion is lifted, and the cell runs on a Mac smoke grid
+- ⬜ [run] `TreeRead` carries what `Campaign::dirty_owners` reads outside it today (`children` of a missing or leaf parent as `waiting(&NodeId)`, `nodes[c]`, `refs.referrers`, `cycles.get`, `slug`), so the snapshot backing can serve the same owners; `dirty_owners` becomes generic over `TreeRead` (campaign_index verification D6, 2026-12-20)
 **References**: [R01 §4.7, W4](../../../../../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — `GraphView`'s methods and its two backings; [R02 §4](../../../../../../../../../../../__reports__/m2-graph-engine/02-architecture_consumer_handle_v1.md) — H4, the snapshot-served handle
 
 ## Step 1: The trait and the Store backing
