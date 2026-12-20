@@ -13,7 +13,8 @@
 //!
 //! The test reads the sources, so it needs none of the profiler's bodies. It reads every file of
 //! `SOURCES`, so a span in a file that is not listed there is not missed: add the file to `SOURCES`
-//! when it gets its first span. A file of `snapshot/` is named with its directory.
+//! when it gets its first span. A file of `snapshot/` is named with its directory; a file of
+//! `rdm-schema` (`campaign/mod.rs`) is named from its `src/`, and `seams.py` looks for it there too.
 
 /// The files that may hold span sites, by the path from `src/` that `EXPECTED` gives them. A file
 /// of `snapshot/` is named with its directory, because `publish.rs` is also a file of `src/`.
@@ -31,6 +32,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("snapshot/reader.rs", include_str!("snapshot/reader.rs")),
     ("snapshot/rebuild.rs", include_str!("snapshot/rebuild.rs")),
     ("snapshot/txn.rs", include_str!("snapshot/txn.rs")),
+    (
+        "campaign/mod.rs",
+        include_str!("../../rdm-schema/src/campaign/mod.rs"),
+    ),
 ];
 
 fn source_of(file: &str) -> Option<&'static str> {
@@ -102,6 +107,9 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ),
     ("snapshot/publish.rs", "snapshot.tree_rev", "COMPUTE"),
     ("snapshot/txn.rs", "snapshot.splice_nodes", "IO"),
+    // The mutators of `rdm-schema`'s `Campaign`: a file of `rdm-schema/src`.
+    ("campaign/mod.rs", "campaign.insert", "COMPUTE"),
+    ("campaign/mod.rs", "campaign.remove", "COMPUTE"),
 ];
 
 /// The block name and the track of one `span!(...)` call, as written in the source.

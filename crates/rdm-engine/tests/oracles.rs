@@ -3,11 +3,6 @@
 //! shared op generator of `common/ops.rs`, and both pass on today's code, which derives
 //! everything on every write: their red is seen by mutation, and each leaf that replaces a
 //! derivation with a maintained structure reruns them.
-//!
-//! `a_write_on_a_duplicated_id_is_undone_to_the_same_campaign` is the one expected failure: R01's
-//! deviation log (2026-12-18) records that `Inverse` cannot restore a duplicate count, and
-//! `campaign_index` decides how. The test is `should_panic`, so it fails the day it stops
-//! failing and its leaf has to take the attribute off.
 
 mod common;
 
@@ -22,10 +17,9 @@ use proptest::prelude::*;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::rev;
 use rdm_engine::store::{OpIndex, Options, Store};
-use rdm_schema::campaign::{Campaign, Diagnostic, TreeRead};
+use rdm_schema::campaign::{Campaign, DiagDelta, Diagnostic};
 use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
-use rdm_schema::links::Referrer;
 use rdm_schema::links::ReverseIndex;
 use rdm_schema::ops::{BatchOp, CommentOp, CreateOp, DeleteOp, Op, ReplaceOp};
 use rdm_schema::stored::*;
@@ -108,6 +102,58 @@ fn observe(store: &mut CachedCampaign, root: &Path) -> Observed {
 // ---------------------------------------------------------------------------------------------
 // O1: maintained equals derived
 
+/// `before` with a delta applied: the diagnostics a campaign must hold when it held `before` at
+/// the mark.
+fn with_delta(before: &[Diagnostic], delta: &DiagDelta) -> Vec<Diagnostic> {
+    let mut counts: BTreeMap<Diagnostic, i64> = BTreeMap::new();
+    for d in before {
+        *counts.entry(d.clone()).or_insert(0) += 1;
+    }
+    for (d, n) in delta.added() {
+        *counts.entry(d.clone()).or_insert(0) += i64::from(n);
+    }
+    for (d, n) in delta.removed() {
+        *counts.entry(d.clone()).or_insert(0) -= i64::from(n);
+    }
+    counts
+        .into_iter()
+        .flat_map(|(d, n)| std::iter::repeat_n(d, usize::try_from(n).expect("a count below zero")))
+        .collect()
+}
+
+/// Where `Campaign`'s computed paths differ from the reference's: depth and path of every node,
+/// and `resolve` of every path a chain of names from a root spells, validated or not.
+fn computed_paths_disagree(pure: &Pure) -> Option<String> {
+    let derived = reference(&pure.slug, &pure.nodes, &pure.duplicates);
+    let c = &pure.campaign;
+    for id in pure.nodes.keys() {
+        let want = derived.placed.get(id);
+        let got = c.depth(id).zip(c.path(id));
+        if got.as_ref() != want.map(|(d, p)| (*d, p.clone())).as_ref() {
+            return Some(format!("depth and path of {id}: {got:?}, want {want:?}"));
+        }
+        let mut chain = vec![pure.nodes[id].name().to_string()];
+        let mut at = pure.nodes[id].parent_id();
+        while let Some(p) = at.filter(|_| chain.len() < 40) {
+            let Some(n) = pure.nodes.get(p) else { break };
+            chain.push(n.name().to_string());
+            at = n.parent_id();
+        }
+        chain.reverse();
+        for from in 0..chain.len() {
+            let spelled = chain[from..].join("/");
+            let want = derived.by_path.get(&spelled);
+            if c.resolve(&spelled) != want {
+                return Some(format!(
+                    "resolve({spelled}): {:?}, want {want:?}",
+                    c.resolve(&spelled)
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The first revision the store answers differently from a recomputation from the nodes: each
 /// `rev`, the `tree_rev`, and the `SubtreeRev` of every node (a leaf's is a subtree of one).
 fn revisions_disagree(
@@ -178,10 +224,37 @@ proptest! {
             with_duplicates(&nodes, &scenario.duplicates),
         );
         prop_assert_eq!(pure.disagreement(), None, "after open, with {:?}", scenario);
+        prop_assert_eq!(computed_paths_disagree(&pure), None, "paths after open, with {:?}", scenario);
+        prop_assert_eq!(
+            tree_read_disagreement(&pure.slug, &pure.nodes, &pure.duplicates, &pure.campaign),
+            None,
+            "TreeRead after open, with {:?}",
+            scenario
+        );
         for step in &scenario.steps {
-            if let Some(edit) = edit_of(step, &pure.campaign, &mut next) {
+            if let Some(edit) = edit_of(step, &pure.campaign, &pure.graveyard, &mut next) {
+                let before: Vec<Diagnostic> = pure.campaign.diagnostics().cloned().collect();
+                pure.campaign.mark();
                 pure.apply(&edit);
+                prop_assert_eq!(
+                    with_delta(&before, pure.campaign.diag_delta()),
+                    pure.campaign.diagnostics().cloned().collect::<Vec<_>>(),
+                    "the diagnostics before, with the delta since the mark, after {:?}",
+                    step
+                );
                 prop_assert_eq!(pure.disagreement(), None, "after {:?}", step);
+                prop_assert_eq!(computed_paths_disagree(&pure), None, "paths after {:?}", step);
+                prop_assert_eq!(
+                    tree_read_disagreement(
+                        &pure.slug,
+                        &pure.nodes,
+                        &pure.duplicates,
+                        &pure.campaign
+                    ),
+                    None,
+                    "TreeRead after {:?}",
+                    step
+                );
             }
         }
 
@@ -283,7 +356,7 @@ proptest! {
 
         let mut ops: Vec<Op> = Vec::new();
         for step in good.iter().take(4) {
-            let edit = edit_of(step, store.read().unwrap().campaign(), &mut next);
+            let edit = edit_of(step, store.read().unwrap().campaign(), &[], &mut next);
             ops.extend(edit.and_then(|e| to_op(&mut store, e)));
         }
         let at = fail.0 as usize % (ops.len() + 1);
@@ -313,12 +386,9 @@ proptest! {
 }
 
 /// O2 at `Campaign`'s interface, for an id two records held. A write that is refused is undone
-/// by replaying its `Inverse` newest first (`campaign/mod.rs`, `Inverse`), and the campaign must
-/// be what it was: but the `Inverse` of an `insert` holds the prior node and not the number of
-/// records that held the id, so the duplicate count is lost. Expected red until `campaign_index`
-/// either carries the count or refuses a write on a duplicated id before it mutates.
+/// by `Campaign::undo` of its `Inverse`, and the campaign must be what it was, the duplicate
+/// count included: the `Inverse` carries the count the write cleared.
 #[test]
-#[should_panic(expected = "the undo lost the duplicate count")]
 fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
     let mut records = start();
     records.push(leaf_n(3, "alpha", 2, "V"));
@@ -340,16 +410,7 @@ fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
         l.goal = "another goal".into();
     }
     let inverse = campaign.insert(edited);
-    for (id, prior) in inverse.into_iter().rev() {
-        match prior {
-            Some(node) => {
-                campaign.insert(node);
-            }
-            None => {
-                campaign.remove_subtree(&id);
-            }
-        }
-    }
+    campaign.undo(inverse);
     assert_eq!(
         duplicated(&campaign),
         1,
@@ -361,135 +422,417 @@ fn a_write_on_a_duplicated_id_is_undone_to_the_same_campaign() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// The `TreeRead` oracle, run once against a model
+// O2 at `Campaign`'s interface, over random sequences with merge damage and duplicated ids: every
+// mutator's `Inverse`, replayed by `undo` newest first, brings the campaign back to what it was
+// (equal as a whole, so every maintained relation is covered) and leaves no net delta.
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(64), ..ProptestConfig::default() })]
 
-/// A `TreeRead` over a `Campaign` for what `Campaign` answers today (`get`, `parent`,
-/// `children`) and tables computed here for the rest, which it does not implement yet: a model
-/// the oracle can be run against, so that the oracle is itself seen to answer, and to fail. When
-/// `campaign_index` implements `TreeRead` for `Campaign`, it instantiates
-/// `tree_read_disagreement` on `Campaign` after every op of O1 and this model goes.
-struct Model<'a> {
-    campaign: &'a Campaign,
-    named: BTreeMap<(NodeId, Name), Vec<NodeId>>,
-    parentless: Vec<NodeId>,
-    roots: Vec<NodeId>,
-    referrers: BTreeMap<NodeId, Vec<Referrer>>,
-}
-
-impl<'a> Model<'a> {
-    fn of(campaign: &'a Campaign) -> Self {
-        let mut named: BTreeMap<(NodeId, Name), Vec<NodeId>> = BTreeMap::new();
-        let (mut parentless, mut roots) = (Vec::new(), Vec::new());
-        for n in campaign.nodes() {
-            match n.parent_id() {
-                Some(p) => named
-                    .entry((p.clone(), n.name().clone()))
-                    .or_default()
-                    .push(n.id().clone()),
-                None => {
-                    parentless.push(n.id().clone());
-                    if n.name() == campaign.slug() {
-                        roots.push(n.id().clone());
+    #[test]
+    fn undoing_every_mutation_restores_the_campaign(scenario in arb_scenario(12)) {
+        let mut next = 100;
+        let nodes = damaged_start(&scenario.damage, &mut next);
+        let mut campaign = Campaign::open(
+            with_duplicates(&nodes, &scenario.duplicates),
+            &name("demo"),
+        )
+        .unwrap()
+        .campaign;
+        let mut graveyard: Vec<Node> = Vec::new();
+        for step in &scenario.steps {
+            let Some(edit) = edit_of(step, &campaign, &graveyard, &mut next) else { continue };
+            let before = campaign.clone();
+            campaign.mark();
+            let mut inverses = Vec::new();
+            let mut pending = vec![edit];
+            while let Some(edit) = pending.pop() {
+                match edit {
+                    Edit::Put { node, .. } => inverses.push(campaign.insert(*node)),
+                    Edit::Move { id, parent, name } => {
+                        if let Some(n) = campaign.get(&id) {
+                            let moved = relocated(n, parent.as_ref(), name.as_ref());
+                            inverses.push(campaign.insert(moved));
+                        }
+                    }
+                    Edit::Remove(id) => {
+                        let inverse = campaign.remove_subtree(&id).1;
+                        graveyard.extend(inverse.entries().iter().filter_map(|(_, n)| n.clone()));
+                        inverses.push(inverse);
+                    }
+                    Edit::RemoveOne(id) => {
+                        let inverse = campaign.remove(&id);
+                        graveyard.extend(inverse.entries().iter().filter_map(|(_, n)| n.clone()));
+                        inverses.push(inverse);
+                    }
+                    Edit::Comment(_) => {}
+                    Edit::Batch(edits) => pending.extend(edits.into_iter().rev()),
+                    Edit::Outside(nodes) => {
+                        inverses.extend(nodes.into_iter().map(|n| campaign.insert(n)));
                     }
                 }
             }
-        }
-        let nodes: BTreeMap<NodeId, Node> = campaign
-            .nodes()
-            .map(|n| (n.id().clone(), n.clone()))
-            .collect();
-        let mut referrers: BTreeMap<NodeId, Vec<Referrer>> = BTreeMap::new();
-        for (target, record, at) in common::reference::scan_nodes(&nodes) {
-            let stem = record.strip_prefix("node:").unwrap();
-            referrers
-                .entry(NodeId::parse(&target).unwrap())
-                .or_default()
-                .push(Referrer {
-                    link: 0,
-                    from: rdm_schema::links::RecordRef::Node(NodeId::parse(stem).unwrap()),
-                    at,
-                });
-        }
-        for list in referrers.values_mut() {
-            list.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
-        }
-        Self {
-            campaign,
-            named,
-            parentless,
-            roots,
-            referrers,
+            let applied = campaign.clone();
+            for inverse in inverses.into_iter().rev() {
+                campaign.undo(inverse);
+            }
+            prop_assert_eq!(&campaign, &before, "undo after {:?}", step);
+            prop_assert!(campaign.diag_delta().is_empty(), "a net delta after the undo of {:?}", step);
+            campaign = applied;
         }
     }
 }
 
-impl TreeRead for Model<'_> {
-    fn get(&self, id: &NodeId) -> Option<&Node> {
-        self.campaign.get(id)
-    }
-    fn parent(&self, id: &NodeId) -> Option<&NodeId> {
-        self.campaign.parent(id)
-    }
-    fn children(&self, id: &NodeId) -> &[NodeId] {
-        self.campaign.children(id)
-    }
-    fn named(&self, parent: &NodeId, name: &Name) -> &[NodeId] {
-        self.named
-            .get(&(parent.clone(), name.clone()))
-            .map_or(&[], Vec::as_slice)
-    }
-    fn parentless(&self) -> impl Iterator<Item = &NodeId> {
-        self.parentless.iter()
-    }
-    fn named_roots(&self) -> impl Iterator<Item = &NodeId> {
-        self.roots.iter()
-    }
-    fn cycle_of(&self, _: &NodeId) -> Option<&NodeId> {
-        None
-    }
-    fn referrers(&self, target: &NodeId) -> &[Referrer] {
-        self.referrers.get(target).map_or(&[], Vec::as_slice)
-    }
-    fn is_duplicate(&self, _: &NodeId) -> bool {
-        false
+// ---------------------------------------------------------------------------------------------
+// Bulk open equals the mutators
+
+/// One generated record: ids 1 to 9, parents 1 to 12 (so parents are missing, and a node can be
+/// its own parent), three names, three order keys, up to two references to nodes 1 to 12.
+#[derive(Debug, Clone)]
+struct Spec {
+    id: u32,
+    dir: bool,
+    /// 0: none (a directory then is a root; a leaf falls back to node 1).
+    parent: u32,
+    name: usize,
+    order: usize,
+    refs: Vec<u32>,
+}
+
+fn arb_spec() -> impl Strategy<Value = Spec> {
+    (
+        1u32..=9,
+        any::<bool>(),
+        0u32..=12,
+        0usize..3,
+        0usize..3,
+        prop::collection::vec(1u32..=12, 0..=2),
+    )
+        .prop_map(|(id, dir, parent, name, order, refs)| Spec {
+            id,
+            dir,
+            parent,
+            name,
+            order,
+            refs,
+        })
+}
+
+fn spec_node(s: &Spec) -> Node {
+    let nm = ["a", "b", "demo"][s.name];
+    let ord = ["k", "m", "V"][s.order];
+    let node = if s.dir {
+        dir_n(s.id, nm, (s.parent != 0).then_some(s.parent), ord)
+    } else {
+        leaf_n(s.id, nm, s.parent.max(1), ord)
+    };
+    s.refs.iter().fold(node, |n, t| refer(n, *t))
+}
+
+/// `node` with one more reference to the node numbered `target`, in a leaf or a directory.
+fn refer(node: Node, target: u32) -> Node {
+    let r = Reference {
+        label: None,
+        title: "ref".into(),
+        target: None,
+        note: None,
+        node_id: Some(nid(target)),
+        extra: Default::default(),
+    };
+    match node {
+        Node::Leaf(mut l) => {
+            l.references.push(r);
+            Node::Leaf(l)
+        }
+        Node::Directory(mut d) => {
+            d.references.push(r);
+            Node::Directory(d)
+        }
     }
 }
 
+/// The first record of each id, in the order given.
+fn first_records(specs: &[Spec]) -> Vec<Node> {
+    let mut seen = std::collections::BTreeSet::new();
+    specs
+        .iter()
+        .filter(|s| seen.insert(s.id))
+        .map(spec_node)
+        .collect()
+}
+
+/// `0..n` ordered by `keys`: a permutation.
+fn permutation(keys: &[u16], n: usize) -> Vec<usize> {
+    let mut at: Vec<usize> = (0..n).collect();
+    at.sort_by_key(|i| keys[*i % keys.len()]);
+    at
+}
+
+fn nothing() -> Campaign {
+    Campaign::open(Vec::<Node>::new(), &name("demo"))
+        .unwrap()
+        .campaign
+}
+
+// `Campaign::open` builds every relation in bulk and the mutators build them one node at a time:
+// the two must give the same campaign, whatever the damage (missing parents, self-parents, cycles
+// with tails, collisions, dangling and repeated references, duplicated ids). O1 compares paths
+// against the reference; this compares the private relations of the two builders.
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(64), ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_bulk_open_equals_the_same_nodes_inserted_one_by_one(
+        specs in prop::collection::vec(arb_spec(), 1..=14),
+        keys in prop::collection::vec(any::<u16>(), 14),
+        keys2 in prop::collection::vec(any::<u16>(), 14),
+        dups in prop::collection::vec(any::<usize>(), 0..=4),
+    ) {
+        let records = first_records(&specs);
+        let bulk = match Campaign::open(records.clone(), &name("demo")) {
+            Ok(opened) => opened.campaign,
+            Err(_) => return Err(TestCaseError::reject("a record breaks a rule of its own")),
+        };
+        let shuffled = permutation(&keys, records.len());
+
+        // an empty open, then every record inserted in a shuffled order
+        let mut grown = nothing();
+        for i in &shuffled {
+            let _ = grown.insert(records[*i].clone());
+        }
+        prop_assert!(grown == bulk, "inserting one by one differs from opening in bulk");
+
+        // every node removed, then inserted again in another order
+        let mut emptied = bulk.clone();
+        for i in &shuffled {
+            let _ = emptied.remove(records[*i].id());
+        }
+        prop_assert!(emptied == nothing(), "removing every node left something behind");
+        for i in permutation(&keys2, records.len()) {
+            let _ = emptied.insert(records[i].clone());
+        }
+        prop_assert!(emptied == bulk, "removing and inserting again differs from opening in bulk");
+
+        // records held twice at open, then the first of each written: the clean campaign
+        let mut twice = records.clone();
+        for d in &dups {
+            let mut again = records[d % records.len()].clone();
+            if let Node::Leaf(l) = &mut again {
+                l.goal = "the second record".into();
+            }
+            twice.push(again);
+        }
+        let mut held_twice = Campaign::open(twice, &name("demo")).unwrap().campaign;
+        for i in &shuffled {
+            let _ = held_twice.insert(records[*i].clone());
+        }
+        prop_assert!(held_twice == bulk, "writing each first record of a duplicated id differs from the clean open");
+    }
+}
+
+/// Four hundred siblings under one parent, two names and mixed order keys, given in id order: a
+/// sort that drops the id tiebreak is hidden below twenty elements by insertion sort.
 #[test]
-fn the_tree_read_oracle_answers_on_a_model_and_fails_on_a_wrong_one() {
-    let nodes = start();
-    let held: BTreeMap<NodeId, Node> = nodes.iter().map(|n| (n.id().clone(), n.clone())).collect();
-    let campaign = Campaign::open(nodes, &name("demo")).unwrap().campaign;
-    let none = BTreeMap::new();
-    let model = Model::of(&campaign);
-    assert_eq!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &model),
-        None
+fn a_large_group_of_siblings_opens_as_it_is_inserted() {
+    let mut records = vec![dir_n(1, "demo", None, ""), dir_n(2, "pad", Some(1), "V")];
+    for i in 0..400u32 {
+        let order = ["k", "m", "V"][(i % 3) as usize];
+        let nm = if i % 2 == 0 { "even" } else { "odd" };
+        records.push(leaf_n(100 + i, nm, 2, order));
+    }
+    let bulk = Campaign::open(records.clone(), &name("demo"))
+        .unwrap()
+        .campaign;
+    let mut grown = nothing();
+    for r in records.iter().rev() {
+        let _ = grown.insert(r.clone());
+    }
+    assert!(
+        grown == bulk,
+        "400 siblings inserted in reverse order differ from a bulk open in id order"
     );
+}
 
-    let mut missing_referrer = Model::of(&campaign);
-    missing_referrer.referrers.remove(&nid(3));
+/// One leaf with twelve references to one node and a second referrer: the referrers of the target
+/// are ordered by `(from, at)` as strings (`/references/10` before `/references/2`), in the bulk
+/// build and in the mutator alike.
+#[test]
+fn many_references_to_one_node_are_ordered_by_record_then_pointer() {
+    use rdm_schema::campaign::TreeRead;
+    let mut many = leaf_n(4, "many", 2, "V");
+    for _ in 0..12 {
+        many = refer(many, 3);
+    }
+    let records = vec![
+        dir_n(1, "demo", None, ""),
+        dir_n(2, "d", Some(1), "V"),
+        leaf_n(3, "target", 2, "k"),
+        many,
+        refer(leaf_n(5, "other", 2, "m"), 3),
+    ];
+    let bulk = Campaign::open(records.clone(), &name("demo"))
+        .unwrap()
+        .campaign;
+    let mut grown = nothing();
+    for r in records.iter().rev() {
+        let _ = grown.insert(r.clone());
+    }
     assert!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &missing_referrer)
-            .is_some_and(|m| m.contains("referrers"))
+        grown == bulk,
+        "inserted one by one, the references differ from the bulk open"
     );
-    let mut twin = Model::of(&campaign);
-    twin.named.clear();
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &twin)
-            .is_some_and(|m| m.contains("named"))
-    );
-    let mut no_root = Model::of(&campaign);
-    no_root.roots.clear();
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &none, &no_root)
-            .is_some_and(|m| m.contains("named_roots"))
-    );
-    let mut duplicated = BTreeMap::new();
-    duplicated.insert(nid(3), 2);
-    assert!(
-        tree_read_disagreement(campaign.slug(), &held, &duplicated, &model)
-            .is_some_and(|m| m.contains("is_duplicate"))
-    );
+    for c in [&bulk, &grown] {
+        let at = c.referrers(&nid(3));
+        let mut sorted = at.to_vec();
+        sorted.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
+        assert_eq!(
+            at,
+            sorted.as_slice(),
+            "referrers are not ordered by (from, at)"
+        );
+        assert!(
+            at.len() >= 13,
+            "setup: the leaf's references were not all indexed"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What `Campaign`'s own mutators and accessors cost
+
+/// The start campaign with `pad` leaves under a directory of their own, which no op below touches.
+fn padded(pad: u32) -> Campaign {
+    let mut nodes = start();
+    nodes.push(dir_n(50_000, "pad", Some(1), "z"));
+    for i in 1..=pad {
+        nodes.push(leaf_n(50_000 + i, &format!("p{i}"), 50_000, "V"));
+    }
+    Campaign::open(nodes, &name("demo")).unwrap().campaign
+}
+
+/// Every visit of each mutator and accessor, in a campaign of 160 nodes and in one of 16 000 with
+/// the same neighbourhood around the nodes the ops act on: the counts must be equal (up to a log n on
+/// the hot target). The
+/// engine's loops over its own state are the op-cost guard's; this one is the campaign's alone.
+#[test]
+fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
+    fn costs(pad: u32) -> Vec<(&'static str, u64)> {
+        let mut c = padded(pad);
+        let mut out = Vec::new();
+        let mut counted = |label: &'static str, run: &mut dyn FnMut(&mut Campaign)| {
+            let _ = rdm_schema::visits::take();
+            run(&mut c);
+            out.push((label, rdm_schema::visits::take().campaign));
+        };
+        let mut edited = leaf_n(3, "alpha", 2, "V");
+        if let Node::Leaf(l) = &mut edited {
+            l.goal = "another goal".into();
+        }
+        counted("replace", &mut |c| drop(c.insert(edited.clone())));
+        counted("create", &mut |c| {
+            drop(c.insert(leaf_n(90_001, "fresh", 2, "m")))
+        });
+        counted("rename", &mut |c| {
+            drop(c.insert(leaf_n(4, "gamma", 2, "k")))
+        });
+        counted("move", &mut |c| drop(c.insert(leaf_n(4, "gamma", 5, "k"))));
+        counted("collide", &mut |c| {
+            drop(c.insert(leaf_n(90_002, "gamma", 5, "m")))
+        });
+        counted("remove a leaf", &mut |c| drop(c.remove(&nid(90_002))));
+        counted("remove a subtree", &mut |c| {
+            drop(c.remove_subtree(&nid(10)))
+        });
+        counted("insert and undo", &mut |c| {
+            let inverse = c.insert(leaf_n(90_003, "again", 2, "n"));
+            c.undo(inverse);
+        });
+        // The padding is also a hot target: every pad leaf has the pad directory as its parent,
+        // so it has as many referrers as the campaign has padding.
+        counted("create under the hot parent", &mut |c| {
+            drop(c.insert(with_reference(leaf_n(90_004, "hot", 50_000, "W"), 3)))
+        });
+        counted("refer to the hot node", &mut |c| {
+            drop(c.insert(with_reference(leaf_n(90_005, "ref", 2, "p"), 50_000)))
+        });
+        counted("remove a referrer of the hot node", &mut |c| {
+            drop(c.remove(&nid(90_005)))
+        });
+        counted("remove a child of the hot parent", &mut |c| {
+            drop(c.remove(&nid(90_004)))
+        });
+        counted("accessors", &mut |c| {
+            let id = nid(90_001);
+            assert!(c.is_validated(&id));
+            assert_eq!(c.path(&id).as_deref(), Some("core/fresh"));
+            assert_eq!(c.depth(&id), Some(1));
+            assert_eq!(c.resolve("core/fresh"), Some(&id));
+            assert_eq!(c.diagnostics().count(), 0);
+            c.mark();
+            assert!(c.diag_delta().is_empty());
+        });
+        out
+    }
+    // The rows on the hot target pay the binary search of its referrers, a log n; every other row
+    // is a constant. A slack of 40 holds the first and nowhere near the linear growth of 15 690.
+    for ((label, small), (_, big)) in costs(150).into_iter().zip(costs(15_840)) {
+        let slack = if label.contains("hot") { 40 } else { 0 };
+        assert!(
+            big <= small + slack,
+            "{label}: {small} visits at 160 nodes, {big} at 16 000"
+        );
+    }
+}
+
+/// Two siblings that share a name under a parent that does not exist are not yet a collision; the
+/// collision appears when the parent does, and goes when it is removed again. This is the row of
+/// R01 4.2's NameCollision that a node appearing or disappearing dirties for its waiting children.
+#[test]
+fn a_collision_under_a_missing_parent_follows_the_parent() {
+    let mut nodes = start();
+    nodes.push(leaf_n(20, "twin", 60, "a"));
+    nodes.push(leaf_n(21, "twin", 60, "b"));
+    let mut pure = Pure::open(&name("demo"), nodes);
+    assert_eq!(pure.disagreement(), None, "after open");
+    for (what, edit) in [
+        (
+            "the parent appears",
+            Edit::Put {
+                node: Box::new(dir_n(60, "away", Some(1), "z")),
+                new: true,
+            },
+        ),
+        (
+            "the parent goes, its children waiting",
+            Edit::RemoveOne(nid(60)),
+        ),
+    ] {
+        pure.campaign.mark();
+        pure.apply(&edit);
+        assert_eq!(pure.disagreement(), None, "{what}");
+        assert_eq!(computed_paths_disagree(&pure), None, "{what}");
+    }
+}
+
+/// The owner of a collision group reads the whole group to name the others, and says so: the
+/// k of O(log n + k + d + r). Without the count a large group would be a scan the guard above
+/// cannot see.
+#[test]
+fn a_collision_group_is_walked_and_counted() {
+    let mut nodes = start();
+    nodes.extend((1..=300).map(|i| leaf_n(70_000 + i, "twin", 5, "k")));
+    let mut c = Campaign::open(nodes, &name("demo")).unwrap().campaign;
+    let _ = rdm_schema::visits::take();
+    drop(c.insert(leaf_n(90_010, "twin", 5, "m")));
+    assert!(rdm_schema::visits::take().campaign >= 300);
+}
+
+/// A copy of the campaign is O(n) and says so to the visit counter, so that an op that clones it
+/// shows in the op-cost guard.
+#[test]
+fn a_copy_of_the_campaign_is_counted_by_its_size() {
+    let c = padded(500);
+    let _ = rdm_schema::visits::take();
+    let copy = c.clone();
+    assert!(rdm_schema::visits::take().campaign >= 500);
+    assert_eq!(copy, c);
 }

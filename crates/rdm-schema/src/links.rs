@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use crate::campaign::Campaign;
 use crate::ids::{AmendmentId, CommentId, NodeId};
-use crate::stored::{Amendment, Comment, Node};
+use crate::stored::{Amendment, Comment, Node, Reference, Step};
+use crate::visits::{VisitKind, visit_n};
 
 /// The file kind that holds a link field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -271,8 +272,48 @@ fn follow(value: &Value, segments: &[&str], at: &str, out: &mut Vec<(String, Nod
 }
 
 /// Every link of a record that points at a node: the `LINKS` row, the concrete pointer, the
-/// target.
+/// target. A node is read off its typed fields, which spares serialising it to JSON; a test
+/// holds that read to the generic walk of [`LINKS`].
 fn links_of(record: &Record) -> Vec<(usize, String, NodeId)> {
+    match record {
+        Record::Node(n) => node_links(n),
+        _ => links_by_pointer(record),
+    }
+}
+
+/// The node links of `n` in the order of their `LINKS` rows: rows 0 and 1 are `parent_id` of a
+/// directory and of a leaf, rows 2 and 3 their `references`, row 4 the references of a leaf's
+/// steps.
+fn node_links(n: &Node) -> Vec<(usize, String, NodeId)> {
+    let (parent_row, refs_row, own, steps): (usize, usize, &[Reference], &[Step]) = match n {
+        Node::Directory(d) => (0, 2, &d.references, &[]),
+        Node::Leaf(l) => (1, 3, &l.references, &l.steps),
+    };
+    let mut found = Vec::new();
+    if let Some(parent) = n.parent_id() {
+        found.push((parent_row, "/parent_id".to_owned(), parent.clone()));
+    }
+    for (i, r) in own.iter().enumerate() {
+        if let Some(target) = &r.node_id {
+            found.push((refs_row, format!("/references/{i}/node_id"), target.clone()));
+        }
+    }
+    for (si, step) in steps.iter().enumerate() {
+        for (i, r) in step.references.iter().enumerate() {
+            if let Some(target) = &r.node_id {
+                found.push((
+                    4,
+                    format!("/steps/{si}/references/{i}/node_id"),
+                    target.clone(),
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// The links of a record found by following each `LINKS` pointer through its JSON.
+fn links_by_pointer(record: &Record) -> Vec<(usize, String, NodeId)> {
     let value = record.value();
     let owner = record.owner();
     let mut found = Vec::new();
@@ -298,23 +339,57 @@ pub struct ReverseIndex {
 
 impl ReverseIndex {
     /// Walks each record once and follows every `LINKS` row whose owner matches:
-    /// O(records x links).
+    /// O(records x links), the entries sorted once.
     #[must_use]
     pub fn build(campaign: &Campaign, comments: &[Comment], amendments: &[Amendment]) -> Self {
-        let mut index = Self::default();
-        for n in campaign.nodes() {
-            index.replace_record(RecordRef::Node(n.id().clone()), Some(&Record::Node(n)));
+        Self::from_records(
+            campaign
+                .nodes()
+                .map(Record::Node)
+                .chain(comments.iter().map(Record::Comment))
+                .chain(amendments.iter().map(Record::Amendment)),
+        )
+    }
+
+    /// The index of `records`, each of them held once: every link is collected, sorted once by
+    /// `(target, from, at)` and cut into the per-target runs, so no record pays for the others.
+    #[must_use]
+    pub fn from_records<'a>(records: impl IntoIterator<Item = Record<'a>>) -> Self {
+        let mut entries: Vec<(NodeId, Referrer)> = Vec::new();
+        let mut held: Vec<(RecordRef, Vec<NodeId>)> = Vec::new();
+        for record in records {
+            let from = record.record_ref();
+            let mut targets = Vec::new();
+            for (link, at, target) in links_of(&record) {
+                targets.push(target.clone());
+                entries.push((
+                    target,
+                    Referrer {
+                        link,
+                        from: from.clone(),
+                        at,
+                    },
+                ));
+            }
+            if !targets.is_empty() {
+                targets.sort();
+                targets.dedup();
+                held.push((from, targets));
+            }
         }
-        for c in comments {
-            index.replace_record(RecordRef::Comment(c.id.clone()), Some(&Record::Comment(c)));
+        entries
+            .sort_unstable_by(|a, b| (&a.0, &a.1.from, &a.1.at).cmp(&(&b.0, &b.1.from, &b.1.at)));
+        let mut runs: Vec<(NodeId, Vec<Referrer>)> = Vec::new();
+        for (target, referrer) in entries {
+            match runs.last_mut() {
+                Some((last, list)) if *last == target => list.push(referrer),
+                _ => runs.push((target, vec![referrer])),
+            }
         }
-        for a in amendments {
-            index.replace_record(
-                RecordRef::Amendment(a.id.clone()),
-                Some(&Record::Amendment(a)),
-            );
+        Self {
+            by_target: runs.into_iter().collect(),
+            by_record: held.into_iter().collect(),
         }
-        index
     }
 
     /// Every record that points at `target`, ordered by `(from, at)`.
@@ -324,12 +399,16 @@ impl ReverseIndex {
     }
 
     /// Drops the old entries of one record and adds its new ones; `None`: the record is gone.
-    /// The work is in proportion to the record, not to the campaign.
+    /// A target's referrers are sorted by `(from, at)`, so a record's entries are one run found by
+    /// binary search: O(log R + r) visits for a target of R referrers.
     pub fn replace_record(&mut self, from: RecordRef, record: Option<&Record>) {
         if let Some(old) = self.by_record.remove(&from) {
             for target in old {
                 if let Some(list) = self.by_target.get_mut(&target) {
-                    list.retain(|r| r.from != from);
+                    let start = list.partition_point(|r| r.from < from);
+                    let run = list[start..].iter().take_while(|r| r.from == from).count();
+                    visit_n(VisitKind::Campaign, 1 + list.len().ilog2() as usize + run);
+                    list.drain(start..start + run);
                     if list.is_empty() {
                         self.by_target.remove(&target);
                     }
@@ -337,19 +416,36 @@ impl ReverseIndex {
             }
         }
         let Some(record) = record else { return };
-        let mut targets = Vec::new();
-        for (link, at, target) in links_of(record) {
+        let mut fresh: Vec<(NodeId, Referrer)> = links_of(record)
+            .into_iter()
+            .map(|(link, at, target)| {
+                (
+                    target,
+                    Referrer {
+                        link,
+                        from: from.clone(),
+                        at,
+                    },
+                )
+            })
+            .collect();
+        fresh.sort_unstable_by(|a, b| (&a.0, &a.1.at).cmp(&(&b.0, &b.1.at)));
+        let mut targets: Vec<NodeId> = Vec::new();
+        let mut fresh = fresh.into_iter().peekable();
+        while let Some((target, first)) = fresh.next() {
+            let mut run = vec![first];
+            while let Some((_, next)) = fresh.next_if(|(t, _)| *t == target) {
+                run.push(next);
+            }
             let list = self.by_target.entry(target.clone()).or_default();
-            list.push(Referrer {
-                link,
-                from: from.clone(),
-                at,
-            });
-            list.sort_by(|a, b| (&a.from, &a.at).cmp(&(&b.from, &b.at)));
+            let start = list.partition_point(|r| r.from < from);
+            visit_n(
+                VisitKind::Campaign,
+                1 + (list.len() + 1).ilog2() as usize + run.len(),
+            );
+            list.splice(start..start, run);
             targets.push(target);
         }
-        targets.sort();
-        targets.dedup();
         if !targets.is_empty() {
             self.by_record.insert(from, targets);
         }
@@ -358,5 +454,50 @@ impl ReverseIndex {
     /// Every target that has a referrer, with its referrers: the whole index, for comparison.
     pub fn entries(&self) -> impl Iterator<Item = (&NodeId, &[Referrer])> {
         self.by_target.iter().map(|(k, v)| (k, v.as_slice()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stored::{Directory, Leaf};
+
+    fn with_node_ids(mut v: Value, pointers: &[&str], id: &str) -> Value {
+        for p in pointers {
+            let list = v.pointer_mut(p).expect("a list of references");
+            list.as_array_mut()
+                .expect("an array")
+                .push(serde_json::json!({"title": "t", "node_id": id}));
+        }
+        v
+    }
+
+    /// The typed read of a node's links is the generic walk of `LINKS`, on a leaf with references
+    /// in itself and in a step, and on a directory with one.
+    #[test]
+    fn a_nodes_links_read_from_its_fields_are_those_of_the_declared_pointers() {
+        let leaf = with_node_ids(
+            serde_json::from_str(include_str!("../tests/fixtures/stored_leaf.json")).unwrap(),
+            &["/steps/0/references", "/references"],
+            "n_7k3q9x2m",
+        );
+        let dir = with_node_ids(
+            serde_json::from_str(include_str!("../tests/fixtures/stored_directory.json")).unwrap(),
+            &["/references"],
+            "n_7k3q9x2m",
+        );
+        let nodes = [
+            Node::Leaf(serde_json::from_value::<Leaf>(leaf).unwrap()),
+            Node::Directory(serde_json::from_value::<Directory>(dir).unwrap()),
+        ];
+        assert!(
+            node_links(&nodes[0]).iter().any(|(row, ..)| *row == 4),
+            "the leaf holds a link in a step"
+        );
+        for node in &nodes {
+            let typed = node_links(node);
+            assert!(typed.len() >= 2, "the fixture holds links: {typed:?}");
+            assert_eq!(typed, links_by_pointer(&Record::Node(node)));
+        }
     }
 }

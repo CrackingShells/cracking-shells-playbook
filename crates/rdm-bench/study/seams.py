@@ -67,6 +67,7 @@ sys.path.insert(0, str(STUDY))
 from check_coverage import read_rows as read_table  # noqa: E402  (the one CSV reader of the study)
 CRATES = STUDY.parent.parent
 ENGINE_SRC = CRATES / "rdm-engine" / "src"
+SCHEMA_SRC = CRATES / "rdm-schema" / "src"
 ANALYSIS = STUDY.parent / "analysis"
 
 # The rows the harness writes besides the engine's spans (dictionary.stages.json, "stage").
@@ -174,8 +175,8 @@ def check_names(stage_rows, sites=None, tracks=None):
             problems.append(f"site {name}: track {track} is not a constant of rdm-schema/src/span.rs")
         elif tracks[track] >= limit:
             problems.append(f"site {name}: track {track} = {tracks[track]} is not below TRACKS = {limit}")
-        if not (ENGINE_SRC / file).is_file():
-            problems.append(f"site {name}: the file {file} is not in rdm-engine/src")
+        if not any((src / file).is_file() for src in (ENGINE_SRC, SCHEMA_SRC)):
+            problems.append(f"site {name}: the file {file} is in neither rdm-engine/src nor rdm-schema/src")
     listed = {name: (file, tracks.get(track)) for file, name, track in sites}
     for row in stage_rows:
         entry = listed.get(row["stage"])
@@ -568,6 +569,14 @@ def self_test():
         problems.append("a Windows listing with builders did not refuse")
     if refuse_if_builders(unix[:3], 100) is not None:
         problems.append("no builder, yet it refused")  # load never refuses: it is not an input here
+    # A span of rdm-schema (`campaign.insert`) is a site of the list like the engine's: the list names its file under
+    # rdm-schema/src, and a name the list does not hold is refused.
+    track = engine_tracks()["COMPUTE"]
+    row = {"kind": "span", "stage": "campaign.insert", "track": str(track), "file": "campaign/mod.rs"}
+    if check_stage_sites([row]) or check_names([row]):
+        problems.append(f"campaign.insert was refused: {check_stage_sites([row]) + check_names([row])}")
+    if not check_stage_sites([dict(row, stage="campaign.unregistered")]):
+        problems.append("a span name that no site lists was accepted")
     return problems
 
 

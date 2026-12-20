@@ -90,6 +90,17 @@ pub enum Step {
     Comment {
         id: u8,
     },
+    /// One node deleted and its children left waiting under its id: what a merge leaves when
+    /// one side deleted a directory and the other added under it. Not a request a client can
+    /// make, so the store does not take it.
+    Orphan {
+        id: u8,
+    },
+    /// A node deleted earlier written again, by position among the deleted ones that are still
+    /// gone: the parent an orphan was waiting for appears.
+    Revive {
+        pick: u8,
+    },
     /// A create with a step reference, and a comment on another node.
     Batch {
         dir: u8,
@@ -133,6 +144,8 @@ pub fn arb_step() -> impl Strategy<Value = Step> {
         2 => b.prop_map(|id| Step::Delete { id }),
         1 => b.prop_map(|id| Step::KindChange { id }),
         2 => b.prop_map(|id| Step::Comment { id }),
+        5 => b.prop_map(|id| Step::Orphan { id }),
+        10 => b.prop_map(|pick| Step::Revive { pick }),
         1 => (b, b, b).prop_map(|(dir, link, on)| Step::Batch { dir, link, on }),
         1 => arb_damage().prop_map(Step::Outside),
     ]
@@ -204,6 +217,8 @@ pub enum Edit {
     },
     /// A node and its subtree deleted.
     Remove(NodeId),
+    /// A node deleted alone, its children left waiting under its id.
+    RemoveOne(NodeId),
     Comment(NodeId),
     /// Creates and comments, in one request.
     Batch(Vec<Edit>),
@@ -319,8 +334,13 @@ pub fn damage_nodes(damage: &Damage, campaign: &Campaign, next: &mut u32) -> Vec
 }
 
 /// What `step` does to `campaign`; `None` when it has nothing to act on. `next` numbers the ids
-/// and names a step makes.
-pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit> {
+/// and names a step makes; `graveyard` holds the nodes deleted so far, which a revive writes again.
+pub fn edit_of(
+    step: &Step,
+    campaign: &Campaign,
+    graveyard: &[Node],
+    next: &mut u32,
+) -> Option<Edit> {
     let ids: Vec<&NodeId> = campaign.nodes().map(Node::id).collect();
     if ids.is_empty() {
         return None;
@@ -337,6 +357,7 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
     let dirs = of_kind(true);
     let nth = |v: &[NodeId], x: u8| (!v.is_empty()).then(|| v[x as usize % v.len()].clone());
     let held = |id: &NodeId| campaign.get(id).cloned();
+    let has_children = |id: &NodeId| campaign.nodes().any(|n| n.parent_id() == Some(id));
     match step {
         Step::Create { dir, link } => {
             let parent = nth(&dirs, *dir)?;
@@ -417,6 +438,28 @@ pub fn edit_of(step: &Step, campaign: &Campaign, next: &mut u32) -> Option<Edit>
             })
         }
         Step::Comment { id } => Some(Edit::Comment(pick(*id))),
+        Step::Orphan { id } => {
+            // A node with children, when there is one: its children are left waiting.
+            let parents: Vec<NodeId> = dirs.iter().filter(|d| has_children(d)).cloned().collect();
+            Some(Edit::RemoveOne(
+                nth(&parents, *id).unwrap_or_else(|| pick(*id)),
+            ))
+        }
+        Step::Revive { pick: x } => {
+            let mut gone: Vec<&Node> = graveyard
+                .iter()
+                .filter(|n| campaign.get(n.id()).is_none())
+                .collect();
+            // One whose children are waiting for it first: its appearing resolves them.
+            if gone.iter().any(|n| has_children(n.id())) {
+                gone.retain(|n| has_children(n.id()));
+            }
+            let node = gone.get(*x as usize % gone.len().max(1))?;
+            Some(Edit::Put {
+                node: Box::new((*node).clone()),
+                new: true,
+            })
+        }
         Step::Batch { dir, link, on } => {
             let parent = nth(&dirs, *dir)?;
             *next += 1;
@@ -460,7 +503,10 @@ pub fn apply(
     next: &mut u32,
 ) -> Option<Result<(), StoreError>> {
     // One read per step: each read revalidates every file.
-    let edit = edit_of(step, store.read().unwrap().campaign(), next)?;
+    let edit = edit_of(step, store.read().unwrap().campaign(), &[], next)?;
+    if matches!(edit, Edit::RemoveOne(_)) {
+        return None;
+    }
     Some(send(store, edit))
 }
 
@@ -488,7 +534,7 @@ pub fn to_op(store: &mut CachedCampaign, edit: Edit) -> Option<Op> {
             node_id,
             text: vec!["c".into()],
         }),
-        Edit::Batch(_) | Edit::Outside(_) => return None,
+        Edit::Batch(_) | Edit::Outside(_) | Edit::RemoveOne(_) => return None,
     })
 }
 
@@ -541,6 +587,7 @@ fn send(store: &mut CachedCampaign, edit: Edit) -> Result<(), StoreError> {
                 .delete_subtree(req(Some("d"), Some(&fresh_op()), op))
                 .map(drop)
         }
+        Edit::RemoveOne(_) => unreachable!("a campaign-level edit is not a client request"),
         Edit::Comment(id) => store
             .comment(req(
                 None,
@@ -587,6 +634,8 @@ pub struct Pure {
     pub campaign: Campaign,
     pub nodes: BTreeMap<NodeId, Node>,
     pub duplicates: BTreeMap<NodeId, usize>,
+    /// The nodes deleted so far, which a revive step writes again.
+    pub graveyard: Vec<Node>,
 }
 
 impl Pure {
@@ -609,6 +658,7 @@ impl Pure {
             campaign,
             nodes,
             duplicates,
+            graveyard: Vec::new(),
         }
     }
 
@@ -634,10 +684,15 @@ impl Pure {
                 let gone = super::reference::reference(&self.slug, &self.nodes, &self.duplicates)
                     .subtree(&self.nodes, id);
                 for r in &gone {
-                    self.nodes.remove(r);
+                    self.graveyard.extend(self.nodes.remove(r));
                     self.duplicates.remove(r);
                 }
                 self.campaign.remove_subtree(id);
+            }
+            Edit::RemoveOne(id) => {
+                self.graveyard.extend(self.nodes.remove(id));
+                self.duplicates.remove(id);
+                self.campaign.remove(id);
             }
             Edit::Comment(_) => {}
             Edit::Batch(edits) => edits.iter().for_each(|e| self.apply(e)),
