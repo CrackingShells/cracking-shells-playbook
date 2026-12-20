@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import re
 from dataclasses import dataclass
-from math import ceil, log, pi, sqrt
+from math import ceil, exp, log, pi, sqrt
 from pathlib import Path
 from statistics import NormalDist
 from typing import Literal, Sequence
@@ -246,6 +246,106 @@ def size_dataset(ds: load.Dataset, *, c1_expected=(0.0, 0.05), c2a_expected=(0.5
         for nodes, group in sorted(proj.items()):
             if len(group) >= 2:
                 out.append(_sized("C6b", host, f"{battery.PROJECTION} n{nodes}", group, "median", {r: log(r) for r in ratio_expected}, log(1 + battery.C6B_EPSILON), arms=2))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# E3: the margins of C10 and C12 (R06 section 10)
+# ---------------------------------------------------------------------------------------------
+#
+# The test is one-sided at 5 % on the mean log ratio over runs, the unit of replication. At true ratio 1 it has 80 %
+# power when the margin is `exp((t95 + t80) SE) - 1` (C10, a hold) or `1 - exp(-(t95 + t80) SE)` (C12, reads/s), with
+# SE = sqrt(s4^2 / n + s1^2 / n) and the t quantiles at Welch's degrees of freedom of those spreads at the confirmatory n.
+# That is the smallest margin the data can hold: as strict as the noise allows.
+
+E3_ALPHA, E3_POWER = 0.95, 0.80  # the one-sided test's quantile and the power the margin is set for
+E3_CEILING = {"C10": battery.C10_CEILING, "C12": battery.C12_CEILING}
+
+
+@dataclass(frozen=True)
+class Margin:
+    """E3's margin for one host, size and contract at n runs per arm."""
+
+    contract: str
+    n: int
+    s4: float
+    s1: float
+    se: float
+    df: float
+    t_alpha: float
+    t_power: float
+    delta: float
+    power_at_upper_spreads: float  # at this delta, with both spreads at their upper 80 % limit
+    over_ceiling: bool
+
+
+def welch_df(s4: float, s1: float, n: int) -> float:
+    """Welch-Satterthwaite degrees of freedom of two arms of `n` runs with spreads `s4` and `s1`."""
+    a, b = s4**2 / n, s1**2 / n
+    return float((a + b) ** 2 / (a**2 / (n - 1) + b**2 / (n - 1)))
+
+
+def margin_delta(contract: str, s4: float, s1: float, n: int) -> tuple[float, float, float, float]:
+    """`(delta, SE, df, t_alpha + t_power)` of E3's rule for `contract` ("C10": hold, "C12": reads/s) from the two arms' spreads at n."""
+    from scipy.stats import t
+
+    if contract not in E3_CEILING:
+        raise ValueError("E3's rule is for C10 and C12")
+    se = sqrt(s4**2 / n + s1**2 / n)
+    df = welch_df(s4, s1, n)
+    reach = float(t.ppf(E3_ALPHA, df) + t.ppf(E3_POWER, df))
+    delta = exp(reach * se) - 1 if contract == "C10" else 1 - exp(-reach * se)
+    return float(delta), float(se), df, reach
+
+
+def power_at(contract: str, delta: float, s4: float, s1: float, n: int) -> float:
+    """Power of the one-sided 5 % test with margin `delta` when the true ratio is 1: the chance that its bound clears the margin."""
+    from scipy.stats import t
+
+    se = sqrt(s4**2 / n + s1**2 / n)
+    df = welch_df(s4, s1, n)
+    edge = log(1 + delta) if contract == "C10" else -log(1 - delta)
+    return float(t.cdf(edge / se - t.ppf(E3_ALPHA, df), df))
+
+
+def margin(contract: str, s4: float, s1: float, n: int, *, df_runs: int | None = None) -> Margin:
+    """E3's margin from the point estimates of the spreads, with the power it keeps at the spreads' upper 80 % limit.
+
+    The point estimates are the strictest choice: the risk is a power under 80 %, so an inconclusive result and never
+    a false pass. `df_runs` is the degrees of freedom of the pilot's spreads (its runs per arm less one); default n - 1.
+    """
+    from scipy.stats import t
+
+    delta, se, df, _ = margin_delta(contract, s4, s1, n)
+    dof = df_runs if df_runs is not None else n - 1
+    up4, up1 = spread_upper_limit(s4, dof, level=0.80), spread_upper_limit(s1, dof, level=0.80)
+    return Margin(contract, n, s4, s1, se, df, float(t.ppf(E3_ALPHA, df)), float(t.ppf(E3_POWER, df)), delta,
+                  power_at(contract, delta, up4, up1, n), delta > E3_CEILING[contract])
+
+
+def margins_of_dataset(ds: load.Dataset, ns=(5, 8, 10, 16), *, sizes=battery.RATIO_SIZES, build: str = "off") -> list[tuple[str, str, int, Margin]]:
+    """`(contract, host, nodes, Margin)` for each host, size and candidate n, from the spreads of the manifest's own runs.
+
+    The spread of an arm is the standard deviation of the log of its per-run values (the median hold, the reads/s);
+    an arm with fewer than two runs gives no row. This is the estimate that prices n, never the margin: the margin is
+    set per host by the pilot of each `after_a` leaf and recorded in the evolution log. `build` is the profile setting of the runs
+    read: "off" for the battery, "on" for probe P1. The one-writer arm is the one the dataset holds (`battery.reference_arm_of`).
+    """
+    arms = battery.arm_runs(ds, build)
+    reference = battery.reference_arm_of(ds)
+    out = []
+    for host in sorted({k[0] for k in arms}):
+        for nodes in sizes:
+            four, one = arms.get((host, battery.HOLD_ARM, nodes, 10)), arms.get((host, reference, nodes, 10))
+            if four is None or one is None:
+                continue
+            for contract, a, b in (("C10", four.hold_ns, one.hold_ns), ("C12", four.reads_per_s, one.reads_per_s)):
+                a, b = a[np.isfinite(a) & (a > 0)], b[np.isfinite(b) & (b > 0)]
+                if a.size < 2 or b.size < 2:
+                    continue
+                for n in ns:
+                    out.append((contract, host, nodes, margin(contract, float(np.std(np.log(a), ddof=1)), float(np.std(np.log(b), ddof=1)), n,
+                                                              df_runs=min(a.size, b.size) - 1)))
     return out
 
 

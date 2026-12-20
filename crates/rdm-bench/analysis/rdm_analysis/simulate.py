@@ -340,6 +340,10 @@ def _scenario(kind):
                     continue
                 rate = v30 * (degree / 30.0) ** exponent * _WRITER_FACTOR ** writers
                 rates[f"conc_{label}{degree}_w{writers}"] = float(f"{rate:.4g}")
+    # the cells of C9 to C12 that the grid of the write path added: the one-writer-process arm reads as a thread writer does,
+    # the capacity cell has readers of no writer's pace (their own scenarios, `default_concurrency_planted`, plant the contrasts)
+    rates["conc_procs_p27_wp1"] = rates["conc_procs_p30_w1"]
+    rates["conc_procs_c11_r30"] = rates["conc_procs_p30_w1"]
     return {
         "origin": "simulated-null" if today else "simulated-effect",
         "generator": "robustness" if robust else "fitted",
@@ -373,6 +377,8 @@ def default_planted():
         "lines": {"slope": 0.1, "reads_per_s": 300},
         "scenarios": {"sim_null": _scenario("null"), "sim_effect": _scenario("effect"), "sim_robust": _scenario("robust")},
         "load_effect": dict(_LOAD_EFFECT),
+        "concurrency": {"lines": {"slope": 0.1, "hold_p99_ns": dict(CONC_LINE_NS), "rate_per_s": 30, "margin_ceilings": {"C10": 0.25, "C12": 0.10}},
+                        "scenarios": default_concurrency_planted()},
     }
 
 
@@ -802,6 +808,165 @@ def write_cells(runs=16):
 def simulate_write(planted, spread, seed, *, runs=16):
     """The `runs` and `stages` tables of one write-path scenario (throughput is empty and not part of its manifest)."""
     return _simulate(planted, spread, seed, write_cells(runs), None, 9, 1)
+
+
+# ---------------------------------------------------------------------------------------------
+# The concurrency scenarios: C9 to C12 (R06 section 7)
+# ---------------------------------------------------------------------------------------------
+#
+# Planted, per scenario:
+#   C9   the median hold of an accepted write grows as files ** `c9_slope` (0.1 is the boundary);
+#   C10  four writers hold `c10_ratio` x one writer (1 + delta the boundary, 1 the effect);
+#   C11  the hold p99 of the writes that present no tree rev is `c11_p99_of_line` x the line of the host's OS (1 the
+#        boundary), and `c11_refusals` writes of the first run are refused for the lock's timeout (one is H0);
+#   C12  reads/s with four writers is `c12_ratio` x with one (1 - delta the boundary, 1 the effect).
+# The margins are those of the evolution log: planted per contract in `margins`, never read from a constant.
+# The spreads are placeholders until `baseline_v2` and probe P1 give the engine's own.
+
+CONCURRENCY_SCENARIO_FILES = "sim_conc_null", "sim_conc_effect", "sim_conc_refusal"
+CONC_SIZES = (160, 500, 1600, 5000, 16000)
+CONC_HOLD_NS = 6e6  # the median hold of an accepted write at the reference size, mac
+CONC_READS_PER_S = 800.0
+CONC_WRITES_PER_S_EACH = 5.0  # of a writer process in the 4-writer and 1-writer cells
+CONC_WRITER_PROCS = {"mac": 10, "dlb2": 30, "bicmsi": 9}  # what the memory gate lets the capacity cell run (Mac 14 at most, bic-msi 9)
+CONC_HOLD_SIGMA = 0.45  # log sd of the holds of one run
+CONC_LINE_NS = {"macos": 17e6, "linux": 17e6, "windows": 170e6}
+CONC_EXACT_EVERY = 10
+CONC_EXACT_HOLD_FACTOR = 5.0  # an exact write's node check, as it costs on the Mac at 16k, over the rest
+CONC_STALE_SHARE = 0.1
+_WRITE_KINDS_CYCLE = ("create", "replace", "move", "comment", "batch", "delete")
+WRITES_HEADER = ["run_id", "writer", "seq", "at_ns", "ask_ns", "wait_ns", "hold_ns", "hold_max_ns", "takes", "outcome", "exact", "kind", "writer_procs"]
+HEADERS["writes"] = WRITES_HEADER
+_STRING_COLUMNS |= {"outcome"}
+
+
+def concurrency_scenario(name, *, c9_slope, c10_ratio, c12_ratio, c11_p99_of_line, c11_refusals, margins):
+    """One scenario of C9 to C12 in the shape `_simulate` reads for runs, and `concurrency` for the writes."""
+    per_node = {"1": 2, "10": 13}
+    rates = {"conc_procs_p30_w4": CONC_READS_PER_S * c12_ratio, "conc_procs_p27_wp1": CONC_READS_PER_S, "conc_procs_c11_r30": CONC_READS_PER_S}
+    return {
+        "origin": "simulated-effect" if name == "sim_conc_effect" else "simulated-null",
+        "generator": "fitted",
+        "ref_files": 3200,
+        "files_per_node": per_node,
+        "truth": {"C9": c9_slope, "C10": c10_ratio, "C11": {"p99_of_line": c11_p99_of_line, "refusals": c11_refusals}, "C12": c12_ratio},
+        "noise": {"spread": 0.04, "family": "student_t", "df": 4, "cluster_sd": 0.0},
+        "host_factor": {h: _HOST_FACTOR[h] for h in WRITE_HOSTS},
+        "slope": {"by_path": {}},
+        "base_ns": {},
+        "profile_overhead": 0.01,
+        "planted_stat_ns": 50000,
+        "reads_per_s": rates,
+        "throughput": {"window_s": 10, "writer_rate_per_s": CONC_WRITES_PER_S_EACH},
+        "closure": 0.98,
+        "closure_sd": 0.004,
+        "stage_shares": {},
+        "margins": dict(margins),
+        "concurrency": {"c9_slope": c9_slope, "c10_ratio": c10_ratio, "c11_p99_of_line": c11_p99_of_line, "c11_refusals": c11_refusals,
+                        "hold_ns": CONC_HOLD_NS, "hold_sigma": CONC_HOLD_SIGMA, "writer_procs": dict(CONC_WRITER_PROCS),
+                        "exact_every": CONC_EXACT_EVERY, "exact_hold_factor": CONC_EXACT_HOLD_FACTOR, "stale_share": CONC_STALE_SHARE},
+    }
+
+
+CONC_MARGINS = {"C10": 0.20, "C12": 0.08}  # inside the ceilings (0.25, 0.10): planted, as the evolution log will hold them
+
+
+def default_concurrency_planted():
+    """What each simulated C9 to C12 dataset carries: every H0 at its boundary, the effect, and one refusal under the line."""
+    d10, d12 = CONC_MARGINS["C10"], CONC_MARGINS["C12"]
+    return {
+        "sim_conc_null": concurrency_scenario("sim_conc_null", c9_slope=0.1, c10_ratio=1 + d10, c12_ratio=1 - d12, c11_p99_of_line=1.0, c11_refusals=0, margins=CONC_MARGINS),
+        "sim_conc_effect": concurrency_scenario("sim_conc_effect", c9_slope=0.0, c10_ratio=1.0, c12_ratio=1.0, c11_p99_of_line=0.5, c11_refusals=0, margins=CONC_MARGINS),
+        "sim_conc_refusal": concurrency_scenario("sim_conc_refusal", c9_slope=0.0, c10_ratio=1.0, c12_ratio=1.0, c11_p99_of_line=0.5, c11_refusals=1, margins=CONC_MARGINS),
+    }
+
+
+def concurrency_cells(runs=16, hosts=WRITE_HOSTS):
+    """The cells of C9 to C12 as rows of the grid's shape: four writers at five sizes, one writer and four at 1.6k and 16k, the capacity cell at 16k."""
+    rows = []
+    for host in hosts:
+        def add(path, nodes, host=host):
+            rows.append({"host": host, "nodes": nodes, "history": 10, "path": path, "build_profile": "off", "runs": runs})
+
+        for nodes in CONC_SIZES:
+            add("conc_procs_p30_w4", nodes)
+        for nodes in (1600, 16000):
+            add("conc_procs_p27_wp1", nodes)
+        add("conc_procs_c11_r30", 16000)
+    return rows
+
+
+def _concurrency_writes(planted, runs, rng):
+    """The `writes` table of the conc cells in `runs` (their kept runs): one row per write, from the planted holds."""
+    spec = planted["concurrency"]
+    cols = {name: [] for name in WRITES_HEADER}
+    window_ns = int(planted["throughput"]["window_s"]) * 10**9
+    sigma = spec["hold_sigma"]
+    planted_refusals = set()  # the hosts whose capacity cell has had its refusals: they go in its first run
+    for i in range(len(runs["run_id"])):
+        path, host = str(runs["path"][i]), str(runs["host"][i])
+        if not path.startswith("conc_procs_") or runs["excluded"][i] == 1:
+            continue
+        files = float(runs["files"][i])
+        factor = planted["host_factor"][host]
+        run_effect = np.exp(planted["noise"]["spread"] * _noise(rng, 1, planted["noise"]["family"], planted["noise"]["df"])[0])
+        if path == "conc_procs_c11_r30":
+            procs = spec["writer_procs"][host]
+            line = CONC_LINE_NS[str(runs["os"][i])]
+            # the p99 of a log-normal is median x exp(2.3263 sigma): the median that puts the plain writes' p99 where it is planted
+            median = spec["c11_p99_of_line"] * line / np.exp(2.3263 * sigma)
+            per_s = 30.0 / procs
+            n_each = round(per_s * planted["throughput"]["window_s"])
+            first_of_cell = host not in planted_refusals
+            planted_refusals.add(host)
+        else:
+            first_of_cell = False
+            procs = 4 if path.endswith("_w4") else 1
+            median = spec["hold_ns"] * factor * (files / planted["ref_files"]) ** spec["c9_slope"] * (spec["c10_ratio"] if procs == 4 else 1.0) * run_effect
+            per_s = CONC_WRITES_PER_S_EACH
+            n_each = round(per_s * planted["throughput"]["window_s"])
+        for w in range(procs):
+            phase = rng.integers(0, int(1e9 / per_s))
+            seq = np.arange(n_each)
+            at = (phase + seq * int(1e9 / per_s)) % window_ns
+            exact = (seq % spec["exact_every"] == spec["exact_every"] - 1) & (path == "conc_procs_c11_r30")
+            hold = median * np.where(exact, spec["exact_hold_factor"], 1.0) * np.exp(sigma * rng.standard_normal(n_each))
+            wait = hold * rng.exponential(0.3 if procs > 1 else 0.05, n_each)
+            outcome = np.full(n_each, "accepted", dtype="<U8")
+            outcome[exact & (rng.random(n_each) < spec["stale_share"])] = "stale"
+            if first_of_cell and w == 0:
+                outcome[: spec["c11_refusals"]] = "refused"
+            refused = outcome == "refused"
+            taken = np.where(refused, 0, 1)
+            hold = np.where(refused, 0.0, hold)
+            wait = np.where(refused, 5e9, wait)
+            cols["run_id"] += [runs["run_id"][i]] * n_each
+            cols["writer"] += [w] * n_each
+            cols["seq"] += seq.tolist()
+            cols["at_ns"] += at.tolist()
+            cols["ask_ns"] += (wait + hold + 2e6).tolist()
+            cols["wait_ns"] += wait.tolist()
+            cols["hold_ns"] += hold.tolist()
+            cols["hold_max_ns"] += hold.tolist()
+            cols["takes"] += taken.tolist()
+            cols["outcome"] += outcome.tolist()
+            cols["exact"] += exact.astype(int).tolist()
+            cols["kind"] += np.where(exact, "exact", np.array(_WRITE_KINDS_CYCLE)[seq % len(_WRITE_KINDS_CYCLE)]).tolist()
+            cols["writer_procs"] += [procs] * n_each
+    out = {k: (np.array(v, dtype=str) if k in ("run_id", "outcome", "kind") else np.array(v, dtype=np.float64)) for k, v in cols.items()}
+    return out
+
+
+def simulate_concurrency(planted, seed, *, runs=16, hosts=WRITE_HOSTS, cells=None):
+    """The `runs`, `stages`, `throughput` and `writes` tables of one C9 to C12 scenario."""
+    rows = cells if cells is not None else concurrency_cells(runs, hosts)
+    made = _simulate(planted, None, seed, rows, None, 9, 1)
+    r = made["runs"]
+    ends = np.char.endswith(r["path"], "_r30")
+    r["processes"] = np.where(ends, 30.0, r["processes"])
+    r["concurrent_writer"] = np.where(np.char.startswith(r["path"], "conc_procs_"), 1.0, 0.0)
+    made["writes"] = _concurrency_writes(planted, r, np.random.default_rng([seed, 0xC0DE]))
+    return made
 
 
 # ---------------------------------------------------------------------------------------------

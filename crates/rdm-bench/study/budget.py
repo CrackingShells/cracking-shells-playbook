@@ -325,11 +325,25 @@ def parse_path(path):
     return None, None, None
 
 def writer_procs(path):
-    """Writer processes of a window cell: the digit of `_wN` when N > 1; `_w1` is a thread of the parent, `_w0` none."""
+    """Writer processes of a window cell: the digit of `_wN` when N > 1, of `_wpN` (N writer processes among the 30), or all 30 of the capacity
+    cell `conc_procs_c11_r30` (its writers offer 30 writes a second, at most one process each); `_w1` is a thread of the parent, `_w0` none."""
+    if not path.startswith("conc_procs"):
+        return 0
+    if "_c11_r" in path:
+        return int(path.rpartition("_r")[2])
     _, _, tail = path.rpartition("_w")
-    return int(tail) if path.startswith("conc_procs") and tail.isdigit() and int(tail) > 1 else 0
+    if tail.startswith("p") and tail[1:].isdigit():
+        return int(tail[1:])
+    return int(tail) if tail.isdigit() and int(tail) > 1 else 0
+
+def reader_procs(path):
+    """Processes of a `conc_procs` cell that open and settle as readers: the `_pN` of the name, as the model has always counted them
+    (a writer's own handle is priced apart, in `writer_procs`); the capacity cell has no reader."""
+    return 0 if "_c11_r" in path else int(path.split("_")[2][1:])
 
 def has_writer(path):
+    if path.startswith("conc_procs") and writer_procs(path):
+        return True
     _, _, tail = path.rpartition("_w")
     return path.startswith("conc_") and tail.isdigit() and int(tail) >= 1
 
@@ -424,7 +438,7 @@ def conc_run(host, path, n, h, window_s):
     tw, tc = host.t_warm(n, h), host.t_cold(n, h)
     base = T_START[host.name] + tc + 3 * tw + window_s + 1.0
     if path.startswith("conc_procs"):
-        p = int(path.split("_")[2][1:])
+        p = int(path.split("_")[2][1:]) if "_c11_r" not in path else writer_procs(path)
         waves = math.ceil(p / CORES[host.name])
         base += waves * (tc + tw)
     return base
@@ -469,10 +483,9 @@ def per_host(name, meas, args, expected_rows, today=False):
             own = window + 1.0 + tw                       # probe read, window, teardown
             prep = T_START[name] + tc + 2 * tw
             if fam == "conc_procs" and sessions and args.pool:
-                prep += math.ceil(30 / CORES[name]) * (tc + tw)  # the 30 readers of the pool open once per run index
+                prep += math.ceil(reader_procs(path) / CORES[name]) * (tc + tw)  # the readers of the pool open once per run index (30 for P30; none for the capacity cell)
             elif fam == "conc_procs":
-                p = int(path.split("_")[2][1:])
-                own += math.ceil(p / CORES[name]) * (tc + tw)    # P readers open and settle in waves on the cores
+                own += math.ceil(reader_procs(path) / CORES[name]) * (tc + tw)   # the readers open and settle in waves on the cores
             if fam == "conc_procs" and writer_procs(path):
                 own += math.ceil(writer_procs(path) / CORES[name]) * (tc + tw)   # the writer processes open a store each, every window
             cell = dict(iter=window, w=0, k=1, own=own, prep=prep, label=host.label(n, h) + "/A")
@@ -672,7 +685,41 @@ def write_path_ci_grid(host, args):
     probe = argparse.Namespace(**{**vars(args), "probe_max": {}})
     return [dict(r, host=host, runs=args.ci_runs) for r in write_path_grid(model, args) + write_leaf_probe_grid(model, probe)]
 
-GRIDS = {"write_leaf_probe": write_leaf_probe_grid, "write_path": write_path_grid, "write_path_ci": write_path_ci_grid}
+# The lock-hold contracts (concurrency_probe). `wp1` is one writer process among 26 readers, 27 processes (the four-writer arm has the same 26 readers); `c11` the capacity cell: 30 writes a second from as
+# many writer processes as the memory and the leaves allow, no reader (R06 section 7).
+CONC_ONE_WRITER = "conc_procs_p27_wp1"
+CONC_CAPACITY = "conc_procs_c11_r30"
+# Probe P1 ran at harness 2dde6a1c, where the one-writer arm had 29 readers and this name; its grid names the cell as it ran, so it reproduces the committed data.
+PROBE_P1_ONE_WRITER = "conc_procs_p30_wp1"
+CONC_HOLD_SIZES = (160, 500, 1600, 5000, 16000)   # C9: the hold against size
+CONC_RATIO_SIZES = (1600, 16000)                  # C10 and C12: four writers against one
+
+def write_path_concurrency_grid(host, args):
+    """The battery of C9 to C12: four writers at the five sizes, one writer and four at 1.6k and 16k, the capacity cell at 16k; profile off,
+    history 10, n runs as the battery."""
+    rows = []
+    def add(path, n):
+        rows.append({"host": host, "nodes": str(n), "history": "10", "path": path, "build_profile": "off", "runs": args.battery_runs,
+                     "role": "battery", "read_setting": ANY_SETTING, "drift_control": "0"})
+    for n in CONC_HOLD_SIZES:
+        add(WRITE_PATH_CONC, n)
+    for n in CONC_RATIO_SIZES:
+        add(CONC_ONE_WRITER, n)
+    add(CONC_CAPACITY, 16000)
+    return rows
+
+def write_path_probe_p1_grid(host, args):
+    """Probe P1, where the hold of several writers goes: one and four writers at 1.6k and 16k x 10, profile on, n = 3. No probe cap: the
+    Windows overrun it explains is a 16k question, so bic-msi runs 16k too (a deviation from its 1.6k probe cap)."""
+    rows = []
+    for n in CONC_RATIO_SIZES:
+        for p in (PROBE_P1_ONE_WRITER, WRITE_PATH_CONC):
+            rows.append({"host": host, "nodes": str(n), "history": "10", "path": p, "build_profile": "on", "runs": args.probe_runs,
+                         "role": "probe_p1", "read_setting": ANY_SETTING, "drift_control": "0"})
+    return rows
+
+GRIDS = {"write_leaf_probe": write_leaf_probe_grid, "write_path": write_path_grid, "write_path_ci": write_path_ci_grid,
+         "write_path_concurrency": write_path_concurrency_grid, "write_path_probe_p1": write_path_probe_p1_grid}
 
 def old_grid(expected, name, args):
     return [dict(r, runs=args.runs) for r in expected if r["host"] == name]

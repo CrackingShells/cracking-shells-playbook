@@ -13,7 +13,8 @@ The frozen interface that the seams and the run leaves use:
 `--grid` names the expected cells: `study` (the default: cells_expected.csv, the read path's) or one of
 the write path's, `write_leaf_probe` and `write_path` (grids/<name>.csv, the grid `matrix` embeds under
 that name; `write_path_baseline`, `write_path_after_a` and `write_path_after_b` are the same file; `write_path_ci` is the
-hosted runners' grid, passed to `matrix` as a file).
+hosted runners' grid, passed to `matrix` as a file; `write_path_concurrency` holds the cells of C9 to C12 and
+`write_path_probe_p1` the probe of where multi-writer holds go).
 `--cells <csv>` still takes any file and wins over `--grid`.
 
 It exits 1 when any of these holds, one line each on stderr, and 0 otherwise:
@@ -40,6 +41,9 @@ A kept row of a thread or process cell with a concurrent writer (`_w1`, or `_wN`
 throughput.csv is a warning on stderr: a writer that starved is data, and a reader must see it. The
 summary line goes to stdout.
 
+A `writes.csv` beside runs.csv is checked too: every kept run of a window of writer processes has rows in it, every row
+has an outcome of accepted, refused, stale or error, and a refused write took the lock no time.
+
 Owner: bench_cells.
 """
 
@@ -47,6 +51,10 @@ import argparse
 import csv
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The one parser of a window cell's writer count (`_wN`, `_wpN`, `_rN`) is the budget's.
+from budget import writer_procs
 
 STUDY = Path(__file__).resolve().parent
 
@@ -138,7 +146,29 @@ def starved(throughput_rows):
     return {run_id for run_id, total in writes.items() if total == 0}
 
 
-def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughput_rows=()):
+WRITES_OUTCOMES = ("accepted", "refused", "stale", "error")
+
+
+def writes_problems(mine, writes_rows):
+    """Problems of `writes.csv` against the kept runs of a window of writer processes (`conc_procs_*` with a writer
+    process: `_wN` of 2 or more, `_wp1`, `_r30`): each leaves at least one row, none has an unknown outcome, and a row
+    that did not take the lock took it zero times."""
+    problems = []
+    by_run = {}
+    for row in writes_rows:
+        by_run.setdefault(row["run_id"], []).append(row)
+        if row["outcome"] not in WRITES_OUTCOMES:
+            problems.append(f"a write of {row['run_id']} has the outcome {row['outcome']!r}")
+        elif row["outcome"] == "refused" and row["takes"] != "0":
+            problems.append(f"a refused write of {row['run_id']} says it took the lock {row['takes']} times")
+    for row in mine:
+        has_writer_process = writer_procs(row["path"]) > 0
+        if row["excluded"] == "0" and has_writer_process and row["run_id"] not in by_run:
+            problems.append(f"no row of writes.csv for the writer processes of {row['path']} {row['run_id']}")
+    return problems
+
+
+def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughput_rows=(), writes_rows=None):
     """Return (problems, warnings) for the host's expected cells against the rows of runs.csv."""
     problems, warnings = [], []
     for row in runs_rows:
@@ -202,6 +232,8 @@ def check_coverage(expected_rows, runs_rows, host, runs=0, allowed=(), throughpu
     for row in mine:
         if row["excluded"] == "0" and is_writer_cell(row["path"]) and row["run_id"] in wrote_nothing:
             warnings.append(f"the writer wrote nothing in {row['path']} {row['run_id']}")
+    if writes_rows is not None:
+        problems.extend(writes_problems(mine, writes_rows))
     return problems, warnings
 
 
@@ -213,6 +245,8 @@ GRIDS = {
     "write_path_baseline": "write_path",
     "write_path_after_a": "write_path",
     "write_path_after_b": "write_path",
+    "write_path_concurrency": "write_path_concurrency",
+    "write_path_probe_p1": "write_path_probe_p1",
 }
 
 
@@ -262,9 +296,12 @@ def main(argv=None) -> int:
     throughput_rows = []
     if (args.data / "throughput.csv").is_file():
         _, throughput_rows = read_rows(args.data / "throughput.csv")
+    writes_rows = None
+    if (args.data / "writes.csv").is_file():
+        _, writes_rows = read_rows(args.data / "writes.csv")
     allowed = {name for name in args.allow_unsupported.split(",") if name}
     problems, warnings = check_coverage(
-        expected_rows, runs_rows, args.host, args.runs, allowed, throughput_rows
+        expected_rows, runs_rows, args.host, args.runs, allowed, throughput_rows, writes_rows
     )
     for line in warnings:
         sys.stderr.write(f"warning: {line}\n")

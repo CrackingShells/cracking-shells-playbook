@@ -1,0 +1,147 @@
+{
+  "variables": [
+    {
+      "name": "run_id",
+      "type": "string",
+      "role": "id",
+      "description": "The run (a row of runs.csv)."
+    },
+    {
+      "name": "writer",
+      "type": "integer",
+      "role": "id",
+      "description": "The writer process of the window, from 0.",
+      "range": [
+        0,
+        1000
+      ],
+      "units": "index"
+    },
+    {
+      "name": "seq",
+      "type": "integer",
+      "role": "id",
+      "description": "The slot of the writer's schedule the write was asked in; with writer, it names the write.",
+      "range": [
+        0,
+        100000000
+      ],
+      "units": "slot"
+    },
+    {
+      "name": "at_ns",
+      "type": "integer",
+      "role": "covariate",
+      "description": "When the write was asked, from the end of the warm-up (the seconds dropped as in throughput.csv); the writer's own clock from its go, so a few ms apart from the parent's.",
+      "units": "ns",
+      "range": [
+        0,
+        86400000000000
+      ]
+    },
+    {
+      "name": "ask_ns",
+      "type": "integer",
+      "role": "covariate",
+      "description": "The time from the call to the engine to its answer, accepted or not: the wait for the lock, the hold and the work outside it.",
+      "units": "ns",
+      "range": [
+        0,
+        86400000000000
+      ]
+    },
+    {
+      "name": "wait_ns",
+      "type": "integer",
+      "role": "outcome",
+      "description": "Time the write waited for the writer lock, summed over its takes; a refused write's whole wait. Measured in lock.rs by the product build.",
+      "units": "ns",
+      "range": [
+        0,
+        86400000000000
+      ]
+    },
+    {
+      "name": "hold_ns",
+      "type": "integer",
+      "role": "outcome",
+      "description": "Time the write held the writer lock, summed over its takes: what the other writers waited for. 0 for a refused write.",
+      "units": "ns",
+      "range": [
+        0,
+        86400000000000
+      ]
+    },
+    {
+      "name": "hold_max_ns",
+      "type": "integer",
+      "role": "covariate",
+      "description": "The longest single hold of the write; equal to hold_ns while a write takes the lock once.",
+      "units": "ns",
+      "range": [
+        0,
+        86400000000000
+      ]
+    },
+    {
+      "name": "takes",
+      "type": "integer",
+      "role": "covariate",
+      "description": "How many times the write took the writer lock: 1 today, 0 for a refused write.",
+      "range": [
+        0,
+        1000
+      ],
+      "units": "lock takes"
+    },
+    {
+      "name": "outcome",
+      "type": "string",
+      "role": "factor",
+      "description": "accepted; refused (the lock stayed held past its timeout); stale (the expected_tree_rev presented was no longer the campaign's: a conflict, not a lock refusal); error (any other failure, which also fails the window).",
+      "allowed_values": [
+        "accepted",
+        "refused",
+        "stale",
+        "error"
+      ]
+    },
+    {
+      "name": "exact",
+      "type": "integer",
+      "role": "factor",
+      "description": "1 when the write presented expected_tree_rev, 0 otherwise.",
+      "allowed_values": [
+        0,
+        1
+      ],
+      "units": "0 or 1"
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "role": "factor",
+      "description": "The kind of write: create, replace, move, comment, batch (every leaf of the writer), delete, or exact (a single replace in a batch that presents expected_tree_rev).",
+      "allowed_values": [
+        "create",
+        "replace",
+        "move",
+        "comment",
+        "batch",
+        "delete",
+        "exact"
+      ]
+    },
+    {
+      "name": "writer_procs",
+      "type": "integer",
+      "role": "covariate",
+      "description": "Writer processes of the window. A cell that asks for a rate (conc_procs_c11_r30) runs as many as the memory allows, so it varies by host.",
+      "range": [
+        0,
+        1000
+      ],
+      "units": "processes"
+    }
+  ]
+}

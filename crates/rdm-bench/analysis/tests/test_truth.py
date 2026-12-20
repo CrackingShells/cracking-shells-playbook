@@ -241,3 +241,29 @@ def test_pilot_spread_is_the_maximum_over_every_entry(tmp_path):
         {"change": "pilot_spread: d: upper 95% limit 0.06"},
     ]}))
     assert truth.pilot_spread(manifest) == pytest.approx(0.12)
+
+
+# --- C9 to C12: the known truth of the lock-hold battery, small enough to run on every push ------
+
+
+def test_the_concurrency_effect_scenario_passes_every_contract_and_one_refusal_fails_only_the_capacity():
+    effect = truth.run_concurrency_truth("sim_conc_effect", 30, 11, B=200)
+    refusal = truth.run_concurrency_truth("sim_conc_refusal", 30, 11, B=200)
+    assert not effect.errors and not refusal.errors
+    got = {r.contract: r.rates["support"][0] for r in effect.rates}
+    assert min(got.values()) >= 0.9, got
+    got = {r.contract: r.rates["support"][0] for r in refusal.rates}
+    assert got["C11"] == 0.0 and min(v for c, v in got.items() if c != "C11") >= 0.9, got
+
+
+def test_the_concurrency_null_scenario_rarely_passes_its_boundary_contracts():
+    null = truth.run_concurrency_truth("sim_conc_null", 120, 11, B=200)
+    assert not null.errors
+    for r in null.rates:
+        assert r.rates["support"][1] <= 0.12, (r.contract, r.rates["support"])  # the lower Wilson bound of a false pass stays far under 5 % + noise
+
+
+def test_e3_margin_keeps_the_power_it_was_set_for_and_a_false_pass_near_nominal():
+    r = truth.run_e3_truth("C12", 16, 150, 5, pilot_runs=150)
+    assert 0.65 <= r.power[0] <= 0.95
+    assert r.false_pass[0] <= 0.15

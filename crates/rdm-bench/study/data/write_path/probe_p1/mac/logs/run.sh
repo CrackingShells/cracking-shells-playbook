@@ -1,0 +1,8 @@
+#!/bin/bash
+cd /Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe
+export RDM_BENCH_HOME=/Users/hacker/Documents/src/CrackingShells/cracking-shells-playbook/.rdm-bench
+export RDM_BENCH_PROBE_LOG=/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac/logs/probe.log
+export RDM_BENCH_READER_LOG=/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac/logs/readers.log
+/Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/target/release/rdm-bench matrix --host mac --cells /Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac/logs/grid.csv --out /Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac --origin real --filesystem apfs --av-state na --accept-projection --cost-table crates/rdm-bench/study/cost_table.csv > /Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac/logs/matrix.log 2>&1
+echo $? > /Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac/logs/exit
+date +%s > /Users/hacker/Documents/tmp/claude-worktrees/cracking-shells-playbook/rdm-wp-concurrency_probe/crates/rdm-bench/study/data/write_path/probe_p1/mac/logs/end.epoch

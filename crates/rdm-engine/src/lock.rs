@@ -58,6 +58,97 @@ use crate::clock::rfc3339;
 use crate::codec::json_bytes;
 use crate::store::io_error;
 
+/// What the writer-lock takes of this thread cost since [`take_writer_times`] was last called.
+///
+/// Summed over every take of the role `Writer`, so a write that takes the lock more than once
+/// (a retake after catching up off the lock) is one record: the `hold_ns` is what other writers
+/// waited for, `hold_max_ns` the longest single hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriterTimes {
+    /// Locks taken.
+    pub takes: u64,
+    /// Waits that ran out their timeout and took nothing.
+    pub refused: u64,
+    /// Time spent waiting to take it, refused waits included, in ns.
+    pub wait_ns: u64,
+    /// Time held, summed over the takes, in ns.
+    pub hold_ns: u64,
+    /// The longest single hold, in ns.
+    pub hold_max_ns: u64,
+}
+
+thread_local! {
+    static WRITER_TIMES: std::cell::Cell<WriterTimes> = const { std::cell::Cell::new(WriterTimes {
+        takes: 0, refused: 0, wait_ns: 0, hold_ns: 0, hold_max_ns: 0,
+    }) };
+}
+
+fn ns_of(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// The wait and hold of the writer locks this thread took since the last call, and starts the
+/// count over. It is what a write's lock cost, for a caller that wants the series (the bench);
+/// the engine never reads it.
+///
+/// It is cheap enough for the shipped build: two clock reads per take (the wait's end is the
+/// hold's start) and a few additions in a thread-local, nothing on a read, which takes no writer
+/// lock. Measured on the Mac against a build without it (release, 1.6k nodes x 10, 5 runs per arm,
+/// arms interleaved): the write p50 was 30.3 ms with it and 31.0 ms without, a difference smaller
+/// than the spread of either arm (27 to 33 ms); the reads per second of a window with one writer were
+/// 31 257 and 31 224, a spread of 3.6 % per arm. The other hosts' numbers are in
+/// `__reports__/rdm_write_path/leaves/concurrency_probe/report.md`.
+#[must_use]
+pub fn take_writer_times() -> WriterTimes {
+    WRITER_TIMES.with(std::cell::Cell::take)
+}
+
+/// Where the writer lock of this thread was taken or let go, for [`hold_probe`].
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldEdge {
+    /// The `Writer` lock was just taken, before the holder record is written.
+    Taken,
+    /// The `Writer` lock is about to be released, after its holder record was removed.
+    Released,
+}
+
+#[cfg(feature = "test-support")]
+type Probe = Box<dyn FnMut(HoldEdge)>;
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static HOLD_PROBE: std::cell::RefCell<Option<Probe>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Calls `f` at each edge of the `Writer` hold of this thread until it is replaced with `None`: what a
+/// test counts between the two edges is what the write did under the lock. Only with `test-support`:
+/// the product build has no probe, and [`edge`] is empty there.
+#[cfg(feature = "test-support")]
+pub fn hold_probe(f: Option<Probe>) {
+    HOLD_PROBE.with(|p| *p.borrow_mut() = f);
+}
+
+#[cfg(feature = "test-support")]
+fn edge(at: HoldEdge) {
+    // `try_borrow_mut`: a probe that itself takes a lock must not find the cell borrowed.
+    HOLD_PROBE.with(|p| {
+        if let Ok(mut probe) = p.try_borrow_mut()
+            && let Some(f) = probe.as_mut()
+        {
+            f(at);
+        }
+    });
+}
+
+fn record_writer(f: impl FnOnce(&mut WriterTimes)) {
+    WRITER_TIMES.with(|c| {
+        let mut t = c.get();
+        f(&mut t);
+        c.set(t);
+    });
+}
+
 const FIRST_BACKOFF: Duration = Duration::from_millis(5);
 const MAX_BACKOFF: Duration = Duration::from_millis(50);
 /// How long the builder waits for `.rdm/lock` to install a finished snapshot.
@@ -188,6 +279,8 @@ pub struct Lock {
     file: Option<File>,
     holder_path: PathBuf,
     held: observe::Held,
+    /// When a `Writer` lock was taken, for [`take_writer_times`]; `None` for the other roles.
+    took: Option<Instant>,
 }
 
 impl Lock {
@@ -226,7 +319,8 @@ impl Lock {
             .map_err(LockError::Io)?;
 
         let waited = observe::Waited::start();
-        let deadline = Instant::now() + timeout;
+        let began = Instant::now();
+        let deadline = began + timeout;
         let mut backoff = FIRST_BACKOFF;
         loop {
             // The trait method by its full name: std's inherent `File::try_lock` (Rust 1.89)
@@ -238,6 +332,13 @@ impl Lock {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         waited.refused(role);
+                        if role == Role::Writer {
+                            let wait = ns_of(began.elapsed());
+                            record_writer(|t| {
+                                t.refused += 1;
+                                t.wait_ns = t.wait_ns.saturating_add(wait);
+                            });
+                        }
                         return Err(LockError::Busy {
                             holder: RealFs.read(&holder_path).ok(),
                         });
@@ -248,6 +349,16 @@ impl Lock {
             }
         }
 
+        // The end of the wait and the start of the hold: the holder record below is under the lock.
+        let took = (role == Role::Writer).then(Instant::now);
+        if let Some(took) = took {
+            let wait = ns_of(took.saturating_duration_since(began));
+            record_writer(|t| t.wait_ns = t.wait_ns.saturating_add(wait));
+        }
+        #[cfg(feature = "test-support")]
+        if took.is_some() {
+            edge(HoldEdge::Taken);
+        }
         waited.taken(role);
         let _ = atomic_replace(
             &RealFs,
@@ -260,6 +371,7 @@ impl Lock {
             file: Some(file),
             holder_path,
             held: observe::Held::begin(role),
+            took,
         })
     }
 
@@ -272,6 +384,16 @@ impl Lock {
         if let Some(file) = self.file.take() {
             self.held.end();
             let _ = RealFs.remove_file(&self.holder_path);
+            if let Some(took) = self.took.take() {
+                #[cfg(feature = "test-support")]
+                edge(HoldEdge::Released);
+                let hold = ns_of(took.elapsed());
+                record_writer(|t| {
+                    t.takes += 1;
+                    t.hold_ns = t.hold_ns.saturating_add(hold);
+                    t.hold_max_ns = t.hold_max_ns.max(hold);
+                });
+            }
             let _ = fs4::FileExt::unlock(&file);
         }
     }
@@ -280,5 +402,81 @@ impl Lock {
 impl Drop for Lock {
     fn drop(&mut self) {
         self.release_inner();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn campaign() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a temporary directory")
+    }
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_writer_take_records_its_hold_and_nothing_else_is_recorded() {
+        let dir = campaign();
+        let _ = take_writer_times();
+        let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("the lock");
+        std::thread::sleep(40 * MS);
+        lock.release();
+        let t = take_writer_times();
+        assert_eq!((t.takes, t.refused), (1, 0));
+        assert!(t.hold_ns >= 40_000_000, "hold {}", t.hold_ns);
+        assert_eq!(t.hold_max_ns, t.hold_ns);
+        // The role decides: a patch lock is not a write's hold.
+        let patch = Lock::acquire_as(dir.path(), Role::Patch, Duration::ZERO, b"x").expect("patch");
+        drop(patch);
+        assert_eq!(take_writer_times(), WriterTimes::default());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_hold_probe_sees_a_writers_take_and_release_around_what_is_done_under_it_and_no_other_role()
+     {
+        use std::{cell::RefCell, rc::Rc};
+        let dir = campaign();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        hold_probe(Some(Box::new(move |edge| log.borrow_mut().push(edge))));
+        let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("the lock");
+        assert_eq!(
+            *seen.borrow(),
+            [HoldEdge::Taken],
+            "taken, and not yet released"
+        );
+        lock.release();
+        assert_eq!(*seen.borrow(), [HoldEdge::Taken, HoldEdge::Released]);
+        seen.borrow_mut().clear();
+        drop(Lock::acquire_as(dir.path(), Role::Patch, Duration::ZERO, b"x").expect("patch"));
+        assert!(seen.borrow().is_empty(), "a patch lock is no write's hold");
+        hold_probe(None);
+        drop(Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("the lock"));
+        assert!(seen.borrow().is_empty(), "a removed probe sees nothing");
+        let _ = take_writer_times();
+    }
+
+    #[test]
+    fn a_refused_wait_is_recorded_and_the_holds_of_two_takes_are_summed() {
+        let dir = campaign();
+        let _ = take_writer_times();
+        let holder = Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("the lock");
+        let refused = Lock::acquire(dir.path(), 60 * MS, b"x");
+        assert!(matches!(refused, Err(LockError::Busy { .. })));
+        holder.release();
+        let first = take_writer_times();
+        assert_eq!((first.takes, first.refused), (1, 1));
+        assert!(first.wait_ns >= 60_000_000, "wait {}", first.wait_ns);
+        for pause in [30, 20] {
+            let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"x").expect("lock");
+            std::thread::sleep(pause * MS);
+            lock.release();
+        }
+        let both = take_writer_times();
+        assert_eq!(both.takes, 2);
+        assert!(both.hold_ns >= 50_000_000 && both.hold_max_ns < both.hold_ns);
+        assert!(both.hold_max_ns >= 30_000_000, "the longest, not the last");
     }
 }

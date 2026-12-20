@@ -1,0 +1,174 @@
+window w=0 seconds=35 per_s=0
+rdbg pid=3636 calls=7525 max_call_ms=159 loop_end_ms=35000 report_ms=8 slow=[]
+rdbg pid=21900 calls=7495 max_call_ms=207 loop_end_ms=35000 report_ms=5 slow=[]
+rdbg pid=29588 calls=7531 max_call_ms=116 loop_end_ms=35000 report_ms=6 slow=[]
+rdbg pid=26896 calls=7276 max_call_ms=232 loop_end_ms=35001 report_ms=6 slow=[]
+rdbg pid=33260 calls=7534 max_call_ms=150 loop_end_ms=35002 report_ms=6 slow=[]
+rdbg pid=39844 calls=6991 max_call_ms=130 loop_end_ms=35000 report_ms=7 slow=[]
+rdbg pid=39236 calls=7311 max_call_ms=196 loop_end_ms=35003 report_ms=8 slow=[]
+rdbg pid=27456 calls=7183 max_call_ms=185 loop_end_ms=35002 report_ms=6 slow=[]
+rdbg pid=40280 calls=7257 max_call_ms=116 loop_end_ms=35003 report_ms=8 slow=[]
+rdbg pid=37176 calls=7207 max_call_ms=191 loop_end_ms=35002 report_ms=10 slow=[]
+rdbg pid=33380 calls=6863 max_call_ms=157 loop_end_ms=35005 report_ms=8 slow=[]
+rdbg pid=25632 calls=7507 max_call_ms=123 loop_end_ms=35001 report_ms=12 slow=[]
+rdbg pid=33076 calls=7497 max_call_ms=147 loop_end_ms=35005 report_ms=8 slow=[]
+rdbg pid=20576 calls=7287 max_call_ms=145 loop_end_ms=35005 report_ms=9 slow=[]
+rdbg pid=33328 calls=7296 max_call_ms=141 loop_end_ms=35000 report_ms=13 slow=[]
+rdbg pid=8600 calls=7288 max_call_ms=126 loop_end_ms=35001 report_ms=12 slow=[]
+rdbg pid=35076 calls=7285 max_call_ms=237 loop_end_ms=35006 report_ms=7 slow=[]
+rdbg pid=17324 calls=7257 max_call_ms=127 loop_end_ms=35009 report_ms=7 slow=[]
+pdbg reader=0 collected_ms=35019
+pdbg reader=1 collected_ms=35019
+pdbg reader=2 collected_ms=35020
+pdbg reader=3 collected_ms=35020
+pdbg reader=4 collected_ms=35020
+rdbg pid=38276 calls=7517 max_call_ms=158 loop_end_ms=35002 report_ms=10 slow=[]
+rdbg pid=33180 calls=7278 max_call_ms=143 loop_end_ms=35001 report_ms=11 slow=[]
+rdbg pid=32920 calls=7244 max_call_ms=166 loop_end_ms=35002 report_ms=10 slow=[]
+rdbg pid=24412 calls=7254 max_call_ms=169 loop_end_ms=35000 report_ms=8 slow=[]
+rdbg pid=29000 calls=7479 max_call_ms=112 loop_end_ms=35000 report_ms=8 slow=[]
+pdbg reader=5 collected_ms=35049
+pdbg reader=6 collected_ms=35051
+rdbg pid=39656 calls=7232 max_call_ms=140 loop_end_ms=35006 report_ms=46 slow=[]
+rdbg pid=3076 calls=7508 max_call_ms=199 loop_end_ms=35001 report_ms=51 slow=[]
+rdbg pid=31624 calls=7510 max_call_ms=170 loop_end_ms=35000 report_ms=51 slow=[]
+rdbg pid=36132 calls=7524 max_call_ms=180 loop_end_ms=35004 report_ms=47 slow=[]
+rdbg pid=12204 calls=7507 max_call_ms=144 loop_end_ms=35005 report_ms=47 slow=[]
+pdbg reader=7 collected_ms=35057
+pdbg reader=8 collected_ms=35058
+pdbg reader=9 collected_ms=35058
+pdbg reader=10 collected_ms=35059
+pdbg reader=11 collected_ms=35059
+pdbg reader=12 collected_ms=35060
+pdbg reader=13 collected_ms=35060
+pdbg reader=14 collected_ms=35060
+pdbg reader=15 collected_ms=35061
+pdbg reader=16 collected_ms=35061
+pdbg reader=17 collected_ms=35062
+pdbg reader=18 collected_ms=35062
+pdbg reader=19 collected_ms=35062
+pdbg reader=20 collected_ms=35063
+pdbg reader=21 collected_ms=35063
+pdbg reader=22 collected_ms=35064
+pdbg reader=23 collected_ms=35064
+pdbg reader=24 collected_ms=35064
+pdbg reader=25 collected_ms=35065
+pdbg reader=26 collected_ms=35065
+rdbg pid=38812 calls=62 max_call_ms=57749 loop_end_ms=57794 report_ms=5 slow=[(45, 57749)]
+pdbg reader=27 collected_ms=57804
+pdbg reader=28 collected_ms=57804
+window w=0 seconds=35 per_s=0
+window w=1 seconds=35 per_s=0
+window w=3 seconds=35 per_s=0
+window w=2 seconds=35 per_s=0
+rdbg pid=34912 calls=419 max_call_ms=245 loop_end_ms=35007 report_ms=7 slow=[]
+rdbg pid=1240 calls=418 max_call_ms=182 loop_end_ms=35006 report_ms=8 slow=[]
+rdbg pid=34672 calls=424 max_call_ms=231 loop_end_ms=35011 report_ms=6 slow=[]
+rdbg pid=40556 calls=418 max_call_ms=218 loop_end_ms=35014 report_ms=9 slow=[]
+rdbg pid=17812 calls=422 max_call_ms=206 loop_end_ms=35015 report_ms=8 slow=[]
+rdbg pid=25964 calls=417 max_call_ms=228 loop_end_ms=35027 report_ms=8 slow=[]
+pdbg reader=0 collected_ms=35039
+rdbg pid=7112 calls=418 max_call_ms=235 loop_end_ms=35024 report_ms=14 slow=[]
+rdbg pid=33224 calls=425 max_call_ms=250 loop_end_ms=35037 report_ms=5 slow=[]
+rdbg pid=31780 calls=421 max_call_ms=211 loop_end_ms=35027 report_ms=17 slow=[]
+rdbg pid=16112 calls=421 max_call_ms=215 loop_end_ms=35039 report_ms=8 slow=[]
+rdbg pid=40752 calls=420 max_call_ms=205 loop_end_ms=35042 report_ms=7 slow=[]
+rdbg pid=37788 calls=422 max_call_ms=207 loop_end_ms=35035 report_ms=14 slow=[]
+rdbg pid=32736 calls=432 max_call_ms=223 loop_end_ms=35044 report_ms=9 slow=[]
+rdbg pid=38440 calls=418 max_call_ms=218 loop_end_ms=35035 report_ms=23 slow=[]
+rdbg pid=23308 calls=415 max_call_ms=267 loop_end_ms=35040 report_ms=16 slow=[]
+rdbg pid=38432 calls=421 max_call_ms=215 loop_end_ms=35041 report_ms=16 slow=[]
+rdbg pid=29636 calls=414 max_call_ms=242 loop_end_ms=35034 report_ms=22 slow=[]
+rdbg pid=20200 calls=415 max_call_ms=220 loop_end_ms=35038 report_ms=21 slow=[]
+rdbg pid=12604 calls=417 max_call_ms=237 loop_end_ms=35037 report_ms=18 slow=[]
+rdbg pid=26064 calls=422 max_call_ms=215 loop_end_ms=35042 report_ms=17 slow=[]
+rdbg pid=7348 calls=419 max_call_ms=235 loop_end_ms=35039 report_ms=20 slow=[]
+rdbg pid=28792 calls=425 max_call_ms=261 loop_end_ms=35042 report_ms=18 slow=[]
+rdbg pid=12860 calls=424 max_call_ms=218 loop_end_ms=35041 report_ms=18 slow=[]
+pdbg reader=1 collected_ms=35063
+rdbg pid=35780 calls=415 max_call_ms=211 loop_end_ms=35070 report_ms=3 slow=[]
+pdbg reader=2 collected_ms=35075
+rdbg pid=20932 calls=415 max_call_ms=202 loop_end_ms=35072 report_ms=3 slow=[]
+pdbg reader=3 collected_ms=35077
+pdbg reader=4 collected_ms=35079
+pdbg reader=5 collected_ms=35081
+pdbg reader=6 collected_ms=35082
+pdbg reader=7 collected_ms=35084
+pdbg reader=8 collected_ms=35085
+pdbg reader=9 collected_ms=35085
+pdbg reader=10 collected_ms=35086
+pdbg reader=11 collected_ms=35086
+pdbg reader=12 collected_ms=35086
+pdbg reader=13 collected_ms=35086
+pdbg reader=14 collected_ms=35087
+pdbg reader=15 collected_ms=35087
+pdbg reader=16 collected_ms=35087
+rdbg pid=25716 calls=122 max_call_ms=286630 loop_end_ms=295868 report_ms=3 slow=[(9237, 286630)]
+pdbg reader=17 collected_ms=295873
+pdbg reader=18 collected_ms=295877
+pdbg reader=19 collected_ms=295880
+pdbg reader=20 collected_ms=295883
+pdbg reader=21 collected_ms=295886
+pdbg reader=22 collected_ms=295888
+pdbg reader=23 collected_ms=295889
+pdbg reader=24 collected_ms=295889
+pdbg reader=25 collected_ms=295890
+window w=0 seconds=35 per_s=0
+rdbg pid=37788 calls=4484 max_call_ms=253 loop_end_ms=35000 report_ms=11 slow=[]
+rdbg pid=38440 calls=4523 max_call_ms=196 loop_end_ms=35001 report_ms=13 slow=[]
+rdbg pid=17812 calls=4474 max_call_ms=205 loop_end_ms=35001 report_ms=13 slow=[]
+rdbg pid=32736 calls=4451 max_call_ms=335 loop_end_ms=35001 report_ms=14 slow=[]
+rdbg pid=16112 calls=4478 max_call_ms=220 loop_end_ms=35008 report_ms=11 slow=[]
+rdbg pid=25964 calls=4515 max_call_ms=226 loop_end_ms=35009 report_ms=12 slow=[]
+rdbg pid=7348 calls=4380 max_call_ms=319 loop_end_ms=35008 report_ms=11 slow=[]
+rdbg pid=40428 calls=4588 max_call_ms=260 loop_end_ms=35001 report_ms=15 slow=[]
+rdbg pid=33224 calls=4497 max_call_ms=219 loop_end_ms=35004 report_ms=13 slow=[]
+rdbg pid=12860 calls=4377 max_call_ms=281 loop_end_ms=35004 report_ms=13 slow=[]
+rdbg pid=12604 calls=4497 max_call_ms=230 loop_end_ms=35007 report_ms=10 slow=[]
+rdbg pid=40752 calls=4369 max_call_ms=268 loop_end_ms=35002 report_ms=15 slow=[]
+rdbg pid=20932 calls=4446 max_call_ms=208 loop_end_ms=35003 report_ms=13 slow=[]
+rdbg pid=29636 calls=4477 max_call_ms=242 loop_end_ms=35009 report_ms=11 slow=[]
+rdbg pid=20200 calls=4516 max_call_ms=218 loop_end_ms=35005 report_ms=12 slow=[]
+rdbg pid=31780 calls=4538 max_call_ms=306 loop_end_ms=35005 report_ms=12 slow=[]
+rdbg pid=32844 calls=4478 max_call_ms=246 loop_end_ms=35003 report_ms=13 slow=[]
+rdbg pid=23308 calls=4453 max_call_ms=231 loop_end_ms=35007 report_ms=12 slow=[]
+pdbg reader=0 collected_ms=35021
+rdbg pid=28792 calls=4425 max_call_ms=224 loop_end_ms=35000 report_ms=16 slow=[]
+rdbg pid=7112 calls=4465 max_call_ms=215 loop_end_ms=35006 report_ms=13 slow=[]
+rdbg pid=39712 calls=4497 max_call_ms=193 loop_end_ms=35003 report_ms=15 slow=[]
+rdbg pid=25716 calls=4413 max_call_ms=230 loop_end_ms=35005 report_ms=13 slow=[]
+rdbg pid=26064 calls=4458 max_call_ms=308 loop_end_ms=35009 report_ms=14 slow=[]
+rdbg pid=34672 calls=4380 max_call_ms=296 loop_end_ms=35006 report_ms=15 slow=[]
+rdbg pid=1240 calls=4449 max_call_ms=210 loop_end_ms=35005 report_ms=14 slow=[]
+pdbg reader=1 collected_ms=35024
+rdbg pid=34912 calls=4470 max_call_ms=299 loop_end_ms=35004 report_ms=12 slow=[]
+rdbg pid=40556 calls=4503 max_call_ms=205 loop_end_ms=35003 report_ms=13 slow=[]
+rdbg pid=38432 calls=4482 max_call_ms=208 loop_end_ms=35001 report_ms=17 slow=[]
+rdbg pid=35780 calls=96 max_call_ms=278599 loop_end_ms=279157 report_ms=2 slow=[(558, 278599)]
+pdbg reader=2 collected_ms=279161
+pdbg reader=3 collected_ms=279162
+pdbg reader=4 collected_ms=279163
+pdbg reader=5 collected_ms=279163
+pdbg reader=6 collected_ms=279164
+pdbg reader=7 collected_ms=279164
+pdbg reader=8 collected_ms=279165
+pdbg reader=9 collected_ms=279165
+pdbg reader=10 collected_ms=279166
+pdbg reader=11 collected_ms=279166
+pdbg reader=12 collected_ms=279167
+pdbg reader=13 collected_ms=279167
+pdbg reader=14 collected_ms=279168
+pdbg reader=15 collected_ms=279168
+pdbg reader=16 collected_ms=279168
+pdbg reader=17 collected_ms=279169
+pdbg reader=18 collected_ms=279169
+pdbg reader=19 collected_ms=279169
+pdbg reader=20 collected_ms=279170
+pdbg reader=21 collected_ms=279170
+pdbg reader=22 collected_ms=279170
+pdbg reader=23 collected_ms=279171
+pdbg reader=24 collected_ms=279171
+pdbg reader=25 collected_ms=279171
+pdbg reader=26 collected_ms=279172
+pdbg reader=27 collected_ms=279172
+pdbg reader=28 collected_ms=279172

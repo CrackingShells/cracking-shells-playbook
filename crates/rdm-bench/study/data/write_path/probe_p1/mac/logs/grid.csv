@@ -1,0 +1,13 @@
+host,nodes,history,path,build_profile,role,runs,read_setting,drift_control,skip_reason
+mac,1600,10,conc_procs_p30_wp1,on,probe_p1,3,any,0,
+mac,1600,10,conc_procs_p30_w4,on,probe_p1,3,any,0,
+mac,16000,10,conc_procs_p30_wp1,on,probe_p1,3,any,0,
+mac,16000,10,conc_procs_p30_w4,on,probe_p1,3,any,0,
+dlb2,1600,10,conc_procs_p30_wp1,on,probe_p1,3,any,0,
+dlb2,1600,10,conc_procs_p30_w4,on,probe_p1,3,any,0,
+dlb2,16000,10,conc_procs_p30_wp1,on,probe_p1,3,any,0,
+dlb2,16000,10,conc_procs_p30_w4,on,probe_p1,3,any,0,
+bicmsi,1600,10,conc_procs_p30_wp1,on,probe_p1,3,any,0,
+bicmsi,1600,10,conc_procs_p30_w4,on,probe_p1,3,any,0,
+bicmsi,16000,10,conc_procs_p30_wp1,on,probe_p1,3,any,0,
+bicmsi,16000,10,conc_procs_p30_w4,on,probe_p1,3,any,0,

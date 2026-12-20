@@ -49,7 +49,7 @@ def test_recommended_totals():
     """The three totals with the defaults (n = 16), the seconds behind them (rounding cannot hide a drift), and the model
     against each pilot matrix: the 16k cold open, the write-run term and the one-session-per-run-index count all move them."""
     args = pinned_args()
-    want = {"mac": ("1h36", 5818), "dlb2": ("38m48", 2328), "bicmsi": ("11h47", 42421)}
+    want = {"mac": ("1h34", 5689), "dlb2": ("38m28", 2308), "bicmsi": ("11h47", 42421)}  # the capacity cell has no reader to open (concurrency_probe)
     for name, (text, secs) in want.items():
         total, _ = budget.total_of(name, args.meas[name], args, budget.role_grid(name, args))
         assert budget.hms(total) == text, name
@@ -63,9 +63,9 @@ def test_sweep_rungs():
     rows = {label.split()[0]: [budget.hms(t) for t in secs] for label, secs in budget.sweep_rows(pinned_args())}
     assert rows == {
         "A": ["3h29", "1h22", "13h27"], "B": ["3h18", "1h13", "12h27"], "C": ["2h19", "1h05", "11h53"],
-        "D": ["2h00", "1h02", "11h53"], "E": ["1h36", "38m48", "11h47"], "F": ["2h00", "1h02", "11h53"],
-        "G": ["1h03", "30m57", "7h26"], "K": ["1h32", "35m08", "11h44"], "H": ["1h36", "38m48", "11h47"],
-        "I": ["1h15", "30m15", "8h42"],
+        "D": ["1h58", "1h01", "11h53"], "E": ["1h34", "38m28", "11h47"], "F": ["1h58", "1h01", "11h53"],
+        "G": ["1h01", "30m37", "7h26"], "K": ["1h30", "34m48", "11h44"], "H": ["1h34", "38m28", "11h47"],
+        "I": ["1h13", "29m55", "8h42"],
     }
 
 
@@ -172,14 +172,18 @@ def test_emit_grid_reproduces_cells_expected():
 def test_write_path_grids_reproduce_their_files():
     """Each named grid of the write path is the file the harness embeds, byte for byte, and names only cells the harness registers."""
     registered = set(budget.WRITE_PATH_WRITES) | {budget.WRITE_PATH_CONC, budget.WRITE_PATH_PROJECTION}
-    for name, file in (("write_leaf_probe", "write_leaf_probe.csv"), ("write_path", "write_path.csv")):
+    registered |= {budget.CONC_ONE_WRITER, budget.CONC_CAPACITY}
+    # Probe P1's grid is not embedded: it records the cell as it ran (`conc_procs_p30_wp1`, 29 readers), which the harness no longer registers.
+    registered_by_grid = {"write_path_probe_p1": registered | {budget.PROBE_P1_ONE_WRITER}}
+    for name, file in (("write_leaf_probe", "write_leaf_probe.csv"), ("write_path", "write_path.csv"),
+                       ("write_path_concurrency", "write_path_concurrency.csv"), ("write_path_probe_p1", "write_path_probe_p1.csv")):
         args = budget.parse_args(["--grid", name])
         out = io.StringIO(newline="")
         budget.emit_named_grid(args, out)
         with open(STUDY / "grids" / file, newline="") as fh:
             assert out.getvalue() == fh.read(), name
         rows = list(csv.DictReader(io.StringIO(out.getvalue())))
-        assert {r["path"] for r in rows} <= registered
+        assert {r["path"] for r in rows} <= registered_by_grid.get(name, registered)
         assert {r["host"] for r in rows} == set(budget.HOSTS)
 
 
@@ -265,3 +269,25 @@ def test_the_projection_cell_is_declared_skipped_in_the_grid_and_checked_by_cove
     assert run("child_failed: boom") != []
     assert run("some other reason") != []
     assert run("NA", excluded="0") != []
+
+
+def test_the_capacity_cell_has_no_reader_and_a_writer_process_each_and_one_writer_costs_what_four_do():
+    assert (budget.writer_procs("conc_procs_c11_r30"), budget.reader_procs("conc_procs_c11_r30")) == (30, 0)
+    assert (budget.writer_procs("conc_procs_p27_wp1"), budget.writer_procs("conc_procs_p30_w4")) == (1, 4)
+    assert budget.writer_procs("conc_procs_p30_w1") == 0 and budget.writer_procs("conc_procs_p30_w0") == 0
+    assert all(budget.has_writer(p) for p in ("conc_procs_p27_wp1", "conc_procs_c11_r30", "conc_procs_p30_w4", "conc_procs_p4_w1"))
+    assert not budget.has_writer("conc_procs_p30_w0")
+    args = budget.parse_args([])
+    def per_run(host, path, build="on"):
+        row = {"host": host, "nodes": "16000", "history": "10", "path": path, "build_profile": build, "runs": "3", "role": "probe_p1", "read_setting": "any", "drift_control": "0"}
+        return budget.per_host(host, args.meas[host], args, [row])[1][0]["per_run"]
+    for host in budget.HOSTS:
+        # the same 26 readers to open and the same window as four writers, but three writer processes less; the capacity cell has 30 writers and no reader
+        assert per_run(host, "conc_procs_p27_wp1") <= per_run(host, "conc_procs_p30_w4")
+        assert per_run(host, "conc_procs_c11_r30") < per_run(host, "conc_procs_p30_w4")
+
+
+def test_probe_p1_runs_the_16k_cells_on_bicmsi_the_battery_grid_prices_per_host():
+    args = budget.parse_args([])
+    assert {r["nodes"] for r in budget.write_path_probe_p1_grid("bicmsi", args)} == {"1600", "16000"}
+    assert len(budget.write_path_concurrency_grid("mac", args)) == 8 and {r["runs"] for r in budget.write_path_probe_p1_grid("mac", args)} == {3}

@@ -1,0 +1,110 @@
+{
+ "contract_version": 1,
+ "study": "rdm-write-path",
+ "research_questions": [
+  "RQ"
+ ],
+ "statistical_questions": [
+  "C9",
+  "C10",
+  "C11",
+  "C12"
+ ],
+ "protocol_version": "R01-v0-write-path",
+ "evolution_log": [
+  {
+   "date": "2026-12-20",
+   "stage": "probe P1 (exploratory; the dataset prices n and is not a confirmatory run)",
+   "agreed_by": "the coordinator's decisions of 2026-12-19 (step 5 of the leaf concurrency_probe); Eliott's agreement not recorded here",
+   "change": "New dataset: probe P1 of the concurrency model, run on today's engine in a profile and lock-trace build, three runs of one and of four writers at 1.6k and 16k x 10. writes.csv is new with this leaf (R06 section 5).",
+   "reason": "To say where a write's lock hold goes on each host before the level that builds the journal, and to give the first margin estimates that price n.",
+   "effect_on_claim": "None on C9 to C12, which are judged on the battery. The spreads of these runs give a first estimate of E3's margins at candidate n, labelled as an estimate."
+  },
+  {
+   "date": "2026-12-20",
+   "stage": "probe P1 (exploratory; the Windows host)",
+   "agreed_by": "the coordinator's go of 2026-12-20 (leaf concurrency_probe)",
+   "change": "The runs dataset points at dictionary.runs.2dde6a1c.json, the runs dictionary as it was at the commit this host's binary was built from (2dde6a1c32a4), where the one-writer cell is called conc_procs_p30_wp1; the grid (logs/grid.csv) is the bicmsi rows of the grid file at that commit.",
+   "reason": "The data keep the name they were taken under; the shared dictionary lists the harness's cell paths.",
+   "effect_on_claim": "None: the data are untouched; the P1 means of C12 are confounded by 29 against 26 readers, their spreads stand."
+  }
+ ],
+ "datasets": [
+  {
+   "id": "runs",
+   "path": "runs.csv",
+   "format": "csv",
+   "origin": "real",
+   "dictionary": "../dictionary.runs.2dde6a1c.json",
+   "unit": "run_id",
+   "provenance": {
+    "code_commit": "2dde6a1c32a4",
+    "seeds": [
+     20261204
+    ],
+    "instrument": "rdm-bench matrix, release binary built from the probe commit 2dde6a1c32a4 of branch task/rdm-write-path-concurrency_probe with the probe code of probe P1 (per-write profiler spans, per-write file system call counts, the watcher's and the catch-up's counters; CPU per process is 0 on Windows, the probe reads it with getrusage on unix only; they write RDM_BENCH_PROBE_LOG, which is under logs/), built on bic-msi from a git archive of the probe commit (cargo build --release --features profile,lock-trace, CARGO_TARGET_DIR outside the source, rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = the bicmsi rows of grids/write_path_probe_p1.csv at 2dde6a1c32a4 (logs/grid.csv): conc_procs_p30_wp1 (one writer among 30 processes) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, profile on, lock-trace on, n = 3, --accept-projection (the profile-on cells have no row in the cost table). Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), in C:\\Users\\sshuser\\wp-home. Windows 11 Pro, NTFS, Intel i7-12700H 14 cores / 20 threads, 32 GB, CrowdStrike Falcon active (IT-managed, a fixed condition, left as found), Defender real-time protection off; copy_set_modified working copies; run detached through a CIM process create with logs/exit as its marker, 1 h 31 min end to end. The first seconds of every window are warm-up and are not in writes.csv; the probe log has them. Other sessions' python and claude processes were on the host; the load is the runs' cpu_busy_pct, a covariate; no idle gate.",
+    "dates": {
+     "start": "2026-12-20",
+     "end": "2026-12-20"
+    }
+   }
+  },
+  {
+   "id": "stages",
+   "path": "stages.csv",
+   "format": "csv",
+   "origin": "real",
+   "dictionary": "../../../../dictionary.stages.json",
+   "unit": "run_id",
+   "provenance": {
+    "code_commit": "2dde6a1c32a4",
+    "seeds": [
+     20261204
+    ],
+    "instrument": "rdm-bench matrix, release binary built from the probe commit 2dde6a1c32a4 of branch task/rdm-write-path-concurrency_probe with the probe code of probe P1 (per-write profiler spans, per-write file system call counts, the watcher's and the catch-up's counters; CPU per process is 0 on Windows, the probe reads it with getrusage on unix only; they write RDM_BENCH_PROBE_LOG, which is under logs/), built on bic-msi from a git archive of the probe commit (cargo build --release --features profile,lock-trace, CARGO_TARGET_DIR outside the source, rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = the bicmsi rows of grids/write_path_probe_p1.csv at 2dde6a1c32a4 (logs/grid.csv): conc_procs_p30_wp1 (one writer among 30 processes) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, profile on, lock-trace on, n = 3, --accept-projection (the profile-on cells have no row in the cost table). Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), in C:\\Users\\sshuser\\wp-home. Windows 11 Pro, NTFS, Intel i7-12700H 14 cores / 20 threads, 32 GB, CrowdStrike Falcon active (IT-managed, a fixed condition, left as found), Defender real-time protection off; copy_set_modified working copies; run detached through a CIM process create with logs/exit as its marker, 1 h 31 min end to end. The first seconds of every window are warm-up and are not in writes.csv; the probe log has them. Other sessions' python and claude processes were on the host; the load is the runs' cpu_busy_pct, a covariate; no idle gate.",
+    "dates": {
+     "start": "2026-12-20",
+     "end": "2026-12-20"
+    }
+   }
+  },
+  {
+   "id": "throughput",
+   "path": "throughput.csv",
+   "format": "csv",
+   "origin": "real",
+   "dictionary": "../../../../dictionary.throughput.json",
+   "unit": "run_id",
+   "provenance": {
+    "code_commit": "2dde6a1c32a4",
+    "seeds": [
+     20261204
+    ],
+    "instrument": "rdm-bench matrix, release binary built from the probe commit 2dde6a1c32a4 of branch task/rdm-write-path-concurrency_probe with the probe code of probe P1 (per-write profiler spans, per-write file system call counts, the watcher's and the catch-up's counters; CPU per process is 0 on Windows, the probe reads it with getrusage on unix only; they write RDM_BENCH_PROBE_LOG, which is under logs/), built on bic-msi from a git archive of the probe commit (cargo build --release --features profile,lock-trace, CARGO_TARGET_DIR outside the source, rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = the bicmsi rows of grids/write_path_probe_p1.csv at 2dde6a1c32a4 (logs/grid.csv): conc_procs_p30_wp1 (one writer among 30 processes) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, profile on, lock-trace on, n = 3, --accept-projection (the profile-on cells have no row in the cost table). Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), in C:\\Users\\sshuser\\wp-home. Windows 11 Pro, NTFS, Intel i7-12700H 14 cores / 20 threads, 32 GB, CrowdStrike Falcon active (IT-managed, a fixed condition, left as found), Defender real-time protection off; copy_set_modified working copies; run detached through a CIM process create with logs/exit as its marker, 1 h 31 min end to end. The first seconds of every window are warm-up and are not in writes.csv; the probe log has them. Other sessions' python and claude processes were on the host; the load is the runs' cpu_busy_pct, a covariate; no idle gate.",
+    "dates": {
+     "start": "2026-12-20",
+     "end": "2026-12-20"
+    }
+   }
+  },
+  {
+   "id": "writes",
+   "path": "writes.csv",
+   "format": "csv",
+   "origin": "real",
+   "dictionary": "../../../dictionary.writes.json",
+   "unit": "run_id",
+   "provenance": {
+    "code_commit": "2dde6a1c32a4",
+    "seeds": [
+     20261204
+    ],
+    "instrument": "rdm-bench matrix, release binary built from the probe commit 2dde6a1c32a4 of branch task/rdm-write-path-concurrency_probe with the probe code of probe P1 (per-write profiler spans, per-write file system call counts, the watcher's and the catch-up's counters; CPU per process is 0 on Windows, the probe reads it with getrusage on unix only; they write RDM_BENCH_PROBE_LOG, which is under logs/), built on bic-msi from a git archive of the probe commit (cargo build --release --features profile,lock-trace, CARGO_TARGET_DIR outside the source, rustc 1.100.1, MSVC build tools, the machine's stale VCToolsVersion overridden to 14.44.35207 for the build process only), origin real, --host bicmsi --filesystem ntfs --av-state off, grid = the bicmsi rows of grids/write_path_probe_p1.csv at 2dde6a1c32a4 (logs/grid.csv): conc_procs_p30_wp1 (one writer among 30 processes) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, profile on, lock-trace on, n = 3, --accept-projection (the profile-on cells have no row in the cost table). Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), in C:\\Users\\sshuser\\wp-home. Windows 11 Pro, NTFS, Intel i7-12700H 14 cores / 20 threads, 32 GB, CrowdStrike Falcon active (IT-managed, a fixed condition, left as found), Defender real-time protection off; copy_set_modified working copies; run detached through a CIM process create with logs/exit as its marker, 1 h 31 min end to end. The first seconds of every window are warm-up and are not in writes.csv; the probe log has them. Other sessions' python and claude processes were on the host; the load is the runs' cpu_busy_pct, a covariate; no idle gate.",
+    "dates": {
+     "start": "2026-12-20",
+     "end": "2026-12-20"
+    }
+   }
+  }
+ ]
+}

@@ -92,3 +92,82 @@ def test_command_on_the_sample_prints_a_table_without_write_cells(capsys):
 
 def test_the_lines_are_the_batterys():
     assert (battery.C1_LINE, battery.C2A_LINE, battery.C2B_DELTA, battery.C6B_EPSILON) == (0.1, 1.0, 0.10, 0.10)
+
+
+# --- E3: the margin rule of C10 (hold with 4 writers) and C12 (reads/s under writers) -------------
+# Hand case: s4 = 0.3, s1 = 0.2, n = 10 runs per arm.
+#   SE = sqrt(0.09 / 10 + 0.04 / 10) = 0.1140175
+#   Welch df = (0.013)^2 / ((0.009)^2 / 9 + (0.004)^2 / 9) = 15.6804
+#   t(0.95, df) = 1.74807, t(0.80, df) = 0.86515  (tabled), reach = 2.61322
+#   C10: delta = exp(reach * SE) - 1 = 0.34710;  C12: delta = 1 - exp(-reach * SE) = 0.25766
+
+
+def test_e3_margin_is_the_hand_computed_one():
+    for contract, expected in (("C10", 0.34710), ("C12", 0.25766)):
+        delta, se, df, reach = sizing.margin_delta(contract, 0.3, 0.2, 10)
+        assert se == pytest.approx(0.1140175, abs=1e-7)
+        assert df == pytest.approx(15.6804, abs=1e-4)
+        assert reach == pytest.approx(1.74807 + 0.86515, abs=2e-5)
+        assert delta == pytest.approx(expected, abs=2e-5)
+
+
+def test_e3_margin_gives_80_percent_power_at_the_spreads_it_was_set_from():
+    for contract in ("C10", "C12"):
+        delta = sizing.margin_delta(contract, 0.3, 0.2, 10)[0]
+        assert sizing.power_at(contract, delta, 0.3, 0.2, 10) == pytest.approx(0.80, abs=1e-6)
+
+
+def test_e3_margin_over_its_ceiling_is_flagged_and_one_under_it_is_not():
+    noisy = sizing.margin("C10", 0.3, 0.2, 10)
+    assert noisy.over_ceiling and noisy.delta > battery.C10_CEILING
+    quiet = sizing.margin("C12", 0.03, 0.03, 16)
+    assert not quiet.over_ceiling and quiet.delta < battery.C12_CEILING
+    # spreads at their upper 80 % limit leave less power than the point estimates' 0.80: the margin is the strictest, the power is the price
+    assert quiet.power_at_upper_spreads < 0.80
+
+
+def test_e3_rule_is_for_c10_and_c12_only():
+    with pytest.raises(ValueError):
+        sizing.margin_delta("C9", 0.1, 0.1, 10)
+
+
+def test_margins_read_the_profile_setting_asked_for_and_nothing_else():
+    """Probe P1 runs with the profile on: its margins are read with `build="on"`, and the battery's default does not mix them in."""
+    from rdm_analysis import load, simulate
+
+    spec = simulate.default_concurrency_planted()["sim_conc_effect"]
+    tables = simulate.simulate_concurrency(spec, 3, runs=12, hosts=("mac",))
+    from test_battery import DICTS, STUDY
+
+    runs_on = dict(tables["runs"])
+    runs_on["build_profile"] = np.array(["on"] * len(runs_on["run_id"]), dtype=object)
+    columns = {"runs": runs_on, "writes": tables["writes"]}
+    dicts = {"runs": DICTS["runs"], "writes": load.read_dictionary(STUDY / "data" / "dictionary.writes.json")}
+    on = load.from_columns(columns, dicts)
+    assert sizing.margins_of_dataset(on, ns=(8,)) == []
+    got = sizing.margins_of_dataset(on, ns=(8,), build="on")
+    assert {c for c, *_ in got} == {"C10", "C12"} and all(m.n == 8 for *_, m in got)
+
+
+P1 = STUDY / "data" / "write_path" / "probe_p1"
+
+
+@pytest.mark.parametrize(
+    ("host", "contract", "nodes", "n", "published"),
+    [("mac", "C10", 1600, 8, 0.071), ("mac", "C12", 16000, 8, 0.297), ("dlb2", "C12", 16000, 16, 0.098), ("bicmsi", "C12", 16000, 8, 0.069), ("bicmsi", "C10", 1600, 8, 0.056)],
+)
+def test_a_published_margin_of_probe_p1_is_recomputed_from_its_committed_data(host, contract, nodes, n, published):
+    """The report's table of first margin estimates, from the committed runs and writes of the host (harness 2dde6a1c, one-writer arm `conc_procs_p30_wp1`)."""
+    from rdm_analysis import load
+
+    ds = load.load_dataset(P1 / host / "manifest.json", "runs")
+    assert battery.reference_arm_of(ds) == "conc_procs_p30_wp1"
+    got = {(c, h, k, m.n): m.delta for c, h, k, m in sizing.margins_of_dataset(ds, ns=(8, 12, 16), build="on")}
+    assert got[(contract, host, nodes, n)] == pytest.approx(published, abs=5e-4)
+
+
+def test_the_one_writer_arm_is_the_one_the_dataset_holds_so_the_tip_cell_is_found_too():
+    from test_battery import conc_dataset
+
+    ds, _ = conc_dataset("sim_conc_effect")
+    assert battery.reference_arm_of(ds) == battery.REFERENCE_ARM == "conc_procs_p27_wp1"

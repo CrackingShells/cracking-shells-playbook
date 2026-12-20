@@ -24,7 +24,7 @@ STUDY = Path(__file__).resolve().parents[2] / "study"
 CELL_KEY = ("host", "path", "nodes", "history", "build_profile", "run_location")
 
 # `load_dataset` reads `dataset_id` as the runs table and these ids as its siblings.
-SIBLINGS = ("stages", "throughput")
+SIBLINGS = ("stages", "throughput", "writes")
 
 # Columns of the runs table that older data do not carry: absent from a table whose dictionary
 # declares them, they read as all-missing. `session_pos` (the place of a run inside its session) is
@@ -51,6 +51,8 @@ class Dataset:
     attrition: dict[str, np.ndarray]  # one row per cell and reason, kept runs included
     origin: str
     dataset_id: str
+    writes: dict[str, np.ndarray] | None = None  # writes.csv rows of kept runs (one per write of a window of writer processes), or None
+    writes_run: np.ndarray | None = None  # index into `runs` of each write row
 
     def cells(self) -> dict[tuple, np.ndarray]:
         """Kept-row indices of each cell, in `CELL_KEY` order, P3 ceiling rows left out."""
@@ -99,7 +101,7 @@ def read_expected(path: str | Path | None = None) -> list[dict[str, str]]:
 
 
 def load_dataset(manifest: str | Path, dataset_id: str = "runs") -> Dataset:
-    """Load `dataset_id` of a manifest as the runs table, with its `stages` and `throughput` siblings."""
+    """Load `dataset_id` of a manifest as the runs table, with its `stages`, `throughput` and `writes` siblings."""
     manifest = Path(manifest)
     declared = {d["id"]: d for d in json.loads(manifest.read_text())["datasets"]}
     if dataset_id not in declared:
@@ -120,7 +122,7 @@ def from_columns(
     *,
     dataset_id: str = "runs",
 ) -> Dataset:
-    """Build a `Dataset` from raw columns: keys `runs` (required), `stages` and `throughput`."""
+    """Build a `Dataset` from raw columns: keys `runs` (required), `stages`, `throughput` and `writes`."""
     if "runs" not in tables:
         raise KeyError("from_columns needs a 'runs' table")
     runs_all = _typed(tables["runs"], dictionaries["runs"], "runs", optional=OPTIONAL_RUN_COLUMNS)
@@ -140,6 +142,11 @@ def from_columns(
         table = _typed(tables["throughput"], dictionaries["throughput"], "throughput")
         series, series_run = _restrict(table, runs_all["run_id"], runs["run_id"], "throughput")
 
+    writes = writes_run = None
+    if "writes" in tables:
+        table = _typed(tables["writes"], dictionaries["writes"], "writes")
+        writes, writes_run = _restrict(table, runs_all["run_id"], runs["run_id"], "writes")
+
     origins = np.unique(runs_all["origin"])
     origin = "none" if origins.size == 0 else (str(origins[0]) if origins.size == 1 else "mixed")
     cluster = np.zeros(0, np.int64)
@@ -155,6 +162,8 @@ def from_columns(
         attrition=_attrition(runs_all, kept),
         origin=origin,
         dataset_id=dataset_id,
+        writes=writes,
+        writes_run=writes_run,
     )
 
 

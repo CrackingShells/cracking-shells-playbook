@@ -536,3 +536,51 @@ def test_concurrency_dictionary_differs_from_the_runs_dictionary_in_two_roles_on
     changed = {a["name"] for a, b in zip(runs, window) if a != b}
     assert changed == {"median_ns", "p95_ns"}
     assert all(b["role"] == "covariate" for b in window if b["name"] in changed)
+
+
+# --- C9 to C12: what the simulator plants in the writes table -------------------------------------
+
+
+def _conc(name, seed=7, runs=12):
+    spec = simulate.default_concurrency_planted()[name]
+    return spec, simulate.simulate_concurrency(spec, seed, runs=runs, hosts=("mac",))
+
+
+def _holds(tables, path, nodes=None):
+    runs, writes = tables["runs"], tables["writes"]
+    ids = set(runs["run_id"][(runs["path"] == path) & ((runs["nodes"] == nodes) if nodes else True)])
+    keep = np.isin(writes["run_id"], list(ids)) & (writes["outcome"] == "accepted")
+    return writes["hold_ns"][keep]
+
+
+def test_the_writes_table_has_the_columns_of_writes_csv_and_a_row_per_write_of_every_kept_run():
+    _, tables = _conc("sim_conc_effect")
+    assert list(tables["writes"]) == simulate.WRITES_HEADER
+    writes = tables["writes"]
+    assert set(writes["run_id"]) <= set(tables["runs"]["run_id"])
+    assert set(writes["outcome"]) <= {"accepted", "refused", "stale", "error"}
+    assert np.all(writes["takes"][writes["outcome"] == "refused"] == 0)
+
+
+def test_four_writers_hold_the_planted_multiple_of_one_writer_and_the_hold_follows_the_planted_slope():
+    spec, null = _conc("sim_conc_null", runs=24)
+    four = np.median(_holds(null, "conc_procs_p30_w4", 16000))
+    one = np.median(_holds(null, "conc_procs_p27_wp1", 16000))
+    assert four / one == pytest.approx(spec["concurrency"]["c10_ratio"], rel=0.06)
+    small, large = (np.median(_holds(null, "conc_procs_p30_w4", n)) for n in (160, 16000))
+    files = {n: float(null["runs"]["files"][null["runs"]["nodes"] == n][0]) for n in (160, 16000)}
+    assert np.log(large / small) / np.log(files[16000] / files[160]) == pytest.approx(spec["concurrency"]["c9_slope"], abs=0.02)
+
+
+def test_the_capacity_cell_plants_one_in_ten_exact_writes_a_p99_at_its_share_of_the_line_and_the_refusals_it_names():
+    spec, refusal = _conc("sim_conc_refusal", runs=6)
+    runs, writes = refusal["runs"], refusal["writes"]
+    cap = np.isin(writes["run_id"], runs["run_id"][runs["path"] == "conc_procs_c11_r30"])
+    exact = writes["exact"][cap]
+    assert exact.mean() == pytest.approx(0.1, abs=0.01)
+    assert np.all(writes["kind"][cap][exact == 1] == "exact")
+    assert int(np.sum(writes["outcome"][cap] == "refused")) == spec["concurrency"]["c11_refusals"] == 1
+    keep = cap & (writes["exact"] == 0) & (writes["outcome"] == "accepted")
+    assert np.quantile(writes["hold_ns"][keep], 0.99) == pytest.approx(0.5 * 17e6, rel=0.15)
+    _, clean = _conc("sim_conc_effect", runs=6)
+    assert int(np.sum(clean["writes"]["outcome"] == "refused")) == 0

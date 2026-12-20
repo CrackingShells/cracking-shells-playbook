@@ -1,0 +1,7 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+projected 1s (4 cells, 12 runs; 0% of the seconds from E rows, 0% from A rows; 4 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 0s and checkpoints 1s (this host: walk 3.1 us a file, copy 0.0 us a file)
+  4 cells have no row in the table and are not in the figure
+jobs=12 sessions=6 host=mac build_profile=on failures=0 checkpoints=2 checkpoint_s=0.82
+projected 1s against actual 11m (wall clock, ratio 1005.94)

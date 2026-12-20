@@ -1,0 +1,104 @@
+--- 2dde6a1c/crates/rdm-bench/src/cells/concurrency.rs	2026-12-20 02:54:27
++++ scratch/crates/rdm-bench/src/cells/concurrency.rs	2026-12-20 10:13:49
+@@ -733,11 +733,19 @@
+         for reader in self.readers.iter_mut().take(count) {
+             go(reader, seconds)?;
+         }
+-        self.readers
++        let dbg_t0 = Instant::now();
++        let out = self
++            .readers
+             .iter_mut()
+             .take(count)
+-            .map(|reader| collect(reader, seconds))
+-            .collect()
++            .enumerate()
++            .map(|(i, reader)| {
++                let r = collect(reader, seconds);
++                probe_line(&format!("pdbg reader={i} collected_ms={}", dbg_t0.elapsed().as_millis()));
++                r
++            })
++            .collect();
++        out
+     }
+ 
+     /// Ask every reader to wait until its watcher has delivered what happened before now, and wait
+@@ -1244,7 +1252,25 @@
+         let seconds: usize = seconds.parse().map_err(io::Error::other)?;
+         fs.reset();
+         trace_reset();
+-        let counted = read_loop(Instant::now(), seconds, || handle.once())?;
++        let dbg_cpu0 = probe_cpu_ns();
++        #[cfg(feature = "profile")]
++        let _ = stichotrope::take();
++        let dbg_t0 = Instant::now();
++        let mut dbg_slow: Vec<(u128, u128)> = Vec::new();
++        let mut dbg_max = 0u128;
++        let mut dbg_n = 0u64;
++        let counted = read_loop(dbg_t0, seconds, || {
++            let c0 = Instant::now();
++            let r = handle.once();
++            let d = c0.elapsed().as_millis();
++            dbg_n += 1;
++            dbg_max = dbg_max.max(d);
++            if d >= 1000 {
++                dbg_slow.push((c0.duration_since(dbg_t0).as_millis(), d));
++            }
++            r
++        })?;
++        let dbg_loop_end = dbg_t0.elapsed().as_millis();
+         for (second, reads) in counted.seconds.iter().enumerate() {
+             writeln!(out, "second={second} reads={reads}")?;
+         }
+@@ -1254,7 +1280,30 @@
+         }
+         let [reopens, swapped, dropped, busy] = trace_counts();
+         writeln!(out, "rebuilds={reopens},{swapped},{dropped},{busy}")?;
++        let dbg_cpu1 = probe_cpu_ns();
++        #[cfg(feature = "profile")]
++        {
++            let fsn = fs.snapshot();
++            let taken = stichotrope::take();
++            let mut line = format!(
++                "rspan pid={} max_call_ms={dbg_max} cpu_user_ms={} cpu_sys_ms={} fs.stat:{}:{} fs.list_dir:{}:{} fs.read:{}:{}",
++                std::process::id(),
++                (dbg_cpu1.0 - dbg_cpu0.0) / 1_000_000,
++                (dbg_cpu1.1 - dbg_cpu0.1) / 1_000_000,
++                fsn.stat.calls, fsn.stat.ns, fsn.list_dir.calls, fsn.list_dir.items, fsn.read.calls, fsn.read.ns
++            );
++            for b in &taken.blocks {
++                line.push_str(&format!(" {}:{}:{}", b.name, b.hits, b.inclusive_ns));
++            }
++            probe_line(&line);
++        }
++        let dbg_r0 = Instant::now();
+         handle.report();
++        probe_line(&format!(
++            "rdbg pid={} calls={dbg_n} max_call_ms={dbg_max} loop_end_ms={dbg_loop_end} report_ms={} slow={dbg_slow:?}",
++            std::process::id(),
++            dbg_r0.elapsed().as_millis()
++        ));
+         writeln!(out, "end")?;
+         out.flush()?;
+     }
+@@ -1742,9 +1791,18 @@
+     (ns(usage.ru_utime), ns(usage.ru_stime))
+ }
+ 
+-#[cfg(not(unix))]
++#[cfg(windows)]
+ fn probe_cpu_ns() -> (u64, u64) {
+-    (0, 0)
++    use windows_sys::Win32::Foundation::FILETIME;
++    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
++    let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
++    let (mut c, mut e, mut k, mut u) = (z, z, z, z);
++    // SAFETY: GetProcessTimes fills the four FILETIMEs it is given.
++    unsafe {
++        GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
++    }
++    let t = |f: FILETIME| ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) * 100;
++    (t(u), t(k))
+ }
+ 
+ /// PROBE P1: what the profiler counted since the last call, one line: `span w seq outcome name:hits:inclusive_ns ...`.

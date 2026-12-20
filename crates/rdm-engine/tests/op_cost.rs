@@ -28,10 +28,13 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::after_delivery;
@@ -40,6 +43,7 @@ use common::ops::{create_op, start, step_reference};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
 use rdm_engine::fs::{CountingFs, Fs};
+use rdm_engine::lock::{self, HoldEdge};
 use rdm_schema::campaign::{Campaign, node_file};
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ops::{BatchOp, CommentOp, DeleteOp, Op, RelocateOp, Request};
@@ -117,7 +121,7 @@ use Row::{Green, Red};
 /// What each op does today, in the order they are done: every op still scans, clones or derives
 /// the whole campaign. A leaf that makes one incremental changes its row to `Green`. A row is
 /// `Red` when the op grows in either neighbourhood.
-const EXPECTED_OPS: [(&str, Row); 14] = [
+const EXPECTED_OPS: [(&str, Row); 15] = [
     ("replace", Red),
     ("create", Red),
     ("rename", Red),
@@ -132,6 +136,7 @@ const EXPECTED_OPS: [(&str, Row); 14] = [
     ("move into a wide directory", Red),
     ("create at the bottom of a deep chain", Red),
     ("move a directory to the bottom of a deep chain", Red),
+    ("write after another writer's one-record write", Red),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -374,6 +379,83 @@ impl Bench {
             fs: fs_counts(&self.fs),
         }
     }
+
+    /// Another writer makes a one-record write to the campaign, then `op` is done here, and what is
+    /// counted is only what this thread did while it held the `Writer` lock (`lock::hold_probe`): the
+    /// file system's calls, the visits and the allocations between the two edges of the hold.
+    fn measure_held(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        // Each handle its own seed: two with the same one would draw the same comment id.
+        static OTHERS: AtomicU64 = AtomicU64::new(100);
+        let seed = OTHERS.fetch_add(1, Ordering::Relaxed);
+        let mut other =
+            CachedCampaign::open(&self.root, &name("demo"), seeded_options(seed, None)).unwrap();
+        other.comment(req(None, None, comment_on(3))).unwrap();
+        let held = Rc::new(RefCell::new(Held::default()));
+        let (state, fs) = (Rc::clone(&held), Arc::clone(&self.fs));
+        lock::hold_probe(Some(Box::new(move |edge| {
+            let mut h = state.borrow_mut();
+            match edge {
+                HoldEdge::Taken => {
+                    let _ = take();
+                    h.fs_at_take = fs_counts(&fs);
+                    h.mark = Some(mark());
+                }
+                HoldEdge::Released => {
+                    let allocated = since(h.mark.as_ref().expect("a hold begins before it ends"));
+                    let visits = take();
+                    let spent = fs_since(&fs_counts(&fs), &h.fs_at_take);
+                    h.add(spent, visits, allocated);
+                }
+            }
+        })));
+        op(&mut self.store);
+        lock::hold_probe(None);
+        let cost = held.borrow_mut().cost.take();
+        cost.expect("the op took the writer lock")
+    }
+}
+
+/// What the probe of the `Writer` hold has counted so far.
+#[derive(Default)]
+struct Held {
+    fs_at_take: BTreeMap<&'static str, Method>,
+    mark: Option<Mark>,
+    cost: Option<Cost>,
+}
+
+/// `after` less `before`, by method, the methods that were called.
+fn fs_since(
+    after: &BTreeMap<&'static str, Method>,
+    before: &BTreeMap<&'static str, Method>,
+) -> BTreeMap<&'static str, Method> {
+    after
+        .iter()
+        .map(|(k, a)| {
+            let b = before.get(k).copied().unwrap_or_default();
+            (*k, (a.0 - b.0, a.1 - b.1, a.2 - b.2))
+        })
+        .filter(|(_, m)| m.0 > 0)
+        .collect()
+}
+
+impl Held {
+    /// One more hold: its file system calls, visits and allocations added to the ones before it.
+    fn add(&mut self, fs: BTreeMap<&'static str, Method>, visits: Visits, allocated: Allocated) {
+        let cost = self.cost.get_or_insert_with(|| Cost {
+            fs: BTreeMap::new(),
+            visits: Visits::default(),
+            allocated: Allocated::default(),
+        });
+        for (k, m) in fs {
+            let e = cost.fs.entry(k).or_default();
+            *e = (e.0 + m.0, e.1 + m.1, e.2 + m.2);
+        }
+        cost.visits.campaign += visits.campaign;
+        cost.visits.state += visits.state;
+        cost.allocated.count += allocated.count;
+        cost.allocated.bytes += allocated.bytes;
+        cost.allocated.peak = cost.allocated.peak.max(allocated.peak);
+    }
 }
 
 type OpFn = fn(&mut Bench, &Site) -> Cost;
@@ -416,7 +498,7 @@ fn is_missing_parent(e: &StoreError) -> bool {
 }
 
 /// The ops, in the order [`EXPECTED_OPS`] names them. Each acts on the nodes of one `Site`.
-fn ops() -> [OpFn; 14] {
+fn ops() -> [OpFn; 15] {
     [
         |b, s| {
             b.measure(|st| {
@@ -536,6 +618,13 @@ fn ops() -> [OpFn; 14] {
                     Some(&format!("s{}", s.spare)),
                 );
                 st.move_node(note(op)).unwrap();
+            })
+        },
+        // Counted only while the `Writer` lock is held: what the second writer does under the lock to
+        // find the first one's write (`rebuild_if_stale`), which another writer waits for.
+        |b, s| {
+            b.measure_held(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
             })
         },
     ]

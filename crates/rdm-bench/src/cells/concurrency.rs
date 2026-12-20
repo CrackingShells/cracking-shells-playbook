@@ -29,9 +29,11 @@ use rdm_schema::ops::{
 use rdm_schema::stored::Node;
 
 use super::{
-    Action, PathDef, Series, Shape, State, is_lock_timeout, no_step, read, store_error, wrong_state,
+    Action, PathDef, Series, Shape, State, is_lock_timeout, is_stale, no_step, read, store_error,
+    wrong_state,
 };
 use crate::countingfs::{CountingFs, SyscallCounts};
+use crate::csv::WriteRow;
 use crate::generator::{SLUG, dir_node, leaf_node, producer_header};
 use crate::matrix::host;
 
@@ -382,8 +384,7 @@ fn threads_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         write_ns: wrote.write_ns,
         write_slots_missed: wrote.missed,
         longest_first_read_ns: longest,
-        open_lock_retries: 0,
-        open_lock_retry_ns: 0,
+        ..Series::default()
     });
     Ok(())
 }
@@ -402,7 +403,11 @@ struct ChildCounted {
     touched: Vec<PathBuf>,
     /// The writes the engine refused for the lock, and the time of every write it was asked for.
     refused: u64,
+    /// The writes whose `expected_tree_rev` was no longer the campaign's.
+    stale: u64,
     write_ns: Vec<u64>,
+    /// Every write the writer asked of the engine, with what its lock cost.
+    rows: Vec<WriteRow>,
     /// The slots of its schedule the writer let go by, because a write ran through them.
     slots_missed: u64,
     /// What a writer said when its window failed, after it said what it had changed.
@@ -460,7 +465,9 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
         writes: vec![0u64; seconds],
         touched: Vec::new(),
         refused: 0,
+        stale: 0,
         write_ns: Vec::new(),
+        rows: Vec::new(),
         slots_missed: 0,
         error: None,
     };
@@ -481,15 +488,13 @@ fn collect(reader: &mut Reader, seconds: usize) -> io::Result<ChildCounted> {
             child_counted.rss = rss.parse().ok();
             continue;
         }
-        if let Some(write) = line.strip_prefix("write_ns=") {
-            // `write_ns=<ns>` or `write_ns=<ns> refused`: one line for each write asked for.
-            let (ns, refused) = write
-                .split_once(' ')
-                .map_or((write, false), |(ns, _)| (ns, true));
-            child_counted
-                .write_ns
-                .push(ns.parse().map_err(io::Error::other)?);
-            child_counted.refused += u64::from(refused);
+        if let Some(write) = line.strip_prefix("write=") {
+            // One line for each write asked for: see `WriteRow::line`.
+            let row = WriteRow::parse(write).map_err(io::Error::other)?;
+            child_counted.write_ns.push(row.ask_ns);
+            child_counted.refused += u64::from(row.outcome == "refused");
+            child_counted.stale += u64::from(row.outcome == "stale");
+            child_counted.rows.push(row);
             continue;
         }
         if let Some(missed) = line.strip_prefix("slots_missed=") {
@@ -605,8 +610,14 @@ impl Writers {
         failure.map_or(Ok(set), Err)
     }
 
-    fn go(&mut self, seconds: usize) -> io::Result<()> {
-        self.writers.iter_mut().try_for_each(|w| go(w, seconds))
+    /// Tell every writer to run a window of `seconds`, offering `per_s` writes a second (0: one a
+    /// second from the start) and presenting `expected_tree_rev` on every `exact_every`-th write.
+    fn go(&mut self, seconds: usize, per_s: u32, exact_every: u32) -> io::Result<()> {
+        for writer in &mut self.writers {
+            writeln!(writer.stdin, "go {seconds} {per_s} {exact_every}")?;
+            writer.stdin.flush()?;
+        }
+        Ok(())
     }
 
     /// No writer child is alive: a set that was never started, or one `finish` has reaped.
@@ -836,11 +847,32 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
     // keeps the parent's, and a window without a writer gives it up before the readers open theirs.
     // The check is against the memory available now, and comes before any reader starts.
     // A reader of the snapshot holds no store: only the writer's handle counts against the memory.
-    let handles = u64::from(def.writer_procs.max(u32::from(def.writer)));
-    if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes())
-        && rss.saturating_mul(handles) > available / 100 * MEMORY_SHARE_PERCENT
-    {
-        return Err(memory_error(handles, rss, available));
+    let mut writer_procs = def.writer_procs;
+    // Each writer edits `WRITER_LEAVES` leaves of its own: a small campaign has room for fewer writers.
+    let leaf_fit = window
+        .handle
+        .as_mut()
+        .and_then(|h| h.read().ok())
+        .map_or(u64::MAX, |store| {
+            let leaves = store
+                .campaign()
+                .nodes()
+                .filter(|n| matches!(n, Node::Leaf(_)))
+                .count();
+            u64::try_from(leaves / WRITER_LEAVES).unwrap_or(u64::MAX)
+        });
+    let handles = u64::from(writer_procs.max(u32::from(def.writer)));
+    if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes()) {
+        let room = available / 100 * MEMORY_SHARE_PERCENT;
+        if def.offered_per_s > 0 {
+            // A window that asks for a rate runs the most writers that fit; the rate is the same.
+            writer_procs = writers_for(def, (room / rss.max(1)).min(leaf_fit));
+            if writer_procs == 0 {
+                return Err(memory_error(1, rss, available));
+            }
+        } else if rss.saturating_mul(handles) > room {
+            return Err(memory_error(handles, rss, available));
+        }
     }
     let mut writer_handle = window.handle.take();
     // The readers find the snapshot already there: thirty that found none would each build a store.
@@ -855,13 +887,18 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writer_handle = None;
     }
     let readers = def.processes - def.writer_procs;
+    let per_s_each = if def.offered_per_s > 0 {
+        def.offered_per_s / writer_procs.max(1)
+    } else {
+        0
+    };
     // The pool of the session, or one made for this window and closed after it.
     let kept = READERS.with(|r| r.borrow_mut().take());
     let in_session = kept.is_some() || super::in_session();
     let mut pool = kept.unwrap_or_default();
     pool.ensure(readers, &window.dir)?;
     let mut opened = Vec::new();
-    let started = Writers::start(def.writer_procs, &window.dir, &mut opened);
+    let started = Writers::start(writer_procs, &window.dir, &mut opened);
     for path in &opened {
         window.fs.touch(path);
     }
@@ -884,7 +921,7 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
                 })
             })
         });
-        let started = writers.go(seconds);
+        let started = writers.go(seconds, per_s_each, def.exact_every);
         let reads = started.and_then(|()| pool.run(readers, seconds));
         let elapsed = start.elapsed();
         let writes = writer.map(|t| t.join());
@@ -930,6 +967,8 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         own.counts.clone()
     };
     let writes_refused = own.refused + by_process.iter().map(|w| w.refused).sum::<u64>();
+    let writes_stale = by_process.iter().map(|w| w.stale).sum::<u64>();
+    let write_rows: Vec<WriteRow> = by_process.iter().flat_map(|w| w.rows.clone()).collect();
     let write_slots_missed = own.missed + by_process.iter().map(|w| w.slots_missed).sum::<u64>();
     let write_ns = own
         .write_ns
@@ -961,11 +1000,28 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
         writes_refused,
         write_ns,
         write_slots_missed,
+        writes_stale,
+        write_rows,
+        writer_procs,
+        writes_per_s_each: per_s_each.max(u32::from(writer_procs > 0)),
         longest_first_read_ns: longest,
         open_lock_retries: open_retries,
         open_lock_retry_ns: open_retry_ns,
     });
     Ok(())
+}
+
+/// The writer processes of a window that offers `def.offered_per_s` writes a second: the most that
+/// divide the rate, are at most `def.writer_procs` and at most `fit`, the handles the memory has room
+/// for. 0 when not even one fits.
+// `u32::is_multiple_of` is 1.90; the workspace builds on 1.88.
+#[allow(clippy::manual_is_multiple_of)]
+fn writers_for(def: &PathDef, fit: u64) -> u32 {
+    let most = u32::try_from(fit.min(u64::from(def.writer_procs))).unwrap_or(u32::MAX);
+    (1..=most)
+        .rev()
+        .find(|n| def.offered_per_s % n == 0)
+        .unwrap_or(0)
 }
 
 /// A reader failure made on purpose, for the test that holds the matrix to surviving a window that
@@ -1211,6 +1267,14 @@ struct Writing {
     /// spent from the first try to the one that was accepted.
     open_retries: u64,
     open_retry_ns: u64,
+    /// Every n-th write presents `expected_tree_rev` (0: none does).
+    exact_every: u32,
+    /// The writes asked of the engine in this window so far (a refused one counts, a delete of
+    /// nothing does not): the n of "every n-th" counts these, not the slots, which a write that
+    /// overruns its slot makes the loop skip.
+    asked: u64,
+    /// The kind of the write `once` last made or tried.
+    kind: &'static str,
 }
 
 /// How long a writer keeps trying to make its directory when the lock is held past its wait.
@@ -1267,6 +1331,9 @@ impl Writing {
             created: None,
             open_retries: 0,
             open_retry_ns: 0,
+            exact_every: 0,
+            asked: 0,
+            kind: "comment",
         };
         // Setup is not measured: the writers open together and each makes its directory under the one
         // lock, which a big campaign on a slow disk can hold past the lock wait. A refusal is tried
@@ -1304,10 +1371,38 @@ impl Writing {
     /// refused write leaves the writer as it was: a refused delete is tried again at the next delete
     /// tick, and the mix is no longer a strict cycle once writes are refused.
     fn once(&mut self, index: usize, tick: u64) -> io::Result<bool> {
+        // The exact write is the `exact_every`-th write asked of the engine: a write the engine
+        // refused counts (it was asked), a delete with nothing to delete does not (it made no call),
+        // and the slot the loop is at does not (a write that overruns makes it skip slots).
+        let done = if is_exact_turn(self.asked, self.exact_every) {
+            self.kind = "exact";
+            let header = producer_header(&format!("bench-w{index}-exact-{tick}"), Some("exact"));
+            self.exact_replace(&header, &format!("goal of write {tick}"))
+                .map(|()| true)
+        } else {
+            self.mix(index, tick)
+        };
+        if !matches!(done, Ok(false)) {
+            self.asked += 1;
+        }
+        done
+    }
+
+    /// The write of the mix that `tick % 6` names, which is not the exact one.
+    fn mix(&mut self, index: usize, tick: u64) -> io::Result<bool> {
         let op = |what: &str| format!("bench-w{index}-{what}-{tick}");
         let note = |what: &'static str| producer_header(&op(what), Some(what));
         let goal = format!("goal of write {tick}");
         let mut called = true;
+        self.kind = match tick % 6 {
+            0 if self.created.is_some() => "delete",
+            0 => "create",
+            1 => "replace",
+            2 => "move",
+            3 => "comment",
+            4 => "batch",
+            _ => "delete",
+        };
         match tick % 6 {
             0 if self.created.is_some() => {
                 // A leaf is still pending (its delete was refused or never came): this tick
@@ -1415,6 +1510,44 @@ impl Writing {
             _ => called = self.delete_created(&note("delete"))?,
         }
         Ok(called)
+    }
+
+    /// One replace in a batch that presents the `tree_rev` this handle last read as
+    /// `expected_tree_rev`: the engine checks it under the lock, after it has caught up, so a write
+    /// by another writer since the read makes it `Stale`.
+    fn exact_replace(&mut self, header: &rdm_schema::ops::Header, goal: &str) -> io::Result<()> {
+        let tree_rev = self.handle.read().map_err(store_error)?.tree_rev();
+        let (node, rev) = self
+            .leaves
+            .first()
+            .ok_or_else(|| io::Error::other("no leaf to replace"))?;
+        let mut node = node.clone();
+        match &mut node {
+            Node::Directory(d) => d.goal = goal.to_owned(),
+            Node::Leaf(l) => l.goal = goal.to_owned(),
+        }
+        let receipt = self
+            .handle
+            .batch(Request {
+                header: header.clone(),
+                op: BatchOp {
+                    expected_tree_rev: Some(tree_rev),
+                    ops: vec![Op::Replace(ReplaceOp {
+                        expected_rev: Some(rev.clone()),
+                        node: node.clone(),
+                    })],
+                    dry_run: false,
+                },
+            })
+            .map_err(store_error)?;
+        if let Some(OpResult::Written(written)) = receipt.result.first()
+            && let Some((held, held_rev)) = self.leaves.first_mut()
+        {
+            *held = node;
+            held_rev.clone_from(&written.rev);
+        }
+        black_box(receipt);
+        Ok(())
     }
 
     /// Delete the leaf the last create made, if there is one. Says whether it called the engine.
@@ -1551,8 +1684,8 @@ fn fault_at_first_slot(
 /// process with nothing said, as a process the OS killed would, or `<index>:panic` and makes it
 /// panic, which the writer catches and says.
 #[cfg(debug_assertions)]
-fn writer_dies(index: usize, outcomes: &[(u64, bool)]) {
-    if outcomes.iter().any(|(_, refused)| !refused) {
+fn writer_dies(index: usize, outcomes: &[WriteRow]) {
+    if outcomes.iter().any(|w| w.outcome == "accepted") {
         let fault = std::env::var("RDM_BENCH_FAULT_WRITER").unwrap_or_default();
         if fault == format!("{index}:die") {
             std::process::exit(9);
@@ -1565,12 +1698,42 @@ fn writer_dies(index: usize, outcomes: &[(u64, bool)]) {
 }
 
 #[cfg(not(debug_assertions))]
-const fn writer_dies(_: usize, _: &[(u64, bool)]) {}
+const fn writer_dies(_: usize, _: &[WriteRow]) {}
 
 #[cfg(not(debug_assertions))]
 #[allow(clippy::unnecessary_wraps)]
 fn writer_fault(_: usize, _: u64, done: io::Result<bool>) -> io::Result<bool> {
     done
+}
+
+/// Whether the `nth` write of a window (from 0) is the one that presents `expected_tree_rev`: every
+/// `every`-th, the last of each `every` (0: none). It counts the writes asked of the engine and not the
+/// slots of the schedule: a write that overruns its slot makes the loop skip the slots it ran through,
+/// so a count of slots let a loaded host (or a saturated lock) drop the exact write altogether.
+fn is_exact_turn(nth: u64, every: u32) -> bool {
+    every > 0 && nth % u64::from(every) == u64::from(every) - 1
+}
+
+/// The schedule of a writer that offers `per_s` writes a second for `seconds`: its slots, their
+/// period and the phase of its first one. A writer that asks for no rate makes one a second from the
+/// start, as the cells of C5 and C8 always did; one that does starts at a random point of its
+/// period, so that writers offering together do not arrive in step.
+fn schedule_of(per_s: u32, seconds: usize) -> (usize, Duration, Duration) {
+    if per_s == 0 {
+        return (seconds, Duration::from_secs(1), Duration::ZERO);
+    }
+    let period = Duration::from_secs(1) / per_s;
+    let random = {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    // CAST: the top 53 bits of a hash, as a fraction of 2^53 in [0, 1): exact in an f64.
+    let fraction = (random >> 11) as f64 / (1u64 << 53) as f64;
+    let phase = period.mul_f64(fraction);
+    let per = usize::try_from(per_s).unwrap_or(1);
+    (seconds.saturating_mul(per), period, phase)
 }
 
 /// The `writer` subcommand: open a handle on `dir`, say `ready`, then serve windows. On each
@@ -1610,25 +1773,64 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
         if stdin.read_line(&mut line)? == 0 {
             return Ok(());
         }
-        let Some(seconds) = line.trim().strip_prefix("go ") else {
+        let Some(asked) = line.trim().strip_prefix("go ") else {
             return Ok(());
         };
-        let seconds: usize = seconds.parse().map_err(io::Error::other)?;
+        // `go <seconds> [<writes a second> <every n-th presents expected_tree_rev>]`.
+        let mut words = asked.split_whitespace();
+        let mut next = || -> io::Result<u64> {
+            words
+                .next()
+                .map_or(Ok(0), str::parse)
+                .map_err(io::Error::other)
+        };
+        let seconds = usize::try_from(next()?).map_err(io::Error::other)?;
+        let per_s = u32::try_from(next()?).map_err(io::Error::other)?;
+        writing.exact_every = u32::try_from(next()?).map_err(io::Error::other)?;
+        writing.asked = 0;
         trace_reset();
+        let _ = rdm_engine::lock::take_writer_times();
         // The lock is the engine's, and with several writers a write can wait past its timeout:
-        // that is an outcome of the window, kept with how long each write took. Any other error
-        // still fails it.
-        let mut outcomes = Vec::new();
+        // that is an outcome of the window, kept with how long each write took and what its lock
+        // cost it. Any other error still fails it, after its row is kept.
+        let mut outcomes: Vec<WriteRow> = Vec::new();
+        let origin = Instant::now();
+        let (slots, period, phase) = schedule_of(per_s, seconds);
         // A panic is caught here so that what the writer changed is still said; a process that dies
         // without unwinding says nothing, and the parent brings the copy back from the master.
         let wrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            write_loop(Instant::now(), seconds, |tick| {
+            write_loop_at(origin + phase, slots, period, |tick| {
                 let asked = Instant::now();
                 let result = writer_fault(index, tick, writing.once(index, tick));
-                let ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                let outcome = outcome_of(result, ns, &mut outcomes);
+                let ask_ns = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                let times = rdm_engine::lock::take_writer_times();
+                let outcome = match &result {
+                    Ok(false) => return Ok(None),
+                    Ok(true) => "accepted",
+                    Err(e) if is_lock_timeout(e) => "refused",
+                    Err(e) if is_stale(e) => "stale",
+                    Err(_) => "error",
+                };
+                outcomes.push(WriteRow {
+                    writer: u32::try_from(index).unwrap_or(u32::MAX),
+                    seq: tick,
+                    at_ns: u64::try_from(asked.duration_since(origin).as_nanos())
+                        .unwrap_or(u64::MAX),
+                    ask_ns,
+                    wait_ns: times.wait_ns,
+                    hold_ns: times.hold_ns,
+                    hold_max_ns: times.hold_max_ns,
+                    takes: times.takes,
+                    outcome: outcome.to_owned(),
+                    exact: writing.kind == "exact",
+                    kind: writing.kind.to_owned(),
+                    ..WriteRow::default()
+                });
                 writer_dies(index, &outcomes);
-                outcome
+                match result {
+                    Err(e) if outcome == "error" => Err(e),
+                    _ => Ok(Some(outcome == "accepted")),
+                }
             })
         }))
         .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
@@ -1644,15 +1846,17 @@ pub fn writer_main(dir: &Path, index: usize) -> io::Result<()> {
                 return Err(e);
             }
         };
-        for (ns, refused) in outcomes {
-            writeln!(
-                out,
-                "write_ns={ns}{}",
-                if refused { " refused" } else { "" }
-            )?;
+        for row in &outcomes {
+            writeln!(out, "write={}", row.line())?;
         }
+        // A writer offering several writes a second counts them in slots of its period: say them
+        // by the second, as every writer does.
+        let per = usize::try_from(per_s.max(1)).unwrap_or(1);
+        let counts: Vec<u64> = (0..seconds)
+            .map(|s| wrote.counts.iter().skip(s * per).take(per).sum())
+            .collect();
         writeln!(out, "slots_missed={}", wrote.missed)?;
-        for (second, writes) in wrote.counts.iter().enumerate() {
+        for (second, writes) in counts.iter().enumerate() {
             writeln!(out, "second={second} writes={writes}")?;
         }
         if let Some(rss) = host::max_rss_bytes() {
@@ -1699,6 +1903,98 @@ mod tests {
             name,
             &NodeId::parse("n_pppppppp").expect("an id"),
         )
+    }
+
+    /// A stale `expected_tree_rev` is told from the lock's refusal and from any other failure, alone
+    /// and inside a batch: the first is a conflict of the class that presents one, the second a refusal
+    /// of the lock, the third fails the window.
+    #[test]
+    fn a_stale_tree_rev_is_told_from_a_lock_timeout_and_from_other_errors() {
+        use rdm_schema::error::{Current, StoreError};
+        use rdm_schema::ids::TreeRev;
+        let stale = || StoreError::Stale {
+            current: Current::Tree {
+                tree_rev: TreeRev::new("t"),
+            },
+        };
+        let locked = || StoreError::Locked { holder: None };
+        let in_batch = |e: StoreError| StoreError::InBatch {
+            index: 0,
+            source: Box::new(e),
+        };
+        assert!(is_stale(&store_error(stale())));
+        assert!(is_stale(&store_error(in_batch(stale()))));
+        assert!(!is_stale(&store_error(locked())));
+        assert!(!is_stale(&io::Error::other("disk")));
+        assert!(is_lock_timeout(&store_error(locked())) && !is_lock_timeout(&store_error(stale())));
+    }
+
+    /// A writer whose writes overrun their slots skips slots, and the exact write is still the 10th
+    /// write it asked of the engine: driven through `once` with the ticks of a loop that skips slots,
+    /// half of them a delete of nothing. Counted by slot or by calls to `once` the exact write
+    /// would come early.
+    #[test]
+    fn the_exact_write_is_the_nth_asked_of_the_engine_and_not_the_nth_slot() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let (_dir, mut w) = writer_on_a_campaign(root.path());
+        w.exact_every = 10;
+        let mut asked_of_engine = 0usize;
+        let mut exact_at = Vec::new();
+        let mut call = 0u64;
+        while asked_of_engine < 30 {
+            // The loop skips slots (the ticks jump by 6 and more), and every other call is a delete
+            // of nothing (tick 5 of the mix, no leaf made), which makes no call to the engine.
+            let tick = call * 6 + if call & 1 == 0 { 5 } else { 1 };
+            call += 1;
+            assert!(call < 200, "{exact_at:?}");
+            if w.once(0, tick).expect("a write") {
+                if w.kind == "exact" {
+                    exact_at.push(asked_of_engine);
+                }
+                asked_of_engine += 1;
+            }
+        }
+        assert_eq!(exact_at, vec![9, 19, 29], "asked {asked_of_engine}");
+    }
+
+    /// C12 asks whether writers slow readers, so its two arms differ in writer count only: 26 reader
+    /// processes in the one-writer arm as in the four-writer one.
+    #[test]
+    fn the_two_arms_of_c12_have_the_same_26_readers() {
+        let readers = |name: &str| {
+            let def = crate::cells::PATHS
+                .iter()
+                .find(|d| d.name == name)
+                .expect("a cell of C12");
+            def.processes - def.writer_procs
+        };
+        assert_eq!(
+            [readers("conc_procs_p30_w4"), readers("conc_procs_p27_wp1")],
+            [26, 26]
+        );
+    }
+
+    /// The writers of a window that asks for a rate are the most that divide it and fit the memory.
+    #[test]
+    fn a_window_that_asks_for_a_rate_runs_the_most_writers_that_divide_it_and_fit() {
+        let def = crate::cells::PATHS
+            .iter()
+            .find(|d| d.name == "conc_procs_c11_r30")
+            .expect("the capacity cell");
+        let fit = |room: u64| writers_for(def, room);
+        assert_eq!(
+            [
+                fit(1000),
+                fit(30),
+                fit(29),
+                fit(14),
+                fit(9),
+                fit(4),
+                fit(1),
+                fit(0)
+            ],
+            [30, 30, 15, 10, 6, 3, 1, 0]
+        );
     }
 
     /// The window fault fires at slot 0 whatever the first write's answer, and only there and only

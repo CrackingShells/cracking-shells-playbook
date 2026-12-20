@@ -1,0 +1,30 @@
+window w=0 seconds=35 per_s=0
+rspan pid=32416 max_call_ms=206 cpu_user_ms=1156 cpu_sys_ms=7640 fs.stat:7062:2516749700 fs.list_dir:0:0 fs.read:737:1043123600 lock.acquire:237:392613300 snapshot.find_files:2:21659300 snapshot.splice_nodes:2:700
+rspan pid=38388 max_call_ms=207 cpu_user_ms=1078 cpu_sys_ms=7609 fs.stat:7158:2554151300 fs.list_dir:0:0 fs.read:788:1145277900 lock.acquire:250:363515000
+rspan pid=34212 max_call_ms=271 cpu_user_ms=1078 cpu_sys_ms=7375 fs.stat:7118:2532205500 fs.list_dir:0:0 fs.read:766:1093251100 lock.acquire:256:393195500
+rspan pid=36176 max_call_ms=307 cpu_user_ms=1125 cpu_sys_ms=7671 fs.stat:6754:2547676300 fs.list_dir:0:0 fs.read:1197:1277745900 lock.acquire:464:537144500
+rspan pid=29196 max_call_ms=333 cpu_user_ms=1234 cpu_sys_ms=7234 fs.stat:7096:2447558600 fs.list_dir:0:0 fs.read:742:1007104700 lock.acquire:237:393394200
+rspan pid=40372 max_call_ms=413 cpu_user_ms=843 cpu_sys_ms=7640 fs.stat:6791:2571814000 fs.list_dir:0:0 fs.read:1216:1313670200 lock.acquire:485:563700000
+rspan pid=36744 max_call_ms=227 cpu_user_ms=1046 cpu_sys_ms=7625 fs.stat:7049:2609128100 fs.list_dir:0:0 fs.read:717:1101489000 lock.acquire:231:396792100 snapshot.find_files:1:24000300 snapshot.splice_nodes:1:500
+rspan pid=13076 max_call_ms=216 cpu_user_ms=1015 cpu_sys_ms=7593 fs.stat:6826:2547101200 fs.list_dir:0:0 fs.read:1227:1238839700 lock.acquire:483:598096700 snapshot.find_files:1:35599900 snapshot.splice_nodes:1:500
+rspan pid=33628 max_call_ms=221 cpu_user_ms=953 cpu_sys_ms=7062 fs.stat:6748:2509562200 fs.list_dir:0:0 fs.read:1175:1207168600 lock.acquire:463:535041500
+rspan pid=17180 max_call_ms=363 cpu_user_ms=1281 cpu_sys_ms=7062 fs.stat:6974:2512536800 fs.list_dir:0:0 fs.read:692:1105897900 lock.acquire:214:398116400
+rspan pid=33528 max_call_ms=211 cpu_user_ms=906 cpu_sys_ms=7406 fs.stat:7044:2523283300 fs.list_dir:0:0 fs.read:723:994897200 lock.acquire:227:399452300
+rspan pid=19488 max_call_ms=256 cpu_user_ms=968 cpu_sys_ms=7421 fs.stat:6709:2527694000 fs.list_dir:0:0 fs.read:1176:1304103700 lock.acquire:466:528610200
+rspan pid=30344 max_call_ms=222 cpu_user_ms=796 cpu_sys_ms=7468 fs.stat:6823:2564050200 fs.list_dir:0:0 fs.read:1240:1338201700 lock.acquire:491:568197600
+rspan pid=21064 max_call_ms=225 cpu_user_ms=937 cpu_sys_ms=6640 fs.stat:6765:2526746900 fs.list_dir:0:0 fs.read:1190:1218705600 lock.acquire:478:537068700
+rspan pid=38488 max_call_ms=211 cpu_user_ms=984 cpu_sys_ms=7156 fs.stat:7009:2424218900 fs.list_dir:0:0 fs.read:704:1047882400 lock.acquire:212:368100600
+rspan pid=4580 max_call_ms=210 cpu_user_ms=1203 cpu_sys_ms=7421 fs.stat:7107:2437987100 fs.list_dir:0:0 fs.read:764:1010549600 lock.acquire:243:372463600
+rspan pid=40256 max_call_ms=251 cpu_user_ms=859 cpu_sys_ms=7765 fs.stat:6790:2528031600 fs.list_dir:0:0 fs.read:1199:1291653600 lock.acquire:476:567894000
+rspan pid=7100 max_call_ms=219 cpu_user_ms=937 cpu_sys_ms=7281 fs.stat:7132:2507603400 fs.list_dir:0:0 fs.read:744:1090155100 lock.acquire:244:397719800
+rspan pid=9504 max_call_ms=405 cpu_user_ms=1234 cpu_sys_ms=7484 fs.stat:6992:2448418300 fs.list_dir:0:0 fs.read:708:1070254300 lock.acquire:219:400891100 snapshot.find_files:2:47048300 snapshot.splice_nodes:2:1200
+rspan pid=25476 max_call_ms=229 cpu_user_ms=1093 cpu_sys_ms=7250 fs.stat:7091:2551232500 fs.list_dir:0:0 fs.read:743:1070515000 lock.acquire:238:391024600
+rspan pid=40380 max_call_ms=358 cpu_user_ms=875 cpu_sys_ms=7687 fs.stat:6755:2632506900 fs.list_dir:0:0 fs.read:1178:1390818900 lock.acquire:467:555691400
+rspan pid=34220 max_call_ms=220 cpu_user_ms=890 cpu_sys_ms=7281 fs.stat:7110:2502591800 fs.list_dir:0:0 fs.read:751:1034588300 lock.acquire:230:396674100 snapshot.find_files:1:14860100 snapshot.splice_nodes:1:500
+rspan pid=32964 max_call_ms=214 cpu_user_ms=1015 cpu_sys_ms=7734 fs.stat:7084:2493812900 fs.list_dir:0:0 fs.read:743:1092554800 lock.acquire:231:352260200
+rspan pid=30348 max_call_ms=275 cpu_user_ms=1296 cpu_sys_ms=6828 fs.stat:7016:2587349000 fs.list_dir:0:0 fs.read:705:1078889800 lock.acquire:222:413992100 snapshot.find_files:1:61156500 snapshot.splice_nodes:1:500
+rspan pid=25376 max_call_ms=280 cpu_user_ms=1078 cpu_sys_ms=7218 fs.stat:7033:2537705500 fs.list_dir:0:0 fs.read:710:1111517800 lock.acquire:231:365153400
+rspan pid=32708 max_call_ms=315 cpu_user_ms=1187 cpu_sys_ms=6890 fs.stat:7085:2493902500 fs.list_dir:0:0 fs.read:740:1045811700 lock.acquire:234:381763700
+rspan pid=9364 max_call_ms=288 cpu_user_ms=1343 cpu_sys_ms=7203 fs.stat:7020:2450257800 fs.list_dir:0:0 fs.read:708:1022989900 lock.acquire:213:384527700
+rspan pid=36632 max_call_ms=201 cpu_user_ms=1140 cpu_sys_ms=6968 fs.stat:6997:2534626400 fs.list_dir:0:0 fs.read:683:1111852600 lock.acquire:216:354784700
+rspan pid=36552 max_call_ms=273653 cpu_user_ms=39156 cpu_sys_ms=218218 fs.stat:208174:65827551900 fs.list_dir:4:208023 fs.read:208051:171903658500 lock.acquire:3:31339600 cached.open:1:258609696200 entries.revalidate:1:252889253100 sync_kind:3:252889248600 load_file:208046:250100966700 load_file.stat:208046:65936614800 load_file.read:208046:172104117700 load_file.digest:208046:172173500 load_file.decode:208031:9887276000 load_file.rev:208031:536915600 entries.build:2:14550663400 entries.build.campaign:2:1270337100 entries.build.revs:2:30693300 entries.build.comments:2:254758700 entries.build.amendments:2:1562121800 entries.build.file_diags:2:4385100 entries.build.reverse:2:10727808700 entries.build.ops:2:700522700 store.diagnostics:1:918411200 rev.tree_rev:1:12378200 snapshot.find_files:1:372900 snapshot.splice_nodes:1:300
