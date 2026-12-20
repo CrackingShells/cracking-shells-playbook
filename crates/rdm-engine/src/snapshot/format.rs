@@ -606,6 +606,13 @@ impl Snap {
             || head[..8] != *MAGIC
             || head[8..] != LAYOUT.to_le_bytes()
         {
+            // What the old header left must not be read under the new one: the dirty word, the
+            // fingerprint, the file id and both root slots go first, so `read_root` finds no
+            // root and the publisher builds the whole file. The header is written after them: a
+            // crash between the two leaves the old header over empty slots, which is rebuilt the
+            // same way, and the next publisher comes back here; the other order would leave a
+            // current header over the old contents.
+            write_at(&file, &vec![0u8; small(ROOT_LEN - DIRTY_AT)], DIRTY_AT)?;
             let mut o = MAGIC.to_vec();
             o.extend_from_slice(&LAYOUT.to_le_bytes());
             o.extend_from_slice(&u32::try_from(PAGE).unwrap_or(0).to_le_bytes());

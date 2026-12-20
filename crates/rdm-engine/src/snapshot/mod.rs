@@ -82,7 +82,9 @@ const PAGE: u64 = 64 * 1024;
 const HEAD: u64 = 16;
 const CAP: u64 = PAGE - HEAD;
 const MAGIC: &[u8; 8] = b"RDMSNAP\x01";
-const LAYOUT: u32 = 3;
+/// The layout of the file. 4: the `tree_rev` it stores is a multiset hash (the revisions leaf), so a
+/// snapshot of layout 3 holds a value in the old form and is rebuilt, never read.
+const LAYOUT: u32 = 4;
 const SLOT_LEN: u64 = 16 * 1024;
 const SLOTS: [u64; 2] = [4096, 4096 + SLOT_LEN];
 const DIRTY_AT: u64 = 16;

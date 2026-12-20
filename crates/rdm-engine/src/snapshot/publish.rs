@@ -352,14 +352,20 @@ fn refresh_files(
         }
     }
     if revs_changed {
-        crate::span!(crate::span::COMPUTE, "snapshot.tree_rev");
-        let mut revs: BTreeMap<NodeId, Rev> = BTreeMap::new();
-        scan_nodes(txn, |r| {
-            let id = NodeId::parse(&r.id).map_err(|_| Fault::Invalid("a node id is garbled"))?;
-            revs.insert(id, Rev::new(r.rev));
-            Ok(())
-        })?;
-        txn.meta.tree_rev = rev::tree_rev(&revs).to_string();
+        txn.meta.tree_rev = match source {
+            Source::Writer(store) => store.tree_rev().to_string(),
+            Source::Reader => {
+                crate::span!(crate::span::COMPUTE, "snapshot.tree_rev");
+                let mut revs: BTreeMap<NodeId, Rev> = BTreeMap::new();
+                scan_nodes(txn, |r| {
+                    let id =
+                        NodeId::parse(&r.id).map_err(|_| Fault::Invalid("a node id is garbled"))?;
+                    revs.insert(id, Rev::new(r.rev));
+                    Ok(())
+                })?;
+                rev::tree_rev(&revs).to_string()
+            }
+        };
     }
     let now = unix_ms(SystemTime::now());
     txn.meta.published_ms = now;

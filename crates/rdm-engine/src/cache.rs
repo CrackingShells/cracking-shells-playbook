@@ -777,11 +777,12 @@ impl Entries {
             ops
         };
         self.built = self.generation;
+        let revisions = Revisions::build(revs, &campaign);
         Ok(State {
             campaign,
             comments,
             amendments,
-            revisions: Revisions { revs },
+            revisions,
             file_diags,
             reverse,
             ops,

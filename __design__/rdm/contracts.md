@@ -448,7 +448,7 @@ revision) cannot be skipped by a caller.
 
 ```rust
 pub struct Rev(String);        // one node: hash of its canonical encoding. Format: store.md §Revisions
-pub struct SubtreeRev(String); // a node and every descendant; defined in store.md §Revisions, as tree_rev over the subtree
+pub struct SubtreeRev(String); // a node and every descendant; defined in store.md §Revisions: the multiset hash of the lines of the subtree, in the form of tree_rev
 pub struct TreeRev(String);    // the campaign. Consumers compare for equality, never parse
 
 pub struct Request<T> { pub header: Header, pub op: T }
