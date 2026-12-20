@@ -1,12 +1,20 @@
 //! Revisions (`store.md`, §Revisions): SHA-256 over canonical text, the first 16 hexadecimal
 //! characters, opaque to every consumer.
+//!
+//! A `rev` hashes one node. The `tree_rev` and every `SubtreeRev` are multiset hashes (Clarke et
+//! al. 2003) over the lines `<id> <rev>\n` of their nodes: the sum, modulo 2^256, of the SHA-256 of
+//! each line, kept in a [`RevAcc`]. The sum is order-free and has an inverse, so a change of one
+//! rev adds a delta to the accumulators of the node's ancestors, O(d), and a read is O(1). The
+//! width and the sum were fixed by the probe of `leaves/revisions/probe_rev_hash.md` (W5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{AddAssign, SubAssign};
 
 use crate::codec::encode;
 use rdm_schema::campaign::Campaign;
 use rdm_schema::ids::{NodeId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::Node;
+use rdm_schema::visits::{VisitKind, visit, visit_n};
 use sha2::{Digest, Sha256};
 
 fn hex16(hash: impl AsRef<[u8]>) -> String {
@@ -17,12 +25,70 @@ fn hex16(hash: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-fn lines<'a>(domain: &str, entries: impl Iterator<Item = (&'a NodeId, &'a Rev)>) -> String {
-    let mut text = format!("{domain}\n");
-    for (id, rev) in entries {
-        text.push_str(&format!("{id} {rev}\n"));
+/// A multiset hash of `<id> <rev>\n` lines: the sum modulo 2^256 of the SHA-256 of each, as four
+/// little-endian limbs. 32 bytes; `add` and `sub` cost one line hash and four limb additions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RevAcc([u64; 4]);
+
+impl RevAcc {
+    /// The hash of the line `<id> <rev>\n`, as limbs.
+    fn line(id: &NodeId, rev: &Rev) -> [u64; 4] {
+        let mut h = Sha256::new();
+        h.update(id.as_str().as_bytes());
+        h.update(b" ");
+        h.update(rev.as_str().as_bytes());
+        h.update(b"\n");
+        let d = h.finalize();
+        let mut limbs = [0u64; 4];
+        for (limb, bytes) in limbs.iter_mut().zip(d.as_slice().as_chunks::<8>().0) {
+            *limb = u64::from_le_bytes(*bytes);
+        }
+        limbs
     }
-    hex16(Sha256::digest(text.as_bytes()))
+
+    /// Adds the line of one node.
+    pub(crate) fn add(&mut self, id: &NodeId, rev: &Rev) {
+        *self += &Self(Self::line(id, rev));
+    }
+
+    /// Takes away the line of one node.
+    pub(crate) fn sub(&mut self, id: &NodeId, rev: &Rev) {
+        *self -= &Self(Self::line(id, rev));
+    }
+
+    /// The revision: the first 16 hexadecimal characters of the SHA-256 of the 32 bytes of the
+    /// sum. Hashing the sum keeps the 64 bits a function of all 256, not of the low limb alone.
+    pub(crate) fn finish(&self) -> String {
+        let mut h = Sha256::new();
+        for limb in self.0 {
+            h.update(limb.to_le_bytes());
+        }
+        hex16(h.finalize())
+    }
+}
+
+impl AddAssign<&RevAcc> for RevAcc {
+    fn add_assign(&mut self, other: &Self) {
+        let mut carry = 0u64;
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            let (s, c1) = a.overflowing_add(b);
+            let (s, c2) = s.overflowing_add(carry);
+            *a = s;
+            carry = u64::from(c1 || c2);
+        }
+    }
+}
+
+impl SubAssign<&RevAcc> for RevAcc {
+    fn sub_assign(&mut self, other: &Self) {
+        let mut borrow = 0u64;
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            let (s, b1) = a.overflowing_sub(b);
+            let (s, b2) = s.overflowing_sub(borrow);
+            *a = s;
+            borrow = u64::from(b1 || b2);
+        }
+    }
 }
 
 /// The `rev` of a node: the hash of the canonical encoding of the node as decoded, with
@@ -51,49 +117,586 @@ pub fn rev(node: &Node) -> Rev {
     Rev::new(hex16(hash.finalize()))
 }
 
-/// The `tree_rev`: the hash of `rdm-tree\n` and one line `<id> <rev>\n` per node in ascending
-/// bytewise order of id.
+/// The `tree_rev` of `revs`, recomputed from every line: O(n). The write path never calls it. Its
+/// callers are the reader source of the snapshot, which holds no store, and the oracle of the
+/// tests, which compares the maintained accumulators with it.
 #[must_use]
 pub fn tree_rev(revs: &BTreeMap<NodeId, Rev>) -> TreeRev {
     crate::span!(crate::span::COMPUTE, "rev.tree_rev");
-    TreeRev::new(lines("rdm-tree", revs.iter()))
+    visit_n(VisitKind::State, revs.len());
+    let mut acc = RevAcc::default();
+    for (id, rev) in revs {
+        acc.add(id, rev);
+    }
+    TreeRev::new(acc.finish())
 }
 
-/// The `SubtreeRev` of the nodes `ids` (a node and its descendants): the same form with the
-/// domain `rdm-subtree`, over the lines of those nodes sorted by id.
+/// The `SubtreeRev` of the nodes `ids` (a node and its descendants), recomputed from their lines:
+/// O(the subtree). Callers are those of [`tree_rev`], and [`Revisions::subtree`] for a node in a
+/// `parent_id` cycle, which has no accumulator.
 #[must_use]
 pub fn subtree_rev<'a>(
     ids: impl Iterator<Item = &'a NodeId>,
     revs: &BTreeMap<NodeId, Rev>,
 ) -> SubtreeRev {
-    let mut picked: Vec<(&NodeId, &Rev)> = ids.filter_map(|id| revs.get_key_value(id)).collect();
-    picked.sort();
-    SubtreeRev::new(lines("rdm-subtree", picked.into_iter()))
+    let mut acc = RevAcc::default();
+    for id in ids {
+        visit(VisitKind::State);
+        if let Some((id, rev)) = revs.get_key_value(id) {
+            acc.add(id, rev);
+        }
+    }
+    SubtreeRev::new(acc.finish())
+}
+
+/// The ancestors of `id` that hold an accumulator: `id` and every directory above it, up to the
+/// top of its component, nearest first. A parent that is not a directory is not an ancestor (a
+/// node under a leaf is a top, as [`Campaign::subtree`] has it). When the walk comes back to a
+/// node it has seen, the component has a `parent_id` cycle: the second value is a member of it, and
+/// the members are not in the list, because a cycle component has no accumulator.
+fn ascend<'a>(campaign: &'a Campaign, id: &'a NodeId) -> (Vec<&'a NodeId>, Option<&'a NodeId>) {
+    let mut chain = vec![id];
+    let mut seen: BTreeSet<&NodeId> = BTreeSet::from([id]);
+    let mut at = id;
+    while let Some(p) = campaign.parent(at) {
+        if !matches!(campaign.get(p), Some(Node::Directory(_))) {
+            break;
+        }
+        visit(VisitKind::State);
+        if !seen.insert(p) {
+            let at_cycle = chain.iter().position(|n| *n == p).unwrap_or(0);
+            chain.truncate(at_cycle);
+            return (chain, Some(p));
+        }
+        chain.push(p);
+        at = p;
+    }
+    (chain, None)
 }
 
 /// The revisions of the nodes as read, and the `tree_rev` and `SubtreeRev`s derived from them: the
 /// one owner of both, so that the value a read gives and the value a write presents come from one
 /// place.
 ///
-/// Today `tree` and `subtree` scan [`tree_rev`] and [`subtree_rev`]; the `revisions` leaf replaces
-/// the bodies with accumulators kept in step by every write (R01, 4.3), and cost O(1) then.
-/// `subtree` takes the campaign because a cycle component has no accumulator and is walked on
-/// demand.
+/// `tree` is the accumulator of every line, and `subtree` that of the lines of a directory and its
+/// descendants, for every directory that is not in a `parent_id` cycle. The functions that change
+/// `revs` change the accumulators with it: a change walks the ancestors of the node, O(d), and a
+/// read is O(1), except a cycle member's `subtree`, walked on demand. `subtree` takes the
+/// campaign for that walk and for a leaf, whose subtree is its own line.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Revisions {
-    /// The `rev` of every node as read, by id.
+    /// The `rev` of every node as read, by id. Read-only for callers: [`Revisions::set`] and
+    /// [`Revisions::remove`] change it with the accumulators.
     pub(crate) revs: BTreeMap<NodeId, Rev>,
+    tree: RevAcc,
+    subtree: BTreeMap<NodeId, RevAcc>,
 }
 
 impl Revisions {
-    /// The `tree_rev` of the nodes as read.
-    pub(crate) fn tree(&self) -> TreeRev {
-        tree_rev(&self.revs)
+    /// The revisions of `revs`, accumulators included, for the nodes of `campaign`: O(n d), once,
+    /// when a store is opened or rebuilt.
+    pub(crate) fn build(revs: BTreeMap<NodeId, Rev>, campaign: &Campaign) -> Self {
+        let mut built = Self {
+            revs: BTreeMap::new(),
+            tree: RevAcc::default(),
+            subtree: BTreeMap::new(),
+        };
+        for (id, rev) in revs {
+            built.set(campaign, &id, rev);
+        }
+        built
     }
 
-    /// The `SubtreeRev` of a node and its descendants; `None` for a node that is not loaded.
+    /// Adds `delta` along the accumulators `id` belongs to in `campaign`, or takes it away.
+    fn fold(&mut self, campaign: &Campaign, id: &NodeId, delta: &RevAcc, add: bool) {
+        let (chain, _) = ascend(campaign, id);
+        if add {
+            self.tree += delta;
+        } else {
+            self.tree -= delta;
+        }
+        for a in chain {
+            if !matches!(campaign.get(a), Some(Node::Directory(_))) {
+                continue;
+            }
+            if add {
+                *self.subtree.entry(a.clone()).or_default() += delta;
+            } else if let Some(acc) = self.subtree.get_mut(a) {
+                *acc -= delta;
+            }
+        }
+    }
+
+    /// Records the `rev` of `id`, a node of `campaign` (the campaign after the change), created or
+    /// changed: the difference of its two lines is added to the tree and to each ancestor. O(d).
+    pub(crate) fn set(&mut self, campaign: &Campaign, id: &NodeId, rev: Rev) {
+        crate::span!(crate::span::COMPUTE, "rev.delta");
+        let mut delta = RevAcc::default();
+        delta.add(id, &rev);
+        if let Some(old) = self.revs.insert(id.clone(), rev) {
+            delta.sub(id, &old);
+        }
+        self.fold(campaign, id, &delta, true);
+    }
+
+    /// Forgets the node `id`, which `campaign` (the campaign before the change) held: its line is
+    /// taken from the tree and from each of its ancestors, and its own accumulator is dropped.
+    /// O(d); a deleted subtree calls it once per node.
+    pub(crate) fn remove(&mut self, campaign: &Campaign, id: &NodeId) {
+        crate::span!(crate::span::COMPUTE, "rev.delta");
+        let Some(rev) = self.revs.remove(id) else {
+            return;
+        };
+        let mut delta = RevAcc::default();
+        delta.add(id, &rev);
+        self.fold(campaign, id, &delta, false);
+        self.subtree.remove(id);
+    }
+
+    /// The nodes among `candidates` whose parent differs between `before` and `after` change
+    /// place: each one's accumulator, with those of its descendants, is taken from the old
+    /// ancestors and added to the new ones. O(m d log m) for m moves. It runs before [`set`] and
+    /// after [`remove`] of the same change, so that it moves what the old revs summed to.
+    ///
+    /// A move whose old or new place is in a `parent_id` cycle has no accumulator to move: the
+    /// components it touches are summed again, O(the component), which only damage costs.
+    pub(crate) fn moved<'a>(
+        &mut self,
+        before: &'a Campaign,
+        after: &'a Campaign,
+        candidates: impl Iterator<Item = &'a NodeId>,
+    ) {
+        crate::span!(crate::span::COMPUTE, "rev.delta");
+        struct Mover<'a> {
+            id: &'a NodeId,
+            from: Vec<&'a NodeId>,
+            to: Vec<&'a NodeId>,
+        }
+        /// Where `id` sits before and after: a mover, or damage to sum again.
+        fn place<'a>(
+            (before, after): (&'a Campaign, &'a Campaign),
+            id: &'a NodeId,
+            movers: &mut Vec<Mover<'a>>,
+            damaged: &mut Vec<&'a NodeId>,
+        ) {
+            if movers.iter().any(|m| m.id == id) {
+                return;
+            }
+            let (from, old_cycle) = ascend(before, id);
+            let (to, new_cycle) = ascend(after, id);
+            if old_cycle.is_some() || new_cycle.is_some() {
+                damaged.extend(
+                    from.iter()
+                        .chain(&to)
+                        .copied()
+                        .chain(old_cycle)
+                        .chain(new_cycle),
+                );
+            } else {
+                movers.push(Mover { id, from, to });
+            }
+        }
+        let mut movers = Vec::new();
+        let mut damaged = Vec::new();
+        let mut kind_changed = Vec::new();
+        for id in candidates {
+            let (Some(old), Some(new)) = (before.get(id), after.get(id)) else {
+                continue;
+            };
+            if std::mem::discriminant(old) != std::mem::discriminant(new) {
+                // A leaf became a directory or the reverse: the nodes under it were tops, or are
+                // now, so each is a move of its own, and the accumulator of the node itself is
+                // made or dropped.
+                kind_changed.push((id, matches!(new, Node::Directory(_))));
+                for c in before.children(id).iter().chain(after.children(id)) {
+                    place((before, after), c, &mut movers, &mut damaged);
+                }
+            }
+            if old.parent_id() != new.parent_id() {
+                place((before, after), id, &mut movers, &mut damaged);
+            }
+        }
+        // Deepest first out of the old places, so that a mover inside another has left its
+        // ancestor's accumulator before that ancestor leaves its own, and carries what remains.
+        // Into the new places the order does not matter: each adds a fixed amount.
+        movers.sort_by_key(|m| std::cmp::Reverse(m.from.len()));
+        let mut carried: Vec<RevAcc> = Vec::with_capacity(movers.len());
+        for m in &movers {
+            let acc = self.carried(m.id);
+            for a in &m.from[1..] {
+                if let Some(s) = self.subtree.get_mut(*a) {
+                    *s -= &acc;
+                }
+            }
+            carried.push(acc);
+        }
+        for (m, acc) in movers.iter().zip(&carried) {
+            for a in &m.to[1..] {
+                *self.subtree.entry((*a).clone()).or_default() += acc;
+            }
+        }
+        for (id, now_directory) in kind_changed {
+            if !now_directory {
+                self.subtree.remove(id);
+            } else if let Some(rev) = self.revs.get(id) {
+                let mut own = RevAcc::default();
+                own.add(id, rev);
+                *self.subtree.entry(id.clone()).or_default() += &own;
+            }
+        }
+        let mut tops = BTreeSet::new();
+        for id in damaged {
+            if after.get(id).is_some() {
+                let (chain, cycle) = ascend(after, id);
+                let top = cycle.or_else(|| chain.last().copied()).unwrap_or(id);
+                if tops.insert(top.clone()) {
+                    self.resum(after, top);
+                }
+            }
+        }
+    }
+
+    /// What `id` adds to each of its ancestors: its subtree's accumulator, or a leaf's one line.
+    fn carried(&self, id: &NodeId) -> RevAcc {
+        if let Some(acc) = self.subtree.get(id) {
+            return *acc;
+        }
+        let mut acc = RevAcc::default();
+        if let Some(rev) = self.revs.get(id) {
+            acc.add(id, rev);
+        }
+        acc
+    }
+
+    /// Sums the component of `top` (a top, or a member of a cycle) again from its lines.
+    fn resum(&mut self, campaign: &Campaign, top: &NodeId) {
+        let members: BTreeSet<&NodeId> = match ascend(campaign, top) {
+            (_, Some(first)) => {
+                let mut ring = BTreeSet::from([first]);
+                let mut at = first;
+                while let Some(p) = campaign.parent(at) {
+                    if !ring.insert(p) {
+                        break;
+                    }
+                    at = p;
+                }
+                ring
+            }
+            _ => BTreeSet::new(),
+        };
+        let nodes: Vec<&NodeId> = campaign.subtree(top).collect();
+        let mut sums: BTreeMap<&NodeId, RevAcc> = BTreeMap::new();
+        for id in nodes.into_iter().rev() {
+            visit(VisitKind::State);
+            let mut sum = sums.remove(id).unwrap_or_default();
+            if let Some(rev) = self.revs.get(id) {
+                sum.add(id, rev);
+            }
+            if members.contains(id) {
+                self.subtree.remove(id);
+            } else {
+                if matches!(campaign.get(id), Some(Node::Directory(_))) {
+                    self.subtree.insert(id.clone(), sum);
+                }
+                if let Some(p) = campaign.parent(id)
+                    && !members.contains(p)
+                {
+                    *sums.entry(p).or_default() += &sum;
+                }
+            }
+        }
+    }
+
+    /// The `tree_rev` of the nodes as read. O(1).
+    pub(crate) fn tree(&self) -> TreeRev {
+        TreeRev::new(self.tree.finish())
+    }
+
+    /// The `SubtreeRev` of a node and its descendants; `None` for a node that is not loaded. O(1)
+    /// but for a member of a `parent_id` cycle, which is walked.
     pub(crate) fn subtree(&self, id: &NodeId, campaign: &Campaign) -> Option<SubtreeRev> {
-        campaign.get(id)?;
+        let node = campaign.get(id)?;
+        if let Some(acc) = self.subtree.get(id) {
+            return Some(SubtreeRev::new(acc.finish()));
+        }
+        if let Node::Leaf(_) = node {
+            return Some(subtree_rev(std::iter::once(id), &self.revs));
+        }
         Some(subtree_rev(campaign.subtree(id), &self.revs))
+    }
+}
+
+/// Guards of the accumulators, at `Revisions`' own interface: a change that went through
+/// `remove`, `moved` and `set`, in the order of `Store::write_through`, leaves exactly what a
+/// build from the new nodes holds, and costs the nodes it touches.
+#[cfg(all(test, feature = "test-support"))]
+mod guards {
+    use super::*;
+    use rdm_schema::ids::Name;
+    use rdm_schema::visits::take;
+    use serde_json::json;
+
+    fn id(n: u32) -> NodeId {
+        let alphabet = rdm_schema::ids::ID_ALPHABET.as_bytes();
+        let body: String = (0..8)
+            .rev()
+            .map(|i| char::from(alphabet[(u64::from(n) >> (5 * i) & 31) as usize]))
+            .collect();
+        NodeId::parse(&format!("n_{body}")).unwrap()
+    }
+
+    /// A criterion of node `n`: ids are unique per node.
+    fn crit(lead: char, n: u32) -> serde_json::Value {
+        let tail = id(n).as_str()[5..].to_owned();
+        json!({ "id": format!("c_{lead}{tail}"), "text": "t", "met": false })
+    }
+
+    fn step(n: u32) -> serde_json::Value {
+        let tail = id(n).as_str()[5..].to_owned();
+        json!({
+            "id": format!("s_r{tail}"), "title": "t", "goal": "g", "implementation_logic": ["l"],
+            "deliverables": ["d"], "references": [], "done": false,
+            "checks": [{ "text": "c", "expected": "PASS" }],
+            "commit": { "type": "feat", "summary": "s", "breaking": false }
+        })
+    }
+
+    fn dir(n: u32, parent: Option<u32>) -> Node {
+        serde_json::from_value(json!({
+            "schema_version": "1.0.0", "id": id(n), "name": format!("d{n}"),
+            "kind": if parent.is_some() { "directory" } else { "campaign" },
+            "parent_id": parent.map(id), "order": parent.map(|_| format!("a{n:08}")),
+            "title": "t", "context": [], "references": [], "goal": "g",
+            "preconditions": [crit('p', n)], "success_gates": [crit('q', n)], "gotchas": [], "notes": [], "marks": []
+        }))
+        .unwrap()
+    }
+
+    fn leaf(n: u32, parent: u32) -> Node {
+        serde_json::from_value(json!({
+            "schema_version": "1.0.0", "id": id(n), "name": format!("l{n}"), "kind": "leaf",
+            "parent_id": id(parent), "order": format!("a{n:08}"), "title": "t",
+            "status": "planned", "goal": "g", "preconditions": [crit('p', n)], "success_gates": [crit('q', n)],
+            "references": [], "steps": [step(n)], "progress": { "notes": [] }, "history": [], "marks": []
+        }))
+        .unwrap()
+    }
+
+    fn open(nodes: &[Node]) -> Campaign {
+        let slug = Name::parse("d0").unwrap();
+        Campaign::open(nodes.iter().cloned(), &slug)
+            .unwrap()
+            .campaign
+    }
+
+    fn revs_of(nodes: &[Node]) -> BTreeMap<NodeId, Rev> {
+        nodes.iter().map(|n| (n.id().clone(), rev(n))).collect()
+    }
+
+    /// `write_through`'s revision steps for the change from `before` to `after`.
+    fn through(held: &mut Revisions, before: &Campaign, after: &Campaign) {
+        let gone: Vec<NodeId> = before
+            .nodes()
+            .filter(|n| after.get(n.id()).is_none())
+            .map(|n| n.id().clone())
+            .collect();
+        let changed: Vec<&Node> = after
+            .nodes()
+            .filter(|n| before.get(n.id()) != Some(*n))
+            .collect();
+        for g in &gone {
+            held.remove(before, g);
+        }
+        held.moved(before, after, changed.iter().map(|n| n.id()));
+        for n in changed {
+            held.set(after, n.id(), rev(n));
+        }
+    }
+
+    /// The change `before` to `after` kept by delta equals the same nodes built from nothing, and
+    /// every answer equals the recomputation from the lines.
+    fn kept(before: &[Node], after: &[Node]) {
+        let (old, new) = (open(before), open(after));
+        let mut held = Revisions::build(revs_of(before), &old);
+        through(&mut held, &old, &new);
+        let built = Revisions::build(revs_of(after), &new);
+        assert_eq!(held, built, "the accumulators by delta, and built");
+        assert_eq!(held.tree(), tree_rev(&held.revs));
+        for n in new.nodes() {
+            assert_eq!(
+                held.subtree(n.id(), &new),
+                Some(subtree_rev(new.subtree(n.id()), &held.revs)),
+                "the subtree of {}",
+                n.id()
+            );
+        }
+    }
+
+    /// root 0; 1 and 2 under it; 3 under 1; 4 under 3; leaves 5 (in 4), 6 (in 2), 7 (in 3).
+    fn tree() -> Vec<Node> {
+        vec![
+            dir(0, None),
+            dir(1, Some(0)),
+            dir(2, Some(0)),
+            dir(3, Some(1)),
+            dir(4, Some(3)),
+            leaf(5, 4),
+            leaf(6, 2),
+            leaf(7, 3),
+        ]
+    }
+
+    fn with(mut nodes: Vec<Node>, edit: impl FnOnce(&mut Vec<Node>)) -> Vec<Node> {
+        edit(&mut nodes);
+        nodes
+    }
+
+    fn reparent(nodes: &mut [Node], n: u32, parent: u32) {
+        let at = nodes.iter().position(|x| *x.id() == id(n)).unwrap();
+        nodes[at] = match &nodes[at] {
+            Node::Directory(_) => dir(n, Some(parent)),
+            Node::Leaf(_) => leaf(n, parent),
+        };
+    }
+
+    fn changed_title(nodes: &mut [Node], n: u32) {
+        let at = nodes.iter().position(|x| *x.id() == id(n)).unwrap();
+        if let Node::Leaf(l) = &mut nodes[at] {
+            l.title = "changed".into();
+        }
+    }
+
+    #[test]
+    fn a_changed_leaf_reaches_every_ancestor() {
+        kept(&tree(), &with(tree(), |n| changed_title(n, 5)));
+    }
+
+    #[test]
+    fn a_moved_directory_leaves_every_old_ancestor_and_reaches_every_new_one() {
+        kept(&tree(), &with(tree(), |n| reparent(n, 3, 2)));
+    }
+
+    #[test]
+    fn a_moved_leaf_is_moved_with_its_one_line() {
+        kept(&tree(), &with(tree(), |n| reparent(n, 5, 2)));
+    }
+
+    #[test]
+    fn two_moves_in_one_batch_that_nest_keep_every_accumulator() {
+        // 4 goes under 2 while 3, which held it, goes under 2 as well; and 1 goes under 4.
+        kept(
+            &tree(),
+            &with(tree(), |n| {
+                reparent(n, 4, 2);
+                reparent(n, 3, 2);
+                reparent(n, 1, 4);
+            }),
+        );
+    }
+
+    #[test]
+    fn a_node_moved_out_of_a_deleted_subtree_is_kept_and_the_rest_goes() {
+        kept(
+            &tree(),
+            &with(tree(), |n| {
+                reparent(n, 4, 2);
+                n.retain(|x| ![id(3), id(7)].contains(x.id()));
+            }),
+        );
+    }
+
+    #[test]
+    fn a_created_directory_and_a_node_moved_into_it_in_one_change() {
+        kept(
+            &tree(),
+            &with(tree(), |n| {
+                n.push(dir(8, Some(2)));
+                n.push(leaf(9, 8));
+                reparent(n, 4, 8);
+            }),
+        );
+    }
+
+    #[test]
+    fn a_node_that_changes_kind_takes_or_gives_up_the_nodes_under_it() {
+        // 5 is a leaf with a node under it (damage): it becomes a directory, and 3's accumulator
+        // gains the node under it. Then the reverse: 4 becomes a leaf with 5 under it.
+        let under_leaf = with(tree(), |n| n.push(leaf(14, 5)));
+        let dir_5 = with(under_leaf.clone(), |n| {
+            let at = n.iter().position(|x| *x.id() == id(5)).unwrap();
+            n[at] = dir(5, Some(4));
+        });
+        kept(&under_leaf, &dir_5);
+        kept(&dir_5, &under_leaf);
+        let leaf_4 = with(tree(), |n| {
+            let at = n.iter().position(|x| *x.id() == id(4)).unwrap();
+            n[at] = leaf(4, 3);
+        });
+        kept(&tree(), &leaf_4);
+        kept(&leaf_4, &tree());
+    }
+
+    /// 10 and 11 are each other's parent: a cycle, with 12 below it and 13 below 12.
+    fn damaged() -> Vec<Node> {
+        with(tree(), |n| {
+            n.push(dir(10, Some(11)));
+            n.push(dir(11, Some(10)));
+            n.push(dir(12, Some(10)));
+            n.push(leaf(13, 12));
+        })
+    }
+
+    #[test]
+    fn a_cycle_has_no_accumulator_and_a_change_below_it_is_kept() {
+        kept(&damaged(), &with(damaged(), |n| changed_title(n, 13)));
+        let c = open(&damaged());
+        let held = Revisions::build(revs_of(&damaged()), &c);
+        assert!(!held.subtree.contains_key(&id(10)) && !held.subtree.contains_key(&id(11)));
+        assert!(
+            held.subtree.contains_key(&id(12)),
+            "a directory below the cycle has one"
+        );
+    }
+
+    #[test]
+    fn a_move_that_breaks_a_cycle_and_one_that_closes_it_are_summed_again() {
+        kept(&damaged(), &with(damaged(), |n| reparent(n, 10, 2)));
+        kept(&tree(), &with(tree(), |n| reparent(n, 1, 4)));
+    }
+
+    /// `n` extra leaves in a subtree no op below touches.
+    fn padded(n: u32) -> Vec<Node> {
+        let mut nodes = tree();
+        nodes.push(dir(20, Some(0)));
+        nodes.extend((0..n).map(|i| leaf(100 + i, 20)));
+        nodes
+    }
+
+    /// An op's revision work is its ancestors and nothing of the campaign: the same neighbourhood
+    /// in a campaign a hundred times larger walks the same number of elements.
+    #[test]
+    fn the_work_of_a_change_does_not_grow_with_the_campaign() {
+        let mut walked = Vec::new();
+        for pad in [100, 10_000] {
+            let before = padded(pad);
+            let old = open(&before);
+            let mut held = Revisions::build(revs_of(&before), &old);
+            let after = with(before, |n| {
+                changed_title(n, 5);
+                reparent(n, 3, 2);
+                n.retain(|x| *x.id() != id(6));
+                n.push(leaf(30, 4));
+            });
+            let new = open(&after);
+            let _ = take();
+            through(&mut held, &old, &new);
+            let _ = (held.tree(), held.subtree(&id(0), &new));
+            walked.push(take().state);
+        }
+        assert_eq!(
+            walked[0], walked[1],
+            "revision visits at 100 and 10000 extra leaves"
+        );
+        assert!(walked[0] > 0, "the walk is counted");
     }
 }

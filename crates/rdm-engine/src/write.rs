@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use rdm_schema::campaign::Campaign;
 use rdm_schema::diff::{diff, is_state};
 use rdm_schema::error::{Current, Rule, StoreError};
-use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev, SubtreeRev};
+use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev};
 use rdm_schema::links::{LINKS, OnDelete, Record, RecordRef};
 use rdm_schema::ops::{
     BatchOp, CommentOp, Commented, CreateOp, DeleteOp, Deleted, Header, Op, OpResult, Position,
@@ -1062,11 +1062,16 @@ impl Store {
         };
         let (st, entries) = (&mut self.state, &mut self.entries);
         let mut in_step = true;
-        st.campaign = campaign;
+        let before = std::mem::replace(&mut st.campaign, campaign);
+        for id in &plan.deletes {
+            st.revisions.remove(&before, id);
+        }
+        st.revisions
+            .moved(&before, &st.campaign, plan.puts.iter().map(Node::id));
         for n in plan.creates.iter().chain(&plan.puts) {
             let id = n.id().clone();
             let rev = rev::rev(n);
-            st.revisions.revs.insert(id.clone(), rev.clone());
+            st.revisions.set(&st.campaign, &id, rev.clone());
             st.reverse
                 .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(n)));
             st.ops.replace_node(&id, Some(n));
@@ -1083,7 +1088,6 @@ impl Store {
             in_step &= entries.wrote_node(&at, n, &text, rev, diags);
         }
         for id in &plan.deletes {
-            st.revisions.revs.remove(id);
             st.reverse.replace_record(RecordRef::Node(id.clone()), None);
             st.ops.replace_node(id, None);
             st.file_diags.remove(&RecordKind::Node.logical(id));
@@ -1383,8 +1387,9 @@ impl Store {
                 if self.state.campaign.get(&id).is_none() {
                     return Err(not_found(&id));
                 }
-                let current: SubtreeRev =
-                    rev::subtree_rev(self.state.campaign.subtree(&id), &w.disk_revs);
+                let Some(current) = self.state.revisions.subtree(&id, &self.state.campaign) else {
+                    return Err(not_found(&id));
+                };
                 if &current != expected {
                     return Err(StoreError::Stale {
                         current: Current::Subtree { id, rev: current },

@@ -72,6 +72,7 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ("cache.rs", "entries.build.ops", "COMPUTE"),
     ("store.rs", "store.diagnostics", "COMPUTE"),
     ("rev.rs", "rev.tree_rev", "COMPUTE"),
+    ("rev.rs", "rev.delta", "COMPUTE"),
     // The stages of `Store::run`.
     ("write.rs", "store.run", "CALL"),
     ("write.rs", "run.refresh", "CALL"),

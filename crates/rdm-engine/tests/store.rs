@@ -1025,20 +1025,22 @@ fn tree_rev_changes_on_node_ops_not_comments() {
     let disk = Disk::new();
     disk.write_all(&base());
     let mut store = disk.open().unwrap();
-    // The tree and subtree domains, against hex computed outside the code over the files the
-    // codec wrote for `base()` (a rev is the first 16 hex digits of SHA-256 of the file without
-    // `schema_version`; the tree line is `<id> <rev>`):
+    // The tree and the subtree, against hex computed outside the code over the files the codec
+    // wrote for `base()`. A rev is the first 16 hex digits of SHA-256 of the file without
+    // `schema_version`; a line is `<id> <rev>\n`; a tree_rev is the first 16 hex digits of the
+    // SHA-256 of the 32 little-endian bytes of the sum of the lines' SHA-256 (each read as a
+    // little-endian integer), modulo 2^256 (R01 W5):
     //   cd <campaign>/nodes
     //   for f in n_*.json; do echo "${f%.json} $(jq 'del(.schema_version)' $f | shasum -a 256 | cut -c1-16)"; done > revs
-    //   (printf 'rdm-tree\n'; cat revs) | shasum -a 256 | cut -c1-16                          # fc89487f2b437ecf
-    //   (printf 'rdm-subtree\n'; grep -E 'n_0000000[234]' revs) | shasum -a 256 | cut -c1-16  # a2193ef8f52ef79a
+    //   python3 -c 'import hashlib,sys; ls=[l.strip()+"\n" for l in open("revs") if <selection>]; t=sum(int.from_bytes(hashlib.sha256(l.encode()).digest(),"little") for l in ls)%(1<<256); print(hashlib.sha256(t.to_bytes(32,"little")).hexdigest()[:16])'
+    //   all lines: 677ccf64e077b399; the lines of n_0000000[234]: f9c8a5c53874f91f
     assert_eq!(
         store.read().unwrap().tree_rev().as_str(),
-        "fc89487f2b437ecf"
+        "677ccf64e077b399"
     );
     assert_eq!(
         store.read().unwrap().subtree_rev(&nid(2)).unwrap().as_str(),
-        "a2193ef8f52ef79a"
+        "f9c8a5c53874f91f"
     );
     let mut seen = BTreeSet::from([store.read().unwrap().tree_rev()]);
 
