@@ -1374,9 +1374,21 @@ mod tests {
         let fewer = Calls { read: 7, ..set };
         assert_eq!(write_diff(set, fewer), "read: 8, 7", "one file fewer");
         let sweep = Calls { stat: 21, ..set };
-        assert_eq!(write_diff(set, sweep), "stat: 20, 21", "a stat above the ceiling");
-        let notified = Calls { stat: 3, list_dir: 1, ..set };
-        assert_eq!(write_diff(set, notified), "", "fewer stats and listings are the path's");
+        assert_eq!(
+            write_diff(set, sweep),
+            "stat: 20, 21",
+            "a stat above the ceiling"
+        );
+        let notified = Calls {
+            stat: 3,
+            list_dir: 1,
+            ..set
+        };
+        assert_eq!(
+            write_diff(set, notified),
+            "",
+            "fewer stats and listings are the path's"
+        );
     }
 
     #[test]

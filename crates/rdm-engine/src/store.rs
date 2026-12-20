@@ -18,8 +18,8 @@ use rdm_schema::visits::{VisitKind, visit};
 
 use crate::cache::Entries;
 use crate::fs::{Durability, FileStat, Fs, RealFs};
-use crate::journal::Journal;
 use crate::ids::{IdRng, OsRng, UlidMint};
+use crate::journal::Journal;
 use crate::layout::RecordKind;
 use crate::rev::Revisions;
 use rdm_schema::links::ReverseIndex;
@@ -48,7 +48,9 @@ impl KnownDirs {
 
     fn known(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
         // A set of paths cannot be left half updated: a poisoned lock is still a good set.
-        self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `op`, and once more after the parent of `target` is made when it failed with `NotFound`.
@@ -316,12 +318,8 @@ pub(crate) struct Baseline {
 /// one that is not there. Each stat is a `load_file.stat` span, like the stat of a record file, so
 /// that the profile's span hits and `CountingFs`'s calls count the same stats.
 pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
-    [
-        RecordKind::Node,
-        RecordKind::Comment,
-        RecordKind::Amendment,
-    ]
-    .map(|kind| crate::cache::stat_counted(fs, &kind.dir_path(root)).ok())
+    [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment]
+        .map(|kind| crate::cache::stat_counted(fs, &kind.dir_path(root)).ok())
 }
 
 /// NTFS stamps a directory with a 1 ms tick: a create that follows another inside it leaves the
@@ -329,13 +327,9 @@ pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
 /// modification times are more than [`TICK`] old, so no later change can share their tick (option
 /// B of the journal's probe). Other file systems stamp finely and wait for nothing.
 pub(crate) fn settled_dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
-    dir_stats_after_tick(
-        fs,
-        root,
-        cfg!(windows),
-        SystemTime::now,
-        || std::thread::sleep(Duration::from_millis(1)),
-    )
+    dir_stats_after_tick(fs, root, cfg!(windows), SystemTime::now, || {
+        std::thread::sleep(Duration::from_millis(1))
+    })
 }
 
 /// How close to now a directory's modification time may be for a later change to share its tick.
@@ -584,8 +578,16 @@ mod tick_tests {
             });
             pauses.get()
         };
-        assert_eq!(run(true, Duration::from_millis(1)), 8, "young for the whole wait");
+        assert_eq!(
+            run(true, Duration::from_millis(1)),
+            8,
+            "young for the whole wait"
+        );
         assert_eq!(run(true, Duration::from_millis(3)), 0, "older than a tick");
-        assert_eq!(run(false, Duration::from_millis(1)), 0, "a file system that does not tick");
+        assert_eq!(
+            run(false, Duration::from_millis(1)),
+            0,
+            "a file system that does not tick"
+        );
     }
 }

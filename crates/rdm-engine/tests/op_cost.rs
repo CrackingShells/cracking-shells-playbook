@@ -178,7 +178,6 @@ const EXPECTED_SHIFT: [(&str, Row); 20] = [
 const ALLOCATION_WORDS: [&str; 3] = ["allocations", "bytes allocated", "peak bytes"];
 
 const EXPECTED_ALLOC: [(&str, Row); 20] = [
-
     ("replace", Red),
     ("create", Red),
     ("rename", Red),
@@ -200,7 +199,6 @@ const EXPECTED_ALLOC: [(&str, Row); 20] = [
     ("write after a git move", Red),
     ("write after another writer's write, counted whole", Red),
 ];
-
 
 // ---------------------------------------------------------------------------------------------
 // The counts
@@ -722,7 +720,9 @@ fn ops() -> [OpFn; 20] {
             // Other writers' records wrap the ring: the held position is older than the oldest
             // record, a `Gap` however few files they name.
             let journal = rdm_engine::journal::Journal::open(&b.root);
-            let dirs = journal.position().map_or([None, None, None], |p| p.dir_stats);
+            let dirs = journal
+                .position()
+                .map_or([None, None, None], |p| p.dir_stats);
             let names: Vec<String> = (0..1_000)
                 .map(|i| format!("nodes/n_{:08}.json", i + 1))
                 .collect();
@@ -869,14 +869,17 @@ fn op_cost_does_not_grow_with_the_campaign() {
             .iter()
             .find(|(l, _)| l == label)
             .expect("every op has an allocation row");
-        wrong.extend(
-            verdict(label, *expected_alloc, &allocs).map(|w| format!("{w} (allocations)")),
-        );
+        wrong
+            .extend(verdict(label, *expected_alloc, &allocs).map(|w| format!("{w} (allocations)")));
         if *expected_alloc == Red {
             alloc_red.push(*label);
         }
         wrong.extend(verdict(label, *expected, &main));
-        let shifts: &[&str] = if words.contains(&"shift") { &["shift"] } else { &[] };
+        let shifts: &[&str] = if words.contains(&"shift") {
+            &["shift"]
+        } else {
+            &[]
+        };
         let (_, expected_shift) = EXPECTED_SHIFT
             .iter()
             .find(|(l, _)| l == label)
@@ -886,7 +889,9 @@ fn op_cost_does_not_grow_with_the_campaign() {
             expected_red.push(*label);
         }
     }
-    eprintln!("expected red, for snapshot_layout4 (the snapshot decodes every warning): {alloc_red:?}");
+    eprintln!(
+        "expected red, for snapshot_layout4 (the snapshot decodes every warning): {alloc_red:?}"
+    );
     eprintln!("expected red, for derived_views (memmoves of the sorted tables): {expected_red:?}");
     eprintln!("{report}");
     assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
@@ -899,7 +904,12 @@ fn op_cost_does_not_grow_with_the_campaign() {
 #[test]
 fn the_table_is_strict_in_both_directions() {
     assert_eq!(EXPECTED_OPS.len(), ops().len());
-    assert!(EXPECTED_OPS.iter().zip(&EXPECTED_SHIFT).all(|(a, b)| a.0 == b.0));
+    assert!(
+        EXPECTED_OPS
+            .iter()
+            .zip(&EXPECTED_SHIFT)
+            .all(|(a, b)| a.0 == b.0)
+    );
     assert!(verdict("op", Red, &["visits"]).is_none());
     assert!(verdict("op", Green, &[]).is_none());
     assert!(

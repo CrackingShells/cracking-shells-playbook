@@ -465,7 +465,8 @@ mod tests {
         let journal = Journal::open(dir.path());
         let stat = |n: u32| FileStat {
             identity: u64::from(n),
-            mtime: std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000 + u64::from(n), n),
+            mtime: std::time::UNIX_EPOCH
+                + std::time::Duration::new(1_700_000_000 + u64::from(n), n),
             size: u64::from(n),
             ctime: Some((i64::from(n), 7)),
         };

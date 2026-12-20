@@ -30,12 +30,12 @@ use crate::clock::{rfc3339, unix_ms};
 use crate::codec::{decode, encode, json_value};
 use crate::fs::Fs;
 use crate::intent::{self, Intent, IntentEffect, Pending};
+use crate::journal::Since;
 use crate::layout::{self, RecordKind};
 use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev::{self, Revisions};
-use crate::journal::Since;
 use crate::store::{Baseline, OpRef, Store, dir_stats, io_error, settled_dir_stats};
 use std::sync::Arc;
 

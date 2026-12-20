@@ -346,7 +346,10 @@ fn first_read_set(w: &mut Write) -> io::Result<u64> {
             roots(&mut set);
         }
     }
-    Ok(u64::try_from(set.iter().filter(|id| c.get(id).is_some()).count()).map_err(io::Error::other)?)
+    Ok(
+        u64::try_from(set.iter().filter(|id| c.get(id).is_some()).count())
+            .map_err(io::Error::other)?,
+    )
 }
 
 /// The revision of each new subtree, read once the batches that made them have settled.

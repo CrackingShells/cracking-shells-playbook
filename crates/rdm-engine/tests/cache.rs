@@ -1241,9 +1241,13 @@ fn a_directory_removed_outside_between_two_writes_does_not_fail_the_next_write()
     };
     // The first writes make the directories: `_comments`, `.rdm/tmp` and `.rdm/intent`.
     batch(&mut cache, ["one", "two"]);
-    cache.comment(req(None, None, comment_on(3, "three"))).unwrap();
+    cache
+        .comment(req(None, None, comment_on(3, "three")))
+        .unwrap();
     counting.reset();
-    cache.comment(req(None, None, comment_on(3, "four"))).unwrap();
+    cache
+        .comment(req(None, None, comment_on(3, "four")))
+        .unwrap();
     let made = |c: &CountingFs| {
         c.snapshot()
             .rows()
@@ -1258,7 +1262,9 @@ fn a_directory_removed_outside_between_two_writes_does_not_fail_the_next_write()
     }
     batch(&mut cache, ["five", "six"]);
     assert_eq!(
-        std::fs::read_dir(disk.root.join("_comments")).unwrap().count(),
+        std::fs::read_dir(disk.root.join("_comments"))
+            .unwrap()
+            .count(),
         2,
         "both comments of the batch are files, and only they"
     );

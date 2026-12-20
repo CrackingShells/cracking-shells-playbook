@@ -474,7 +474,10 @@ mod tests {
         std::fs::hard_link(&holder, &alias).expect("a second name");
         let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"new").expect("the lock");
         assert_eq!(std::fs::read(&alias).expect("alias"), b"new");
-        assert!(!layout::tmp_dir(dir.path()).exists(), "a temporary directory was made");
+        assert!(
+            !layout::tmp_dir(dir.path()).exists(),
+            "a temporary directory was made"
+        );
         lock.release();
     }
 
