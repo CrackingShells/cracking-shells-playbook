@@ -727,7 +727,9 @@ impl Store {
         let Some(base) = pass.copied().or(self.baseline) else {
             return Ok(journal_gap);
         };
-        if self.journal_poisoned {
+        // A poisoned journal makes every position a gap; the catch-up of a pass has read every file
+        // since, and its own baseline is taken from the journal as it is now.
+        if self.journal_poisoned && pass.is_none() {
             return Ok(journal_gap);
         }
         let (since, expected) = match (base.seq, head) {

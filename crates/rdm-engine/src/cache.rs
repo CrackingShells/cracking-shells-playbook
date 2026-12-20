@@ -162,6 +162,9 @@ pub(crate) struct Entries {
     /// The files the watcher reported to a write ([`Entries::poll_gap`]) that no read has taken
     /// yet: the next read rereads them.
     reported: BTreeSet<(RecordKind, String)>,
+    /// A test drops what the watcher reports ([`CachedCampaign::deafen_watch`]).
+    #[cfg(feature = "test-support")]
+    deaf: bool,
 }
 
 /// The file names of a directory, sorted, as the file system lists them: a missing directory has
@@ -587,7 +590,12 @@ impl Entries {
             self.verify_pending |= moved;
             return true;
         };
-        let polled = watch.poll(root);
+        #[allow(unused_mut)]
+        let mut polled = watch.poll(root);
+        #[cfg(feature = "test-support")]
+        if self.deaf {
+            polled = crate::watch::Polled::default();
+        }
         self.verify_pending |= moved && polled.lost;
         self.reported.extend(polled.names);
         polled.lost || moved
@@ -988,6 +996,14 @@ impl CachedCampaign {
         if let Some(w) = self.store.entries.watch.as_mut() {
             w.refuse();
         }
+    }
+
+    /// Keeps the watcher armed and drops everything it reports from now on, losses included: the
+    /// reads and the writes of this handle have only the journal, the directory stats and the
+    /// files' own stats to tell them what others changed.
+    #[cfg(feature = "test-support")]
+    pub fn deafen_watch(&mut self) {
+        self.store.entries.deaf = true;
     }
 
     /// Waits until the watcher has reported a marker file written in the root now, and with it
