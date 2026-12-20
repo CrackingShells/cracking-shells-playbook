@@ -175,7 +175,13 @@ globs = [
     "crates/rdm-schema/tests/**",
     "crates/rdm-engine/tests/oracles.rs",
     "__reports__/rdm_write_path/leaves/campaign_index/**",
+    "crates/rdm-bench/study/seams.py",
+    "crates/rdm-engine/tests/common/ops.rs",
+    "crates/rdm-engine/tests/common/reference.rs",
 ]
+# Verification D1 and D5: the two schema spans are registered by the leaf that adds them (R01 §11,
+# 2026-12-18), and O1's generator gains a graveyard and a single-node remove.
+shared = ["crates/rdm-engine/src/span_sites.rs"]
 
 [owner.revisions]
 kind = "leaf"
