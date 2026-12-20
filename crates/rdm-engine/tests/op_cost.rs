@@ -878,7 +878,7 @@ fn the_counters_see_what_the_accessors_and_loops_walk() {
 }
 
 #[test]
-fn a_create_clones_and_walks_the_whole_campaign_and_the_counters_say_so() {
+fn a_create_no_longer_clones_or_walks_the_campaign_and_the_counters_say_so() {
     // The clones and the memmoves of the sorted tables are counted by `visit_n`, by length.
     let disk = Disk::with(&sized(SMALL));
     let mut store =
@@ -895,9 +895,12 @@ fn a_create_clones_and_walks_the_whole_campaign_and_the_counters_say_so() {
         .create(note(create_op(leaf_n(31, "made", 2, "W"), None)))
         .unwrap();
     let created = take();
+    // The batch runs in place under an undo log: the campaign is neither cloned nor walked. The
+    // state counter still holds the cache's sorted-table memmoves and the node check of the
+    // refresh, which later steps and `derived_views` remove.
     assert!(
-        created.state >= u64::from(SMALL) && created.campaign >= u64::from(SMALL),
-        "a create walks and clones the whole campaign today, and says so: {created:?}"
+        created.campaign < u64::from(SMALL),
+        "a create no longer walks the whole campaign: {created:?}"
     );
     assert!(refused > 0);
 }

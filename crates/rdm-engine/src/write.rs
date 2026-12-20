@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::SystemTime;
 
-use rdm_schema::campaign::Campaign;
+use rdm_schema::campaign::{Campaign, Inverse, TreeRead};
 use rdm_schema::diff::{diff, is_state};
 use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev};
@@ -18,6 +18,7 @@ use rdm_schema::ops::{
     BatchOp, CommentOp, Commented, CreateOp, DeleteOp, Deleted, Header, Op, OpResult, Position,
     Receipt, RelocateOp, ReplaceOp, Request, Written,
 };
+use rdm_schema::scope::is_structural;
 use rdm_schema::stored::{Amendment, Change, ChangeOp, Comment, Node};
 use rdm_schema::validate::check_node;
 use rdm_schema::visits::{VisitKind, visit_n};
@@ -33,7 +34,7 @@ use crate::layout::{self, RecordKind};
 use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
-use crate::rev;
+use crate::rev::{self, Revisions};
 use crate::store::{OpRef, Store, io_error};
 use std::sync::Arc;
 
@@ -84,9 +85,13 @@ pub struct Recovered {
 /// The state a request is applied to: a copy of the campaign as read from disk that each op of
 /// the batch changes in turn, with the record of what the ops did.
 struct Working {
-    campaign: Campaign,
-    /// The `rev` of every node as read from disk: what a caller's `expected_rev` is judged against.
-    disk_revs: BTreeMap<NodeId, Rev>,
+    /// What each mutator undid, oldest first: replayed newest first it restores the campaign.
+    undo: Vec<Inverse>,
+    /// Every node the batch changed, as it was before the first change (`None`: it did not
+    /// exist). The nodes a plan rewrites, and the parents a delete read, come from here.
+    before: BTreeMap<NodeId, Option<Node>>,
+    /// Whether the campaign had a validated root before the batch.
+    root_before: bool,
     /// Nodes created by this batch, in creation order (parents first).
     created: Vec<NodeId>,
     changes: Vec<Change>,
@@ -98,6 +103,31 @@ struct Working {
     snapshot: serde_json::Map<String, Value>,
     /// The nodes the ops removed, deepest first, in the order they are unlinked.
     removed: Vec<NodeId>,
+}
+
+impl Working {
+    /// Applies `node` to the campaign and logs its inverse. O(log n + k + d + r).
+    fn insert(&mut self, campaign: &mut Campaign, node: Node) {
+        let inverse = campaign.insert(node);
+        self.record(inverse);
+    }
+
+    /// Removes `id` and its subtree from the campaign, logs the inverse, and returns the ids
+    /// removed in pre-order.
+    fn remove_subtree(&mut self, campaign: &mut Campaign, id: &NodeId) -> Vec<NodeId> {
+        let (removed, inverse) = campaign.remove_subtree(id);
+        self.record(inverse);
+        removed
+    }
+
+    fn record(&mut self, inverse: Inverse) {
+        for (id, prior) in inverse.entries() {
+            self.before
+                .entry(id.clone())
+                .or_insert_with(|| prior.clone());
+        }
+        self.undo.push(inverse);
+    }
 }
 
 /// Everything a validated request will write, in the order it is written.
@@ -461,39 +491,27 @@ impl Store {
                 });
             }
         }
-        let (w, plan) = loop {
-            let mut w = {
-                crate::span!(crate::span::COMPUTE, "run.clone");
-                // The two clones copy every node and every revision.
-                visit_n(
-                    VisitKind::State,
-                    self.state.campaign.len() + self.state.revisions.revs.len(),
-                );
-                Working {
-                    campaign: self.state.campaign.clone(),
-                    disk_revs: self.state.revisions.revs.clone(),
-                    created: Vec::new(),
-                    changes: Vec::new(),
-                    comments: Vec::new(),
-                    results: Vec::new(),
-                    structural: false,
-                    snapshot: serde_json::Map::new(),
-                    removed: Vec::new(),
+        let (mut w, plan) = loop {
+            let mut w = Working {
+                undo: Vec::new(),
+                before: BTreeMap::new(),
+                root_before: self.state.campaign.root().is_some(),
+                created: Vec::new(),
+                changes: Vec::new(),
+                comments: Vec::new(),
+                results: Vec::new(),
+                structural: false,
+                snapshot: serde_json::Map::new(),
+                removed: Vec::new(),
+            };
+            self.state.campaign.mark();
+            let plan = match self.stage(&mut w, header, ops, in_batch, &wrap) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    self.rollback(&mut w);
+                    return Err(e);
                 }
             };
-            {
-                crate::span!(crate::span::COMPUTE, "run.apply");
-                for (i, op) in ops.iter().enumerate() {
-                    self.apply_op(&mut w, header, op, in_batch)
-                        .map_err(|e| wrap(i, e))?;
-                }
-            }
-            {
-                crate::span!(crate::span::COMPUTE, "run.check_whole");
-                self.check_whole(&w, header).map_err(|e| wrap(0, e))?;
-            }
-            // 4. Every after-image, the amendment's ULID.
-            let plan = self.plan(&w, header);
             // A file the plan rewrites that was not read from the disk yet (a sibling a rebalance
             // renumbers) is read now; if it differs from its entry the request is computed again.
             let extra: BTreeSet<NodeId> = plan
@@ -511,10 +529,12 @@ impl Store {
             if !self.entries.is_stale() {
                 break (w, plan);
             }
+            self.rollback(&mut w);
             let slug = self.state.campaign.slug().clone();
             self.state = self.entries.build(&slug)?;
         };
         if dry_run {
+            self.rollback(&mut w);
             let tree_rev = {
                 crate::span!(crate::span::COMPUTE, "run.tree_rev");
                 self.tree_rev()
@@ -533,6 +553,7 @@ impl Store {
             self.apply_plan(&plan)
         };
         if let Err(e) = applied {
+            self.rollback(&mut w);
             // Whatever was written is on disk: drop the entries of every path the plan touched,
             // not guessed, and read them again.
             for effect in &plan.effects {
@@ -542,8 +563,8 @@ impl Store {
             return Err(e);
         }
         {
-            crate::span!(crate::span::COMPUTE, "run.write_through");
-            self.write_through(w.campaign, &plan, began);
+            crate::span!(crate::span::COMPUTE, "run.commit");
+            self.commit(&w, &plan, began);
         }
         {
             crate::span!(crate::span::IO, "run.publish_snapshot");
@@ -777,7 +798,9 @@ impl Store {
     ) -> Result<(), StoreError> {
         match op {
             Op::Replace(op) => self.op_replace(w, header, op, in_batch),
-            Op::Create(op) => op_create(w, op),
+            Op::Create(op) => {
+                op_create(&mut self.state.campaign, &self.state.revisions.revs, w, op)
+            }
             Op::Relocate(op) => self.op_relocate(w, op, in_batch),
             Op::Delete(op) => self.op_delete(w, op, in_batch),
             Op::Comment(op) => self.op_comment(w, header, op, in_batch),
@@ -801,7 +824,7 @@ impl Store {
                 "`expected_rev` is required",
             )),
             Some(_) if created_here => Ok(()),
-            Some(e) => match w.disk_revs.get(id) {
+            Some(e) => match self.state.revisions.revs.get(id) {
                 Some(current) if current == e => Ok(()),
                 Some(current) => Err(StoreError::Stale {
                     current: Current::Node {
@@ -822,9 +845,14 @@ impl Store {
         in_batch: bool,
     ) -> Result<(), StoreError> {
         let id = op.node.id().clone();
-        let current = w.campaign.get(&id).ok_or_else(|| not_found(&id))?.clone();
+        let current = self
+            .state
+            .campaign
+            .get(&id)
+            .ok_or_else(|| not_found(&id))?
+            .clone();
         self.check_expected(w, &id, op.expected_rev.as_ref(), in_batch)?;
-        if !w.campaign.is_validated(&id) {
+        if !self.state.campaign.is_validated(&id) {
             return Err(node_fault(
                 &id,
                 Rule::UnvalidatedNode,
@@ -843,7 +871,7 @@ impl Store {
                 "a replace cannot change `name`, `parent_id` or `order`",
             ));
         }
-        if matches!(after, Node::Leaf(_)) && !w.campaign.children(&id).is_empty() {
+        if matches!(after, Node::Leaf(_)) && !self.state.campaign.children(&id).is_empty() {
             return Err(node_fault(
                 &id,
                 Rule::LeafHasChildren,
@@ -851,7 +879,7 @@ impl Store {
             ));
         }
         check_node(&after).map_err(|f| node_fault(&id, f.rule, f.detail))?;
-        introduced_references_exist(&w.campaign, Some(&current), &after)?;
+        introduced_references_exist(&self.state.campaign, Some(&current), &after)?;
         introduced_marks_name_criteria(Some(&current), &after)?;
         let entries = diff(&current, &after);
         if header.note.is_none() && entries.iter().any(|c| !is_state(c)) {
@@ -861,7 +889,7 @@ impl Store {
             ));
         }
         w.changes.extend(entries);
-        w.campaign.insert(after.clone());
+        w.insert(&mut self.state.campaign, after.clone());
         w.results.push(OpResult::Written(Written {
             id,
             rev: rev::rev(&after),
@@ -869,8 +897,43 @@ impl Store {
         Ok(())
     }
 
-    /// The checks of the whole result, once all ops are applied.
-    fn check_whole(&self, w: &Working, header: &Header) -> Result<(), StoreError> {
+    /// Applies the ops in place, checks the result and plans it. On an error the campaign is
+    /// left as the ops made it: the caller rolls it back.
+    fn stage(
+        &mut self,
+        w: &mut Working,
+        header: &Header,
+        ops: &[Op],
+        in_batch: bool,
+        wrap: &dyn Fn(usize, StoreError) -> StoreError,
+    ) -> Result<Plan, StoreError> {
+        {
+            crate::span!(crate::span::COMPUTE, "run.apply");
+            for (i, op) in ops.iter().enumerate() {
+                self.apply_op(w, header, op, in_batch)
+                    .map_err(|e| wrap(i, e))?;
+            }
+        }
+        {
+            crate::span!(crate::span::COMPUTE, "run.check_scoped");
+            self.check_scoped(w, header).map_err(|e| wrap(0, e))?;
+        }
+        // 4. Every after-image, the amendment's ULID.
+        Ok(self.plan(w, header))
+    }
+
+    /// Undoes what the batch did to the campaign, newest first: O(touched).
+    fn rollback(&mut self, w: &mut Working) {
+        crate::span!(crate::span::COMPUTE, "run.rollback");
+        while let Some(inverse) = w.undo.pop() {
+            self.state.campaign.undo(inverse);
+        }
+        w.before.clear();
+    }
+
+    /// The checks of the whole result, once all ops are applied. The diagnostics are the ones the
+    /// batch changed (`Campaign::diag_delta`), never a scan of all of them.
+    fn check_scoped(&self, w: &Working, header: &Header) -> Result<(), StoreError> {
         if let Some(note) = &header.note {
             if note.description.trim().is_empty() {
                 return Err(request_fault(
@@ -891,24 +954,30 @@ impl Store {
                 "a structure edit needs a note",
             ));
         }
-        // A write never adds a defect: what is damaged after was damaged before.
-        let before: BTreeSet<(&str, Rule)> = self
-            .state
-            .campaign
-            .diagnostics()
-            .map(|d| (d.file.as_str(), d.rule))
-            .collect();
+        // A write never adds a defect: what is damaged after was damaged before. The pairs of
+        // file and rule the batch added more of than it removed, kept when the pair was absent
+        // before the batch.
+        let campaign = &self.state.campaign;
+        let delta = campaign.diag_delta();
+        let mut net: BTreeMap<(&str, Rule), i64> = BTreeMap::new();
+        for (d, n) in delta.added() {
+            *net.entry((d.file.as_str(), d.rule)).or_insert(0) += i64::from(n);
+        }
+        for (d, n) in delta.removed() {
+            *net.entry((d.file.as_str(), d.rule)).or_insert(0) -= i64::from(n);
+        }
         // While the campaign has no validated root, renaming a root is the repair of a root
         // defect: the root rules are one family, so a rename that trades `root_count` for
         // `root_name_mismatch` does not add a defect. With a validated root they follow the
         // rule like every other code, so a write cannot take a sound root away.
         let root_family = |r: Rule| matches!(r, Rule::RootCount | Rule::RootNameMismatch);
-        let no_root_before = self.state.campaign.root().is_none();
-        for d in w.campaign.diagnostics() {
-            if root_family(d.rule) && no_root_before {
+        for (d, _) in delta.added() {
+            if (root_family(d.rule) && !w.root_before) || !is_structural(d.rule) {
                 continue;
             }
-            if structural_rule(d.rule) && !before.contains(&(d.file.as_str(), d.rule)) {
+            let added = net[&(d.file.as_str(), d.rule)];
+            let before = i64::from(campaign.diag_count(&d.file, d.rule)) - added;
+            if added > 0 && before <= 0 {
                 return Err(StoreError::invalid(&d.file, d.rule, &d.detail));
             }
         }
@@ -919,17 +988,25 @@ impl Store {
     /// amendment, deletes deepest first.
     fn plan(&mut self, w: &Working, header: &Header) -> Plan {
         crate::span!(crate::span::COMPUTE, "run.plan");
-        let before = &self.state.campaign;
+        let campaign = &self.state.campaign;
+        // The campaign as it was on disk, for the nodes the batch changed and those it did not.
+        let before = |id: &NodeId| match w.before.get(id) {
+            Some(prior) => prior.as_ref(),
+            None => campaign.get(id),
+        };
         let stamped = version_string(FORMAT_VERSION);
         let mut creates = Vec::new();
         for id in &w.created {
-            if let Some(n) = w.campaign.get(id) {
+            if let Some(n) = campaign.get(id) {
                 creates.push(n.clone());
             }
         }
         let mut puts: Vec<Node> = Vec::new();
-        for n in w.campaign.nodes() {
-            if !w.created.contains(n.id()) && before.get(n.id()).is_some_and(|old| old != n) {
+        for (id, prior) in &w.before {
+            if let (Some(old), Some(n)) = (prior, campaign.get(id))
+                && old != n
+                && !w.created.contains(id)
+            {
                 puts.push(n.clone());
             }
         }
@@ -942,7 +1019,7 @@ impl Store {
         let mut deletes: Vec<NodeId> = w
             .removed
             .iter()
-            .filter(|id| before.get(id).is_some() && seen.insert((*id).clone()))
+            .filter(|id| before(id).is_some() && seen.insert((*id).clone()))
             .cloned()
             .collect();
         let depths = chain_depths(before, &deletes);
@@ -1050,10 +1127,11 @@ impl Store {
         Ok(())
     }
 
-    /// Step 6: the cache is updated from what was written, never before it is on disk. The entries
-    /// get the written values and a signature statted from the published path, and the derived
-    /// views are updated in step.
-    fn write_through(&mut self, campaign: Campaign, plan: &Plan, began: std::time::SystemTime) {
+    /// Step 6: the cache is updated from what was written, never before it is on disk. The
+    /// campaign already holds the after-state (the batch ran in place); the entries get the
+    /// written values and a signature statted from the published path, and the derived views are
+    /// updated in step.
+    fn commit(&mut self, w: &Working, plan: &Plan, began: std::time::SystemTime) {
         let fs = Arc::clone(&self.options.fs);
         let at = Published {
             fs: &*fs,
@@ -1062,13 +1140,7 @@ impl Store {
         };
         let (st, entries) = (&mut self.state, &mut self.entries);
         let mut in_step = true;
-        let before = std::mem::replace(&mut st.campaign, campaign);
-        st.revisions.restructure(
-            &before,
-            &st.campaign,
-            &plan.deletes,
-            plan.puts.iter().map(Node::id),
-        );
+        restructure(&mut st.revisions, &st.campaign, w, plan);
         for n in plan.creates.iter().chain(&plan.puts) {
             let id = n.id().clone();
             let rev = rev::rev(n);
@@ -1217,7 +1289,12 @@ impl Store {
         in_batch: bool,
     ) -> Result<(), StoreError> {
         let id = op.id.clone();
-        let current = w.campaign.get(&id).ok_or_else(|| not_found(&id))?.clone();
+        let current = self
+            .state
+            .campaign
+            .get(&id)
+            .ok_or_else(|| not_found(&id))?
+            .clone();
         self.check_expected(w, &id, op.expected_rev.as_ref(), in_batch)?;
         if op.name.is_none() && op.parent_id.is_none() && op.position.is_none() {
             return Err(request_fault(
@@ -1234,7 +1311,10 @@ impl Store {
                     "the root takes no parent and no order",
                 ));
             }
-        } else if !w.campaign.is_validated(&id) && op.parent_id.is_none() && op.position.is_some() {
+        } else if !self.state.campaign.is_validated(&id)
+            && op.parent_id.is_none()
+            && op.position.is_some()
+        {
             // A repair is a rename or a move into the validated tree; a new place among the
             // siblings of a node that is not in the tree builds on nothing.
             return Err(node_fault(
@@ -1251,7 +1331,7 @@ impl Store {
         let mut order = current.order().cloned();
         if let Some(parent) = &parent {
             let named = op.parent_id.is_some();
-            match w.campaign.get(parent) {
+            match self.state.campaign.get(parent) {
                 None if named => {
                     return Err(node_fault(
                         &id,
@@ -1270,19 +1350,22 @@ impl Store {
             }
             // A new parent inside the node's own subtree is a `cycle`: the check of the whole
             // result reports it, with the same rule and file.
-            if named && !w.campaign.is_validated(parent) {
+            if named && !self.state.campaign.is_validated(parent) {
                 return Err(node_fault(
                     &id,
                     Rule::UnvalidatedNode,
                     "the new parent does not trace back to the root",
                 ));
             }
-            visit_n(VisitKind::State, w.campaign.children(parent).len());
-            if w.campaign
-                .children(parent)
-                .iter()
-                .any(|c| *c != id && w.campaign.get(c).is_some_and(|n| n.name() == &name))
-            {
+            visit_n(VisitKind::State, self.state.campaign.children(parent).len());
+            if self.state.campaign.children(parent).iter().any(|c| {
+                *c != id
+                    && self
+                        .state
+                        .campaign
+                        .get(c)
+                        .is_some_and(|n| n.name() == &name)
+            }) {
                 return Err(node_fault(
                     &id,
                     Rule::NameCollision,
@@ -1291,13 +1374,16 @@ impl Store {
             }
             if named || op.position.is_some() {
                 let position = op.position.clone().unwrap_or(Position::Last);
-                order = Some(place(w, parent, &position, Some(&id))?);
+                order = Some(place(
+                    &mut self.state.campaign,
+                    w,
+                    parent,
+                    &position,
+                    Some(&id),
+                )?);
             }
-        } else if w
-            .campaign
-            .nodes()
-            .any(|n| n.parent_id().is_none() && n.id() != &id && n.name() == &name)
-            && name == *w.campaign.slug()
+        } else if name == *self.state.campaign.slug()
+            && self.state.campaign.named_roots().any(|n| n != &id)
         {
             return Err(node_fault(
                 &id,
@@ -1306,7 +1392,7 @@ impl Store {
             ));
         }
         // Rebalancing may have rewritten siblings but never the node itself.
-        let mut after = w.campaign.get(&id).unwrap_or(&current).clone();
+        let mut after = self.state.campaign.get(&id).unwrap_or(&current).clone();
         set_place(&mut after, &name, parent.as_ref(), order.as_ref());
         stamp(&mut after);
         if after.name() == current.name()
@@ -1348,7 +1434,7 @@ impl Store {
             });
         }
         w.structural = true;
-        w.campaign.insert(after.clone());
+        w.insert(&mut self.state.campaign, after.clone());
         w.results.push(OpResult::Written(Written {
             id,
             rev: rev::rev(&after),
@@ -1363,10 +1449,10 @@ impl Store {
         in_batch: bool,
     ) -> Result<(), StoreError> {
         let id = op.id.clone();
-        if w.campaign.get(&id).is_none() {
+        if self.state.campaign.get(&id).is_none() {
             return Err(not_found(&id));
         }
-        if w.campaign.root() == Some(&id) {
+        if self.state.campaign.root() == Some(&id) {
             return Err(node_fault(
                 &id,
                 Rule::RootDeleteOrMove,
@@ -1385,7 +1471,7 @@ impl Store {
                 return Err(request_fault(Rule::ExpectedRevRequired, why));
             }
             (Some(expected), false) => {
-                if self.state.campaign.get(&id).is_none() {
+                if !self.state.revisions.revs.contains_key(&id) {
                     return Err(not_found(&id));
                 }
                 let Some(current) = self.state.revisions.subtree(&id, &self.state.campaign) else {
@@ -1398,9 +1484,9 @@ impl Store {
                 }
             }
         }
-        let removed: Vec<NodeId> = w.campaign.subtree(&id).cloned().collect();
+        let removed: Vec<NodeId> = self.state.campaign.subtree(&id).cloned().collect();
         for n in &removed {
-            if let Some(node) = w.campaign.get(n) {
+            if let Some(node) = self.state.campaign.get(n) {
                 w.snapshot.insert(n.to_string(), json_value(node));
             }
             w.changes.push(Change {
@@ -1414,7 +1500,7 @@ impl Store {
             });
         }
         let referrers = self.referrers_into(&removed);
-        w.campaign.remove_subtree(&id);
+        let _ = w.remove_subtree(&mut self.state.campaign, &id);
         w.created.retain(|c| !removed.contains(c));
         w.removed.extend(removed.iter().rev().cloned());
         w.structural = true;
@@ -1425,13 +1511,18 @@ impl Store {
 }
 
 /// Builds the node a create writes: the order key comes from the position, never from the node.
-fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
+fn op_create(
+    c: &mut Campaign,
+    revs: &BTreeMap<NodeId, Rev>,
+    w: &mut Working,
+    op: &CreateOp,
+) -> Result<(), StoreError> {
     let mut node = op.node.clone();
     stamp(&mut node);
     let id = node.id().clone();
     // An id this batch deleted is still a file on disk, and the plan creates before it deletes:
     // the create would collide with it after earlier effects were published.
-    if w.campaign.get(&id).is_some() || w.disk_revs.contains_key(&id) {
+    if c.get(&id).is_some() || revs.contains_key(&id) {
         return Err(node_fault(
             &id,
             Rule::DuplicateId,
@@ -1440,14 +1531,14 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
     }
     match node.parent_id().cloned() {
         None => {
-            if w.campaign.nodes().next().is_some() {
+            if c.nodes().next().is_some() {
                 return Err(node_fault(
                     &id,
                     Rule::RootCount,
                     "a root is created into an empty campaign",
                 ));
             }
-            if node.name() != w.campaign.slug() {
+            if node.name() != c.slug() {
                 return Err(node_fault(
                     &id,
                     Rule::RootNameMismatch,
@@ -1456,7 +1547,7 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
             }
         }
         Some(parent) => {
-            let target = w.campaign.get(&parent).ok_or_else(|| {
+            let target = c.get(&parent).ok_or_else(|| {
                 node_fault(
                     &id,
                     Rule::ParentMissing,
@@ -1470,18 +1561,17 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
                     format!("the parent is a leaf: {parent}"),
                 ));
             }
-            if !w.campaign.is_validated(&parent) {
+            if !c.is_validated(&parent) {
                 return Err(node_fault(
                     &id,
                     Rule::UnvalidatedNode,
                     "the parent does not trace back to the root",
                 ));
             }
-            visit_n(VisitKind::State, w.campaign.children(&parent).len());
-            if w.campaign
-                .children(&parent)
+            visit_n(VisitKind::State, c.children(&parent).len());
+            if c.children(&parent)
                 .iter()
-                .any(|c| w.campaign.get(c).is_some_and(|n| n.name() == node.name()))
+                .any(|k| c.get(k).is_some_and(|n| n.name() == node.name()))
             {
                 return Err(node_fault(
                     &id,
@@ -1490,13 +1580,13 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
                 ));
             }
             let position = op.position.clone().unwrap_or(Position::Last);
-            let key = place(w, &parent, &position, None)?;
+            let key = place(c, w, &parent, &position, None)?;
             let name = node.name().clone();
             set_place(&mut node, &name, Some(&parent), Some(&key));
         }
     }
     check_node(&node).map_err(|f| node_fault(&id, f.rule, f.detail))?;
-    introduced_references_exist(&w.campaign, None, &node)?;
+    introduced_references_exist(&*c, None, &node)?;
     introduced_marks_name_criteria(None, &node)?;
     w.changes.push(Change {
         node_id: id.clone(),
@@ -1509,7 +1599,7 @@ fn op_create(w: &mut Working, op: &CreateOp) -> Result<(), StoreError> {
     });
     w.created.push(id.clone());
     w.structural = true;
-    w.campaign.insert(node.clone());
+    w.insert(c, node.clone());
     w.results.push(OpResult::Written(Written {
         id,
         rev: rev::rev(&node),
@@ -1531,7 +1621,7 @@ impl Store {
                 "a comment carries no note",
             ));
         }
-        if w.campaign.get(&op.node_id).is_none() {
+        if self.state.campaign.get(&op.node_id).is_none() {
             return Err(not_found(&op.node_id));
         }
         let id = self.mint(CommentId::parse);
@@ -1580,13 +1670,14 @@ fn siblings(
 /// Resolves a position to an order key. A key past the length limit, or no room between equal
 /// neighbours, rewrites every sibling with evenly spread keys first.
 fn place(
+    c: &mut Campaign,
     w: &mut Working,
     parent: &NodeId,
     position: &Position,
     exclude: Option<&NodeId>,
 ) -> Result<OrderKey, StoreError> {
     for attempt in 0..2 {
-        let sibs = siblings(&w.campaign, parent, exclude);
+        let sibs = siblings(&*c, parent, exclude);
         let at = |target: &NodeId| -> Result<usize, StoreError> {
             sibs.iter().position(|(id, _)| id == target).ok_or_else(|| {
                 request_fault(
@@ -1610,7 +1701,7 @@ fn place(
         };
         match between(lower, upper) {
             Ok(k) if k.len() <= MAX_KEY_LEN || attempt == 1 => return Ok(OrderKey::new(k)),
-            _ if attempt == 0 => rebalance(w, parent, exclude),
+            _ if attempt == 0 => rebalance(c, w, parent, exclude),
             Ok(k) => return Ok(OrderKey::new(k)),
             Err(_) => break,
         }
@@ -1623,13 +1714,13 @@ fn place(
 
 /// Rewrites the order keys of the validated siblings under `parent` with evenly spread ones; each
 /// rewritten key is a `set` of `/order` in the amendment.
-fn rebalance(w: &mut Working, parent: &NodeId, exclude: Option<&NodeId>) {
-    let sibs = siblings(&w.campaign, parent, exclude);
+fn rebalance(c: &mut Campaign, w: &mut Working, parent: &NodeId, exclude: Option<&NodeId>) {
+    let sibs = siblings(&*c, parent, exclude);
     for ((id, old), new) in sibs.iter().zip(spread(sibs.len())) {
         if *old == new {
             continue;
         }
-        let Some(node) = w.campaign.get(id) else {
+        let Some(node) = c.get(id) else {
             continue;
         };
         let mut node = node.clone();
@@ -1651,7 +1742,7 @@ fn rebalance(w: &mut Working, parent: &NodeId, exclude: Option<&NodeId>) {
             new: Some(Value::String(new)),
             extra: serde_json::Map::new(),
         });
-        w.campaign.insert(node);
+        w.insert(c, node);
     }
 }
 
@@ -1724,7 +1815,10 @@ fn effect_path_is_ours(effect: &IntentEffect) -> bool {
 /// the cycle's length minus one. A child is always deeper than its parent unless a cycle is in
 /// between, which has no order to give. Each node on a walked chain is computed once, so the
 /// whole map costs one step per node reached, however many `ids` share a chain.
-fn chain_depths(campaign: &Campaign, ids: &[NodeId]) -> BTreeMap<NodeId, usize> {
+fn chain_depths<'a>(
+    get: impl Fn(&NodeId) -> Option<&'a Node>,
+    ids: &[NodeId],
+) -> BTreeMap<NodeId, usize> {
     let mut depth: BTreeMap<NodeId, usize> = BTreeMap::new();
     for start in ids {
         // The chain from `start` up to the first node whose depth is known, or whose parent is
@@ -1746,8 +1840,8 @@ fn chain_depths(campaign: &Campaign, ids: &[NodeId]) -> BTreeMap<NodeId, usize> 
             }
             on_chain.insert(id, chain.len());
             chain.push(id);
-            match campaign.get(id).and_then(Node::parent_id) {
-                Some(parent) if campaign.get(parent).is_none() => {
+            match get(id).and_then(Node::parent_id) {
+                Some(parent) if get(parent).is_none() => {
                     // The missing parent counts as one ancestor and has none of its own.
                     below = 1;
                     break;
@@ -1797,20 +1891,6 @@ fn single<R>(
     }
 }
 
-/// Rules that report damage between files: a write may not add one.
-fn structural_rule(rule: Rule) -> bool {
-    matches!(
-        rule,
-        Rule::ParentMissing
-            | Rule::ParentNotDirectory
-            | Rule::Cycle
-            | Rule::RootCount
-            | Rule::RootNameMismatch
-            | Rule::NameCollision
-            | Rule::DuplicateId
-    )
-}
-
 /// A write that sets a link to a node checks the node exists (`dangling_id`); only references
 /// the write introduces are checked.
 fn introduced_references_exist(
@@ -1854,4 +1934,73 @@ fn introduced_references_exist(
         }
     }
     Ok(())
+}
+
+/// The structure of a change, handed to the revisions: the nodes that left, and those that changed
+/// parent or kind. Nothing to do for a change that only rewrote records in place. The campaign
+/// as it was is rebuilt in the small, from the before-images of what the batch changed and the
+/// ancestors (and, for a node that changed kind, the children) it had: O(touched d).
+fn restructure(revisions: &mut Revisions, after: &Campaign, w: &Working, plan: &Plan) {
+    let moved = |n: &Node| {
+        w.before
+            .get(n.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|old| {
+                old.parent_id() != n.parent_id()
+                    || std::mem::discriminant(old) != std::mem::discriminant(n)
+            })
+    };
+    if plan.deletes.is_empty() && !plan.puts.iter().any(moved) {
+        return;
+    }
+    let image = |id: &NodeId| match w.before.get(id) {
+        Some(prior) => prior.as_ref(),
+        None => after.get(id),
+    };
+    let mut slice: BTreeMap<NodeId, Node> = BTreeMap::new();
+    let climb = |from: &NodeId, slice: &mut BTreeMap<NodeId, Node>| {
+        let mut at = Some(from.clone());
+        while let Some(id) = at.take() {
+            if slice.contains_key(&id) {
+                break;
+            }
+            let Some(node) = image(&id) else { break };
+            at = node.parent_id().cloned();
+            slice.insert(id, node.clone());
+        }
+    };
+    for (id, prior) in &w.before {
+        if prior.is_some() {
+            climb(id, &mut slice);
+        }
+    }
+    for n in plan.puts.iter().filter(|n| moved(n)) {
+        let was_dir = w
+            .before
+            .get(n.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|old| std::mem::discriminant(old) != std::mem::discriminant(n));
+        if was_dir {
+            // The children it had: those still under it, and those the batch moved away.
+            let still = after.children(n.id()).iter();
+            let left = w
+                .before
+                .iter()
+                .filter(|(_, p)| p.as_ref().and_then(Node::parent_id) == Some(n.id()))
+                .map(|(id, _)| id);
+            for c in still.chain(left) {
+                climb(c, &mut slice);
+            }
+        }
+    }
+    let slug = after.slug().clone();
+    let Ok(opened) = Campaign::open(slice.into_values(), &slug) else {
+        return;
+    };
+    revisions.restructure(
+        &opened.campaign,
+        after,
+        &plan.deletes,
+        plan.puts.iter().map(Node::id),
+    );
 }

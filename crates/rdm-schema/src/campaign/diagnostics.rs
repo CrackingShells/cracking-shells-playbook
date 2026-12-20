@@ -386,6 +386,23 @@ impl Campaign {
             .inspect(|_| visit(VisitKind::Campaign))
     }
 
+    /// How many diagnostics the campaign holds now for `rule` in `file`, whatever their detail:
+    /// a range over the diagnostics, O(log D + the details of that pair).
+    #[must_use]
+    pub fn diag_count(&self, file: &str, rule: crate::error::Rule) -> u32 {
+        visit(VisitKind::Campaign);
+        let from = Diagnostic {
+            file: file.to_owned(),
+            rule,
+            detail: String::new(),
+        };
+        self.diags
+            .range(from..)
+            .take_while(|(d, _)| d.file == file && d.rule == rule)
+            .map(|(_, n)| *n)
+            .sum()
+    }
+
     /// Starts counting the change of the diagnostics from here: [`Campaign::diag_delta`] is the
     /// net of every mutation since.
     pub fn mark(&mut self) {

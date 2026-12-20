@@ -385,6 +385,60 @@ proptest! {
     }
 }
 
+/// The rules that report damage between files, as the whole-campaign check listed them before
+/// `check_scoped`: O3's reference, kept apart from `rdm_schema::scope::is_structural` so that a
+/// rule dropped from that list is seen.
+fn reference_structural(rule: Rule) -> bool {
+    matches!(
+        rule,
+        Rule::ParentMissing
+            | Rule::ParentNotDirectory
+            | Rule::Cycle
+            | Rule::RootCount
+            | Rule::RootNameMismatch
+            | Rule::NameCollision
+            | Rule::DuplicateId
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(48), ..ProptestConfig::default() })]
+
+    /// O3. The scoped check agrees with the whole one: a write the store accepts adds no
+    /// diagnostic of a structural rule that the campaign did not already hold for that file
+    /// (the root family excepted while there was no validated root), over sequences that mix
+    /// client writes with damage appearing under the store.
+    #[test]
+    fn scoped_equals_whole(steps in arb_ops(10)) {
+        let disk = Disk::with(&start());
+        let mut store = open(&disk);
+        let mut next = 100;
+        for step in &steps {
+            let before = diagnostic_keys(&mut store);
+            let no_root = store.read().unwrap().campaign().root().is_none();
+            let Some(done) = apply(&mut store, step, &mut next) else { continue };
+            let client = !matches!(
+                step,
+                common::ops::Step::Outside(_)
+                    | common::ops::Step::Orphan { .. }
+                    | common::ops::Step::Revive { .. }
+            );
+            if done.is_err() || !client {
+                continue;
+            }
+            for (file, rule) in diagnostic_keys(&mut store) {
+                let family = matches!(rule, Rule::RootCount | Rule::RootNameMismatch);
+                if reference_structural(rule) && !(family && no_root) {
+                    prop_assert!(
+                        before.contains(&(file.clone(), rule)),
+                        "an accepted write ({:?}) added {:?} to {}", step, rule, file
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// O2 at `Campaign`'s interface, for an id two records held. A write that is refused is undone
 /// by `Campaign::undo` of its `Inverse`, and the campaign must be what it was, the duplicate
 /// count included: the `Inverse` carries the count the write cleared.
