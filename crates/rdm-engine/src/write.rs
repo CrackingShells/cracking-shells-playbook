@@ -849,10 +849,14 @@ impl Store {
                 (e.path(), stat)
             })
             .collect();
-        if matches!(by, Appended::Written { outside: true }) {
+        // A write whose append failed is in no record: the header the next append writes would
+        // carry directory stats that include it, and no other handle would catch it up.
+        let after_failure = std::mem::take(&mut self.poisoned);
+        if after_failure || matches!(by, Appended::Written { outside: true }) {
             // An outside change was caught up with that the journal never recorded: the header's
             // stats this append is about to write would hide it from every other process.
-            self.forget_journal();
+            // One that cannot be dropped stays poisoned.
+            self.poisoned = !self.forget_journal() && after_failure;
         }
         wait_out_tick(&*fs, &self.root);
         let dirs = dir_stats(&*fs, &self.root);
@@ -869,7 +873,9 @@ impl Store {
             }
             Err(_) => {
                 // A `JournalPoisoned` or any other failure: the journal may not say what this
-                // write did, so no position is held on it (others see the stats or the file).
+                // write did, so no position is held on it (others see the stats or the file)
+                // and the next append that works drops the journal first.
+                self.poisoned = true;
                 self.baseline = None;
             }
         }
@@ -878,8 +884,11 @@ impl Store {
     /// An outside change the journal did not record was found: the journal is deleted, so that
     /// every other process, whose directory stats may by now agree with the header of a later
     /// write, takes one catch-up rather than miss it.
-    fn forget_journal(&self) {
-        let _ = std::fs::remove_file(layout::journal_path(&self.root));
+    fn forget_journal(&self) -> bool {
+        match std::fs::remove_file(layout::journal_path(&self.root)) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
     }
 
     /// 3.1: the first outcome of a known `op_id`, with nothing written. The result is rebuilt from

@@ -547,3 +547,31 @@ fn the_views_are_not_rebuilt_under_the_writer_lock_after_a_write_that_failed() {
     assert!(failed, "the write was to fail");
     assert!(visits < 100, "the lock was held over {visits} visits");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_write_that_could_not_be_journalled_is_caught_up_by_the_others_after_the_next_append() {
+    // Bug caught: a journal that was poisoned (its append failed and it could not be dropped or
+    // made unreadable) and then healed by the next successful append. That append wrote a header
+    // whose directory stats included the unrecorded create, and a deaf handle, which sees only
+    // the journal and the stats, took the journal for complete and made a name twice.
+    use std::os::unix::fs::PermissionsExt as _;
+    let disk = Disk::with(&base());
+    let (mut deaf, mut writer) = pair(&disk);
+    let rdm = disk.root.join(".rdm");
+    let set = |dir: u32, file: u32| {
+        std::fs::set_permissions(&rdm, std::fs::Permissions::from_mode(dir)).unwrap();
+        std::fs::set_permissions(journal_file(&disk.root), std::fs::Permissions::from_mode(file))
+            .unwrap();
+    };
+    set(0o555, 0o444);
+    let made = writer.create(req(Some("n"), None, create_op(leaf_n(80, "twin", 2, "W"), None)));
+    set(0o755, 0o644);
+    made.expect("a journal that cannot be appended never fails the write");
+    writer.comment(req(None, None, comment(3))).unwrap();
+    let twice = deaf.create(req(Some("n"), None, create_op(leaf_n(81, "twin", 2, "X"), None)));
+    assert!(
+        matches!(&twice, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        "the name is taken by the write the journal missed: {twice:?}"
+    );
+}

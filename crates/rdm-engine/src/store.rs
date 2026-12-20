@@ -211,6 +211,9 @@ pub struct Store {
     /// What this handle's writes did on the journal path, for a guard that must not hear the
     /// other handles of the process.
     pub(crate) counts: crate::lock::observe::Counts,
+    /// A journal append failed and no later one has worked: the journal does not say what the
+    /// writes since did, so the first append that works drops it first.
+    pub(crate) poisoned: bool,
 }
 
 /// A point of the change journal the state of a store holds everything up to: the sequence number
@@ -278,6 +281,7 @@ impl Store {
             journal,
             baseline: Some(baseline),
             counts: crate::lock::observe::Counts::default(),
+            poisoned: false,
         })
     }
 
