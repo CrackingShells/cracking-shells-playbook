@@ -121,6 +121,39 @@ fn with_delta(before: &[Diagnostic], delta: &DiagDelta) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Where `Campaign`'s computed paths differ from the reference's: depth and path of every node,
+/// and `resolve` of every path a chain of names from a root spells, validated or not.
+fn computed_paths_disagree(pure: &Pure) -> Option<String> {
+    let derived = reference(&pure.slug, &pure.nodes, &pure.duplicates);
+    let c = &pure.campaign;
+    for id in pure.nodes.keys() {
+        let want = derived.placed.get(id);
+        let got = c.depth(id).zip(c.path(id));
+        if got.as_ref() != want.map(|(d, p)| (*d, p.clone())).as_ref() {
+            return Some(format!("depth and path of {id}: {got:?}, want {want:?}"));
+        }
+        let mut chain = vec![pure.nodes[id].name().to_string()];
+        let mut at = pure.nodes[id].parent_id();
+        while let Some(p) = at.filter(|_| chain.len() < 40) {
+            let Some(n) = pure.nodes.get(p) else { break };
+            chain.push(n.name().to_string());
+            at = n.parent_id();
+        }
+        chain.reverse();
+        for from in 0..chain.len() {
+            let spelled = chain[from..].join("/");
+            let want = derived.by_path.get(&spelled);
+            if c.resolve(&spelled) != want {
+                return Some(format!(
+                    "resolve({spelled}): {:?}, want {want:?}",
+                    c.resolve(&spelled)
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The first revision the store answers differently from a recomputation from the nodes: each
 /// `rev`, the `tree_rev`, and the `SubtreeRev` of every node (a leaf's is a subtree of one).
 fn revisions_disagree(
@@ -191,6 +224,7 @@ proptest! {
             with_duplicates(&nodes, &scenario.duplicates),
         );
         prop_assert_eq!(pure.disagreement(), None, "after open, with {:?}", scenario);
+        prop_assert_eq!(computed_paths_disagree(&pure), None, "paths after open, with {:?}", scenario);
         prop_assert_eq!(
             tree_read_disagreement(&pure.slug, &pure.nodes, &pure.duplicates, &pure.campaign),
             None,
@@ -209,6 +243,7 @@ proptest! {
                     step
                 );
                 prop_assert_eq!(pure.disagreement(), None, "after {:?}", step);
+                prop_assert_eq!(computed_paths_disagree(&pure), None, "paths after {:?}", step);
                 prop_assert_eq!(
                     tree_read_disagreement(
                         &pure.slug,
@@ -468,12 +503,20 @@ fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
             l.goal = "another goal".into();
         }
         counted("replace", &mut |c| drop(c.insert(edited.clone())));
-        counted("create", &mut |c| drop(c.insert(leaf_n(90_001, "fresh", 2, "m"))));
-        counted("rename", &mut |c| drop(c.insert(leaf_n(4, "gamma", 2, "k"))));
+        counted("create", &mut |c| {
+            drop(c.insert(leaf_n(90_001, "fresh", 2, "m")))
+        });
+        counted("rename", &mut |c| {
+            drop(c.insert(leaf_n(4, "gamma", 2, "k")))
+        });
         counted("move", &mut |c| drop(c.insert(leaf_n(4, "gamma", 5, "k"))));
-        counted("collide", &mut |c| drop(c.insert(leaf_n(90_002, "gamma", 5, "m"))));
+        counted("collide", &mut |c| {
+            drop(c.insert(leaf_n(90_002, "gamma", 5, "m")))
+        });
         counted("remove a leaf", &mut |c| drop(c.remove(&nid(90_002))));
-        counted("remove a subtree", &mut |c| drop(c.remove_subtree(&nid(10))));
+        counted("remove a subtree", &mut |c| {
+            drop(c.remove_subtree(&nid(10)))
+        });
         counted("insert and undo", &mut |c| {
             let inverse = c.insert(leaf_n(90_003, "again", 2, "n"));
             c.undo(inverse);
@@ -491,4 +534,42 @@ fn the_campaigns_own_operations_do_not_visit_more_in_a_larger_campaign() {
         out
     }
     assert_eq!(costs(150), costs(15_840));
+}
+
+/// Two siblings that share a name under a parent that does not exist are not yet a collision; the
+/// collision appears when the parent does, and goes when it is removed again. This is the row of
+/// R01 4.2's NameCollision that a node appearing or disappearing dirties for its waiting children.
+#[test]
+fn a_collision_under_a_missing_parent_follows_the_parent() {
+    let mut nodes = start();
+    nodes.push(leaf_n(20, "twin", 60, "a"));
+    nodes.push(leaf_n(21, "twin", 60, "b"));
+    let mut pure = Pure::open(&name("demo"), nodes);
+    assert_eq!(pure.disagreement(), None, "after open");
+    for (what, edit) in [
+        (
+            "the parent appears",
+            Edit::Put {
+                node: Box::new(dir_n(60, "away", Some(1), "z")),
+                new: true,
+            },
+        ),
+        ("the parent goes", Edit::Remove(nid(60))),
+    ] {
+        pure.campaign.mark();
+        pure.apply(&edit);
+        assert_eq!(pure.disagreement(), None, "{what}");
+        assert_eq!(computed_paths_disagree(&pure), None, "{what}");
+    }
+}
+
+/// A copy of the campaign is O(n) and says so to the visit counter, so that an op that clones it
+/// shows in the op-cost guard.
+#[test]
+fn a_copy_of_the_campaign_is_counted_by_its_size() {
+    let c = padded(500);
+    let _ = rdm_schema::visits::take();
+    let copy = c.clone();
+    assert!(rdm_schema::visits::take().campaign >= 500);
+    assert_eq!(copy, c);
 }
