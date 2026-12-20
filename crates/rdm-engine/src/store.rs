@@ -24,6 +24,93 @@ use crate::layout::RecordKind;
 use crate::rev::Revisions;
 use rdm_schema::links::ReverseIndex;
 
+/// The file system of one handle, which makes each directory once: a write calls `create_dir_all`
+/// for the directories it publishes into (the record directories, the temporary and intent
+/// directories) and every such call after the first on the same path is a system call that finds
+/// the directory there. This remembers the paths it made or found and skips them.
+///
+/// A directory removed outside is found out by the operation that needed it: a `write_new`, a
+/// `rename`, a `rename_new` or a `hard_link` that fails with `NotFound` makes the parent of its
+/// target again and runs that one operation once more. The cache therefore never turns a write
+/// into a failure: at worst it costs the retry.
+struct KnownDirs {
+    inner: Arc<dyn Fs + Send + Sync>,
+    known: std::sync::Mutex<BTreeSet<PathBuf>>,
+}
+
+impl KnownDirs {
+    fn new(inner: Arc<dyn Fs + Send + Sync>) -> Self {
+        Self {
+            inner,
+            known: std::sync::Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
+        // A set of paths cannot be left half updated: a poisoned lock is still a good set.
+        self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `op`, and once more after the parent of `target` is made when it failed with `NotFound`.
+    fn healing<T>(&self, target: &Path, op: impl Fn() -> io::Result<T>) -> io::Result<T> {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = target.parent() else {
+                    return Err(e);
+                };
+                self.known().remove(parent);
+                self.create_dir_all(parent)?;
+                op()
+            }
+            done => done,
+        }
+    }
+}
+
+impl Fs for KnownDirs {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        if self.known().contains(path) {
+            return Ok(());
+        }
+        self.inner.create_dir_all(path)?;
+        self.known().insert(path.to_path_buf());
+        Ok(())
+    }
+    fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.healing(path, || self.inner.write_new(path, bytes))
+    }
+    fn sync_file(&self, path: &Path, tier: Durability) -> io::Result<()> {
+        self.inner.sync_file(path, tier)
+    }
+    fn sync_dir(&self, path: &Path, tier: Durability) -> io::Result<()> {
+        self.inner.sync_dir(path, tier)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.healing(to, || self.inner.rename(from, to))
+    }
+    fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
+        self.healing(link, || self.inner.hard_link(original, link))
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.healing(to, || self.inner.rename_new(from, to))
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<String>> {
+        self.inner.list_dir(path)
+    }
+    fn stat(&self, path: &Path) -> io::Result<FileStat> {
+        self.inner.stat(path)
+    }
+    fn list_dir_stat(&self, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
+        self.inner.list_dir_stat(path)
+    }
+}
+
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the
 /// file system.
 pub struct Options {
@@ -300,9 +387,10 @@ impl Store {
     pub(crate) fn open(
         root: impl Into<PathBuf>,
         slug: &Name,
-        options: Options,
+        mut options: Options,
     ) -> Result<Self, StoreError> {
         let root = root.into();
+        options.fs = Arc::new(KnownDirs::new(Arc::clone(&options.fs)));
         // A root that is not a directory is refused here: reading it as an empty campaign would
         // let the first write create the whole path, and a typo would leave a stray tree.
         options.fs.list_dir(&root).map_err(|e| io_error(".", &e))?;

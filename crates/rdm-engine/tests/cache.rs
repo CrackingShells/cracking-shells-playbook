@@ -1216,3 +1216,50 @@ fn a_rebalance_rewrites_a_sibling_from_the_disk_not_the_cache() {
     );
     assert_eq!(leaf_in(cold(&disk.root).read().unwrap(), 4).goal, "b goal");
 }
+
+/// Bug caught: the handle stopped calling `create_dir_all` for directories it had made, and a
+/// directory removed outside (`rm -r _comments`, a clean of `.rdm`) would have failed the next
+/// write with `NotFound`. The second and later writes make no `create_dir_all`; after the record
+/// directory, the temporary directory and the intent directory are removed between two writes,
+/// the next one, a batch that goes through an intent record, makes them again and succeeds.
+#[test]
+fn a_directory_removed_outside_between_two_writes_does_not_fail_the_next_write() {
+    use rdm_engine::fs::CountingFs;
+    let disk = sound();
+    let counting = Arc::new(CountingFs::new());
+    let fs: Arc<dyn rdm_engine::fs::Fs + Send + Sync> = counting.clone();
+    let mut cache =
+        CachedCampaign::open(&disk.root, &name("demo"), seeded_options(7, Some(fs))).unwrap();
+    let batch = |cache: &mut CachedCampaign, texts: [&str; 2]| {
+        let ops = texts.map(|t| Op::Comment(comment_on(3, t))).to_vec();
+        let batch = BatchOp {
+            expected_tree_rev: None,
+            ops,
+            dry_run: false,
+        };
+        cache.batch(req(None, None, batch)).unwrap();
+    };
+    // The first writes make the directories: `_comments`, `.rdm/tmp` and `.rdm/intent`.
+    batch(&mut cache, ["one", "two"]);
+    cache.comment(req(None, None, comment_on(3, "three"))).unwrap();
+    counting.reset();
+    cache.comment(req(None, None, comment_on(3, "four"))).unwrap();
+    let made = |c: &CountingFs| {
+        c.snapshot()
+            .rows()
+            .into_iter()
+            .find_map(|(n, m)| (n == "create_dir_all").then_some(m.calls))
+            .unwrap()
+    };
+    assert_eq!(made(&counting), 0, "a write makes the directories it knows");
+
+    for dir in ["_comments", ".rdm/tmp", ".rdm/intent"] {
+        std::fs::remove_dir_all(disk.root.join(dir)).unwrap_or_else(|e| panic!("{dir}: {e}"));
+    }
+    batch(&mut cache, ["five", "six"]);
+    assert_eq!(
+        std::fs::read_dir(disk.root.join("_comments")).unwrap().count(),
+        2,
+        "both comments of the batch are files, and only they"
+    );
+}
