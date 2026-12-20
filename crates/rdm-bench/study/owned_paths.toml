@@ -241,6 +241,14 @@ globs = [
     # Coordinator ruling 2026-12-20: `VisitKind::Shift` for the cache tables' sorted-insert memmove,
     # so the op-cost rows split engine_write's growth from derived_views'.
     "crates/rdm-schema/src/visits.rs",
+    # Coordinator ruling 2026-12-20, after verification and the step 5 probe: the journal's
+    # append cost and logical names, the cache's off-lock rebuild and its visit sites, the old
+    # test name in tests/cache.rs, the bench's read ceiling for the reread read set, and
+    # seams.py's multi-line span sites.
+    "crates/rdm-engine/src/journal.rs",
+    "crates/rdm-engine/tests/cache.rs",
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/study/seams.py",
     "__reports__/rdm_write_path/leaves/engine_write/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]
