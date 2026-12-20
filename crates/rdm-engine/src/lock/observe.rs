@@ -16,6 +16,11 @@ pub(crate) enum Event {
     BuildDropped,
     /// A reader found another process rebuilding.
     BuildBusy,
+    /// A write found the change journal unable to say what changed and caught up with the lock
+    /// released (R2).
+    JournalFallback,
+    /// A write's catch-up met a second overrun and the write was refused with `Locked`.
+    JournalRetry,
 }
 
 #[cfg(not(feature = "lock-trace"))]
@@ -58,7 +63,7 @@ mod on {
             hold_max_ns: AtomicU64::new(0),
         }
     }; 4];
-    static EVENTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static EVENTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
     fn ns(d: Duration) -> u64 {
         u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
@@ -126,6 +131,8 @@ mod on {
         pub builds_swapped: u64,
         pub builds_dropped: u64,
         pub builds_busy: u64,
+        pub journal_fallbacks: u64,
+        pub journal_retries: u64,
     }
 
     /// Starts the counts again from zero: a run reports its own window, not the process's life.
@@ -159,6 +166,8 @@ mod on {
             builds_swapped: get(Event::BuildSwapped),
             builds_dropped: get(Event::BuildDropped),
             builds_busy: get(Event::BuildBusy),
+            journal_fallbacks: get(Event::JournalFallback),
+            journal_retries: get(Event::JournalRetry),
         }
     }
 }

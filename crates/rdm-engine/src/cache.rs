@@ -159,6 +159,9 @@ pub(crate) struct Entries {
     verify_pending: bool,
     /// What the OS reports changed; `None` until armed.
     watch: Option<Watch>,
+    /// The files the watcher reported to a write ([`Entries::poll_gap`]) that no read has taken
+    /// yet: the next read rereads them.
+    reported: BTreeSet<(RecordKind, String)>,
 }
 
 /// The file names of a directory, sorted, as the file system lists them: a missing directory has
@@ -548,37 +551,46 @@ impl Entries {
         fs: &dyn Fs,
         root: &Path,
     ) -> Result<(), StoreError> {
-        let moved = self.git.as_mut().is_some_and(GitStamp::moved);
-        // `watch` is an `Option` (it is `None` until armed) and the lints deny
-        // `expect` and `unreachable!`, so the unarmed case runs the node check.
-        let Some(watch) = self.watch.as_mut() else {
-            self.verify_pending |= moved;
-            return self.revalidate_nodes(fs, root);
-        };
-        let polled = watch.poll(root);
-        let result = if polled.lost {
-            self.verify_pending |= moved;
-            self.revalidate_nodes(fs, root)
+        let gap = self.poll_gap(root);
+        let names = std::mem::take(&mut self.reported);
+        let result = if names.is_empty() {
+            Ok(())
         } else {
-            let reread = if polled.names.is_empty() {
-                Ok(())
-            } else {
-                self.reread(fs, root, &polled.names)
-            };
-            reread.and_then(|()| {
-                if moved {
-                    self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
-                } else {
-                    Ok(())
-                }
-            })
+            self.reread(fs, root, &names)
         };
+        let result = result.and_then(|()| {
+            if gap {
+                self.revalidate_nodes(fs, root)
+            } else {
+                Ok(())
+            }
+        });
         if result.is_err()
             && let Some(watch) = self.watch.as_mut()
         {
             watch.unsettled();
         }
         result
+    }
+
+    /// Reads what the watcher and the git stamp say, for a write that cannot name the files that
+    /// changed from them: whether the node check is due (the watcher lost events, is not armed, or
+    /// the git stamp moved; a move together with a loss also sets `verify_pending`, so the check
+    /// verifies the history in full). The files the watcher did report are kept for the next read. The gap is cleared here, so the caller that sees `true` runs
+    /// [`Entries::revalidate_nodes`] itself.
+    ///
+    /// A watcher that is not armed says "gap" for ever, so a caller that has just run the node
+    /// check cannot take a gap for news.
+    pub(crate) fn poll_gap(&mut self, root: &Path) -> bool {
+        let moved = self.git.as_mut().is_some_and(GitStamp::moved);
+        let Some(watch) = self.watch.as_mut() else {
+            self.verify_pending |= moved;
+            return true;
+        };
+        let polled = watch.poll(root);
+        self.verify_pending |= moved && polled.lost;
+        self.reported.extend(polled.names);
+        polled.lost || moved
     }
 
     fn walk(&mut self, fs: &dyn Fs, root: &Path, checks: [Check; 3]) -> Result<(), StoreError> {

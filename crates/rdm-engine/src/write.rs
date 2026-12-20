@@ -35,7 +35,8 @@ use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev::{self, Revisions};
-use crate::store::{OpRef, Store, io_error};
+use crate::journal::Since;
+use crate::store::{Baseline, OpRef, Store, dir_stats, io_error};
 use std::sync::Arc;
 
 fn request_fault(rule: Rule, detail: impl Into<String>) -> StoreError {
@@ -69,6 +70,25 @@ enum ExistingCreate {
     /// A recovery: the interrupted run may have written the file already. A put or a create whose
     /// destination holds these bytes is skipped, and a create over other bytes stops recovery.
     Resume,
+}
+
+/// Who appends to the journal.
+#[derive(Clone, Copy)]
+enum Appended {
+    /// A recovery, redoing an interrupted write.
+    Recovered,
+    /// A write whose state was validated; `outside` is whether the catch-up found a change the
+    /// journal had not recorded.
+    Written { outside: bool },
+}
+
+/// What [`Store::validate_reads`] found.
+enum Validated {
+    /// The state holds what the write reads: the ids read.
+    Valid(BTreeSet<NodeId>),
+    /// The journal cannot say what changed (`outside: false`), or a change it did not record was
+    /// seen (`outside: true`): the caller catches up with the lock released.
+    Gap { outside: bool },
 }
 
 /// What a recovery did.
@@ -312,10 +332,12 @@ impl Store {
 
     /// Recovery, under the lock (`store.md`, §Intent and recovery): remove the stray temporary
     /// files, redo every intent record oldest first, remove the records.
-    pub(crate) fn recover_locked(&self) -> Result<Recovered, StoreError> {
-        let fs = self.fs();
+    pub(crate) fn recover_locked(&mut self) -> Result<Recovered, StoreError> {
+        let fs_owner = Arc::clone(&self.options.fs);
+        let fs: &dyn Fs = &*fs_owner;
         let tier = self.options.durability;
         let mut report = Recovered::default();
+        let mut stale_checked = false;
         let tmp = layout::tmp_dir(&self.root);
         match fs.list_dir(&tmp) {
             Ok(names) => {
@@ -361,10 +383,26 @@ impl Store {
                     report.undecodable.push(ulid);
                 }
                 Pending::Record { ulid, intent } => {
+                    if !stale_checked {
+                        stale_checked = true;
+                        // The records appended below carry the directories' stats as they are
+                        // now: an outside change the header does not account for would be taken
+                        // for accounted. The journal is dropped first, and everyone catches up.
+                        if self
+                            .journal
+                            .position()
+                            .is_some_and(|h| h.dir_stats != dir_stats(fs, &self.root))
+                        {
+                            self.forget_journal();
+                        }
+                    }
                     for effect in &intent.effects {
                         self.apply_effect(effect, ExistingCreate::Resume)
                             .map_err(|e| name_intent_record(e, &file))?;
                     }
+                    // What was redone is recorded before its intent goes: a crash in between
+                    // leaves the intent, and the next recovery records it again.
+                    self.journal_append(&intent.effects, Appended::Recovered);
                     intent::complete(fs, &self.root, &ulid, tier)
                         .map_err(|e| io_error(&file, &e))?;
                     report.redone.push(ulid);
@@ -443,30 +481,60 @@ impl Store {
                 e
             }
         };
-        // 1. Take the lock. 2. Recover. The guard releases the lock on every return.
-        // A dry run writes nothing, so it takes the plain lock: the migration waits for the first
-        // real write.
-        let _lock = if dry_run {
-            self.lock()?
-        } else {
-            self.lock_migrated()?
+        // 1. Take the lock. 2. Recover. 3. Validate what the write reads against the journal. The
+        // guard releases the lock on every return. A dry run writes nothing, so it takes the plain
+        // lock: the migration waits for the first real write.
+        let mut lock = Some(self.take_writer(dry_run)?);
+        let mut pass: Option<Baseline> = None;
+        let mut outside = false;
+        let mut passes = 0_u8;
+        let (mut read, began) = loop {
+            // The instant the entries this write publishes count as read at (`store.md`, §Cache).
+            let began = std::time::SystemTime::now();
+            self.ignore_scratch()?;
+            let report = self.recover_locked()?;
+            if !report.redone.is_empty() {
+                self.entries.changed_unreported();
+            }
+            if passes == 0 || !report.redone.is_empty() {
+                self.last_recovered = Some(report);
+            }
+            // The tree revision of the whole campaign is exact only against every file: the node
+            // check stays under the lock for a batch that presents one (E5).
+            if expected_tree_rev.is_some() {
+                crate::span!(crate::span::CALL, "run.refresh");
+                self.refresh_for_write()?;
+            }
+            match self.validate_reads(ops, pass.as_ref())? {
+                Validated::Valid(read) => break (read, began),
+                Validated::Gap { outside: o } => {
+                    outside |= o;
+                    if passes == 2 {
+                        crate::lock::observe::event(crate::lock::observe::Event::JournalRetry);
+                        return Err(StoreError::Locked { holder: None });
+                    }
+                    passes += 1;
+                    // R2: record where the journal stands, release the lock, catch up, retake.
+                    // Nothing O(n) runs under the lock.
+                    pass = Some(Baseline {
+                        seq: self.journal.position().map(|p| p.seq),
+                        dirs: dir_stats(&*self.options.fs, &self.root),
+                    });
+                    if let Some(held) = lock.take() {
+                        held.release();
+                    }
+                    crate::lock::observe::event(crate::lock::observe::Event::JournalFallback);
+                    {
+                        crate::span!(crate::span::CALL, "run.catch_up");
+                        self.entries
+                            .revalidate_nodes(&*self.options.fs, &self.root)?;
+                        self.rebuild_if_stale()?;
+                    }
+                    lock = Some(self.take_writer(dry_run)?);
+                }
+            }
         };
-        // The instant the entries this write publishes count as read at (`store.md`, §Cache).
-        let began = std::time::SystemTime::now();
-        self.ignore_scratch()?;
-        let report = self.recover_locked()?;
-        if !report.redone.is_empty() {
-            self.entries.changed_unreported();
-        }
-        self.last_recovered = Some(report);
-        // 3. Revalidate the cache against the files now, after the lock and the recovery, so the
-        // replay and stale checks never see a state older than the lock. A recovery that changed
-        // files is caught here: a file it replaced has another identity, a modification time of
-        // now and so a racy entry.
-        {
-            crate::span!(crate::span::CALL, "run.refresh");
-            self.refresh_for_write()?;
-        }
+        let _lock = lock;
 
         // 3.1 Replay.
         if let Some(op_id) = &header.op_id
@@ -474,11 +542,6 @@ impl Store {
         {
             return Ok(receipt);
         }
-        // 3.2 The files the operations touch are read from the disk, never served from the cache.
-        let mut read = {
-            crate::span!(crate::span::CALL, "run.read_touched");
-            self.read_touched(ops)?
-        };
         // The revision of the whole campaign, when presented.
         if let Some(expected) = expected_tree_rev {
             let current = {
@@ -550,7 +613,7 @@ impl Store {
         let amendment = plan.amendment.as_ref().map(|a| a.id.clone());
         let applied = {
             crate::span!(crate::span::IO, "run.apply_plan");
-            self.apply_plan(&plan)
+            self.apply_plan(&plan, outside)
         };
         if let Err(e) = applied {
             self.rollback(&mut w);
@@ -582,32 +645,49 @@ impl Store {
         })
     }
 
-    /// The nodes a request reads or rewrites: the ones it names, their parents, and a deleted
-    /// node's subtree. The siblings a rebalance renumbers are found by the plan and read then.
-    fn touched(&self, ops: &[Op]) -> BTreeSet<NodeId> {
+    /// The nodes a request reads or rewrites, whose files a write validates (I5): the ones it names,
+    /// a deleted node's subtree, and for each place a node takes or leaves what the structural
+    /// rules read there (`scope_of`): the parent, its children (siblings), its ancestors, the root
+    /// candidates, and the targets of the references the request introduces. The siblings a
+    /// rebalance renumbers are found by the plan and read then.
+    fn read_set(&self, ops: &[Op]) -> BTreeSet<NodeId> {
         let campaign = &self.state.campaign;
         let mut out = BTreeSet::new();
-        let family = |out: &mut BTreeSet<NodeId>, parent: Option<&NodeId>| {
-            out.extend(parent.cloned());
+        let place = |out: &mut BTreeSet<NodeId>, parent: Option<&NodeId>| {
+            let Some(parent) = parent else { return };
+            out.insert(parent.clone());
+            out.extend(campaign.children(parent).iter().cloned());
+            let mut at = campaign.parent(parent);
+            while let Some(a) = at.filter(|a| out.insert((*a).clone())) {
+                at = campaign.parent(a);
+            }
+        };
+        let roots = |out: &mut BTreeSet<NodeId>| {
+            out.extend(campaign.root().cloned());
+            out.extend(campaign.named_roots().cloned());
         };
         for op in ops {
             match op {
                 Op::Replace(r) => {
                     out.insert(r.node.id().clone());
+                    out.extend(reference_targets(&r.node));
                 }
                 Op::Create(c) => {
                     out.insert(c.node.id().clone());
-                    family(&mut out, c.node.parent_id());
+                    out.extend(reference_targets(&c.node));
+                    place(&mut out, c.node.parent_id());
+                    roots(&mut out);
                 }
                 Op::Relocate(r) => {
                     out.insert(r.id.clone());
-                    family(&mut out, campaign.parent(&r.id));
-                    family(&mut out, r.parent_id.as_ref());
+                    place(&mut out, campaign.parent(&r.id));
+                    place(&mut out, r.parent_id.as_ref());
+                    roots(&mut out);
                 }
                 Op::Delete(d) => {
                     out.insert(d.id.clone());
                     out.extend(campaign.subtree(&d.id).cloned());
-                    family(&mut out, campaign.parent(&d.id));
+                    place(&mut out, campaign.parent(&d.id));
                 }
                 Op::Comment(c) => {
                     out.insert(c.node_id.clone());
@@ -617,25 +697,145 @@ impl Store {
         out
     }
 
-    /// Reads the files of [`Store::touched`] from the disk and rebuilds the views if any differs
-    /// from its entry. Repeated until the set is closed, because what a stale entry said about a subtree
-    /// can name files the pass before did not read. Returns the ids read.
-    fn read_touched(&mut self, ops: &[Op]) -> Result<BTreeSet<NodeId>, StoreError> {
+    /// Takes the writer lock for a write: the plain lock for a dry run, which writes nothing, the
+    /// migrating one for a write.
+    fn take_writer(&mut self, dry_run: bool) -> Result<Lock, StoreError> {
+        if dry_run {
+            self.lock()
+        } else {
+            self.lock_migrated()
+        }
+    }
+
+    /// I5: brings the state up to what other writers did and reads the files the write reads from
+    /// the disk, under the lock, without a pass over the campaign. What other processes changed
+    /// comes from the change journal since the position the state holds (`Journal::since`); an
+    /// outside create or delete from the three directory stats against the journal's header; an
+    /// outside edit of a file the write reads from the forced reread of the read set; a git
+    /// operation and a lost watcher from [`Entries::poll_gap`]. When the journal cannot say (a
+    /// [`Gap`](Validated::Gap)) nothing is read here: the caller catches up with the lock released
+    /// (R2). Returns the ids read.
+    fn validate_reads(
+        &mut self,
+        ops: &[Op],
+        pass: Option<&Baseline>,
+    ) -> Result<Validated, StoreError> {
+        crate::span!(crate::span::IO, "run.validate_reads");
+        let journal_gap = Validated::Gap { outside: false };
+        let outside_gap = Validated::Gap { outside: true };
+        let head = self.journal.position();
+        let Some(base) = pass.copied().or(self.baseline) else {
+            return Ok(journal_gap);
+        };
+        if self.journal_poisoned {
+            return Ok(journal_gap);
+        }
+        let (since, expected) = match (base.seq, head) {
+            // After a catch-up with nobody writing meanwhile, the directories must stand as they
+            // did when it began; the header's stats are those of the last write, which an outside
+            // change the catch-up found has left behind.
+            (Some(seq), Some(head)) if pass.is_some() && head.seq == seq => {
+                (Some((seq, head.seq)), base.dirs)
+            }
+            (Some(seq), Some(head)) => (Some((seq, head.seq)), head.dir_stats),
+            (None, None) => (None, base.dirs),
+            _ => {
+                return Ok(journal_gap);
+            }
+        };
+        // A watcher that is not armed is a gap for ever, so after the catch-up a gap is not news:
+        // what the write reads is reread below, and a create or a delete moves a directory stat.
+        if self.entries.poll_gap(&self.root) && pass.is_none() {
+            return Ok(outside_gap);
+        }
+        let dirs = dir_stats(&*self.options.fs, &self.root);
+        if dirs != expected {
+            return Ok(outside_gap);
+        }
+        if let Some((seq, head_seq)) = since {
+            match self.journal.since(seq) {
+                Since::Gap => {
+                    return Ok(journal_gap);
+                }
+                Since::Changes(files) if !files.is_empty() => {
+                    let files: BTreeSet<_> = files.into_iter().collect();
+                    self.entries.reread(&*self.options.fs, &self.root, &files)?;
+                    self.rebuild_if_stale()?;
+                }
+                Since::Changes(_) => {}
+            }
+            self.baseline = Some(Baseline {
+                seq: Some(head_seq),
+                dirs,
+            });
+        } else {
+            self.baseline = Some(Baseline { seq: None, dirs });
+        }
+        // The files the write reads come from the disk, never from a signature, until the set is
+        // closed: what a stale entry said about a subtree can name files the pass before did not
+        // read.
         let mut read = BTreeSet::new();
         loop {
-            let wanted: BTreeSet<NodeId> = self.touched(ops).difference(&read).cloned().collect();
+            let wanted: BTreeSet<NodeId> = self.read_set(ops).difference(&read).cloned().collect();
             if wanted.is_empty() {
                 break;
             }
             self.entries
                 .reread_nodes(&*self.options.fs, &self.root, &wanted)?;
             read.extend(wanted);
-            if self.entries.is_stale() {
-                let slug = self.state.campaign.slug().clone();
-                self.state = self.entries.build(&slug)?;
+            self.rebuild_if_stale()?;
+        }
+        Ok(Validated::Valid(read))
+    }
+
+    /// Records the files a write changed in the journal, then the stats of the three record
+    /// directories: after the effects, before the intent record goes (a crash between the two
+    /// leaves an intent that recovery redoes and records again). A journal that cannot be
+    /// appended to never fails the write: the held position is dropped, so the next write catches
+    /// up, and a journal that could not be made to say so poisons every position until an append
+    /// works.
+    fn journal_append(&mut self, effects: &[IntentEffect], by: Appended) {
+        let fs = Arc::clone(&self.options.fs);
+        let files: Vec<(&str, Option<crate::fs::FileStat>)> = effects
+            .iter()
+            .map(|e| {
+                let stat = fs.stat(&layout::record_path(&self.root, e.path())).ok();
+                (e.path(), stat)
+            })
+            .collect();
+        if matches!(by, Appended::Written { outside: true }) {
+            // An outside change was caught up with that the journal never recorded: the header's
+            // stats this append is about to write would hide it from every other process.
+            self.forget_journal();
+        }
+        wait_out_tick(&*fs, &self.root);
+        let dirs = dir_stats(&*fs, &self.root);
+        match self.journal.append(&files, dirs) {
+            Ok(()) => {
+                self.journal_poisoned = false;
+                // A write made on a state that is exact holds its own records; a recovery's
+                // records are read back by the next validation.
+                if matches!(by, Appended::Written { .. }) {
+                    self.baseline = self.journal.position().map(|p| Baseline {
+                        seq: Some(p.seq),
+                        dirs: p.dir_stats,
+                    });
+                }
+            }
+            Err(e) => {
+                self.journal_poisoned |= e
+                    .get_ref()
+                    .is_some_and(|inner| inner.is::<crate::journal::JournalPoisoned>());
+                self.baseline = None;
             }
         }
-        Ok(read)
+    }
+
+    /// An outside change the journal did not record was found: the journal is deleted, so that
+    /// every other process, whose directory stats may by now agree with the header of a later
+    /// write, takes one catch-up rather than miss it.
+    fn forget_journal(&self) {
+        let _ = std::fs::remove_file(layout::journal_path(&self.root));
     }
 
     /// 3.1: the first outcome of a known `op_id`, with nothing written. The result is rebuilt from
@@ -1073,11 +1273,10 @@ impl Store {
 
     /// Step 5: publish the intent first when two or more files change, then every effect in
     /// order, then remove the intent.
-    fn apply_plan(&mut self, plan: &Plan) -> Result<(), StoreError> {
+    fn apply_plan(&mut self, plan: &Plan, outside: bool) -> Result<(), StoreError> {
         let tier = self.options.durability;
         let multi = plan.effects.len() >= 2;
         let intent_ulid = if multi { Some(self.ulid()) } else { None };
-        let fs = self.fs();
         if let Some(ulid) = &intent_ulid {
             crate::span!(crate::span::IO, "apply_plan.intent");
             intent::begin(
@@ -1091,16 +1290,47 @@ impl Store {
         }
         {
             crate::span!(crate::span::IO, "apply_plan.publish");
-            for effect in &plan.effects {
-                self.apply_effect(effect, ExistingCreate::Collision)?;
+            for (done, effect) in plan.effects.iter().enumerate() {
+                if let Err(e) = self.apply_effect(effect, ExistingCreate::Collision) {
+                    if matches!(e, StoreError::Invalid { .. }) {
+                        self.take_back(&plan.effects[..done], intent_ulid.as_deref(), outside);
+                    }
+                    return Err(e);
+                }
             }
         }
+        self.journal_append(&plan.effects, Appended::Written { outside });
         if let Some(ulid) = &intent_ulid {
             crate::span!(crate::span::IO, "apply_plan.intent");
-            intent::complete(fs, &self.root, ulid, tier)
+            intent::complete(self.fs(), &self.root, ulid, tier)
                 .map_err(|e| io_error(&layout::intent_record_name(ulid), &e))?;
         }
         Ok(())
+    }
+
+    /// A create collided with a file another writer made after the lock was taken: the refusal
+    /// leaves no file behind. The creates come first in a plan and nothing else was written, so
+    /// the `done` effects are all creates this write made: they are deleted, recorded in the
+    /// journal (the directories' stats moved) and the intent record goes, so that a recovery does
+    /// not redo a refused write. A failure to take back leaves the intent for the recovery.
+    fn take_back(&mut self, done: &[IntentEffect], intent_ulid: Option<&str>, outside: bool) {
+        let tier = self.options.durability;
+        if !done
+            .iter()
+            .all(|e| matches!(e, IntentEffect::Create { .. }))
+        {
+            return;
+        }
+        for effect in done {
+            let dest = layout::record_path(&self.root, effect.path());
+            if publish::del(self.fs(), &dest, tier).is_err() {
+                return;
+            }
+        }
+        self.journal_append(done, Appended::Written { outside });
+        if let Some(ulid) = intent_ulid {
+            let _ = intent::complete(self.fs(), &self.root, ulid, tier);
+        }
     }
 
     /// Step 6: the cache is updated from what was written, never before it is on disk. The
@@ -1869,38 +2099,40 @@ fn single<R>(
 
 /// A write that sets a link to a node checks the node exists (`dangling_id`); only references
 /// the write introduces are checked.
+/// The nodes a node's references and its steps' references name.
+fn reference_targets(n: &Node) -> BTreeSet<NodeId> {
+    let v = json_value(n);
+    let mut out = BTreeSet::new();
+    let mut take = |refs: Option<&Value>| {
+        for r in refs.and_then(Value::as_array).into_iter().flatten() {
+            if let Some(id) = r
+                .get("node_id")
+                .and_then(Value::as_str)
+                .and_then(|s| NodeId::parse(s).ok())
+            {
+                out.insert(id);
+            }
+        }
+    };
+    take(v.get("references"));
+    for s in v
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        take(s.get("references"));
+    }
+    out
+}
+
 fn introduced_references_exist(
     campaign: &Campaign,
     before: Option<&Node>,
     after: &Node,
 ) -> Result<(), StoreError> {
-    let targets = |n: &Node| -> BTreeSet<NodeId> {
-        let v = json_value(n);
-        let mut out = BTreeSet::new();
-        let mut take = |refs: Option<&Value>| {
-            for r in refs.and_then(Value::as_array).into_iter().flatten() {
-                if let Some(id) = r
-                    .get("node_id")
-                    .and_then(Value::as_str)
-                    .and_then(|s| NodeId::parse(s).ok())
-                {
-                    out.insert(id);
-                }
-            }
-        };
-        take(v.get("references"));
-        for s in v
-            .get("steps")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            take(s.get("references"));
-        }
-        out
-    };
-    let old = before.map(targets).unwrap_or_default();
-    for t in targets(after) {
+    let old = before.map(reference_targets).unwrap_or_default();
+    for t in reference_targets(after) {
         if !old.contains(&t) && campaign.get(&t).is_none() {
             return Err(node_fault(
                 after.id(),
@@ -1947,6 +2179,29 @@ fn added_defect(campaign: &Campaign, root_before: bool) -> Option<&Diagnostic> {
 #[must_use]
 pub fn scoped_defect(campaign: &Campaign, root_before: bool) -> Option<(String, Rule)> {
     added_defect(campaign, root_before).map(|d| (d.file.clone(), d.rule))
+}
+
+/// NTFS stamps a directory with a 1 ms tick: a create that follows another inside it leaves the
+/// stat unchanged. Before the stats the journal records are taken, a write on Windows waits until
+/// the directories' modification times are more than 2 ms old, so no later change can share their
+/// tick (option B of the journal's probe). Other file systems stamp finely and wait for nothing.
+fn wait_out_tick(fs: &dyn Fs, root: &std::path::Path) {
+    if !cfg!(windows) {
+        return;
+    }
+    crate::span!(crate::span::IO, "run.tick_wait");
+    let tick = std::time::Duration::from_millis(2);
+    for _ in 0..8 {
+        let young = dir_stats(fs, root).iter().flatten().any(|d| {
+            SystemTime::now()
+                .duration_since(d.mtime)
+                .is_ok_and(|age| age < tick)
+        });
+        if !young {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// The structure of a change, handed to the revisions with the before-images the batch kept: the

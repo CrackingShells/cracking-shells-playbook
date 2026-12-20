@@ -7,3 +7,4 @@
 cc b2d3dba9f5b458df64a1e96d513eff79e88db7fc7b3f670ab48d6dd5fa8a6d5a # shrinks to prefix = [Delete { id: 42 }], good = [Create { dir: 0, link: None }, Delete { id: 150 }, Create { dir: 35, link: None }], fail = (26, 233, 10)
 cc 7a6d3805b4d75535eaa7ac968e45dd6db1fdf7b5cfb9ec4e93993f653a6375ea # shrinks to prefix = [Delete { id: 1 }], good = [Link { leaf: 0, target: 0, in_step: false }, Link { leaf: 0, target: 0, in_step: false }], fail = (0, 0, 0)
 cc 36ac8d50ebe16fb7d5f86544feba7e4d3265dd3191d6d403f27fb12fac55bf83 # shrinks to steps = [Move { id: 1, dir: 35 }]
+cc b3032717ec1a7efaacb27aee6d5c7f17ec7f6d54684d059ab8be5e70cf6f0563 # shrinks to prefix = [Outside(SecondRoot)], good = [Create { dir: 0, link: None }], fail = (0, 0, 0)

@@ -17,7 +17,8 @@ use rdm_schema::stored::{Amendment, ChangeOp, Comment, Node};
 use rdm_schema::visits::{VisitKind, visit};
 
 use crate::cache::Entries;
-use crate::fs::{Durability, Fs, RealFs};
+use crate::fs::{Durability, FileStat, Fs, RealFs};
+use crate::journal::Journal;
 use crate::ids::{IdRng, OsRng, UlidMint};
 use crate::layout::RecordKind;
 use crate::rev::Revisions;
@@ -203,6 +204,33 @@ pub struct Store {
     pub(crate) publish_form_seen: bool,
     /// The pages of the snapshot this handle replaced lately.
     pub(crate) pool: crate::snapshot::Pool,
+    /// The change journal of the campaign (`.rdm/journal`), derived data a write appends to.
+    pub(crate) journal: Journal,
+    /// What the state is known to hold, in the journal's terms; `None` when that is not known.
+    pub(crate) baseline: Option<Baseline>,
+    /// An append failed and the journal could be neither deleted nor made unreadable: it may say
+    /// "nothing changed" for a write it missed, so every position is a gap until an append works.
+    pub(crate) journal_poisoned: bool,
+}
+
+/// A point of the change journal the state of a store holds everything up to: the sequence number
+/// of the last write whose files were read (`None`: there was no journal), and the stats of the
+/// three record directories at that time, in the order node, comment, amendment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Baseline {
+    pub(crate) seq: Option<u64>,
+    pub(crate) dirs: [Option<FileStat>; 3],
+}
+
+/// The stats of the three record directories, in the order node, comment, amendment; `None` for
+/// one that is not there.
+pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
+    [
+        RecordKind::Node,
+        RecordKind::Comment,
+        RecordKind::Amendment,
+    ]
+    .map(|kind| fs.stat(&kind.dir_path(root)).ok())
 }
 
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
@@ -224,6 +252,13 @@ impl Store {
         // A root that is not a directory is refused here: reading it as an empty campaign would
         // let the first write create the whole path, and a typo would leave a stray tree.
         options.fs.list_dir(&root).map_err(|e| io_error(".", &e))?;
+        let journal = Journal::open(&root);
+        // The journal's position and the directories' stats are taken before the first walk, so a
+        // write between them and the walk is seen again by the first write and never missed.
+        let baseline = Baseline {
+            seq: journal.position().map(|p| p.seq),
+            dirs: dir_stats(&*options.fs, &root),
+        };
         let mut entries = Entries::default();
         // The git stamp is taken before the first walk, so an operation between the walk and the
         // first read is seen.
@@ -240,6 +275,9 @@ impl Store {
             last_recovered: None,
             publish_form_seen: false,
             pool: crate::snapshot::Pool::default(),
+            journal,
+            baseline: Some(baseline),
+            journal_poisoned: false,
         })
     }
 
@@ -278,7 +316,7 @@ impl Store {
         self.rebuild_if_stale()
     }
 
-    fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
         if self.entries.is_stale() {
             let slug = self.state.campaign.slug().clone();
             self.state = self.entries.build(&slug)?;
