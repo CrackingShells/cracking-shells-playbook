@@ -14,6 +14,7 @@
 - ⬜ [static] The byte offsets of every LAYOUT 4 section were the first deliverable, checked by a verifier against R01 §4.7 and recorded in the deviation log
 - ⬜ [run] A round-trip guard passes for every section, including an `order` key longer than 24 bytes (the padded-field truncation, a latent defect today) and an amendment naming only deleted nodes
 - ⬜ [run] `a_steady_stream_of_writes_does_not_grow_the_snapshot_without_bound` passes with alternating writer processes added (finding 12), and went red against today's per-process page pool
+- ⬜ [static] The 48 B stat codec, the kind byte and the checked cursor have one home (`fs.rs` or `layout.rs`), used by both the snapshot and `journal.rs`; the journal's copies (about 45 lines, change_journal deviation 4) are deleted (added 2026-12-20)
 **References**: [R01 §4.7](../../../../../../../../../../../__reports__/rdm_write_path/01-design_write_path_v0.md) — the LAYOUT 4 sections and finding 12; [store.md §Snapshot](../../../../../../../../../../../__design__/rdm/store.md); `crates/rdm-engine/src/snapshot/{format,publish,txn,live}.rs`
 
 ## Step 1: Layout design note

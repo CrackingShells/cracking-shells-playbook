@@ -24,6 +24,8 @@ pub mod ids;
 pub mod intent;
 pub mod journal;
 pub(crate) mod layout;
+/// The kind of a record file, as the change journal reports it to other crates.
+pub use layout::RecordKind;
 pub mod lock;
 pub mod order;
 pub(crate) mod publish;
