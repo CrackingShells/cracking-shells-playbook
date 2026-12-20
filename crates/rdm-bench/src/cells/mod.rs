@@ -141,6 +141,7 @@ pub fn is_pure(def: &PathDef) -> bool {
         nodes: 1,
         comments: 0,
         amendments: 0,
+        reads: 0,
     });
     calls.write_new + calls.rename + calls.hard_link + calls.remove_file == 0
         && !def.writer
@@ -215,6 +216,9 @@ pub struct Shape {
     pub comments: u64,
     /// Amendment files.
     pub amendments: u64,
+    /// The existing node files the first write of a write cell rereads and validates (its read
+    /// set, `Store::read_set`); 0 for a cell that is no write.
+    pub reads: u64,
 }
 
 impl Shape {
@@ -1106,15 +1110,16 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> 
         .join("; ")
 }
 
-/// A write holds the path's own reads to the full path's counts as a ceiling, not as an equality:
-/// under another read path the stats, listings and reads it makes are the path's to decide, but
-/// not to make more of than the full path does, so a notified write that fell back to a sweep still
-/// fails. The effect calls, the writes and the syncs stay held to the signature.
+/// A write holds the path's stats and listings to the full path's counts as a ceiling, not as an
+/// equality: under another read path they are the path's to decide, but not to make more of than
+/// the full path does, so a notified write that fell back to a sweep still fails. Its `read` calls
+/// are exact: a write rereads the files of its read set and no others (`Shape::reads`), so one
+/// that reads one file more or fewer than that fails. The effect calls, the writes and the syncs
+/// stay held to the signature.
 fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
     for (want, made) in [
         (&mut expected.stat, got.stat),
         (&mut expected.list_dir, got.list_dir),
-        (&mut expected.read, got.read),
     ] {
         if made.calls <= want.calls {
             *want = made;
@@ -1345,6 +1350,33 @@ mod tests {
 
     fn secs(s: f64) -> Duration {
         Duration::from_secs_f64(s)
+    }
+
+    /// What a write holds itself to: `signature_diff` of the signature after `ceiling_for_reads`.
+    fn write_diff(expected: Calls, got: Calls) -> String {
+        let (mut expected, got) = (expected.counts(), got.counts());
+        ceiling_for_reads(&mut expected, &got);
+        signature_diff(&expected, &got, 1)
+    }
+
+    #[test]
+    fn a_write_that_rereads_one_file_more_or_fewer_than_its_read_set_fails_the_signature() {
+        let set = Calls {
+            read: 8,
+            stat: 20,
+            list_dir: 5,
+            write_new: 2,
+            ..Calls::NONE
+        };
+        assert_eq!(write_diff(set, set), "", "the read set exactly");
+        let more = Calls { read: 9, ..set };
+        assert_eq!(write_diff(set, more), "read: 8, 9", "one file more");
+        let fewer = Calls { read: 7, ..set };
+        assert_eq!(write_diff(set, fewer), "read: 8, 7", "one file fewer");
+        let sweep = Calls { stat: 21, ..set };
+        assert_eq!(write_diff(set, sweep), "stat: 20, 21", "a stat above the ceiling");
+        let notified = Calls { stat: 3, list_dir: 1, ..set };
+        assert_eq!(write_diff(set, notified), "", "fewer stats and listings are the path's");
     }
 
     #[test]

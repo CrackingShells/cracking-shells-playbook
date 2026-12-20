@@ -140,6 +140,7 @@ pub(super) fn shape_of(dir: &Path) -> io::Result<Shape> {
         nodes: count(nodes)?,
         comments: count(comments)?,
         amendments: count(amendments)?,
+        reads: 0,
     })
 }
 
