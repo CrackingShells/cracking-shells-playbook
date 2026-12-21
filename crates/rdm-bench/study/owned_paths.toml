@@ -307,6 +307,14 @@ globs = [
     "crates/rdm-bench/study/planted.json",
     "crates/rdm-bench/study/budget.py",
     "crates/rdm-bench/src/matrix.rs",
+    # Coordinator ruling 2026-12-22, after round 2: the clock cells' rows in the CI grid, the
+    # concurrency dictionary, the simulator's planted costs and the budget's test follow the two
+    # cells; `snapshot/publish.rs` reads the reverse index through `Campaign::refs`.
+    "crates/rdm-bench/study/grids/write_path_ci.csv",
+    "crates/rdm-bench/study/data/dictionary.concurrency.json",
+    "crates/rdm-bench/analysis/rdm_analysis/simulate.py",
+    "crates/rdm-bench/study/test_budget.py",
+    "crates/rdm-engine/src/snapshot/publish.rs",
     "__reports__/rdm_write_path/leaves/derived_views/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs", "crates/rdm-bench/study/dictionary.json"]
