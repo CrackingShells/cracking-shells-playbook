@@ -2436,7 +2436,9 @@ fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
 
 /// A writer that ends without a word (killed, its pipe broken, or gone while it opened) cannot say
 /// what it changed: the copy is brought back from the master itself, said in the failed run's
-/// reason, and the cells after it run on a copy that is the master's. A writer that panics says so
+/// reason (with how many paths, which may be none: the writer ends after its first write, accepted
+/// or refused, so that the test does not depend on winning a write on a loaded host), and the cells
+/// after it run on a copy that is the master's. A writer that panics says so
 /// itself, and what it changed, and needs no resync. One run of the same matrix for each way a
 /// writer can end (`RDM_BENCH_FAULT_WRITER=1:die`, `1:panic`, `1:eof`, debug builds).
 #[cfg(debug_assertions)]
@@ -2479,8 +2481,10 @@ fn a_writer_that_ends_mid_window_or_in_opening_gives_the_copy_back_and_the_matri
                     .nth(1)
                     .and_then(|n| n.trim().parse::<u32>().ok());
                 if resynced {
+                    // Zero paths is an answer: the writer ends after its first write whatever the
+                    // engine said, and a loaded host may have refused it (nothing changed).
                     assert!(
-                        paths.is_some_and(|n| n >= 1),
+                        paths.is_some(),
                         "{fault}: the copy was given back from the master, and the reason says how much: {row:?}"
                     );
                 } else {
@@ -3563,8 +3567,11 @@ fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcom
                 "refused" => {
                     // Took the lock (a hold), or never did (no hold): never one without the other.
                     assert_eq!(n("takes") == 0, n("hold_ns") == 0, "{r:?}");
-                    // The first take and the two retakes of the catch-up, and no more.
-                    assert!(n("takes") <= 3, "{r:?}");
+                    // The first take and the retake after each catch-up, and no more.
+                    assert!(
+                        n("takes") <= u64::from(rdm_engine::write::MAX_CATCH_UPS) + 1,
+                        "{r:?}"
+                    );
                 }
                 other => panic!("an unexpected outcome {other}: {r:?}"),
             }
