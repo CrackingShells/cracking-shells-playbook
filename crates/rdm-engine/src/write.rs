@@ -1614,7 +1614,11 @@ impl Store {
         }
         // The ops ran on the campaign already: `w.before` is what the nodes were. The records
         // passed `check_node` when the ops were staged, so this cannot fail.
-        let _ = self.state.apply(changes, Some(&w.before));
+        let applied = self.state.apply(changes, Some(&w.before));
+        debug_assert!(
+            applied.is_ok(),
+            "the records of a commit passed check_node when the ops were staged, so State::apply cannot refuse them: {applied:?}"
+        );
         entries.settle(in_step);
     }
 

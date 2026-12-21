@@ -614,7 +614,7 @@ impl Entries {
     /// failing it.
     ///
     /// Answers the files it read again, for the caller that brings the derived views up to them
-    /// ([`Entries::node_entry`]).
+    /// (`Store::apply_pending`).
     pub(crate) fn reread_reported(
         &mut self,
         fs: &dyn Fs,
@@ -1391,6 +1391,6 @@ mod sites {
         assert!(t.take("a-first"));
         assert!(!t.take("absent"));
         let seen = visits_taken();
-        assert_eq!((seen.state, seen.shift), (0, 0));
+        assert_eq!(seen.state, 0);
     }
 }

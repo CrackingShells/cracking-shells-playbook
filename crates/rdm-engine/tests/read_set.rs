@@ -704,7 +704,6 @@ fn visits_under_the_lock(write: impl FnOnce()) -> u64 {
     let seen = Rc::clone(&held);
     hold_probe(Some(Box::new(move |edge| match edge {
         HoldEdge::Taken => drop(rdm_schema::visits::take()),
-        // The memmoves of the sorted tables (`shift`) are `derived_views`'.
         HoldEdge::Released => {
             let v = rdm_schema::visits::take();
             seen.set(v.campaign + v.state);

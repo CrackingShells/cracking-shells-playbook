@@ -18,9 +18,6 @@ pub enum VisitKind {
     Campaign,
     /// An element of an engine loop over a map of its `State`.
     State,
-    /// An element moved by an insert into or a remove from a sorted `Vec` (a memmove): the cost
-    /// of the tables, apart from the walks, which are what an operation reads.
-    Shift,
 }
 
 /// The elements walked since the last [`take`], by kind.
@@ -28,20 +25,19 @@ pub enum VisitKind {
 pub struct Visits {
     pub campaign: u64,
     pub state: u64,
-    pub shift: u64,
 }
 
 impl Visits {
     /// Every kind added together.
     #[must_use]
     pub fn total(&self) -> u64 {
-        self.campaign + self.state + self.shift
+        self.campaign + self.state
     }
 }
 
 #[cfg(feature = "test-support")]
 thread_local! {
-    static COUNTS: std::cell::Cell<Visits> = const { std::cell::Cell::new(Visits { campaign: 0, state: 0, shift: 0 }) };
+    static COUNTS: std::cell::Cell<Visits> = const { std::cell::Cell::new(Visits { campaign: 0, state: 0 }) };
 }
 
 /// Counts one element walked, on this thread.
@@ -50,8 +46,7 @@ pub fn visit(kind: VisitKind) {
     visit_n(kind, 1);
 }
 
-/// Counts `n` elements walked or shifted at once, on this thread: the memmove of a sorted `Vec`
-/// insert, a clone of a whole map, a scan that is one call and many elements.
+/// Counts `n` elements walked at once, on this thread: a clone of a whole map, a scan that is one call and many elements.
 #[cfg(feature = "test-support")]
 pub fn visit_n(kind: VisitKind, n: usize) {
     let n = u64::try_from(n).unwrap_or(u64::MAX);
@@ -60,7 +55,6 @@ pub fn visit_n(kind: VisitKind, n: usize) {
         match kind {
             VisitKind::Campaign => now.campaign += n,
             VisitKind::State => now.state += n,
-            VisitKind::Shift => now.shift += n,
         }
         counts.set(now);
     });
@@ -94,8 +88,7 @@ mod tests {
             take(),
             Visits {
                 campaign: 2,
-                state: 1,
-                shift: 0
+                state: 1
             }
         );
         assert_eq!(take(), Visits::default(), "take clears the counts");
@@ -111,8 +104,7 @@ mod tests {
             take(),
             Visits {
                 campaign: 0,
-                state: 41,
-                shift: 0
+                state: 41
             }
         );
     }

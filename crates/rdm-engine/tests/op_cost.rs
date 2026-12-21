@@ -147,32 +147,6 @@ const EXPECTED_OPS: [(&str, Row); 20] = [
     ("write after another writer's write, counted whole", Green),
 ];
 
-/// The memmoves of the sorted tables of the cache (`VisitKind::Shift`), which the sorted `Vec`s of
-/// `cache.rs` pay on an insert or a remove at the front and which `derived_views` removes. Strict
-/// in both directions like [`EXPECTED_OPS`]; a Table that shifts rows fails it.
-const EXPECTED_SHIFT: [(&str, Row); 20] = [
-    ("replace", Green),
-    ("create", Green),
-    ("rename", Green),
-    ("move", Green),
-    ("comment", Green),
-    ("delete a leaf", Green),
-    ("batch of 10", Green),
-    ("refused create", Green),
-    ("dry run", Green),
-    ("read after an outside change", Green),
-    ("create in a wide directory", Green),
-    ("move into a wide directory", Green),
-    ("create at the bottom of a deep chain", Green),
-    ("move a directory to the bottom of a deep chain", Green),
-    ("write after another writer's one-record write", Green),
-    ("write after a journal overrun", Green),
-    ("write after an outside create", Green),
-    ("write after a watcher loss", Green),
-    ("write after a git move", Green),
-    ("write after another writer's write, counted whole", Green),
-];
-
 /// The words of growth that are allocations, which `snapshot::format::read_diagnostics` makes grow
 /// on every write: the snapshot a write publishes decodes the diagnostics of the whole campaign
 /// (one in eight pad leaves carries a warning, and each costs four allocations). `snapshot_layout4`
@@ -348,9 +322,6 @@ impl Cost {
         let (a, b) = (self.visits, large.visits);
         if (a.campaign, a.state) != (b.campaign, b.state) {
             grew.push("visits");
-        }
-        if a.shift != b.shift {
-            grew.push("shift");
         }
         let (a, b) = (self.allocated, large.allocated);
         if a.count.abs_diff(b.count) > ALLOCATION_SLACK {
@@ -886,7 +857,6 @@ fn op_cost_does_not_grow_with_the_campaign() {
     let measured = costs();
     let mut report = String::from("op | site | small | large | grows in\n");
     let mut wrong = Vec::new();
-    let mut expected_red = Vec::new();
     let mut alloc_red = Vec::new();
     for ((label, expected), pairs) in EXPECTED_OPS.iter().zip(&measured) {
         for ((site, _), (small, large)) in SITES.iter().zip(pairs) {
@@ -910,7 +880,7 @@ fn op_cost_does_not_grow_with_the_campaign() {
         let main: Vec<&str> = words
             .iter()
             .copied()
-            .filter(|w| *w != "shift" && !ALLOCATION_WORDS.contains(w))
+            .filter(|w| !ALLOCATION_WORDS.contains(w))
             .collect();
         let allocs: Vec<&str> = words
             .iter()
@@ -927,24 +897,10 @@ fn op_cost_does_not_grow_with_the_campaign() {
             alloc_red.push(*label);
         }
         wrong.extend(verdict(label, *expected, &main));
-        let shifts: &[&str] = if words.contains(&"shift") {
-            &["shift"]
-        } else {
-            &[]
-        };
-        let (_, expected_shift) = EXPECTED_SHIFT
-            .iter()
-            .find(|(l, _)| l == label)
-            .expect("every op has a shift row");
-        wrong.extend(verdict(label, *expected_shift, shifts).map(|w| format!("{w} (memmoves)")));
-        if *expected_shift == Red {
-            expected_red.push(*label);
-        }
     }
     eprintln!(
         "expected red, for snapshot_layout4 (the snapshot decodes every warning): {alloc_red:?}"
     );
-    eprintln!("expected red, for derived_views (memmoves of the sorted tables): {expected_red:?}");
     eprintln!("{report}");
     assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
 }
@@ -956,12 +912,6 @@ fn op_cost_does_not_grow_with_the_campaign() {
 #[test]
 fn the_table_is_strict_in_both_directions() {
     assert_eq!(EXPECTED_OPS.len(), ops().len());
-    assert!(
-        EXPECTED_OPS
-            .iter()
-            .zip(&EXPECTED_SHIFT)
-            .all(|(a, b)| a.0 == b.0)
-    );
     assert!(verdict("op", Red, &["visits"]).is_none());
     assert!(verdict("op", Green, &[]).is_none());
     assert!(
@@ -1022,7 +972,6 @@ fn growth_is_judged_on_each_count_and_the_slacks_are_exact() {
         "a listing of more names by the same number of calls is growth"
     );
     assert_eq!(more(&|c| c.visits.state = 1), ["visits"]);
-    assert_eq!(more(&|c| c.visits.shift = 1), ["shift"]);
     assert_eq!(more(&|c| c.visits.campaign = 1), ["visits"]);
     assert!(more(&|c| c.allocated.count += ALLOCATION_SLACK).is_empty());
     assert_eq!(
@@ -1135,8 +1084,7 @@ fn a_create_no_longer_clones_or_walks_the_campaign_and_the_counters_say_so() {
         .unwrap();
     let created = take();
     // The batch runs in place under an undo log: the campaign is neither cloned nor walked, and no
-    // node check runs under the lock (the state counter holds the few rows the write reads; the
-    // cache's memmoves are counted apart, as `Shift`).
+    // node check runs under the lock (the state counter holds the few rows the write reads).
     assert!(
         created.campaign < u64::from(SMALL),
         "a create no longer walks the whole campaign: {created:?}"

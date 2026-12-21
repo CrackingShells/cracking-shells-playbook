@@ -891,6 +891,7 @@ impl Store {
     /// The store keeps the references of the nodes in the campaign and those of the comments and
     /// amendments in a [`State`] index of their own; [`Store::referrers`] reads both.
     #[must_use]
+    #[cfg(feature = "test-support")]
     pub fn reverse(&self) -> ReverseIndex {
         ReverseIndex::build(
             &self.state.campaign,
