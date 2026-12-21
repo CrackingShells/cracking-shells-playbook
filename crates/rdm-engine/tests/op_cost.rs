@@ -535,7 +535,7 @@ struct Held {
 /// there and not the size of the campaign.
 fn without_tick_stats(fs: &mut BTreeMap<&'static str, Method>, paused: u64) {
     if let Some(stat) = fs.get_mut("stat") {
-        stat.0 -= 3 * paused;
+        stat.0 -= u64::try_from(rdm_engine::store::RECORD_DIRS).expect("three") * paused;
     }
 }
 

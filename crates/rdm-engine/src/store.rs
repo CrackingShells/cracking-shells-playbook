@@ -314,10 +314,13 @@ pub(crate) struct Baseline {
     pub(crate) dirs: [Option<FileStat>; 3],
 }
 
-/// The stats of the three record directories, in the order node, comment, amendment; `None` for
+/// How many record directories a write stats (`dir_stats`): the node, comment and amendment ones.
+pub const RECORD_DIRS: usize = 3;
+
+/// The stats of the record directories, in the order node, comment, amendment; `None` for
 /// one that is not there. Each stat is a `load_file.stat` span, like the stat of a record file, so
 /// that the profile's span hits and `CountingFs`'s calls count the same stats.
-pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
+pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; RECORD_DIRS] {
     [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment]
         .map(|kind| crate::cache::stat_counted(fs, &kind.dir_path(root)).ok())
 }
@@ -326,7 +329,7 @@ pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
 /// stat unchanged. A stat a baseline or a journal record keeps is taken after the directories'
 /// modification times are more than [`TICK`] old, so no later change can share their tick (option
 /// B of the journal's probe). Other file systems stamp finely and wait for nothing.
-pub(crate) fn settled_dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; 3] {
+pub(crate) fn settled_dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; RECORD_DIRS] {
     dir_stats_after_tick(fs, root, cfg!(windows), SystemTime::now, || {
         std::thread::sleep(Duration::from_millis(1))
     })
@@ -337,7 +340,7 @@ const TICK: Duration = Duration::from_millis(2);
 
 /// Whether a stat taken at `now` may share its tick with a later change: some directory was
 /// modified less than [`TICK`] ago.
-fn within_tick(stats: &[Option<FileStat>; 3], now: SystemTime) -> bool {
+fn within_tick(stats: &[Option<FileStat>; RECORD_DIRS], now: SystemTime) -> bool {
     stats
         .iter()
         .flatten()
@@ -353,7 +356,7 @@ fn dir_stats_after_tick(
     ticks: bool,
     now: impl Fn() -> SystemTime,
     pause: impl Fn(),
-) -> [Option<FileStat>; 3] {
+) -> [Option<FileStat>; RECORD_DIRS] {
     let mut stats = dir_stats(fs, root);
     if !ticks {
         return stats;
