@@ -788,10 +788,25 @@ const RACY_WAIT: Duration = Duration::from_millis(2_100);
 
 impl Bench {
     fn settle(&mut self) {
-        // The delivery comes first: a platform that delivers late (Windows) has the events of the
-        // op before in the watcher only after it, and the read is what rereads them.
-        after_delivery(&mut self.store);
-        self.store.read().unwrap();
+        // Reads until two in a row cost nothing: a platform that delivers late (Windows) has the
+        // events of the op before in the watcher some time after its marker, and each read is
+        // what rereads them. A quiet read makes no call at all.
+        let mut quiet = 0;
+        for _ in 0..200 {
+            after_delivery(&mut self.store);
+            self.fs.reset();
+            self.store.read().unwrap();
+            if fs_counts(&self.fs).is_empty() {
+                quiet += 1;
+                if quiet == 2 {
+                    return;
+                }
+            } else {
+                quiet = 0;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the watcher never went quiet");
     }
 }
 
