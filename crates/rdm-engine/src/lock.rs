@@ -64,8 +64,9 @@
 //! recorded before the pass, retakes it and applies the tail since that position: the files the
 //! journal names are reread and the views follow them in O(changes), so other writers' journaled
 //! writes are no gap. If that is a gap again it repeats once; the next catch-up is made under the
-//! lock (`journal.retries`), so a write that keeps being overtaken ends, and `Locked` is left to
-//! the lock-wait timeout. Each is counted, as `journal.fallbacks` and `journal.retries` in
+//! lock (`journal.retries`), and the write goes on from the state it establishes without validating
+//! again, so a write that keeps being overtaken ends, and `Locked` comes only from the lock-wait
+//! timeout. Each is counted, as `journal.fallbacks` and `journal.retries` in
 //! [`observe`].
 //!
 //! **R3, waiters are served in order.** Not this leaf's, and not yet true: the lock is a plain
@@ -159,6 +160,9 @@ pub enum HoldEdge {
     /// current, nothing is held, and whatever another handle commits now is the write's to
     /// apply at the retake.
     Retaking,
+    /// A write made its catch-up under the lock and recorded the position the directories stand
+    /// at: whatever lands now is concurrent with the write and not owed to it.
+    CaughtUpLocked,
 }
 
 #[cfg(feature = "test-support")]
@@ -199,6 +203,17 @@ pub(crate) fn retaking() {
 #[cfg(not(feature = "test-support"))]
 #[inline(always)]
 pub(crate) fn retaking() {}
+
+/// The write has made its catch-up under the lock ([`HoldEdge::CaughtUpLocked`]).
+#[cfg(feature = "test-support")]
+pub(crate) fn caught_up_locked() {
+    edge(HoldEdge::CaughtUpLocked);
+}
+
+/// Nothing: the product build has no probe.
+#[cfg(not(feature = "test-support"))]
+#[inline(always)]
+pub(crate) fn caught_up_locked() {}
 
 fn record_writer(f: impl FnOnce(&mut WriterTimes)) {
     WRITER_TIMES.with(|c| {

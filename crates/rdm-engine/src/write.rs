@@ -563,6 +563,11 @@ impl Store {
                 }
                 Validated::Stale => self.catch_up(&mut passes, dry_run, false)?,
             }
+            // The catch-up under the lock ends the validation: no writer appends while it is held,
+            // and what lands meanwhile is not owed to this write (`catch_up_locked`).
+            if passes.locked {
+                break began;
+            }
         };
         // 3.1 Replay.
         if let Some(op_id) = &header.op_id
@@ -883,15 +888,13 @@ impl Store {
     /// elision falls back to the lock the same way). What is left is the writes since the last
     /// catch-up, which `validate_reads` applies in O(changes), and the whole campaign only for
     /// what the journal cannot explain (a ring that wrapped, a watcher that lost events, an
-    /// outside edit): R1's price for an outside event. Counted as a journal retry. The write is
-    /// refused with `Locked` only when the lock itself cannot be had (`take_writer`).
+    /// outside edit): R1's price for an outside event. Counted as a journal retry. The write
+    /// proceeds on the state this establishes, with no second validation (`run`): an edit that
+    /// lands during the hold is concurrent with the call, and exactness covers the edits completed
+    /// before it began. The write is refused with `Locked` only when the lock itself cannot be had
+    /// (`take_writer`).
     fn catch_up_locked(&mut self, passes: &mut Passes, node_check: bool) -> Result<(), StoreError> {
-        if std::mem::replace(&mut passes.locked, true) {
-            // Under the lock nothing is left to see but the write's own: a view that is still not
-            // exact is a defect, and the write must not spin on it.
-            debug_assert!(false, "the catch-up under the lock left the state inexact");
-            return Err(StoreError::Locked { holder: None });
-        }
+        passes.locked = true;
         self.counts.event(crate::lock::observe::Event::JournalRetry);
         if node_check {
             self.counts
@@ -907,6 +910,7 @@ impl Store {
             seq: self.journal.position().map(|p| p.seq),
             dirs: settled_dir_stats(&*self.options.fs, &self.root),
         });
+        crate::lock::caught_up_locked();
         Ok(())
     }
 

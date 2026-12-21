@@ -513,7 +513,7 @@ impl Bench {
                     h.add(spent, visits, allocated);
                 }
                 // Between a catch-up and its retake nothing is held: nothing to count.
-                HoldEdge::Retaking => {}
+                HoldEdge::Retaking | HoldEdge::CaughtUpLocked => {}
             }
         })));
         op(&mut self.store);

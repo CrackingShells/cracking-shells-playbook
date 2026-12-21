@@ -597,6 +597,62 @@ fn a_ring_that_wraps_during_both_catch_ups_has_the_write_catch_up_under_the_lock
 }
 
 #[test]
+fn an_outside_edit_landing_during_the_catch_up_under_the_lock_is_not_owed_and_the_write_is_accepted()
+ {
+    // Bug caught: the catch-up under the lock validated again after it, found the directory
+    // stats it had just recorded changed by an edit made during the hold, and went back into
+    // `catch_up_locked`, which panicked (`debug_assert!(false)`) in a debug build and answered
+    // `Locked` in a release one. An edit that lands during the hold is concurrent with the call:
+    // the write goes on from the state the catch-up established. The ring wraps before the write
+    // and during each of its two catch-ups off the lock, as in the test above, so the third is
+    // made under it.
+    use rdm_engine::lock::{HoldEdge, hold_probe};
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments", ".rdm/intent"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    age(&disk.root);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, root, watched) = (
+        Arc::clone(&armed),
+        disk.root.clone(),
+        disk.root.join(file(4)),
+    );
+    let mut options = seeded_options(1, None);
+    options.fs = Arc::new(Spy {
+        refuse: Box::new(|| false),
+        seen: Box::new(move |p| {
+            if p == watched && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                wrap_ring(&root);
+            }
+        }),
+    });
+    let mut a = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    a.read().unwrap();
+    a.comment(req(None, None, comment(3))).unwrap();
+    a.deafen_watch();
+    wrap_ring(&disk.root);
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let outside = leaf_n(70, "twin", 2, "W");
+    let path = disk.root.join(node_file(outside.id()));
+    let bytes = encode(&outside);
+    let made = path.clone();
+    hold_probe(Some(Box::new(move |edge| {
+        if edge == HoldEdge::CaughtUpLocked {
+            std::fs::write(&made, &bytes).unwrap();
+        }
+    })));
+    let written = a.comment(req(None, None, comment(3)));
+    hold_probe(None);
+    armed.store(false, std::sync::atomic::Ordering::SeqCst);
+    written.expect("an edit made during the hold is not owed, and is no reason to refuse");
+    assert!(
+        path.exists(),
+        "the edit landed during the catch-up under the lock"
+    );
+}
+
+#[test]
 fn a_retry_after_another_handle_made_the_write_replays_it_from_the_journal_alone() {
     // Bug caught: the catch-up passed the journal's logical names (`_comments/<id>.json`) where
     // the reread wants bare file names, dropped them, and still moved the baseline: the comment
@@ -633,7 +689,7 @@ fn visits_under_the_lock(write: impl FnOnce()) -> u64 {
             let v = rdm_schema::visits::take();
             seen.set(v.campaign + v.state);
         }
-        HoldEdge::Retaking => {}
+        HoldEdge::Retaking | HoldEdge::CaughtUpLocked => {}
     })));
     write();
     hold_probe(None);
@@ -712,6 +768,7 @@ fn journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_th
                     other.comment(req(None, None, comment(3))).unwrap();
                 }
             }
+            HoldEdge::CaughtUpLocked => {}
         }
         busy.set(false);
     })));
