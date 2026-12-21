@@ -96,6 +96,11 @@ pub(crate) struct Entry<T, A = ()> {
 struct Table<T, A = ()> {
     rows: BTreeMap<String, Entry<T, A>>,
     touched: BTreeSet<String>,
+    /// Whether a put or take is recorded in `touched`. Off until the derived views are first built
+    /// ([`Entries::applied`]): the open's walk puts every file of the campaign, and nobody applies
+    /// what it names (the views are built whole), so recording it would be a second index of the
+    /// whole campaign.
+    tracking: bool,
 }
 
 /// Calls `f` for each row of `t`, in name order, counting each as a visit.
@@ -111,6 +116,7 @@ impl<T, A> Default for Table<T, A> {
         Self {
             rows: BTreeMap::new(),
             touched: BTreeSet::new(),
+            tracking: false,
         }
     }
 }
@@ -121,13 +127,23 @@ impl<T, A> Table<T, A> {
     }
 
     fn put(&mut self, name: String, entry: Entry<T, A>) {
-        self.touched.insert(name.clone());
+        if self.tracking {
+            self.touched.insert(name.clone());
+        }
         self.rows.insert(name, entry);
+    }
+
+    /// Puts rows already in name order into a table that holds none.
+    fn put_sorted(&mut self, rows: Vec<(String, Entry<T, A>)>) {
+        if self.tracking {
+            self.touched.extend(rows.iter().map(|(n, _)| n.clone()));
+        }
+        self.rows = rows.into_iter().collect();
     }
 
     fn take(&mut self, name: &str) -> bool {
         let gone = self.rows.remove(name).is_some();
-        if gone {
+        if gone && self.tracking {
             self.touched.insert(name.to_owned());
         }
         gone
@@ -416,6 +432,9 @@ fn sync_kind<T: Stored, A>(
     };
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
+    // A table that holds nothing (the open's walk) is built in one pass from the sorted names: a
+    // B-tree built from sorted rows costs far less than the same rows put one by one.
+    let mut fresh: Option<Vec<(String, Entry<T, A>)>> = table.rows.is_empty().then(Vec::new);
     // The last listed name: the rows between it and the next listed name are no longer listed.
     let mut prev: Option<&str> = None;
     for (at, name) in names.iter().enumerate() {
@@ -448,10 +467,16 @@ fn sync_kind<T: Stored, A>(
             Ok(Loaded::Kept) => {}
             Ok(Loaded::Same(stat, racy)) => table.restat(name, stat, racy),
             Ok(Loaded::New(entry)) => {
-                table.put(name.clone(), entry);
+                match fresh.as_mut() {
+                    Some(rows) => rows.push((name.clone(), entry)),
+                    None => table.put(name.clone(), entry),
+                }
                 changed = true;
             }
         }
+    }
+    if let Some(rows) = fresh {
+        table.put_sorted(rows);
     }
     changed |= table.take_between(prev, None);
     Ok(changed)
@@ -1000,6 +1025,9 @@ impl Entries {
         self.nodes.touched.clear();
         self.comments.touched.clear();
         self.amendments.touched.clear();
+        self.nodes.tracking = true;
+        self.comments.tracking = true;
+        self.amendments.tracking = true;
         self.unknown = false;
         self.built = self.generation;
     }
