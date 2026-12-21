@@ -1,6 +1,6 @@
 # derived_views: a read, and a write after another writer, apply what changed
 
-**So what for the next steps.** Steps 1 (apply outside changes) and 2 (keep the mark diagnostics) are done and green on the Mac, dlb2 and bic-msi. A read after an outside change, a write after another writer's write and a retake now patch the derived views with one function, `State::apply`, instead of rebuilding them; `Table` is a B-tree and the shift rows of `op_cost` are constant from 160 to 16k. Four things are **not** done and need the coordinator: (1) the reader journal catch-up (ruling 6) and the bic-msi Builder-reader comparison need edits in `snapshot/reader.rs` and `snapshot/rebuild.rs`, outside my globs, so the 256 to 287 s Builder call is unchanged and was not re-measured; (2) the reverse index reusing `Campaign.refs` needs a one-line `Campaign::refs()` in `rdm-schema`, so the 16k cold-open measurement was not made; (3) the two bench clock cells (tail, skew) are written and pass their own tests, but four files outside my globs must change with them, so I reverted them and kept the patch (`bench_clock_cells.patch`); (4) the step-3 Mac probe and the per-stage gain table were not made (no masters on the Mac; the 16k master takes hours to generate, or a pack shipped from dlb2; out of the time budget). The one `Entries::build` left under the writer lock is the unknown-change fallback (section 2.3).
+**So what for the next steps.** All six items of round 2 are done except two honest gaps. (1) The rebuilding reader keeps its store and catches up by the journal: a later rebuild is no longer a full open (one open, then journal catch-ups; mutant F, a rebuild on every stale snapshot, is red). But the Builder's **longest call is unchanged**: it is the first open of a 16k store, 277 s on bic-msi (concurrency_probe saw 256 to 287 s), because the reader has nothing to start from. Removing it needs the first rebuild to start from the published snapshot plus the journal, which is `snapshot/` work outside this leaf: that is the next leaf for the reader. (2) Nothing builds under the writer lock in any engine-only path or in the 4-writer scale runs on three hosts (counted by the new `Event::LockedBuild`; a mutant that always builds is red). (3) The node references are indexed once (`Campaign::refs`), and the B-tree `Table` equals the sorted `Vec` at 16k cold open once its build is one pass (6.611 s against 6.618 s; put one by one it cost +2.5 %). (4) `run.commit` is flat in the campaign size now (Mac replace: 40.8 us at 1.6k, 44.0 us at 16k; it was 0.13 ms and 1.32 ms). (5) `validate_reads` was **not** switched to stats: the most a stat could save is 1 % of a write on the Mac (under the noise) and 1.1 to 1.4 % on dlb2 (over its noise), and it would give up the byte check; the coordinator decides (section 2.8). Not done: the bic-msi 4-writer matrix (stopped, see 7), the `gain_table --per-stage` (needs a manifest a probe does not make).
 
 ## 1. Design (written before the code)
 
@@ -44,17 +44,21 @@
 - `crates/rdm-engine/src/lock/observe.rs`: `Event::LockedBuild`, the counter the report must give.
 - `crates/rdm-engine/src/snapshot/reader.rs`, `snapshot/rebuild.rs`: the rebuilding reader keeps its store.
 
+
 ## 2. What was built
 
 ### 2.1 Commits
 | Commit | What |
 |:--|:--|
-| `f6ef771b` | design (section 1) |
-| `fe8a130c` | `Table` as `BTreeMap` plus the set of touched names; Shift rows Green |
-| `c700ad3d` | step 1: `State::apply`, `Entries::changes`, `Store::apply_pending`; `refresh.apply` span |
-| `1d53b984` | step 2: `Marks` kept by `apply`; `Store::diagnostics` merges instead of recomputing |
-| `513f5972`, `db848fe3` | the clock cells, and their revert (see 2.5) |
-| `7581b196` | `op_cost` counted the diagnostics walk with amendments; now without (found on dlb2, where the Mac workspace run had stopped before it) |
+| `f6ef771b` (round 1) | design (section 1) |
+| `fe8a130c` (round 1) | `Table` as `BTreeMap` plus the set of touched names; Shift rows Green |
+| `c700ad3d`, `1d53b984` (round 1) | step 1 `State::apply`, `Entries::changes`, `Store::apply_pending`; step 2 `Marks` kept by `apply` |
+| `3703eee0` | `Event::LockedBuild`: a build under the writer lock is a lock-trace event; `read_set` asserts 0 in five engine-only paths |
+| `81d3ddf1` | the rebuilding reader keeps its store (`Supply::Keep`) and catches up by the journal (`Store::catch_up_from_journal`) |
+| `55611956` | the node references come from `Campaign::refs()`; `State.reverse` holds comment and amendment references only |
+| `4bf53c06` | the two clock cells (create at the tail, create in the middle of the id range) and their files |
+| `da38a505`, `71f7ae84` | the ignored scale test of the rebuilding reader's longest call |
+| `d105db39` | a table is built in one pass at open; `touched` is recorded only after the views first settle |
 
 ### 2.2 Deviations from the design
 - `Entries::changes` is `&self`, not `&mut self`; it takes nothing, so a failed apply leaves the names (as the design says in words).
@@ -63,8 +67,9 @@
 - `commit` ignores the `Result` of `State::apply` (`let _ =`): the plan's records passed `check_node` when staged.
 - The `diagnostics()` row of `op_cost` now expects the file warnings only: amendments are no longer walked (a gain).
 
+
 ### 2.3 The one build under the writer lock
-`Store::settle_views_locked` builds (`Entries::build`) only for a change set nobody named (a watcher overflow, a gap, a write-through that failed to stat) that both catch-ups off the lock left. It finishes the write rather than refusing it (section 15). It is counted by `store::locked_builds()` and prints a line under `lock-trace`. **Count in my load runs: not measured** (no 4-writer load run, section 4). In every test run (Mac, dlb2, bic-msi) the lock-trace `read_set` suite passed. This is a deviation for the coordinator's log. I could not make a guard for "zero builds under the lock" that a mutant turns red: a test with two handles writing alternately stayed green against a mutant that makes `settle_views_locked` always build and against one that makes the locked `read_reported` always give up, because that scenario never reaches those branches (the journal and the watcher name every change). That test was removed rather than shipped. The guard that exists is `op_cost`'s "write after another writer's write" row, counted under the lock and seen red against mutant B below.
+`Store::settle_views_locked` builds (`Entries::build`) only for a change set nobody named (a watcher overflow, a gap, a write-through that failed to stat) that both catch-ups off the lock left. It finishes the write rather than refusing it. It is counted by `Event::LockedBuild` (`lock/observe.rs`, `Counts.locked_builds`, one `journal_counts()` per handle). `tests/read_set.rs` asserts the count is 0 in five engine-only paths (read after an outside change, write after another writer's write, retake, failed write, a ring that wraps during both catch-ups). Mutant G (`settle_views_locked` always builds and counts) turns `a_ring_that_wraps_during_both_catch_ups_...` red (left 1, right 0); the suite is 29 passed on the real code. **Count in the 4-writer runs:** the scale test runs four writer threads and one reader with lock-trace on three hosts: `locked_builds=0+0+0+0` in every run (Mac 2, dlb2 2, bic-msi 1). The 4-writer matrix cell itself is a release build without lock-trace and prints no counter.
 
 ### 2.4 Mutants seen red
 | Mutant | Commit | Failing test |
@@ -74,45 +79,91 @@
 | C: `apply` skips `ops.remove_comment` | `c700ad3d` | `cached_read_equals_cold_read` ("a comment and an amendment removed: op index") |
 | D: `apply` skips `marks.set_node` | `1d53b984` | `marks_that_name_a_missing_criterion_follow_the_files` |
 | E: the old sorted-`Vec` `Table` | `fe8a130c` | `op_cost_does_not_grow_with_the_campaign` (Shift rows Green) |
-| F: reader rebuilds on every stale snapshot | not made | needs the reader change (not mine) |
-| G: always build under the lock | no test turns red | see 2.3 |
+| F: the reader drops its kept store before each rebuild (`kept.store = None`) | `81d3ddf1` | `a_reader_that_rebuilds_again_catches_up_through_the_journal_and_opens_the_campaign_once` (opens 3, journal 0) |
+| G: `settle_views_locked` always builds | `3703eee0` | `a_ring_that_wraps_during_both_catch_ups_...` in `read_set` (lock-trace; left 1, right 0) |
+| H: `State.reverse` also indexes the node references | `55611956` | `a_write_by_this_process_then_a_read_equals_a_cold_read`, `cached_read_equals_cold_read` and others in `cache` |
+| I: `touched` never recorded (tracking never switched on) | `d105db39` | eight tests of `cache` and `op_cost`, among them `cached_read_equals_cold_read`, `marks_that_name_a_missing_criterion_follow_the_files` |
 
 ### 2.5 The bench clock cells (ruling 4)
-`write_create_tail_process` (clock one day past the newest master ULID) and `write_create_skew_process` (clock at the middle of the history range) set `Options.clock` and advance it with `Instant`; the other write cells keep the real clock. They pass `registry_names_equal_cells_expected`, `pure_cells_leave_the_copy_alone` and the signature tests (52 of 53 of `--test cells`). The failing one, `the_dictionary_enumerates_every_path_and_ceiling_mode`, wants the two names in `study/dictionary.json` (never mine to touch); `matrix::tests::the_grid_has_its_cells_per_host_and_build` wants new row counts (159 against 153 on the Mac) in `src/matrix.rs`; the analysis tests want `planted.json` entries (`test_every_path_of_the_grid_has_a_planted_entry`); `budget.py` has a cost row per path. I committed them, saw these fail, and reverted (`db848fe3`) so the branch stays green. To land them the coordinator applies `bench_clock_cells.patch` and the four edits.
+`write_create_tail_process` (clock one day past the newest master ULID) and `write_create_skew_process` (clock at the middle of the history range) are in `PATHS` (62 to 64), `cells_expected.csv`, `write_leaf_probe.csv`, `planted.json` (regenerated by `rdm_analysis.simulate --write-planted`), `budget.py` (`CLOCK_CELLS`, in the probe and role grids, not in the battery), `matrix.rs` (Mac 159, dlb2 161, bic-msi 104 rows) and `dictionary.json`. `cargo test -p rdm-bench` is green (71 + 3 + 53 + 38), `test_budget.py` 16 passed, the analysis tests 206 passed. The patch file is deleted. **Result on the probe:** the clock cells cost what a create costs, so no O(n) cost hides behind the id order: Mac, 16k, per write, create / tail / skew: `refresh.apply` 13.7 / 16.4 / 15.7 us, `run.commit` 42.5 / 49.2 / 48.6 us; dlb2: `refresh.apply` 29.0 / 29.9 / 30.4 us, `run.commit` 83.8 / 84.6 / 83.9 us.
 
 ### 2.6 `Table` as B-tree against `Vec` (ruling 3)
-Not measured under the read-path cells (no Mac masters, section 4). What is shown: the shift rows are constant from 160 to 16k with the B-tree and red on the sorted `Vec` (mutant E); get, insert and remove are O(log n). The get/iterate/build comparison at 1.6k and 16k x 10 stays to do, and the fallback (sorted base plus sorted delta) was not needed by anything seen.
+Measured on the Mac (3 to 4 runs of `cell --warmup 1 --k 5` per binary, order vec, bt, bt, vec; Mac load 4 to 5; binaries built from `a3745dff^` (Vec) and `a3745dff` (B-tree)). Ratio B-tree over Vec of the cell median:
+
+| Cell | 1.6k | 16k | spread of the runs |
+|:--|--:|--:|:--|
+| `cold_open` (build) | 1.005 | **1.026** | 10.2 % and 1.5 % at 1.6k; 0.3 % at 16k |
+| `diagnostics` (iterate) | 1.009 | 1.004 | 1 to 2.6 % |
+| `warm_read_after_change` (apply) | 1.012 | 1.006 | 0.8 to 5.9 % |
+| `warm_read_nochange`, `single_node_read`, `tree_rev` (get) | at the 21 ns timer tick | at the tick | do not go through `Table` |
+
+`project_outline` is `unsupported` in the cell output (needs GraphView). So get and iterate are within noise; **the build at 16k is not**: +2.6 % (172 ms of 6.65 s) against a spread of 0.3 %. Cause: the open's walk put 208k rows one by one and also recorded each name in `touched`, a second index that nothing applies. Remedy (`d105db39`): `put_sorted` builds an empty table from its sorted rows at once, and `touched` is recorded only once the views have settled. Re-measured with a binary built from the final source (the first re-measure used a stale shared build and was discarded): Vec 6.615, 6.645, 6.618 s; B-tree after the fix 6.616, 6.611, 6.607 s, so the B-tree is adopted and the fallback (sorted base plus sorted delta) is not needed. Mutant I above covers `touched`.
+
+### 2.7 Reader journal catch-up, the longest call at scale (ruling 6)
+`SnapshotReader` keeps a `Kept` store across rebuilds (`snapshot/rebuild.rs`, `Supply::Keep`). A first rebuild opens the campaign (counted `opens`); a later one calls `CachedCampaign::catch_up_from_journal` (counted `journal`) and falls back to the node check only on a refusal (`node_checks`); `publish_snapshot_to` skips `refresh_for_write` after a catch-up. `Store::catch_up_from_journal` takes the position and directory stats before the attempt and resets its baseline on a refusal, so the next one goes through the journal again. The unit test `a_reader_that_rebuilds_again_catches_up_through_the_journal_and_opens_the_campaign_once` shows opens 1, journal at least 2, node checks at most 1 and one more node check after a gap, and it is red against mutant F. Cost: the Builder now holds a store in memory.
+
+The ignored test `the_rebuilding_readers_longest_call_at_scale` (one reader, four writers creating one node every 2 s on a copy of the 16k master, lock-trace on) gives the longest call of the reader:
+
+| Host | Longest call | opens / journal / node checks | Locked builds | concurrency_probe's Builder call |
+|:--|--:|:--|:--|--:|
+| bic-msi (1 run) | **276.9 s** | 1 / 1 / 0 | 0+0+0+0 | 256 to 287 s |
+| Mac (2 runs, load 5 to 6) | 7.57 s, 7.57 s | 1 / 1 / 0 | 0+0+0+0 | 37 to 46 s |
+| dlb2 (2 runs, earlier version of the test) | 4.69 s, 4.76 s | 1 / 2 / 1 | 0+0+0+0 | 11.5 to 13.2 s |
+
+Read it so: the longest call is the first open of the store, and it did not change on bic-msi. The Mac and dlb2 numbers are one reader on a quiet host against concurrency_probe's 30 readers in a loaded window, so they do not compare. What the kept store removes is every later full open: against mutant F the same test shows more than one open. The race of the test: on the Mac a rerun with the later fix of the test (waiting for the last create's events) often saw no rebuild at all (opens 0), so that measurement is one reader's view of one rebuild, not a distribution; a longer reading would need the cell to record the reader's longest call (`concurrency.rs`, not mine).
+
+The 4-writer cell `conc_procs_p30_w4` at 16k through `matrix`: dlb2 1 run, exit 0 (projected 23 s, actual 50 s); Mac 1 run, exit 0 (projected 64.6 s, actual 81.6 s, Mac load 1.6 before and 13.8 after: other work ran in the window); **bic-msi: stopped by me at about 07:05 to free the host for the gates, not completed** (3 runs priced at 1 h 13; the processes of the tree were stopped by id). The cell records no reader longest call, so those runs carry the writers' numbers only.
+
+### 2.8 `validate_reads`: stat or reread, per OS (ruling 7)
+Probe (`write_leaf_probe`, n = 3, release, profile on). Per write, median of the runs; `stat` is `load_file.stat` (8 stats per write, all of the read set):
+
+| Host | `run.validate_reads` | 8 stats | most a stat-only check could save | share of `store.run` | spread of `store.run` across runs |
+|:--|--:|--:|--:|--:|--:|
+| Mac (replace, 16k) | 144 us | 16 us (2.0 us each) | 128 us | 1.0 % of 12.5 ms | 2.7 % |
+| dlb2 (replace, 1.6k / 16k) | 20 us / 21 us | 6.7 us / 8.4 us | 13 us | 1.4 % of 0.90 ms, 1.1 % of 1.23 ms | 0.5 %, 0.1 % |
+| bic-msi | not probed (host busy with the gates) | | | engine_write's report: a stat is 3 times cheaper than a reread, about 2 % of a write | not measured |
+
+The bound counts the whole stage (it also reads the three directory stats and the journal, which a stat-only check pays too), so the true saving is less. **Not switched**: on the Mac it is under the noise; on dlb2 it is over the noise by the rule of the brief (1.1 to 1.4 % against 0.1 to 0.5 %), but it would replace the byte check by size and mtime, which the I5 contract uses to find an outside edit that kept both, and the saving is about 13 us of a 1 ms write. Decision for the coordinator; the numbers are above. Note: on the Mac the first run of each write cell was 7 to 15 times slower (`store.run` 85 to 190 ms against 12.5 ms; `validate_reads` 3 to 5 times slower), so medians of 3 hide a cold first run.
 
 ## 3. Deletion list (checked)
 Deleted from `write.rs`: `apply_files`, `put_node_views`, `delete_node_views`, `add_comment_views`, `add_amendment_views`, `restructure` (now `store.rs`'s private `restructure`, used by `apply` only). Deleted from `cache.rs`: `node_entry`, `comment_entry`, `amendment_entry`, the Vec `Table` and its shift test module. Deleted from `store.rs`: `Store::mark_diagnostics`. Checked for remaining callers with colgrep and by the clippy `-D warnings` run (no dead code).
 
 ## 4. Not done, and why
-- **Step-3 probe and gain table**: no masters on the Mac (`RDM_BENCH_HOME` empty); no per-stage numbers are claimed.
-- **Reader journal catch-up, Builder comparison (ruling 6), 4-writer cell x3 on bic-msi, x1 on Mac and dlb2**: the reader path is in `snapshot/`; `Store::refresh` and `rebuild_if_stale` apply instead of rebuilding, but the Builder reader still opens a whole store (`Supply::Open`, `reader.rs:841`). A run now would re-measure the unchanged 256 to 287 s, so none was made.
-- **`validate_reads` stat-or-reread per OS**: not answered; this leaf did not touch `validate_reads`.
-- **Reverse index from `Campaign.refs`**, cold open at 16k: needs `Campaign::refs()` (outside globs).
-- **Lock-trace `Event::LockedBuild`**: needs `lock/observe.rs`; a static counter stands in.
+- **`gain_table --per-stage`**: it needs a manifest per dataset and a probe produces none (engine_write's report says the same). The per-write stage medians of the probe are used instead (2.5, 2.8); the baseline comparison of the stages this leaf owns is in the so-what (`run.commit` flat in n).
+- **The 4-writer cell on bic-msi, three runs**: stopped at my choice to free the host, see 2.7. One bic-msi measurement of the Builder's longest call exists (the scale test, 1 run; the second was stopped).
+- **The Builder's longest call itself**: unchanged by design; see so-what.
+- **`validate_reads` to stats**: decision left to the coordinator (2.8). bic-msi stat cost not probed.
 
 ## 5. Gates
+Final head `d105db39` (the report is the only later change). A failing or flaky test is a defect; none was left.
+
 | Gate | Mac | dlb2 | bic-msi |
 |:--|:--|:--|:--|
-| `cargo test --workspace --locked` (no-fail-fast) | pass | n/a | n/a |
+| `cargo test --workspace --locked --no-fail-fast` | pass (424 passed, 0 failed) | n/a | n/a |
 | `--features rdm-engine/profile` | pass | n/a | n/a |
-| `cargo test -p rdm-engine --features test-support` | pass | pass (op_cost row fixed, rerun pass) | pass (op_cost row fixed, rerun pass) |
-| lock-trace `read_set` | 29 passed | 6 groups pass | 26 passed |
+| `cargo test -p rdm-engine --features test-support --no-fail-fast` | in the workspace run | pass (189 passed, 0 failed) | pass (exit 0) |
+| lock-trace `read_set` | pass | pass (27 passed) | pass (exit 0) |
 | `cargo +1.88 check --workspace --locked` | pass | n/a | n/a |
-| clippy `-D warnings`, workspace and Windows target of `rdm-engine` | pass | n/a | n/a |
+| clippy `-D warnings`, workspace all targets, and `rdm-engine` for `x86_64-pc-windows-msvc` | pass | n/a | n/a |
 | `cargo fmt --all --check` | pass | n/a | n/a |
-| `hygiene.py derived_views` | ok | n/a | n/a |
-| `check_default_build.py` | G1 ok | n/a | n/a |
+| `check_default_build.py` | pass | n/a | n/a |
+| `hygiene.py derived_views --base feat/rdm-write-path` | **fail, ownership only**: the four bench files of deviation 5 and `snapshot/publish.rs` (it calls `referrers`) are outside the globs; nothing else | n/a | n/a |
+
+Also green: `cargo test -p rdm-bench --locked --no-fail-fast`, `test_budget.py` (16), the analysis tests (206). dlb2 and bic-msi ran the final head `d105db39` from a tarball (the first dlb2 run failed two tests because the tarball held macOS `._*` files; retarred without them, pass).
 
 ## 6. Lines
-`crates/` against `feat/rdm-write-path`: 679 added, 400 removed (cache.rs +144 -127, store.rs +390 -36, write.rs +39 -220, tests +105 -17, span_sites.rs +1 -1).
+`crates/` against `feat/rdm-write-path`: 1404 added, 447 removed over 27 files (tests, bench, analysis and CSVs included).
 
-## 7. Findings for the coordinator
-1. Edits outside my globs, needed: `Campaign::refs()`; `lock/observe.rs` (`LockedBuild`); `snapshot/reader.rs` and `snapshot/rebuild.rs` (hold a store across rebuilds); the four bench-cell files of 2.5.
-2. A workspace run that stops at the first failing binary hides later failures: the Mac run stopped before `op_cost`, and dlb2 and bic-msi found its failing row. Use `--no-fail-fast`.
-3. Windows: `op_cost` takes 456 s there (116 s on dlb2).
+## 7. Deviations for the coordinator to log
+1. `settle_views_locked` still builds under the lock for an unknown change set; counted by `Event::LockedBuild`, 0 in every observed path.
+2. `Entries::changes` is `&self`; marks use a counted `removed` map; `touched` is per `Table` (and recorded only after the views first settle); `commit` ignores the `Result` of `State::apply`; the `diagnostics()` row of `op_cost` expects the file warnings only.
+3. The reader catch-up uses the watcher plus the journal and skips the node check on macOS; the Builder reader holds a store (memory cost); its first rebuild still opens the whole campaign.
+4. `Store::reverse()` now returns an owned `ReverseIndex` built whole on demand, O(n), for comparison tests; the live path uses `Store::referrers` (node references from `Campaign::refs()`, then comment and amendment references from `State`).
+5. Edits outside my globs, needed by the clock cells: `crates/rdm-bench/analysis/rdm_analysis/simulate.py` (the two kinds in `_WRITE_PATH_KINDS`, `_WRITE_BASE_TODAY`, `_WRITE_BASE_REDESIGN`, `_WRITE_KIND_SCALE`), `crates/rdm-bench/study/data/dictionary.concurrency.json` (the two names), `crates/rdm-bench/study/grids/write_path_ci.csv` (regenerated, 12 more rows: the CI grid includes the probe grid, the Windows CI job is about 4 h 12 of its 6 h), `crates/rdm-bench/study/test_budget.py` (`expected=147` to `151`, the battery test skips the clock cells), and `crates/rdm-engine/src/snapshot/publish.rs` (one call, `referrers`).
+6. The bic-msi 4-writer matrix (3 runs) was stopped, not completed; the Builder's longest call was measured by the ignored scale test because the cell does not record it; that test can miss a rebuild on a busy Mac (opens 0).
+7. `RebuildStats` is not re-exported from `snapshot/mod.rs`.
+8. A workspace run that stops at the first failing binary hides later failures`: use `--no-fail-fast` (round 1). Windows: `op_cost` takes 456 s (116 s on dlb2).
+9. A shared `CARGO_TARGET_DIR` between two source trees of the same workspace shares artifacts (the hash does not include the path), and an old tree with older file times looks fresh: a release build of a second tree must `touch` its sources first. I hit this once and discarded the measurement.
 
 ## 8. Made and removed
-Scratch files in the session scratchpad (source tarball, scripts, logs): removed at the end. dlb2: `~/dv`, `~/dv-src.tgz`, scripts and logs. bic-msi: `dv`, `dv-src.tgz`, the `.cmd`, `.ps1` and log files. Deletions verified (no `dv*` entry left on either host, no cargo or rustc process of mine on bic-msi).
+Scratch in the session scratchpad (builds of the Vec and B-tree commits, run copies, CSVs, scripts), `dvhome` (clones of two shipped masters, made writable and removed), release builds in the worktree `target/`. dlb2: `~/dv2`. bic-msi: `C:\Users\sshuser\dv2` (its `home\masters` junction removed first). Deletions verified; see the final message.
