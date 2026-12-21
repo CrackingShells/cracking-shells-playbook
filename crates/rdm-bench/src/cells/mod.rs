@@ -1113,9 +1113,11 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> 
 /// A write holds the path's stats and listings to the full path's counts as a ceiling, not as an
 /// equality: under another read path they are the path's to decide, but not to make more of than
 /// the full path does, so a notified write that fell back to a sweep still fails. Its `read` calls
-/// are exact: a write rereads the files of its read set and no others (`Shape::reads`), so one
-/// that reads one file more or fewer than that fails. The effect calls, the writes and the syncs
-/// stay held to the signature.
+/// are not held: a write rereads the files its handle's watcher and the journal name, so their
+/// number is that of the changes made outside it (the stamps of a cell's `prepare` among them), not
+/// a function of its shape. That it reads no sibling is held where the changes are known, by the
+/// engine's `tests/read_set.rs` and `tests/op_cost.rs` (the same counts at 160 and at 16 000
+/// nodes). The effect calls, the writes and the syncs stay held to the signature.
 fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
     for (want, made) in [
         (&mut expected.stat, got.stat),
@@ -1125,6 +1127,7 @@ fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
             *want = made;
         }
     }
+    expected.read = got.read;
 }
 
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
@@ -1360,7 +1363,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_that_rereads_one_file_more_or_fewer_than_its_read_set_fails_the_signature() {
+    fn a_write_is_held_to_its_stats_and_listings_but_not_to_the_files_it_rereads() {
         let set = Calls {
             read: 8,
             stat: 20,
@@ -1368,11 +1371,11 @@ mod tests {
             write_new: 2,
             ..Calls::NONE
         };
-        assert_eq!(write_diff(set, set), "", "the read set exactly");
-        let more = Calls { read: 9, ..set };
-        assert_eq!(write_diff(set, more), "read: 8, 9", "one file more");
-        let fewer = Calls { read: 7, ..set };
-        assert_eq!(write_diff(set, fewer), "read: 8, 7", "one file fewer");
+        assert_eq!(write_diff(set, set), "", "the signature exactly");
+        for read in [2, 9] {
+            let named = Calls { read, ..set };
+            assert_eq!(write_diff(set, named), "", "the files the watcher names are the write's");
+        }
         let sweep = Calls { stat: 21, ..set };
         assert_eq!(
             write_diff(set, sweep),
