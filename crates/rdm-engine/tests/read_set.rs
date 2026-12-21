@@ -1037,6 +1037,44 @@ fn a_write_reads_the_stores_clock_as_often_with_a_catch_up_as_without_one() {
 
 #[cfg(feature = "lock-trace")]
 #[test]
+fn a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal_after_its_open() {
+    // Bug caught: a handle opened before the first write of a campaign holds no journal position
+    // (`Baseline::seq` is `None`), and met the journal another writer made since as "a position the
+    // journal does not know": every such handle ran the node check, O(n) stats, on its first write,
+    // 3 of 4 writers in the 4-writer window, 170 to 220 ms each under load, and the window counted
+    // that as hold. The watcher, armed before the first walk and drained after the barrier, names
+    // what the other writer changed, so the first write needs nothing more. Counted by the node
+    // checks the handle made (`journal_fallbacks`) and by the visits the lock was held over, not by
+    // time, on a campaign of 300 leaves, a node check of which is 300 stats and more.
+    let disk = wide_disk();
+    let mut a = handle(&disk.root, 1);
+    let mut b = handle(&disk.root, 2);
+    assert!(
+        !journal_file(&disk.root).exists(),
+        "the journal predates the handles"
+    );
+    b.comment(req(None, None, comment(3))).unwrap();
+    assert!(
+        journal_file(&disk.root).exists(),
+        "the other writer made the journal"
+    );
+    let before = a.read().unwrap().journal_counts();
+    let visits = visits_under_the_lock(|| {
+        a.comment(req(None, None, comment(3))).unwrap();
+    });
+    let after = a.read().unwrap().journal_counts();
+    assert_eq!(
+        (after.journal_fallbacks, after.journal_retries),
+        (before.journal_fallbacks, before.journal_retries),
+        "the first write ran a node check"
+    );
+    assert!(visits < 100, "the lock was held over {visits} visits");
+    // What the other writer wrote is in A's views.
+    assert_eq!(a.read().unwrap().comments().len(), 2);
+}
+
+#[cfg(feature = "lock-trace")]
+#[test]
 fn a_write_drains_its_watcher_inside_the_lock() {
     // Bug caught: the drain taken before the lock. An outside edit that lands between the drain
     // and the publish is overwritten unseen, and the window then holds the whole lock wait, which

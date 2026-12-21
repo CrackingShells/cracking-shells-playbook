@@ -752,6 +752,13 @@ impl Store {
             }
             (Some(seq), Some(head)) => (Some((seq, head.seq)), head.dir_stats),
             (None, None) => (None, base.dirs),
+            // The handle opened before any write made the journal. What changed since is named by
+            // the watcher, which was armed before the first walk and is drained after the barrier
+            // (`unvouched` below sends a write it cannot vouch for to the node check), so the
+            // journal has nothing to add but the stats the directories must stand at. Its first
+            // `seq` is random (`journal::new_base`), so the records cannot be asked for by a
+            // position anyway. Only the first pass: a retake has no new drain to rely on.
+            (None, Some(head)) if pass.is_none() => (None, head.dir_stats),
             _ => {
                 return Ok(journal_gap);
             }
@@ -791,7 +798,11 @@ impl Store {
                 dirs,
             });
         } else {
-            self.baseline = Some(Baseline { seq: None, dirs });
+            // The position the dirs were stood against: a journal made since the open is now known.
+            self.baseline = Some(Baseline {
+                seq: head.map(|h| h.seq),
+                dirs,
+            });
         }
         // The files the drain named are read again, and nothing else: O(changes), whatever the
         // width of the parent a node is placed in.
