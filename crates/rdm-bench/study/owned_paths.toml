@@ -297,6 +297,7 @@ globs = [
     "crates/rdm-bench/study/grids/write_leaf_probe.csv",
     "__reports__/rdm_write_path/leaves/derived_views/**",
 ]
+shared = ["crates/rdm-engine/src/span_sites.rs"]
 
 [owner.after_a_mac]
 kind = "leaf"
