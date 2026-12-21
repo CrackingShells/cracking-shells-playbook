@@ -463,3 +463,95 @@ fn a_reader_that_rebuilds_again_catches_up_through_the_journal_and_opens_the_cam
     assert_eq!(after.opens, 1, "{after:?}");
     assert_eq!(after.node_checks, stats.node_checks + 1, "{after:?}");
 }
+
+/// A measurement, not a guard (`--ignored`): what the reader that rebuilds the snapshot pays at the
+/// size of a real campaign while writers change its shape, the longest single call it makes and how
+/// its rebuilds were served. `RDM_SCALE_CAMPAIGN` is a run copy of a master of the benchmark (slug
+/// `camp`); four handles, each in a thread of its own, create four leaves under the root, a second
+/// apart; the reader calls `node` as a reader of the concurrency cell does. One line is printed:
+/// `scale longest_call_s=.. calls=.. opens=.. journal=.. node_checks=.. full_publishes=..
+/// locked_builds=..` (the last only under `lock-trace`, else `na`).
+#[test]
+#[ignore = "a measurement: RDM_SCALE_CAMPAIGN=<a run copy of a master>"]
+fn the_rebuilding_readers_longest_call_at_scale() {
+    let dir = std::path::PathBuf::from(
+        std::env::var("RDM_SCALE_CAMPAIGN").expect("RDM_SCALE_CAMPAIGN is a run copy"),
+    );
+    let slug = name("camp");
+    let mut reader = SnapshotReader::open(&dir, &slug, Options::default()).unwrap();
+    let ids: Vec<rdm_schema::ids::NodeId> = {
+        let mut probe = CachedCampaign::open(&dir, &slug, Options::default()).unwrap();
+        let store = probe.read().unwrap();
+        let root = store.campaign().root().cloned().unwrap();
+        let some = store
+            .campaign()
+            .nodes()
+            .map(|n| n.id().clone())
+            .step_by(997);
+        std::iter::once(root).chain(some).collect()
+    };
+    let root = ids[0].clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let (mut longest, mut calls) = (Duration::ZERO, 0_u64);
+    let locked = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..4_u32)
+            .map(|w| {
+                let (dir, root, slug) = (dir.clone(), root.clone(), slug.clone());
+                scope.spawn(move || {
+                    let mut handle = CachedCampaign::open(&dir, &slug, Options::default()).unwrap();
+                    std::thread::sleep(Duration::from_secs(2 * u64::from(w + 1)));
+                    let node = leaf_node(nid(900_000 + w), &format!("scale{w}"), root, "zz");
+                    handle
+                        .create(req(Some("n"), None, create_op(node, None)))
+                        .unwrap();
+                    #[cfg(feature = "lock-trace")]
+                    let locked = handle.read().unwrap().journal_counts().locked_builds;
+                    #[cfg(not(feature = "lock-trace"))]
+                    let locked = u64::MAX;
+                    locked
+                })
+            })
+            .collect();
+        let flag = Arc::clone(&done);
+        let watcher = scope.spawn(move || {
+            let locked: Vec<u64> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+            flag.store(true, Ordering::SeqCst);
+            locked
+        });
+        let mut i = 0;
+        let mut settled = 0;
+        while settled < 3 {
+            let began = Instant::now();
+            let got = reader.node(&ids[i % ids.len()]).unwrap();
+            longest = longest.max(began.elapsed());
+            calls += 1;
+            i += 1;
+            if done.load(Ordering::SeqCst) {
+                settled += u32::from(!got.stale);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        watcher.join().unwrap()
+    });
+    let rebuilt = reader.rebuild_stats();
+    let stats = reader.stats();
+    let locked: Vec<String> = locked
+        .iter()
+        .map(|n| {
+            if *n == u64::MAX {
+                "na".into()
+            } else {
+                n.to_string()
+            }
+        })
+        .collect();
+    println!(
+        "scale longest_call_s={:.3} calls={calls} opens={} journal={} node_checks={} full_publishes={} locked_builds={}",
+        longest.as_secs_f64(),
+        rebuilt.opens,
+        rebuilt.journal,
+        rebuilt.node_checks,
+        stats.full_publishes,
+        locked.join("+"),
+    );
+}
