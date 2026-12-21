@@ -132,6 +132,9 @@ const EXPECTED_OPS: [(&str, Row); 20] = [
     ("refused create", Green),
     ("dry run", Green),
     ("read after an outside change", Red),
+    // The two wide rows stay red for a cost that is not this leaf's: the file system calls and the
+    // state they visit are constant in the width (`a_placement_in_a_wide_directory_visits_no_sibling`),
+    // and the campaign visits still grow by the log term of `rdm-schema`'s children index.
     ("create in a wide directory", Red),
     ("move into a wide directory", Red),
     ("create at the bottom of a deep chain", Green),
