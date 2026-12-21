@@ -436,6 +436,13 @@ impl Bench {
     /// Does `op`, and counts what it cost. What the watcher still has to deliver of the ops
     /// before it is delivered first, outside the count.
     fn measure(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        // What the op before this one left in the watcher is reread by a read, not by this write.
+        self.settle();
+        self.measure_unread(op)
+    }
+
+    /// [`Bench::measure`] without the read: what the watcher holds is the write's to reread.
+    fn measure_unread(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
         after_delivery(&mut self.store);
         self.fs.reset();
         let _ = take();
@@ -460,7 +467,7 @@ impl Bench {
     /// lock is O(n) until `derived_views` makes `Entries::build` incremental.
     fn measure_after_other(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
         self.another_writes();
-        self.measure(op)
+        self.measure_unread(op)
     }
 
     fn another_writes(&self) {
