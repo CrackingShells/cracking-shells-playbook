@@ -248,6 +248,9 @@ globs = [
     "crates/rdm-engine/src/journal.rs",
     "crates/rdm-engine/tests/cache.rs",
     "crates/rdm-bench/src/cells/mod.rs",
+    # Coordinator ruling 2026-12-21: the write cell's read accounting follows the read set the
+    # leaf changes (an exact ceiling in round 3, then stats and listings only in round 4).
+    "crates/rdm-bench/src/cells/write.rs",
     "crates/rdm-bench/study/seams.py",
     # Coordinator ruling 2026-12-20, after the macOS delivery-barrier probe (report 05): the read set
     # is validated by draining the watcher, and macOS runs the marker barrier before the lock.
