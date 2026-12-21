@@ -295,9 +295,21 @@ globs = [
     "crates/rdm-bench/tests/cells.rs",
     "crates/rdm-bench/study/cells_expected.csv",
     "crates/rdm-bench/study/grids/write_leaf_probe.csv",
+    # Coordinator ruling 2026-12-22, after round 1: a reader catches up through the journal only if
+    # the snapshot reader holds its store across rebuilds; the reverse index reads `Campaign.refs`;
+    # the clock cells need the bench's planted list, budget and row counts; a build under the
+    # writer lock is a lock-trace event.
+    "crates/rdm-engine/src/snapshot/reader.rs",
+    "crates/rdm-engine/src/snapshot/rebuild.rs",
+    "crates/rdm-engine/tests/snapshot.rs",
+    "crates/rdm-schema/src/campaign/mod.rs",
+    "crates/rdm-engine/src/lock/observe.rs",
+    "crates/rdm-bench/study/planted.json",
+    "crates/rdm-bench/study/budget.py",
+    "crates/rdm-bench/src/matrix.rs",
     "__reports__/rdm_write_path/leaves/derived_views/**",
 ]
-shared = ["crates/rdm-engine/src/span_sites.rs"]
+shared = ["crates/rdm-engine/src/span_sites.rs", "crates/rdm-bench/study/dictionary.json"]
 
 [owner.after_a_mac]
 kind = "leaf"
