@@ -635,6 +635,7 @@ fn visits_under_the_lock(write: impl FnOnce()) -> u64 {
             let v = rdm_schema::visits::take();
             seen.set(v.campaign + v.state);
         }
+        HoldEdge::Retaking => {}
     })));
     write();
     hold_probe(None);
@@ -669,6 +670,62 @@ fn the_views_are_not_rebuilt_under_the_writer_lock_after_another_writers_write()
         a.comment(req(None, None, comment(3))).unwrap();
     });
     assert!(visits < 100, "the lock was held over {visits} visits");
+}
+
+#[test]
+fn journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_the_write() {
+    // Bug caught: a retake that takes the writes other handles journaled meanwhile for a gap. A's
+    // ring has wrapped, so its first pass catches up with the lock released; another handle
+    // commits a journaled write in each such window (`MAX_CATCH_UPS + 1` of them, the last one
+    // after A's own commit if A needs fewer). The journal explains every one of them, so the
+    // retake applies them in O(changes) under the lock: the write is accepted, and the lock is
+    // held over a few visits, not over the 300 leaves a rebuild walks. A retake that rebuilds the
+    // views off the lock again finds a new write each time and is refused with `Locked`.
+    use rdm_engine::lock::{HoldEdge, hold_probe};
+    use rdm_engine::write::MAX_CATCH_UPS;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let disk = wide_disk();
+    let mut a = handle(&disk.root, 1);
+    a.comment(req(None, None, comment(3))).unwrap();
+    a.deafen_watch();
+    wrap_ring(&disk.root);
+    let mut other = handle(&disk.root, 2);
+    other.comment(req(None, None, comment(3))).unwrap();
+    let (landed, held, busy) = (
+        Rc::new(Cell::new(0_u32)),
+        Rc::new(Cell::new(0_u64)),
+        Cell::new(false),
+    );
+    let (landings, visits) = (Rc::clone(&landed), Rc::clone(&held));
+    hold_probe(Some(Box::new(move |edge| {
+        if busy.replace(true) {
+            return;
+        }
+        match edge {
+            HoldEdge::Taken => drop(rdm_schema::visits::take()),
+            HoldEdge::Released => {
+                let v = rdm_schema::visits::take();
+                visits.set(visits.get() + v.campaign + v.state);
+            }
+            HoldEdge::Retaking => {
+                if landings.get() <= u32::from(MAX_CATCH_UPS) {
+                    landings.set(landings.get() + 1);
+                    other.comment(req(None, None, comment(3))).unwrap();
+                }
+            }
+        }
+        busy.set(false);
+    })));
+    let written = a.comment(req(None, None, comment(3)));
+    hold_probe(None);
+    written.expect("a journaled write is no reason to refuse");
+    assert!(landed.get() >= 1, "no write landed in a catch-up window");
+    assert!(
+        held.get() < 100,
+        "the lock was held over {} visits",
+        held.get()
+    );
 }
 
 #[test]

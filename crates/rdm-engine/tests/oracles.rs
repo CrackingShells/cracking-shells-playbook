@@ -278,6 +278,48 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(32), ..ProptestConfig::default() })]
+
+    /// O3. A write that finds what another handle journaled applies it to its views in
+    /// O(changes) instead of rebuilding them (R2): after each step another handle made, a write
+    /// of the follower, whose watcher hears nothing, leaves it holding what a cold open of the
+    /// files holds, down to the reverse index, the op index and each node's revisions. The
+    /// steps move, delete, rename, change the kind of and create nodes, and comment. An edit
+    /// outside any handle is left out: a write that does not read the edited file cannot see it,
+    /// and that is I5's, not this oracle's.
+    #[test]
+    fn what_another_writer_did_is_applied_as_a_cold_open_holds_it(steps in arb_ops(10)) {
+        let mut next = 100;
+        let nodes = damaged_start(&[], &mut next);
+        let disk = Disk::with(&nodes.values().cloned().collect::<Vec<_>>());
+        for dir in ["_comments", "_amendments", ".rdm/intent"] {
+            std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+        }
+        age(&disk.root);
+        let comment_on = |h: &mut CachedCampaign| {
+            let id = h.read().unwrap().campaign().nodes().next()?.id().clone();
+            Some(h.comment(req(None, None, CommentOp { node_id: id, text: vec!["c".into()] })))
+        };
+        let (mut writer, mut follower) = (open(&disk), open(&disk));
+        // Both write once, so the journal exists and each holds a position in it.
+        prop_assert!(matches!(comment_on(&mut writer), Some(Ok(_))));
+        prop_assert!(matches!(comment_on(&mut follower), Some(Ok(_))));
+        follower.deafen_watch();
+        for step in steps.iter().filter(|s| !matches!(s, common::ops::Step::Outside(_))) {
+            let _ = apply(&mut writer, step, &mut next);
+            if let Some(Ok(_)) = comment_on(&mut follower) {
+                prop_assert_eq!(
+                    held_by(&mut follower),
+                    held_by(&mut open(&disk)),
+                    "the follower does not hold what a cold open holds after {:?}",
+                    step
+                );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // O2: a refusal changes nothing
 

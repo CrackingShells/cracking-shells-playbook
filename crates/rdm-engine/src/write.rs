@@ -764,6 +764,10 @@ impl Store {
         if dirs != expected {
             return Ok(outside_gap);
         }
+        // The views are exact until the rereads below: only then can they be brought up to the
+        // files read, in O(changes), instead of rebuilt.
+        let exact = !self.entries.is_stale();
+        let mut read = BTreeSet::new();
         if let Some((seq, head_seq)) = since {
             match self.journal.since(seq) {
                 Since::Gap => {
@@ -774,6 +778,7 @@ impl Store {
                         return Ok(journal_gap);
                     };
                     self.entries.reread(&*self.options.fs, &self.root, &named)?;
+                    read = named;
                 }
                 Since::Changes(_) => {}
             }
@@ -786,31 +791,36 @@ impl Store {
         }
         // The files the drain named are read again, and nothing else: O(changes), whatever the
         // width of the parent a node is placed in.
-        self.entries
-            .reread_reported(&*self.options.fs, &self.root)?;
+        read.extend(
+            self.entries
+                .reread_reported(&*self.options.fs, &self.root)?,
+        );
         if !unvouched {
-            return Ok(if self.entries.is_stale() {
-                Validated::Stale
-            } else {
-                Validated::Valid
-            });
+            return Ok(
+                if self.entries.is_stale() && !(exact && self.apply_files(&read)) {
+                    Validated::Stale
+                } else {
+                    Validated::Valid
+                },
+            );
         }
         // The watcher cannot vouch (it is not armed, or the git stamp moved): the files the write
         // reads come from the disk, never from a signature, until the set is closed: what a stale
         // entry said about a subtree can name files the pass before did not read.
-        let mut read = BTreeSet::new();
+        let mut reread = BTreeSet::new();
         loop {
             // The read set is computed from the views: they must hold what was read.
             if self.entries.is_stale() {
                 return Ok(Validated::Stale);
             }
-            let wanted: BTreeSet<NodeId> = self.read_set(ops).difference(&read).cloned().collect();
+            let wanted: BTreeSet<NodeId> =
+                self.read_set(ops).difference(&reread).cloned().collect();
             if wanted.is_empty() {
                 break;
             }
             self.entries
                 .reread_nodes(&*self.options.fs, &self.root, &wanted)?;
-            read.extend(wanted);
+            reread.extend(wanted);
         }
         Ok(Validated::Valid)
     }
@@ -848,8 +858,148 @@ impl Store {
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
         }
         self.rebuild_if_stale()?;
+        crate::lock::retaking();
         passes.lock = Some(self.take_writer(dry_run, passes.at)?);
         Ok(())
+    }
+
+    /// Brings the derived views up to the files `files` that were read again, with the views exact
+    /// before the rereads, in O(changes): what another writer changed is applied as a write applies
+    /// its own (`commit`) and not rebuilt (R2), so a retake that finds writes the journal recorded
+    /// meanwhile finds nothing it must catch up with off the lock again. The campaign, the
+    /// revisions, the reverse index, the op index and the file diagnostics follow the entries; a
+    /// write-through of the entries brings them to the generation. Answers `false`, with the views
+    /// as they were, for a change it does not apply (a comment or an amendment rewritten or removed,
+    /// a record that breaks a rule of its own, a file that is not named after its id), and the
+    /// caller rebuilds.
+    fn apply_files(&mut self, files: &BTreeSet<(RecordKind, String)>) -> bool {
+        crate::span!(crate::span::COMPUTE, "run.apply_files");
+        let st = &self.state;
+        let mut puts: Vec<(Node, Rev, Vec<Diagnostic>)> = Vec::new();
+        let mut deletes: Vec<NodeId> = Vec::new();
+        let mut comments: Vec<Comment> = Vec::new();
+        let mut amendments: Vec<Amendment> = Vec::new();
+        for (record, name) in files {
+            let Some(stem) = RecordKind::id_of_file(name) else {
+                return false;
+            };
+            match record {
+                RecordKind::Node => {
+                    let Ok(id) = NodeId::parse(stem) else {
+                        return false;
+                    };
+                    let Some((node, rev, diags)) = self.entries.node_entry(name) else {
+                        if st.campaign.get(&id).is_some() {
+                            deletes.push(id);
+                        }
+                        continue;
+                    };
+                    if node.id() != &id || check_node(node).is_err() {
+                        return false;
+                    }
+                    let held = st
+                        .file_diags
+                        .get(&RecordKind::Node.logical(&id))
+                        .map_or(&[][..], Vec::as_slice);
+                    if st.campaign.get(&id) != Some(node)
+                        || st.revisions.revs.get(&id) != Some(rev)
+                        || held != diags
+                    {
+                        puts.push((node.clone(), rev.clone(), diags.to_vec()));
+                    }
+                }
+                RecordKind::Comment => {
+                    let Ok(id) = CommentId::parse(stem) else {
+                        return false;
+                    };
+                    match (self.entries.comment_entry(name), st.comments.get(&id)) {
+                        (None, None) => {}
+                        (Some((c, diags)), held) if c.id == id && diags.is_empty() => match held {
+                            None => comments.push(c.clone()),
+                            Some(old) if old == c => {}
+                            Some(_) => return false,
+                        },
+                        _ => return false,
+                    }
+                }
+                RecordKind::Amendment => {
+                    let Ok(id) = AmendmentId::parse(stem) else {
+                        return false;
+                    };
+                    match (self.entries.amendment_entry(name), st.amendments.get(&id)) {
+                        (None, None) => {}
+                        (Some((a, diags)), held) if a.id == id && diags.is_empty() => match held {
+                            None => amendments.push(a.clone()),
+                            Some(old) if old == a => {}
+                            Some(_) => return false,
+                        },
+                        _ => return false,
+                    }
+                }
+            }
+        }
+        let st = &mut self.state;
+        let mut before: BTreeMap<NodeId, Option<Node>> = BTreeMap::new();
+        for id in puts.iter().map(|(n, ..)| n.id()).chain(&deletes) {
+            before.insert(id.clone(), st.campaign.get(id).cloned());
+        }
+        for (node, ..) in &puts {
+            st.campaign.insert(node.clone());
+        }
+        for id in &deletes {
+            st.campaign.remove(id);
+        }
+        let moved = |n: &Node| {
+            before
+                .get(n.id())
+                .and_then(Option::as_ref)
+                .is_some_and(|old| {
+                    old.parent_id() != n.parent_id()
+                        || std::mem::discriminant(old) != std::mem::discriminant(n)
+                })
+        };
+        if !deletes.is_empty() || puts.iter().any(|(n, ..)| moved(n)) {
+            st.revisions.restructure(
+                &st.campaign,
+                &before,
+                &deletes,
+                puts.iter().map(|(n, ..)| n.id()),
+            );
+        }
+        for (n, rev, diags) in puts {
+            let id = n.id().clone();
+            st.revisions.set(&st.campaign, &id, rev);
+            st.reverse
+                .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(&n)));
+            st.ops.replace_node(&id, Some(&n));
+            let file = RecordKind::Node.logical(&id);
+            if diags.is_empty() {
+                st.file_diags.remove(&file);
+            } else {
+                st.file_diags.insert(file, diags);
+            }
+        }
+        for id in &deletes {
+            st.reverse.replace_record(RecordRef::Node(id.clone()), None);
+            st.ops.replace_node(id, None);
+            st.file_diags.remove(&RecordKind::Node.logical(id));
+        }
+        for c in comments {
+            st.reverse
+                .replace_record(RecordRef::Comment(c.id.clone()), Some(&Record::Comment(&c)));
+            st.ops.add_comment(&c);
+            st.comments.insert(c.id.clone(), c);
+        }
+        for a in amendments {
+            st.reverse.replace_record(
+                RecordRef::Amendment(a.id.clone()),
+                Some(&Record::Amendment(&a)),
+            );
+            st.ops.add_amendment(&a);
+            st.amendments.insert(a.id.clone(), a);
+        }
+        self.entries.settle(true);
+        true
     }
 
     /// Records the files a write changed in the journal, then the stats of the three record

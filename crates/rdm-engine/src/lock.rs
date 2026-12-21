@@ -152,6 +152,10 @@ pub enum HoldEdge {
     Taken,
     /// The `Writer` lock is about to be released, after its holder record was removed.
     Released,
+    /// A write that caught up with the lock released is about to retake it: the views are
+    /// current, nothing is held, and whatever another handle commits now is the write's to
+    /// apply at the retake.
+    Retaking,
 }
 
 #[cfg(feature = "test-support")]
@@ -181,6 +185,17 @@ fn edge(at: HoldEdge) {
         }
     });
 }
+
+/// The write is between its catch-up and its retake ([`HoldEdge::Retaking`]).
+#[cfg(feature = "test-support")]
+pub(crate) fn retaking() {
+    edge(HoldEdge::Retaking);
+}
+
+/// Nothing: the product build has no probe.
+#[cfg(not(feature = "test-support"))]
+#[inline(always)]
+pub(crate) fn retaking() {}
 
 fn record_writer(f: impl FnOnce(&mut WriterTimes)) {
     WRITER_TIMES.with(|c| {

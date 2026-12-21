@@ -568,7 +568,7 @@ impl Entries {
         root: &Path,
     ) -> Result<(), StoreError> {
         let gap = self.poll_gap(root);
-        let result = self.reread_reported(fs, root).and_then(|()| {
+        let result = self.reread_reported(fs, root).and_then(|_| {
             if gap {
                 self.revalidate_nodes(fs, root)
             } else {
@@ -586,10 +586,17 @@ impl Entries {
     /// Reads again the files the last drain kept from the watcher, and forgets them. A read
     /// that fails leaves the next read to run the node check, so a file that does not decode keeps
     /// failing it.
-    pub(crate) fn reread_reported(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+    ///
+    /// Answers the files it read again, for the caller that brings the derived views up to them
+    /// ([`Entries::node_entry`]).
+    pub(crate) fn reread_reported(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+    ) -> Result<BTreeSet<(RecordKind, String)>, StoreError> {
         let names = std::mem::take(&mut self.reported);
         if names.is_empty() {
-            return Ok(());
+            return Ok(names);
         }
         let result = self.reread(fs, root, &names);
         if result.is_err()
@@ -597,7 +604,25 @@ impl Entries {
         {
             watch.unsettled();
         }
-        result
+        result.map(|()| names)
+    }
+
+    /// The entry of the node file `name`: the record, its `rev` and the warnings its file made.
+    pub(crate) fn node_entry(&self, name: &str) -> Option<(&Node, &Rev, &[Diagnostic])> {
+        let e = self.nodes.get(name)?;
+        Some((&e.record, &e.aux, &e.diags))
+    }
+
+    /// The entry of the comment file `name`: the record and the warnings its file made.
+    pub(crate) fn comment_entry(&self, name: &str) -> Option<(&Comment, &[Diagnostic])> {
+        let e = self.comments.get(name)?;
+        Some((&e.record, &e.diags))
+    }
+
+    /// The entry of the amendment file `name`: the record and the warnings its file made.
+    pub(crate) fn amendment_entry(&self, name: &str) -> Option<(&Amendment, &[Diagnostic])> {
+        let e = self.amendments.get(name)?;
+        Some((&e.record, &e.diags))
     }
 
     /// The barrier of a write, run before it takes the writer lock (`store.md`, §Cache): the

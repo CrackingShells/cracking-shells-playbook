@@ -144,7 +144,7 @@ const EXPECTED_OPS: [(&str, Row); 20] = [
     ("write after an outside create", Green),
     ("write after a watcher loss", Green),
     ("write after a git move", Green),
-    ("write after another writer's write, counted whole", Red),
+    ("write after another writer's write, counted whole", Green),
 ];
 
 /// The memmoves of the sorted tables of the cache (`VisitKind::Shift`), which the sorted `Vec`s of
@@ -512,6 +512,8 @@ impl Bench {
                     );
                     h.add(spent, visits, allocated);
                 }
+                // Between a catch-up and its retake nothing is held: nothing to count.
+                HoldEdge::Retaking => {}
             }
         })));
         op(&mut self.store);
@@ -788,8 +790,8 @@ fn ops() -> [OpFn; 20] {
                 st.comment(req(None, None, comment_on(s.leaf))).unwrap();
             })
         },
-        // The same write, counted whole: the rebuild it runs off the lock grows with the campaign
-        // until `derived_views` makes `Entries::build` incremental, which flips this row.
+        // The same write, counted whole: the views follow the journaled files in O(changes)
+        // (`apply_files`), so no rebuild runs, off the lock or under it.
         |b, s| {
             b.measure_after_other(|st| {
                 st.comment(req(None, None, comment_on(s.leaf))).unwrap();
