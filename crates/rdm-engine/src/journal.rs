@@ -633,7 +633,12 @@ mod tests {
             // The first record is slot 0, and the last is slot CAP-2.
             (4 * cap - 1, cap - 1, true, "from slot 0 to CAP-2"),
             // The first record is slot CAP-1, and the ring ends one record short of full.
-            (3 * cap - 2, cap - 1, true, "from slot CAP-1, just short of full"),
+            (
+                3 * cap - 2,
+                cap - 1,
+                true,
+                "from slot CAP-1, just short of full",
+            ),
             (7 * cap, cap - 1, true, "from slot 1"),
             // Exactly one, two and three turns of the ring, from a base on and off the boundary.
             (6 * cap - 1, cap, false, "one turn from slot 0"),
