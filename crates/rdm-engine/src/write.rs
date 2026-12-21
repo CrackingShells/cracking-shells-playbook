@@ -650,7 +650,8 @@ impl Store {
     /// a deleted node's subtree, and for each place a node takes or leaves what the structural
     /// rules read there (`scope_of`): the parent, its children (siblings), its ancestors, the root
     /// candidates, and the targets of the references the request introduces. The siblings a
-    /// rebalance renumbers are found by the plan and read then.
+    /// rebalance renumbers are the parent's children, so they are in the set; the plan's own check
+    /// of the files it rewrites (`run`, after `stage`) is the fail-safe for a put the set missed.
     fn read_set(&self, ops: &[Op]) -> BTreeSet<NodeId> {
         let campaign = &self.state.campaign;
         let mut out = BTreeSet::new();
