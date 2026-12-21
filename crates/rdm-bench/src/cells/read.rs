@@ -382,11 +382,15 @@ pub(super) fn warm_calls(_: &Shape) -> Calls {
 }
 
 /// Cold open: the root is listed once to check it is a directory (`Store::open`), then the three
-/// record directories, and every file is statted and read.
+/// record directories, and every file is statted and read. Besides, `Store::open` stats each
+/// record directory (`RECORD_DIRS` of the engine) before its first walk, for the position in the
+/// change journal the first write starts from. Without it the first write of every handle would
+/// run the node check.
 pub(super) fn cold_calls(shape: &Shape) -> Calls {
     Calls {
         list_dir: 4,
-        stat: shape.files(),
+        // CAST: usize to u64, a count of three
+        stat: shape.files() + rdm_engine::store::RECORD_DIRS as u64,
         read: shape.files(),
         ..Calls::default()
     }
