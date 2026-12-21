@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::fs::{Durability, Fs};
-use rdm_engine::store::Options;
+use rdm_engine::store::{Options, RECORD_DIRS};
 use rdm_schema::error::StoreError;
 
 use crate::countingfs::{CountingFs, MethodCount, SyscallCounts};
@@ -509,13 +509,25 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
     window_row(name, concurrency::Sharing::Processes, n, writer)
 }
 
+/// Cold open: [`read::cold_calls`], and the stat of each record directory (`RECORD_DIRS` of the
+/// engine) that `Store::open` takes before its first walk, for the position in the change journal
+/// the first write starts from. Without it the first write of every handle would run the node check.
+fn cold_open_calls(shape: &Shape) -> Calls {
+    let cold = read::cold_calls(shape);
+    Calls {
+        // CAST: usize to u64, a count of three
+        stat: cold.stat + RECORD_DIRS as u64,
+        ..cold
+    }
+}
+
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
 pub static PATHS: [PathDef; 62] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
         k: 1,
-        calls: read::cold_calls,
+        calls: cold_open_calls,
         ..latency("cold_open", Family::Read, read::COLD)
     },
     latency("warm_read_nochange", Family::Read, read::WARM),

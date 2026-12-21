@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
 use rdm_engine::fs::{Durability, Fs};
-use rdm_engine::store::Options;
+use rdm_engine::store::{Options, RECORD_DIRS};
 use rdm_schema::ids::{CriterionId, Name, NodeId};
 use rdm_schema::stored::{Criterion, Directory, DirectoryKind, Node};
 use rdm_schema::{FORMAT_VERSION, version_string};
@@ -146,9 +146,17 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
     };
 
     // Cold open of a campaign of one file: the root is listed once to check it is a directory, then
-    // each of the three record directories is listed, and the one file is statted and read.
+    // each of the three record directories is listed, and the one file is statted and read. Each
+    // record directory is statted too, once, for the journal position the first write starts from.
     let mut campaign = CachedCampaign::open(dir.path(), &slug, options).expect("opens cold");
-    assert_eq!(called(&fs), vec![("read", 1), ("list_dir", 4), ("stat", 1)]);
+    assert_eq!(
+        called(&fs),
+        vec![
+            ("read", 1),
+            ("list_dir", 4),
+            ("stat", 1 + u64::try_from(RECORD_DIRS).expect("a small count"))
+        ]
+    );
 
     // A warm read with no change makes no call: the OS has reported nothing. The events of the
     // campaign's own creation are delivered first, and a read takes them.
