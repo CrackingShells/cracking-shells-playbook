@@ -222,3 +222,18 @@ The whole-write row is `CountingFs` and is identical to `baseline_v3/bicmsi` in 
 - Mac, in `/private/tmp/claude-501/s/543988991217/scratchpad/ew_probe/`: a target directory (release, profile on), two shipped masters cloned with `cp -c` (1.6k and 16k, history 10), the run copies the matrix made, the unmodified and the scratch-patched trees and binaries, the CSVs and logs. All deleted at the end; only tables are kept, here.
 - dlb2: `~/ew_statcost.py`, run and removed; nothing else.
 - bic-msi: `ew-src`, `ew-target`, `ew-run`, `ew-src.tgz`, the build and run scripts and logs, `rdm-bench-ew-on.exe`, `ew-statcost.py`, and the working copy `wp-home\work\n1600-h10-...` with its `.method` file; the two build launches that died with their ssh session left only the partial target, also removed. `wp-home\masters` (30 entries) and every `gen16k*` untouched (read for the stat probe only); free space back to 348.2 GB.
+
+## 4. Round 3 (finish) and round 4: design (written before the code)
+
+**So what.** A write's read set stops being read from the disk. Under the lock it drains its own handle's watcher and rereads the files that drain names, beside the journal's names. The cost is O(changes), whatever the width of the parent. On macOS the write first waits, before the lock, for the marker barrier on that same watcher, so the drain sees every outside edit made before the call. A gap of any kind (overflow, a record directory that came or went, a watcher error, a barrier timeout) goes to the existing catch-up off the lock.
+
+| Piece | Where | Rule |
+|:--|:--|:--|
+| Drain names | `write.rs` `validate_reads`, `cache.rs` `Entries::reread_reported` (shared with `revalidate_notified`) | After `poll_gap` (the drain), reread the names it kept; no forced reread of the read set |
+| Unarmed watcher | `validate_reads` | A watcher that cannot vouch (a gap still standing after the catch-up) keeps the forced reread of the read set, as today: the only O(k) path left, and only when the OS gives no events |
+| Barrier | `watch/macos.rs` `Backend::await_marker`, `Shared::arrived: Condvar` paired with the `reported` mutex; `Watch::barrier` called by `Store::run` before `take_writer` | The wait ends on the stream thread's `notify_all`, not a 2 ms poll. Timeout (10 s) or marker failure raises `Gap::Error` on the watcher: the drain then sends the write to the catch-up |
+| Marker | empty dot-directory in the root | `Reported::entry` raises a gap only for record-directory names, so other handles ignore it |
+| E5 | `run` | `expected_tree_rev` no longer calls `refresh_for_write` under the lock; the barrier-then-drain path serves it. `refresh_for_write` stays for the full snapshot publish only |
+| `delivery` feature | `watch/mod.rs` | macOS barrier is product code; the polling `await_delivery` of Linux and Windows and `CachedCampaign::await_delivery` stay behind `delivery` (tests, bench) |
+
+Guards (each red before the fix, or with the mutant named in section 5): the drain comes after the barrier on the same watcher (mutants: no barrier; barrier after the drain), the parent's view comes from that drain (the name-collision guards), a barrier timeout or a gap falls back to the catch-up (`journal.fallbacks`), a second handle's marker leaves the reported set unchanged, an outside child process rewrites a sibling in place. Round 3 leftovers: S1 `run.commit` (found and fixed or priced in section 5), G-a (guard of the plan's stale branch), the `migrate_publish_form` paragraph.
