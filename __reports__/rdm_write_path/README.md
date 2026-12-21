@@ -37,6 +37,9 @@ with one PR to `main` when phase B is done.
   "delivered" barrier on macOS, and the coordinator's ruling. A write validates its read set by draining its
   watcher under the lock, so it costs O(changes) at any width. On macOS the marker barrier runs before the lock:
   0 misses in 7 751 trials, 11 to 13 ms of latency and none of hold. Raw data in `data/macos_barrier/`.
+- [06-findings_commit_step_shift_v0.md](06-findings_commit_step_shift_v0.md) (2026-12-21): the commit step's O(n) is the
+  sorted amendments table's insert, a memmove that today's masters trigger because their ULIDs are future-dated. Ruling:
+  `derived_views` makes the insert's cost independent of its position, and the bench mints from a clock it sets.
 
 ## Status
 
