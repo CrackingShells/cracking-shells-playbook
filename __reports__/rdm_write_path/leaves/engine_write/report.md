@@ -417,3 +417,29 @@ Of the 43 catch-ups after a stale first pass, 42 met a stale retake and took a s
 Not in this round: the cost of `apply_files` for a retake that finds thousands of changed files (it is O(changes) with the cost of `commit` per node; a ring overrun is a gap and goes to (b)).
 
 **Guards.** (1) `journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_the_write` (read_set): another handle commits a journaled write at each `HoldEdge::Retaking` (a new test edge, between a catch-up and its retake), up to `MAX_CATCH_UPS + 1` times; the write is accepted and the lock is held over fewer than 100 visits on a 300-leaf campaign (a rebuild walks all). Red on `8387afff` with `Locked`. (2) `what_another_writer_did_is_applied_as_a_cold_open_holds_it` (oracles): the follower's views equal a cold open's after each step another handle made. (3) The wrapping-ring test now expects the write to commit once, with 3 node checks and one retry counted.
+
+## 12. Round 8: result
+
+**What this means.** The 4-writer refusals are gone: 0 of 247 writes refused in 8 runs under round 7's load (round 7: about 1.6 refused per writer on the head, 0 on the base), and no writer was left without an accepted write. The fall to the lock never fired in the bench, so its price (below) is the price of an event the journal cannot explain, not of the common case.
+
+| Item | Commit | Evidence |
+|:--|:--|:--|
+| Design and probe | `a8fb0b06` | section 11 |
+| (a) apply the journaled files to the views; `HoldEdge::Retaking` seam; guard `journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_the_write`; oracle `what_another_writer_did_is_applied_as_a_cold_open_holds_it` (32 cases; red when `apply_files` skips `revisions.set`) | `89165276` | the guard is red on `8387afff` with `Locked { holder: None }`; `op_cost` row "write after another writer's write, counted whole" flips Red to Green |
+| (b) the last catch-up under the lock | `6df08fff` | the wrapping-ring test now expects one accepted write; guard also green with (b) removed (it is (a)'s guard), so (b) is guarded by the wrapping-ring test alone |
+
+**Load rerun** (`conc_procs_p30_w4`, 1.6k, 8 s window, 14 `yes` burners, load average 4 rising to 29, 8 runs, `lock-trace` release build): writes accepted per run 29, 32, 31, 29, 31, 31, 32, 32; refused 0 in every run; every second of every run had at least one accepted write and each writer attempts once a second, so no writer was without one; `journal_fallbacks` and `journal_retries` 0 in all 26 readers' and the writers' counters; no write took the lock more than once (`takes` 1). Hold per accepted write: p50 6.9 ms, p99 304 ms, max 377 ms (the maximum is each run's first write, a create after a cold open; same as round 7).
+
+**The fall to the lock, forced** (temporary, not committed: `apply_files` made to answer `false` and the elapsed time of `catch_up_locked` logged; same load; every such write refused 0 times). The time is the whole catch-up under the lock, with no node check (`node_check=false`):
+
+| Campaign | Samples | p50 | p99 | max |
+|:--|--:|--:|--:|--:|
+| 1.6k | 25 | 804 ms | 1 148 ms | 1 254 ms |
+| 16k | 10 | 1 653 ms | 2 115 ms | 2 199 ms |
+
+These are measured with 14 burners on 12 cores, so they include being descheduled (the rebuild is O(n), 16k is only 2x the time of 1.6k because load dominates); they are a ceiling, not the unloaded cost. It is R1's price for what the journal cannot explain: a ring that wrapped twice during catch-ups, a watcher that lost events, a record the views do not apply (a comment or amendment rewritten or removed). The whole-campaign fallback (a ring or watcher overflow) fired 0 times in 8 runs of 8 s; the fall to the lock happens only when `apply_files` bails or the ring wraps, neither of which the cell does.
+
+**For the coordinator.**
+- `cache.rs`: `reread_reported` now returns the names it reread, and three read accessors (`node_entry`, `comment_entry`, `amendment_entry`) were added. That file is in the engine_write globs but ruled `derived_views`' beyond `poll_gap`; this needs a ruling (alternative: move the three accessors to `derived_views`).
+- `journal_retries` now counts falls to the lock, not refusals; `Locked` only comes from the lock-wait timeout.
+- One unloaded probe run had `first:unvouched` 81 and 84 node-check catch-ups, which I could not explain (cell setup under no load); not seen under load.
