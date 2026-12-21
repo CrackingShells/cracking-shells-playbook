@@ -161,6 +161,7 @@ pub(crate) struct State {
     pub(crate) file_diags: BTreeMap<String, Vec<Diagnostic>>,
     pub(crate) reverse: ReverseIndex,
     pub(crate) ops: OpIndex,
+    pub(crate) marks: Marks,
 }
 
 /// A record that carries an `op_id`.
@@ -374,12 +375,14 @@ impl State {
             self.reverse
                 .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(&a.node)));
             self.ops.replace_node(&id, Some(&a.node));
+            self.marks.set_node(&a.node);
             self.set_file_diags(RecordKind::Node.logical(&id), a.diags);
         }
         for id in &deletes {
             self.reverse
                 .replace_record(RecordRef::Node(id.clone()), None);
             self.ops.replace_node(id, None);
+            self.marks.by_node.remove(id);
             self.file_diags.remove(&RecordKind::Node.logical(id));
         }
         for (id, after) in changes.comments {
@@ -418,9 +421,15 @@ impl State {
             {
                 continue;
             }
-            if let Some(old) = self.amendments.remove(&id) {
-                self.ops.remove_amendment(&old);
+            let old = self.amendments.remove(&id);
+            if let Some(old) = &old {
+                self.ops.remove_amendment(old);
             }
+            self.marks.replace_amendment(
+                &self.campaign,
+                old.as_ref(),
+                after.as_ref().map(|(a, _)| a),
+            );
             let file = RecordKind::Amendment.logical(&id);
             match after {
                 Some((a, diags)) => {
@@ -463,34 +472,40 @@ pub(crate) fn removed_items<'a>(
         .flat_map(|a| &a.changes)
         .filter(|c| c.op == ChangeOp::Remove)
         .filter_map(|c| {
-            let item = serde_json::to_value(c.item_id.as_ref()?).ok()?;
-            Some((c.node_id.to_string(), item.as_str()?.to_owned()))
+            Some((
+                c.node_id.to_string(),
+                c.item_id.as_ref()?.as_str().to_owned(),
+            ))
         })
         .collect()
 }
 
-/// The `mark_target` diagnostics of one node, given what the amendments removed. Depends on the node
-/// and on the amendments that name it, nothing else.
+/// The `mark_target` diagnostics of one node, given what the amendments removed, sorted. Depends
+/// on the node and on the amendments that name it, nothing else. Reads the typed record: a node
+/// with no marks costs nothing.
 pub(crate) fn mark_diagnostics_of(
     node: &Node,
     removed: &BTreeSet<(String, String)>,
 ) -> Vec<Diagnostic> {
-    let value = serde_json::to_value(node).unwrap_or(serde_json::Value::Null);
-    let held: BTreeSet<&str> = ["preconditions", "success_gates"]
-        .iter()
-        .filter_map(|k| value.get(*k).and_then(serde_json::Value::as_array))
-        .flatten()
-        .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
-        .collect();
-    let marks = value.get("marks").and_then(serde_json::Value::as_array);
+    let id = node.id().to_string();
+    marks_of_node(node, |target| {
+        removed.contains(&(id.clone(), target.to_owned()))
+    })
+}
+
+fn marks_of_node(node: &Node, removed: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
+    let (preconditions, success_gates, marks) = match node {
+        Node::Directory(d) => (&d.preconditions, &d.success_gates, &d.marks),
+        Node::Leaf(l) => (&l.preconditions, &l.success_gates, &l.marks),
+    };
     let mut out = Vec::new();
-    for (i, mark) in marks.into_iter().flatten().enumerate() {
-        let target = mark
-            .get("criterion_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if !held.contains(target) && !removed.contains(&(node.id().to_string(), target.to_owned()))
-        {
+    for (i, mark) in marks.iter().enumerate() {
+        let target = mark.criterion_id.as_str();
+        let held = preconditions
+            .iter()
+            .chain(success_gates)
+            .any(|c| c.id.as_str() == target);
+        if !held && !removed(target) {
             out.push(Diagnostic {
                 file: RecordKind::Node.logical(&node.id()),
                 rule: Rule::MarkTarget,
@@ -500,7 +515,89 @@ pub(crate) fn mark_diagnostics_of(
             });
         }
     }
+    out.sort();
     out
+}
+
+/// The `mark_target` diagnostics of the campaign, kept per node and in step with the nodes and the
+/// amendments, so that [`Store::diagnostics`] reads them and computes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Marks {
+    /// The diagnostics of each node that has any, sorted.
+    by_node: BTreeMap<NodeId, Vec<Diagnostic>>,
+    /// How many amendments removed each `(node, item)`: a count, so that an amendment another
+    /// writer rewrites or removes undoes exactly what it did.
+    removed: BTreeMap<(NodeId, String), u32>,
+}
+
+impl Marks {
+    pub(crate) fn build<'a>(
+        campaign: &Campaign,
+        amendments: impl Iterator<Item = &'a Amendment>,
+    ) -> Self {
+        let mut me = Self::default();
+        for a in amendments {
+            me.count(a, true);
+        }
+        for node in campaign.nodes() {
+            me.set_node(node);
+        }
+        me
+    }
+
+    /// Adds (`up`) or takes away the removals `a` made.
+    fn count(&mut self, a: &Amendment, up: bool) {
+        for c in &a.changes {
+            let (ChangeOp::Remove, Some(item)) = (&c.op, &c.item_id) else {
+                continue;
+            };
+            let key = (c.node_id.clone(), item.as_str().to_owned());
+            if up {
+                *self.removed.entry(key).or_default() += 1;
+            } else if let Some(n) = self.removed.get_mut(&key) {
+                *n -= 1;
+                if *n == 0 {
+                    self.removed.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn set_node(&mut self, node: &Node) {
+        let id = node.id().clone();
+        let diags = marks_of_node(node, |t| {
+            self.removed.contains_key(&(id.clone(), t.to_owned()))
+        });
+        if diags.is_empty() {
+            self.by_node.remove(&id);
+        } else {
+            self.by_node.insert(id, diags);
+        }
+    }
+
+    /// Swaps the removals of `old` for those of `new`, and recomputes the nodes they name.
+    fn replace_amendment(
+        &mut self,
+        campaign: &Campaign,
+        old: Option<&Amendment>,
+        new: Option<&Amendment>,
+    ) {
+        let mut named: BTreeSet<NodeId> = BTreeSet::new();
+        for (a, up) in [(old, false), (new, true)] {
+            if let Some(a) = a {
+                self.count(a, up);
+                named.extend(a.changes.iter().map(|c| c.node_id.clone()));
+            }
+        }
+        for id in named {
+            match campaign.get(&id) {
+                Some(node) => self.set_node(node),
+                None => {
+                    self.by_node.remove(&id);
+                }
+            }
+        }
+    }
 }
 
 /// An open campaign.
@@ -783,20 +880,10 @@ impl Store {
             .cloned()
             .collect();
         all.extend(self.state.campaign.diagnostics().cloned());
-        all.extend(self.mark_diagnostics());
+        all.extend(self.state.marks.by_node.values().flatten().cloned());
+        // Three sorted runs: the sort is a merge of them.
         all.sort();
         all
-    }
-
-    /// One `mark_target` per mark that names a criterion neither in its file nor in an amendment
-    /// that removed it: a mark is a declared id link like a reference.
-    fn mark_diagnostics(&self) -> Vec<Diagnostic> {
-        let removed = removed_items(self.state.amendments.values());
-        self.state
-            .campaign
-            .nodes()
-            .flat_map(|node| mark_diagnostics_of(node, &removed))
-            .collect()
     }
 
     /// The op index: which records carry each `op_id` (`store.md`, §Cache).

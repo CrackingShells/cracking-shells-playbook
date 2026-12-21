@@ -30,7 +30,7 @@ use crate::fs::{FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
 use crate::rev::{self, Revisions};
-use crate::store::{Changes, NodeAfter, OpIndex, Options, State, Store, io_error};
+use crate::store::{Changes, Marks, NodeAfter, OpIndex, Options, State, Store, io_error};
 use crate::watch::{Delivered, Watch};
 use crate::write::Recovered;
 use rdm_schema::links::ReverseIndex;
@@ -864,6 +864,7 @@ impl Entries {
         };
         self.applied();
         let revisions = Revisions::build(revs, &campaign);
+        let marks = Marks::build(&campaign, amendments.values());
         Ok(State {
             campaign,
             comments,
@@ -872,6 +873,7 @@ impl Entries {
             file_diags,
             reverse,
             ops,
+            marks,
         })
     }
 

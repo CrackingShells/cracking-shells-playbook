@@ -23,6 +23,7 @@ use rdm_engine::fs::{Effect, RecordingFs};
 use rdm_engine::rev::rev;
 use rdm_engine::snapshot::{Answer, SnapshotReader, publishes};
 use rdm_engine::store::{Options, Store};
+use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
 use rdm_schema::ops::{
     BatchOp, CommentOp, CreateOp, DeleteOp, Op, Position, RelocateOp, ReplaceOp,
@@ -306,6 +307,50 @@ fn sound_aged() -> Disk {
     let disk = sound();
     age(&disk.root);
     disk
+}
+
+#[test]
+fn marks_that_name_a_missing_criterion_follow_the_files() {
+    // Bug caught: diagnostics kept per node that an applied change leaves as they were, so a mark
+    // another writer added (or took away) shows only after a rebuild.
+    let disk = sound();
+    let mut cache = opened(&disk);
+    let Node::Leaf(mut leaf) = leaf_n(3, "alpha", 2, "V") else {
+        unreachable!()
+    };
+    leaf.marks.push(Mark {
+        ts: "2026-01-01T00:00:00Z".into(),
+        actor: actor(),
+        criterion_id: cid(39),
+        met: true,
+        evidence: None,
+        reason: None,
+        correction: None,
+        extra: Default::default(),
+    });
+    disk.write(&Node::Leaf(leaf.clone()));
+    read_same("a mark naming a missing criterion", &mut cache, &disk.root);
+    assert!(
+        cache
+            .read()
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|d| d.rule == Rule::MarkTarget),
+        "the diagnostic of the mark"
+    );
+    leaf.marks.clear();
+    disk.write(&Node::Leaf(leaf));
+    read_same("the mark taken away", &mut cache, &disk.root);
+    assert!(
+        !cache
+            .read()
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|d| d.rule == Rule::MarkTarget),
+        "and its diagnostic"
+    );
 }
 
 #[test]
