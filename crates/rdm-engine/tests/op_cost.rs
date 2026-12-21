@@ -1101,14 +1101,15 @@ fn the_counters_see_what_the_accessors_and_loops_walk() {
         .filter(|d| d.rule == Rule::UnknownKey)
         .count() as u64;
     assert!(unknown > 0);
-    let amendments = store.read().unwrap().amendments().len() as u64;
-    assert!(amendments > 0);
+    // The marks of the amendments are kept per node (`State::marks`), so the amendments are no
+    // longer walked: only the warnings of the files are.
+    assert!(!store.read().unwrap().amendments().is_empty());
     let _ = take();
     drop(store.read().unwrap().diagnostics());
     assert_eq!(
         take().state,
-        unknown + amendments,
-        "diagnostics() walks the warnings of the files and the amendments"
+        unknown,
+        "diagnostics() walks the warnings of the files and no amendment"
     );
 }
 
