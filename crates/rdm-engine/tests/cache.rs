@@ -442,6 +442,49 @@ fn cached_read_equals_cold_read() {
     copied.iter().for_each(|f| std::fs::remove_file(f).unwrap());
     read_same("a comment and an amendment removed", &mut cache, &disk.root);
     assert!(cache.read().unwrap().comments().is_empty());
+    // Bug caught: a view that is applied for a history file that came or went but keeps what a
+    // file rewritten in place said (its op id in the op index, its links in the reverse index).
+    for to in &copied {
+        let from = other.path(&format!(
+            "{}/{}",
+            to.parent().unwrap().file_name().unwrap().to_str().unwrap(),
+            to.file_name().unwrap().to_str().unwrap()
+        ));
+        std::fs::copy(from, to).unwrap();
+    }
+    read_same("history files copied in again", &mut cache, &disk.root);
+    for to in &copied {
+        let mut v: Value = serde_json::from_slice(&std::fs::read(to).unwrap()).unwrap();
+        if v.get("op_id").is_some() {
+            v["op_id"] = serde_json::json!("rewritten-op");
+        }
+        std::fs::write(to, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    }
+    read_same("history files rewritten in place", &mut cache, &disk.root);
+    assert!(
+        cache
+            .read()
+            .unwrap()
+            .ops()
+            .records(&OpId::parse("rewritten-op").unwrap())
+            .is_some(),
+        "the op index holds the op id the rewrite gave"
+    );
+    assert!(
+        cache
+            .read()
+            .unwrap()
+            .ops()
+            .records(&OpId::parse("elsewhere-2").unwrap())
+            .is_none(),
+        "and not the one it replaced"
+    );
+    copied.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    read_same(
+        "history files removed after a rewrite",
+        &mut cache,
+        &disk.root,
+    );
 
     // Bug caught: a failed write that drops the entry of a node it touched and does not have it
     // read again. An external writer takes the name of the batch's create, which fails; the

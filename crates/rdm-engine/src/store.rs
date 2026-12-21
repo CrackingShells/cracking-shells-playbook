@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use rdm_schema::campaign::{Campaign, Diagnostic};
+use rdm_schema::campaign::{Campaign, Diagnostic, node_file};
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::{Amendment, ChangeOp, Comment, Node};
@@ -22,7 +22,8 @@ use crate::ids::{IdRng, OsRng, UlidMint};
 use crate::journal::Journal;
 use crate::layout::RecordKind;
 use crate::rev::Revisions;
-use rdm_schema::links::ReverseIndex;
+use rdm_schema::links::{Record, RecordRef, ReverseIndex};
+use rdm_schema::validate::check_node;
 
 /// The file system of one handle, which makes each directory once: a write calls `create_dir_all`
 /// for the directories it publishes into (the record directories, the temporary and intent
@@ -203,6 +204,27 @@ impl OpIndex {
         }
     }
 
+    fn remove(&mut self, op: &OpId, r: &OpRef) {
+        if let Some(set) = self.by_op.get_mut(op) {
+            set.remove(r);
+            if set.is_empty() {
+                self.by_op.remove(op);
+            }
+        }
+    }
+
+    pub(crate) fn remove_amendment(&mut self, a: &Amendment) {
+        if let Some(op) = &a.op_id {
+            self.remove(op, &OpRef::Amendment(a.id.clone()));
+        }
+    }
+
+    pub(crate) fn remove_comment(&mut self, c: &Comment) {
+        if let Some(op) = &c.op_id {
+            self.remove(op, &OpRef::Comment(c.id.clone()));
+        }
+    }
+
     /// Replaces what the history of node `id` contributes; `None`: the node is gone.
     pub(crate) fn replace_node(&mut self, id: &NodeId, node: Option<&Node>) {
         for op in self.by_node.remove(id).unwrap_or_default() {
@@ -226,6 +248,208 @@ impl OpIndex {
         }
         if !ops.is_empty() {
             self.by_node.insert(id.clone(), ops);
+        }
+    }
+}
+
+/// A node as a change leaves it: the record, its `rev`, and the warnings of its file.
+#[derive(Debug)]
+pub(crate) struct NodeAfter {
+    pub(crate) node: Node,
+    pub(crate) rev: Rev,
+    pub(crate) diags: Vec<Diagnostic>,
+}
+
+/// What a change did to the records, as they are after it: a record, with the warnings of its
+/// file, or `None` for one that is gone. What a write did and what another writer did are the same
+/// thing to [`State::apply`].
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    pub(crate) nodes: Vec<(NodeId, Option<NodeAfter>)>,
+    pub(crate) comments: Vec<(CommentId, Option<Warned<Comment>>)>,
+    pub(crate) amendments: Vec<(AmendmentId, Option<Warned<Amendment>>)>,
+}
+
+/// A history record with the warnings of its file.
+pub(crate) type Warned<T> = (T, Vec<Diagnostic>);
+
+/// The structure of a change, handed to the revisions with the before-images: the nodes that left,
+/// and those that changed parent or kind. Nothing to do for a change that only rewrote records in
+/// place. O(touched d), and no campaign is rebuilt. `before` holds what each node of `puts` and
+/// `deletes` was, `after` is the campaign with the change made.
+fn restructure<'a>(
+    revisions: &mut Revisions,
+    after: &'a Campaign,
+    before: &'a BTreeMap<NodeId, Option<Node>>,
+    deletes: &'a [NodeId],
+    puts: impl Iterator<Item = &'a Node> + Clone,
+) {
+    let moved = |n: &Node| {
+        before
+            .get(n.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|old| {
+                old.parent_id() != n.parent_id()
+                    || std::mem::discriminant(old) != std::mem::discriminant(n)
+            })
+    };
+    if deletes.is_empty() && !puts.clone().any(moved) {
+        return;
+    }
+    revisions.restructure(after, before, deletes, puts.map(Node::id));
+}
+
+impl State {
+    /// The one place the derived views follow a change: the campaign, the revisions, the reverse
+    /// index, the op index and the file diagnostics, in O(changes). `prior` is `Some` when the
+    /// caller has already put the change into the campaign (a write: its ops ran on it) and holds
+    /// the before-images of the nodes it changed; with `None` the change is another writer's, the
+    /// campaign is patched here and what the views already hold is skipped. A record that breaks a
+    /// rule of its own fails the call before anything is changed, as a build of the same files would.
+    ///
+    /// # Errors
+    /// `Invalid`, naming the node file, as [`Campaign::open`] would.
+    pub(crate) fn apply(
+        &mut self,
+        changes: Changes,
+        prior: Option<&BTreeMap<NodeId, Option<Node>>>,
+    ) -> Result<(), StoreError> {
+        crate::span!(crate::span::COMPUTE, "refresh.apply");
+        for a in changes.nodes.iter().filter_map(|(_, a)| a.as_ref()) {
+            check_node(&a.node)
+                .map_err(|f| StoreError::invalid(node_file(a.node.id()), f.rule, f.detail))?;
+        }
+        let outside = prior.is_none();
+        let mut puts: Vec<NodeAfter> = Vec::new();
+        let mut deletes: Vec<NodeId> = Vec::new();
+        for (id, after) in changes.nodes {
+            match after {
+                Some(a) => {
+                    let held = self
+                        .file_diags
+                        .get(&RecordKind::Node.logical(&id))
+                        .map_or(&[][..], Vec::as_slice);
+                    let same = self.campaign.get(&id) == Some(&a.node)
+                        && self.revisions.revs.get(&id) == Some(&a.rev)
+                        && held == a.diags;
+                    if !(outside && same) {
+                        puts.push(a);
+                    }
+                }
+                None => {
+                    if !outside || self.campaign.get(&id).is_some() {
+                        deletes.push(id);
+                    }
+                }
+            }
+        }
+        let own;
+        let before = match prior {
+            Some(before) => before,
+            None => {
+                let mut before = BTreeMap::new();
+                for id in puts.iter().map(|a| a.node.id()).chain(&deletes) {
+                    before.insert(id.clone(), self.campaign.get(id).cloned());
+                }
+                for a in &puts {
+                    self.campaign.insert(a.node.clone());
+                }
+                for id in &deletes {
+                    self.campaign.remove(id);
+                }
+                own = before;
+                &own
+            }
+        };
+        restructure(
+            &mut self.revisions,
+            &self.campaign,
+            before,
+            &deletes,
+            puts.iter().map(|a| &a.node),
+        );
+        for a in puts {
+            let id = a.node.id().clone();
+            self.revisions.set(&self.campaign, &id, a.rev);
+            self.reverse
+                .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(&a.node)));
+            self.ops.replace_node(&id, Some(&a.node));
+            self.set_file_diags(RecordKind::Node.logical(&id), a.diags);
+        }
+        for id in &deletes {
+            self.reverse
+                .replace_record(RecordRef::Node(id.clone()), None);
+            self.ops.replace_node(id, None);
+            self.file_diags.remove(&RecordKind::Node.logical(id));
+        }
+        for (id, after) in changes.comments {
+            let held = self.comments.get(&id);
+            if outside
+                && held == after.as_ref().map(|(c, _)| c)
+                && self.diags_of(RecordKind::Comment, &id)
+                    == after.as_ref().map_or(&[][..], |(_, d)| d)
+            {
+                continue;
+            }
+            if let Some(old) = self.comments.remove(&id) {
+                self.ops.remove_comment(&old);
+            }
+            let file = RecordKind::Comment.logical(&id);
+            match after {
+                Some((c, diags)) => {
+                    self.reverse
+                        .replace_record(RecordRef::Comment(id), Some(&Record::Comment(&c)));
+                    self.ops.add_comment(&c);
+                    self.comments.insert(c.id.clone(), c);
+                    self.set_file_diags(file, diags);
+                }
+                None => {
+                    self.reverse.replace_record(RecordRef::Comment(id), None);
+                    self.file_diags.remove(&file);
+                }
+            }
+        }
+        for (id, after) in changes.amendments {
+            let held = self.amendments.get(&id);
+            if outside
+                && held == after.as_ref().map(|(a, _)| a)
+                && self.diags_of(RecordKind::Amendment, &id)
+                    == after.as_ref().map_or(&[][..], |(_, d)| d)
+            {
+                continue;
+            }
+            if let Some(old) = self.amendments.remove(&id) {
+                self.ops.remove_amendment(&old);
+            }
+            let file = RecordKind::Amendment.logical(&id);
+            match after {
+                Some((a, diags)) => {
+                    self.reverse
+                        .replace_record(RecordRef::Amendment(id), Some(&Record::Amendment(&a)));
+                    self.ops.add_amendment(&a);
+                    self.amendments.insert(a.id.clone(), a);
+                    self.set_file_diags(file, diags);
+                }
+                None => {
+                    self.reverse.replace_record(RecordRef::Amendment(id), None);
+                    self.file_diags.remove(&file);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn diags_of(&self, kind: RecordKind, id: &impl std::fmt::Display) -> &[Diagnostic] {
+        self.file_diags
+            .get(&kind.logical(id))
+            .map_or(&[][..], Vec::as_slice)
+    }
+
+    fn set_file_diags(&mut self, file: String, diags: Vec<Diagnostic>) {
+        if diags.is_empty() {
+            self.file_diags.remove(&file);
+        } else {
+            self.file_diags.insert(file, diags);
         }
     }
 }
@@ -303,6 +527,16 @@ pub struct Store {
     /// A journal append failed and no later one has worked: the journal does not say what the
     /// writes since did, so the first append that works drops it first.
     pub(crate) poisoned: bool,
+}
+
+static LOCKED_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times a write built the views under the writer lock, in this process: only for a change
+/// nobody named (a watcher that overflowed, a journal gap) that both catch-ups off the lock left.
+/// Zero in a run that has no such change.
+#[must_use]
+pub fn locked_builds() -> u64 {
+    LOCKED_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A point of the change journal the state of a store holds everything up to: the sequence number
@@ -473,11 +707,44 @@ impl Store {
         self.rebuild_if_stale()
     }
 
-    pub(crate) fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
-        if self.entries.is_stale() {
-            let slug = self.state.campaign.slug().clone();
-            self.state = self.entries.build(&slug)?;
+    /// Brings the views up to the entries by applying what changed ([`State::apply`]), when the
+    /// change is known. `false`: it is not, and the views are untouched. Nothing here is O(n).
+    pub(crate) fn apply_pending(&mut self) -> Result<bool, StoreError> {
+        if !self.entries.is_stale() {
+            return Ok(true);
         }
+        let Some(changes) = self.entries.changes() else {
+            return Ok(false);
+        };
+        self.state.apply(changes, None)?;
+        self.entries.applied();
+        Ok(true)
+    }
+
+    /// Off the writer lock: the views are applied, or built when the change is unknown.
+    pub(crate) fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
+        if !self.apply_pending()? {
+            self.build_views()?;
+        }
+        Ok(())
+    }
+
+    /// Under the writer lock: the views are applied, and built only for a change nobody named (a
+    /// watcher that overflowed, a gap) that both catch-ups off the lock left. The build finishes
+    /// the write rather than refusing it, and is counted.
+    pub(crate) fn settle_views_locked(&mut self) -> Result<(), StoreError> {
+        if !self.apply_pending()? {
+            LOCKED_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(feature = "lock-trace")]
+            eprintln!("rdm-engine: locked build of the views (an unnamed change)");
+            self.build_views()?;
+        }
+        Ok(())
+    }
+
+    fn build_views(&mut self) -> Result<(), StoreError> {
+        let slug = self.state.campaign.slug().clone();
+        self.state = self.entries.build(&slug)?;
         Ok(())
     }
 

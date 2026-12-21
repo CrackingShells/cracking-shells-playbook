@@ -30,7 +30,7 @@ use crate::fs::{FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
 use crate::rev::{self, Revisions};
-use crate::store::{OpIndex, Options, State, Store, io_error};
+use crate::store::{Changes, NodeAfter, OpIndex, Options, State, Store, io_error};
 use crate::watch::{Delivered, Watch};
 use crate::write::Recovered;
 use rdm_schema::links::ReverseIndex;
@@ -133,8 +133,9 @@ impl<T, A> Table<T, A> {
         gone
     }
 
-    /// Takes every row whose name sorts strictly between `after` and `before`.
-    fn take_between(&mut self, after: Option<&str>, before: Option<&str>) {
+    /// Takes every row whose name sorts strictly between `after` and `before`, and says whether
+    /// there was one.
+    fn take_between(&mut self, after: Option<&str>, before: Option<&str>) -> bool {
         fn bound(b: Option<&str>) -> Bound<&str> {
             b.map_or(Bound::Unbounded, Bound::Excluded)
         }
@@ -143,10 +144,12 @@ impl<T, A> Table<T, A> {
             .range::<str, _>((bound(after), bound(before)))
             .map(|(n, _)| n.clone())
             .collect();
+        let any = !names.is_empty();
         for name in names {
             visit(VisitKind::State);
             self.take(&name);
         }
+        any
     }
 
     /// A re-read that found the bytes the entry holds: only its signature moves, and nothing
@@ -159,10 +162,7 @@ impl<T, A> Table<T, A> {
     }
 
     fn values(&self) -> impl Iterator<Item = &Entry<T, A>> {
-        self.rows.values().map(|e| {
-            visit(VisitKind::State);
-            e
-        })
+        self.rows.values().inspect(|_| visit(VisitKind::State))
     }
 }
 
@@ -176,6 +176,10 @@ pub(crate) struct Entries {
     generation: u64,
     /// The generation the derived views of the store were built from.
     built: u64,
+    /// The names of the entries are in `touched` of each table since the views last settled; this
+    /// says that the set is not the whole of what changed (a write-through that could not stat its
+    /// file): the views are built, not applied ([`Entries::changes`]).
+    unknown: bool,
     /// The git stamp of the campaign's repository; `None` when the campaign is in no repository.
     git: Option<GitStamp>,
     /// A git operation was seen and its full verification of the history has not completed.
@@ -416,9 +420,7 @@ fn sync_kind<T: Stored, A>(
     let mut prev: Option<&str> = None;
     for (at, name) in names.iter().enumerate() {
         visit(VisitKind::State);
-        let before = table.touched.len();
-        table.take_between(prev, Some(name));
-        changed |= table.touched.len() != before;
+        changed |= table.take_between(prev, Some(name));
         prev = Some(name);
         let held = table.rows.get(name);
         let trusted = held.is_some()
@@ -451,9 +453,8 @@ fn sync_kind<T: Stored, A>(
             }
         }
     }
-    let before = table.touched.len();
-    table.take_between(prev, None);
-    Ok(changed || table.touched.len() != before)
+    changed |= table.take_between(prev, None);
+    Ok(changed)
 }
 
 /// Reads one file of a table from the disk whatever its entry says, and says whether the entry
@@ -592,24 +593,6 @@ impl Entries {
             watch.unsettled();
         }
         result.map(|()| names)
-    }
-
-    /// The entry of the node file `name`: the record, its `rev` and the warnings its file made.
-    pub(crate) fn node_entry(&self, name: &str) -> Option<(&Node, &Rev, &[Diagnostic])> {
-        let e = self.nodes.get(name)?;
-        Some((&e.record, &e.aux, &e.diags))
-    }
-
-    /// The entry of the comment file `name`: the record and the warnings its file made.
-    pub(crate) fn comment_entry(&self, name: &str) -> Option<(&Comment, &[Diagnostic])> {
-        let e = self.comments.get(name)?;
-        Some((&e.record, &e.diags))
-    }
-
-    /// The entry of the amendment file `name`: the record and the warnings its file made.
-    pub(crate) fn amendment_entry(&self, name: &str) -> Option<(&Amendment, &[Diagnostic])> {
-        let e = self.amendments.get(name)?;
-        Some((&e.record, &e.diags))
     }
 
     /// The barrier of a write, run before it takes the writer lock (`store.md`, §Cache): the
@@ -879,7 +862,7 @@ impl Entries {
                 .for_each(|n| ops.replace_node(n.id(), Some(n)));
             ops
         };
-        self.built = self.generation;
+        self.applied();
         let revisions = Revisions::build(revs, &campaign);
         Ok(State {
             campaign,
@@ -988,8 +971,64 @@ impl Entries {
     pub(crate) fn settle(&mut self, in_step: bool) {
         self.generation += 1;
         if in_step {
-            self.built = self.generation;
+            self.applied();
+        } else {
+            self.unknown = true;
         }
+    }
+
+    /// The derived views hold the entries as they are: nothing is left to apply.
+    pub(crate) fn applied(&mut self) {
+        self.nodes.touched.clear();
+        self.comments.touched.clear();
+        self.amendments.touched.clear();
+        self.unknown = false;
+        self.built = self.generation;
+    }
+
+    /// What changed in the entries since the views last settled, as the records now are: the
+    /// after-image of each name touched, `None` for a name whose file is gone. `None` for a change
+    /// that cannot be named (a write-through that failed to stat its file, a file not named after
+    /// its record): the caller builds the views. Takes nothing, so a failed apply leaves the names
+    /// for the next try.
+    pub(crate) fn changes(&self) -> Option<Changes> {
+        if self.unknown {
+            return None;
+        }
+        let stem = RecordKind::id_of_file;
+        let mut ch = Changes::default();
+        for name in &self.nodes.touched {
+            let id = NodeId::parse(stem(name)?).ok()?;
+            let after = match self.nodes.get(name) {
+                None => None,
+                Some(e) if e.record.id() == &id => Some(NodeAfter {
+                    node: e.record.clone(),
+                    rev: e.aux.clone(),
+                    diags: e.diags.clone(),
+                }),
+                Some(_) => return None,
+            };
+            ch.nodes.push((id, after));
+        }
+        for name in &self.comments.touched {
+            let id = CommentId::parse(stem(name)?).ok()?;
+            let after = match self.comments.get(name) {
+                None => None,
+                Some(e) if e.record.id == id => Some((e.record.clone(), e.diags.clone())),
+                Some(_) => return None,
+            };
+            ch.comments.push((id, after));
+        }
+        for name in &self.amendments.touched {
+            let id = AmendmentId::parse(stem(name)?).ok()?;
+            let after = match self.amendments.get(name) {
+                None => None,
+                Some(e) if e.record.id == id => Some((e.record.clone(), e.diags.clone())),
+                Some(_) => return None,
+            };
+            ch.amendments.push((id, after));
+        }
+        Some(ch)
     }
 }
 

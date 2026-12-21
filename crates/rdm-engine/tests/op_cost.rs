@@ -131,7 +131,7 @@ const EXPECTED_OPS: [(&str, Row); 20] = [
     ("batch of 10", Green),
     ("refused create", Green),
     ("dry run", Green),
-    ("read after an outside change", Red),
+    ("read after an outside change", Green),
     // The two wide rows stay red for a cost that is not this leaf's: the file system calls and the
     // state they visit are constant in the width (`a_placement_in_a_wide_directory_visits_no_sibling`),
     // and the campaign visits still grow by the log term of `rdm-schema`'s children index.
@@ -190,7 +190,7 @@ const EXPECTED_ALLOC: [(&str, Row); 20] = [
     ("batch of 10", Red),
     ("refused create", Green),
     ("dry run", Green),
-    ("read after an outside change", Red),
+    ("read after an outside change", Green),
     ("create in a wide directory", Red),
     ("move into a wide directory", Red),
     ("create at the bottom of a deep chain", Red),
@@ -470,8 +470,8 @@ impl Bench {
         self.measure_lock(op)
     }
 
-    /// [`Bench::measure_held`] with everything the op does counted: the rebuild it runs off the
-    /// lock is O(n) until `derived_views` makes `Entries::build` incremental.
+    /// [`Bench::measure_held`] with everything the op does counted: the views it brings up to the
+    /// other writer's files, which `State::apply` does in O(changes), off the lock.
     fn measure_after_other(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
         self.another_writes();
         self.measure_unread(op)
@@ -791,7 +791,7 @@ fn ops() -> [OpFn; 20] {
             })
         },
         // The same write, counted whole: the views follow the journaled files in O(changes)
-        // (`apply_files`), so no rebuild runs, off the lock or under it.
+        // (`State::apply`), so no rebuild runs, off the lock or under it.
         |b, s| {
             b.measure_after_other(|st| {
                 st.comment(req(None, None, comment_on(s.leaf))).unwrap();
