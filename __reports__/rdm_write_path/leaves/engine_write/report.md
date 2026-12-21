@@ -388,3 +388,32 @@ The mean `run.barrier` span is 7.9 ms per write, 64 % of the after latency; the 
 | 4 | Workspace clippy | | `-D warnings`, clean after the last change. |
 
 The lock-trace guards need `lock-trace`, which `cargo test --workspace` does not turn on; that is the coordinator's to wire in CI.
+
+## 11. Round 8: design
+
+**What this means.** The regression is real and the cause is not a gap the journal cannot explain: the retake finds the journaled writes of other writers, rereads their files in O(changes), and then rebuilds all the derived views, because nothing applies a reread file to them. The rebuild is O(n), runs with the lock released, and another writer commits meanwhile, so the next retake finds the views stale again. Two parts fix it, one for the cause and one for the guarantee of progress.
+
+**Probe (item 1).** `lock-trace` build of the head (`8387afff`) with a throwaway counter in `validate_reads` (not committed), cell `conc_procs_p30_w4` at 1.6k, 8 s window, 14 `yes` burners (load average 8 rising to 26 at the start of each run), 4 runs. Every retake or first pass that did not end `Valid` is one row:
+
+| Cause of a catch-up | Count (4 runs) |
+|:--|--:|
+| first pass: views stale after rereading what the journal and the watcher named | 43 |
+| retake: the same | 76 |
+| barrier timeout, watcher overflow or error, watcher not armed, git move (the `unvouched` drain) | 0 |
+| record-directory stats changed | 0 |
+| journal gap or ring overflow | 0 |
+| first pass with no usable baseline or a position the journal does not know (the cell's first pass after a cold open) | 12 |
+| writes refused with `Locked` (`writes_refused` of the cell: 8, 7, 8, 8) | 34 counted at the refusal point |
+
+Of the 43 catch-ups after a stale first pass, 42 met a stale retake and took a second; 34 of those met a third stale retake and were refused. The coordinator's reading is refuted in its mechanism (`settled_dir_stats` never differs from the header, nothing is a gap) and confirmed in its effect: a retake that finds other writers' journaled writes does not make progress.
+
+**Design.**
+
+| Part | What it does | Rule |
+|:--|:--|:--|
+| (a) The journal explains it | `validate_reads` keeps a list of the files it rereads (the journal's names and the watcher's). When the views were exact before the rereads and the entries now lag them, `apply_files` brings the campaign, the revisions, the reverse index, the op index and the file diagnostics up to those files exactly as `commit` does for a write's own: `Campaign::insert` and `remove`, `Revisions::restructure` and `set` with the before-images, `replace_record`. O(changes). It answers `false`, touching nothing, for what it does not apply (a comment or an amendment rewritten or removed, a record that breaks a rule of its own, a file not named after its id), and the write rebuilds off the lock as before. | R1: the hold is O(touched + c). R2: only what the journal cannot explain is caught up off the lock. |
+| (b) Progress by the lock | After `MAX_CATCH_UPS` catch-ups off the lock the write does the next one under the lock it holds (`catch_up_locked`: the node check if the gap asks for it, the rebuild if the views lag, then the baseline). It never refuses for this; `Locked` is left to the lock-wait timeout of `take`. Counted as `journal_retries`, whose meaning changes from "refused" to "fell back to the lock". | R2 as ruled said "a second overrun refuses"; this is the coordinator's ruling of round 8. R1's price for an event the journal cannot explain (a ring that wrapped twice, a watcher that lost events): the whole catch-up under the lock, as on the base. |
+
+Not in this round: the cost of `apply_files` for a retake that finds thousands of changed files (it is O(changes) with the cost of `commit` per node; a ring overrun is a gap and goes to (b)).
+
+**Guards.** (1) `journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_the_write` (read_set): another handle commits a journaled write at each `HoldEdge::Retaking` (a new test edge, between a catch-up and its retake), up to `MAX_CATCH_UPS + 1` times; the write is accepted and the lock is held over fewer than 100 visits on a 300-leaf campaign (a rebuild walks all). Red on `8387afff` with `Locked`. (2) `what_another_writer_did_is_applied_as_a_cold_open_holds_it` (oracles): the follower's views equal a cold open's after each step another handle made. (3) The wrapping-ring test now expects the write to commit once, with 3 node checks and one retry counted.
