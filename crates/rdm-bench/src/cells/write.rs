@@ -24,7 +24,6 @@ use std::time::{Duration, SystemTime};
 
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::ids::{OsRng, mint_id};
-use rdm_engine::store::Options;
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{Name, NodeId, Rev, SubtreeRev};
 use rdm_schema::ops::{
@@ -34,18 +33,12 @@ use rdm_schema::stored::Node;
 
 use super::{Action, Calls, PathDef, Shape, State, no_step, read, store_error, wrong_state};
 use crate::countingfs::CountingFs;
-use crate::generator::{FANOUT, SLUG, dir_node, leaf_node, producer_header};
+use crate::generator::{FANOUT, dir_node, leaf_node, producer_header};
 
 /// The kinds of write of P2 and of the write-path battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Create,
-    /// A create whose store reads a clock past the newest ULID of the master's history: every id
-    /// it mints sorts after all of them, the end of the sorted tables.
-    CreateTail,
-    /// A create whose store reads a clock at the middle of the master's ULID range: every id it
-    /// mints sorts into the middle of the sorted tables, where a sorted array shifts half its rows.
-    CreateSkew,
     Replace,
     Move,
     Comment,
@@ -66,16 +59,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Where the clock of the store that writes is set, among the ULIDs of the history it holds
-    /// (`None`: the wall clock, which today lies inside the range the masters were generated over).
-    const fn clock(self) -> Option<ClockAt> {
-        match self {
-            Self::CreateTail => Some(ClockAt::Tail),
-            Self::CreateSkew => Some(ClockAt::Skew),
-            _ => None,
-        }
-    }
-
     /// Replaces in the batch of a kind; 0 for a kind that is no batch.
     const fn batch_size(self) -> usize {
         match self {
@@ -85,62 +68,6 @@ impl Kind {
             _ => 0,
         }
     }
-}
-
-/// Where a cell's clock stands in the range of the ULIDs the master's history holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClockAt {
-    /// A day past the newest.
-    Tail,
-    /// Half way between the oldest and the newest.
-    Skew,
-}
-
-const ULID_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-/// The millisecond clock of a ULID: its first ten characters. `None` for a name that is not one.
-fn ulid_ms(stem: &str) -> Option<u64> {
-    if stem.len() != 26 {
-        return None;
-    }
-    stem.chars().take(10).try_fold(0_u64, |acc, c| {
-        let digit = u64::try_from(ULID_ALPHABET.find(c)?).ok()?;
-        Some((acc << 5) | digit)
-    })
-}
-
-/// The oldest and the newest ULID instants (in ms) among the comments and amendments of the
-/// campaign at `dir`; `None` for a campaign with no history.
-fn history_range(dir: &Path) -> Option<(u64, u64)> {
-    let mut range: Option<(u64, u64)> = None;
-    for sub in ["_amendments", "_comments"] {
-        let Ok(entries) = std::fs::read_dir(dir.join(sub)) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let stem = name.to_str().and_then(|n| n.strip_suffix(".json"));
-            if let Some(ms) = stem.and_then(ulid_ms) {
-                range = Some(range.map_or((ms, ms), |(lo, hi)| (lo.min(ms), hi.max(ms))));
-            }
-        }
-    }
-    range
-}
-
-/// A store clock that reads `at` in the history's range when it is made, and goes on from there
-/// at the pace of the wall clock.
-fn clock_at(dir: &Path, at: ClockAt) -> io::Result<Box<dyn Fn() -> SystemTime + Send + Sync>> {
-    let (lo, hi) = history_range(dir)
-        .ok_or_else(|| io::Error::other("the campaign has no history to set a clock in"))?;
-    let start = match at {
-        ClockAt::Tail => hi + 86_400_000,
-        ClockAt::Skew => lo + (hi - lo) / 2,
-    };
-    let origin = std::time::Instant::now();
-    Ok(Box::new(move || {
-        SystemTime::UNIX_EPOCH + Duration::from_millis(start) + origin.elapsed()
-    }))
 }
 
 /// Leaves a batch replaces, and nodes of a deleted subtree: the "10" of the cell names.
@@ -217,10 +144,6 @@ fn backdate(write: &Write, from: usize) -> io::Result<()> {
 
 /// Give the handle of a write cell back to the session, at its tier.
 pub(super) fn give_back(def: &PathDef, write: Write) {
-    // A store whose clock the cell set is not the session's: the next cell opens its own.
-    if write.kind.clock().is_some() {
-        return;
-    }
     super::give_shared(&write.dir, def.durability.unwrap_or_default(), write.handle);
 }
 
@@ -255,20 +178,7 @@ fn prepare(
     iterations: u32,
 ) -> io::Result<(State, Shape)> {
     let tier = def.durability.unwrap_or_default();
-    let mut handle = match kind.clock() {
-        None => read::settled_handle(dir, fs, tier)?,
-        Some(at) => {
-            let slug = Name::parse(SLUG).map_err(io::Error::other)?;
-            let options = Options {
-                clock: clock_at(dir, at)?,
-                ..super::options(fs, tier)
-            };
-            let mut handle = CachedCampaign::open(dir, &slug, options).map_err(store_error)?;
-            super::delivered(&mut handle, dir)?;
-            read::settle(&mut handle, fs)?;
-            handle
-        }
-    };
+    let mut handle = read::settled_handle(dir, fs, tier)?;
     let (root, leaves) = {
         let store = handle.read().map_err(store_error)?;
         let campaign = store.campaign();
@@ -451,8 +361,6 @@ macro_rules! prepare_kind {
     };
 }
 prepare_kind!(prepare_create, Kind::Create);
-prepare_kind!(prepare_create_tail, Kind::CreateTail);
-prepare_kind!(prepare_create_skew, Kind::CreateSkew);
 prepare_kind!(prepare_replace, Kind::Replace);
 prepare_kind!(prepare_move, Kind::Move);
 prepare_kind!(prepare_comment, Kind::Comment);
@@ -755,8 +663,6 @@ fn rename_dir(_: &PathDef, state: &mut State) -> io::Result<()> {
 pub(super) const fn action(kind: Kind) -> Action {
     let (prepare, iterate): (super::Prepare, super::Step) = match kind {
         Kind::Create => (prepare_create, create),
-        Kind::CreateTail => (prepare_create_tail, create),
-        Kind::CreateSkew => (prepare_create_skew, create),
         Kind::Replace => (prepare_replace, replace),
         Kind::Move => (prepare_move, move_node),
         Kind::Comment => (prepare_comment, comment),
