@@ -1249,6 +1249,46 @@ fn a_name_collision_in_a_wide_directory_costs_the_group_and_not_the_siblings() {
     }
 }
 
+/// Bug caught: the order key of a node placed last (the default) was worked out from a listing of
+/// every sibling of the parent (`write.rs`, `siblings`), so a create or a move into a wide
+/// directory cost the directory in visits and allocations. `bounds` finds the neighbour from the
+/// end of the sorted children now. The two rows of the table still read red for the log of the
+/// width in the index of the children (`derived_views`'), which is why this asks the State
+/// visits alone, and the file system, to be equal at both sizes. Seen red with `bounds` replaced by
+/// the listing.
+#[test]
+fn a_placement_in_a_wide_directory_visits_no_sibling() {
+    let mut counts = Vec::new();
+    for n in [SMALL, LARGE] {
+        let mut b = bench(n);
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        std::thread::sleep(RACY_WAIT);
+        b.settle();
+        let created = b.measure(|st| {
+            let op = create_op(leaf_n(FRONT.fresh + 30, "placed", PAD, "W"), None);
+            st.create(note(op)).unwrap();
+        });
+        std::thread::sleep(RACY_WAIT);
+        b.settle();
+        let moved = b.measure(|st| {
+            let op = relocate(st, FRONT.leaf, Some(PAD), Some("placed-by-move"));
+            st.move_node(note(op)).unwrap();
+        });
+        counts.push([created, moved]);
+    }
+    for (what, (small, large)) in ["create", "move"]
+        .into_iter()
+        .zip(counts[0].iter().zip(&counts[1]))
+    {
+        assert_eq!(
+            small.visits.state, large.visits.state,
+            "a {what} into a wide directory visits its siblings"
+        );
+        assert_eq!(small.fs, large.fs, "a {what} into a wide directory reads its siblings");
+    }
+}
+
 /// The sources of the crates the engine's counters live in, outside the watcher, which owns the
 /// one thread the engine starts.
 fn product_sources() -> Vec<PathBuf> {

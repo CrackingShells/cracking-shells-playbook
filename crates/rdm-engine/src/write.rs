@@ -21,7 +21,7 @@ use rdm_schema::ops::{
 use rdm_schema::scope::is_structural;
 use rdm_schema::stored::{Amendment, Change, ChangeOp, Comment, Node};
 use rdm_schema::validate::check_node;
-use rdm_schema::visits::{VisitKind, visit_n};
+use rdm_schema::visits::{VisitKind, visit, visit_n};
 use rdm_schema::{FORMAT_VERSION, version_string};
 use serde_json::Value;
 
@@ -785,7 +785,7 @@ impl Store {
                 .reread_nodes(&*self.options.fs, &self.root, &wanted)?;
             read.extend(wanted);
         }
-        Ok(Validated::Valid(read))
+        Ok(Validated::Valid(Some(read)))
     }
 
     /// R2: one pass of catching up, with nothing O(n) under the lock. Records where the journal
@@ -1910,6 +1910,57 @@ fn siblings(
         .filter(|c| Some(*c) != exclude && campaign.is_validated(c))
         .filter_map(|c| Some((c.clone(), campaign.get(c)?.order()?.as_str().to_owned())))
         .collect()
+}
+
+/// The order keys of the validated siblings on either side of `position` under `parent`, leaving
+/// out `exclude`. The children are sorted by `(order, id)`, so the ends are found by scanning in
+/// from them past the few that do not count, and a named sibling by a binary search: O(log k),
+/// whatever the width of the parent.
+fn bounds(
+    c: &Campaign,
+    parent: &NodeId,
+    position: &Position,
+    exclude: Option<&NodeId>,
+) -> Result<(Option<String>, Option<String>), StoreError> {
+    let kids = c.children(parent);
+    let key_of = |id: &NodeId| c.get(id)?.order().map(|k| k.as_str().to_owned());
+    let counts = |id: &NodeId| {
+        visit(VisitKind::State);
+        Some(id) != exclude && c.is_validated(id) && key_of(id).is_some()
+    };
+    let at = |target: &NodeId| -> Result<usize, StoreError> {
+        let not_sibling = || {
+            request_fault(
+                Rule::PositionNotSibling,
+                format!("{target} is not a sibling under {parent}"),
+            )
+        };
+        let want = (key_of(target).ok_or_else(not_sibling)?, target);
+        let i = kids.partition_point(|k| (key_of(k).unwrap_or_default(), k) < want);
+        visit_n(VisitKind::State, kids.len().max(1).ilog2() as usize + 1);
+        (kids.get(i) == Some(target) && counts(target))
+            .then_some(i)
+            .ok_or_else(not_sibling)
+    };
+    let key = |i: usize| kids.get(i).and_then(key_of);
+    Ok(match position {
+        Position::First => (None, kids.iter().find(|k| counts(k)).and_then(key_of)),
+        Position::Last => (kids.iter().rev().find(|k| counts(k)).and_then(key_of), None),
+        Position::Before(s) => {
+            let i = at(s)?;
+            (
+                kids[..i].iter().rev().find(|k| counts(k)).and_then(key_of),
+                key(i),
+            )
+        }
+        Position::After(s) => {
+            let i = at(s)?;
+            (
+                key(i),
+                kids[i + 1..].iter().find(|k| counts(k)).and_then(key_of),
+            )
+        }
+    })
 }
 
 /// Resolves a position to an order key. A key past the length limit, or no room between equal
