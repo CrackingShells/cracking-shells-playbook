@@ -481,6 +481,9 @@ impl SnapshotReader {
         };
         self.stats.stamp_retries += own.stamp_retries;
         self.stats.checksum_failures += own.checksum_failures;
+        // The fallback holds a store and a watcher of its own: the one this reader kept between
+        // rebuilds goes, so a reader never holds two of each.
+        self.kept.store = None;
         self.mode = Mode::Fallback(Box::new(CachedCampaign::open(
             &self.root,
             &self.slug,

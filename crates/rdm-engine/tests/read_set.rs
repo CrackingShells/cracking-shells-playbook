@@ -301,6 +301,27 @@ fn a_barrier_that_times_out_sends_the_write_through_the_catch_up_and_it_still_se
     assert_eq!(after, before + 1, "the write did not take the catch-up");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_reader_catch_up_whose_barrier_times_out_is_refused_so_the_node_check_finds_the_edit() {
+    // Bug caught: the reader that holds its store across snapshot rebuilds catches up by the
+    // journal and the watcher, and skips the node check. On macOS the stream delivers late, so an
+    // in-place edit by another process that it has not reported is in neither: without the
+    // barrier the catch-up vouches for a store that is stale. The barrier that gives up is a gap,
+    // and the catch-up refuses (the caller runs the node check). Seen red with the catch-up's
+    // drain taken without the barrier (a bare `poll_gap`): it answers true.
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    // No position to start from yet: the first catch-up refuses and takes one.
+    let _ = a.catch_up_for_test().unwrap();
+    rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+    a.stall_delivery();
+    assert!(
+        !a.catch_up_for_test().unwrap(),
+        "a catch-up that could not wait for the stream must not vouch"
+    );
+}
+
 /// The real file system, telling `seen` about each stat before it is made.
 struct Spy {
     seen: Box<dyn Fn(&Path) + Send + Sync>,

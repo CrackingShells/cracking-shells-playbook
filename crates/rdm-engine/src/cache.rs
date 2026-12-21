@@ -604,7 +604,14 @@ impl Entries {
         fs: &dyn Fs,
         root: &Path,
     ) -> Result<bool, StoreError> {
-        let gap = self.poll_gap(root);
+        // The barrier of a write, not the read's bare poll: on macOS the stream delivers late, and
+        // an in-place edit by another process that it has not reported yet is in neither the journal
+        // nor `reported`, which the node check this catch-up replaces would have found. After the
+        // barrier the drain has every edit made before the call; a marker that cannot be made or
+        // was not reported in time is a gap, and the caller does the node check. Elsewhere the
+        // barrier waits for nothing.
+        let proof = self.barrier_for_write(root);
+        let gap = self.drain(root, |watch, root| watch.poll_delivered(root, proof));
         self.reread_reported(fs, root)?;
         Ok(!gap)
     }
@@ -1250,6 +1257,15 @@ impl CachedCampaign {
     /// `Io`, `Invalid` as a read.
     pub(crate) fn catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
         self.store.catch_up_from_journal()
+    }
+
+    /// [`CachedCampaign::catch_up_from_journal`] for a test that stalls the barrier.
+    ///
+    /// # Errors
+    /// As the catch-up.
+    #[cfg(feature = "test-support")]
+    pub fn catch_up_for_test(&mut self) -> Result<bool, StoreError> {
+        self.catch_up_from_journal()
     }
 
     /// What the last recovery did.
