@@ -565,8 +565,14 @@ impl Store {
                 Validated::Stale => self.catch_up(&mut passes, dry_run, false)?,
             }
             // The catch-up under the lock ends the validation: no writer appends while it is held,
-            // and what lands meanwhile is not owed to this write (`catch_up_locked`).
+            // and what lands meanwhile is not owed to this write (`catch_up_locked`). What the
+            // passes left unread is read here, since the gap sent them past `validate_reads`: the
+            // files the first drain named and the read set, which an edit completed before the
+            // call may have changed in place (a comment is checked by name only).
             if passes.locked {
+                let exact = !self.entries.is_stale();
+                let unvouched = self.entries.unvouched();
+                self.read_reported(ops, BTreeSet::new(), exact, unvouched, true)?;
                 break began;
             }
         };
@@ -756,20 +762,24 @@ impl Store {
             // did when it began; the header's stats are those of the last write, which an outside
             // change the catch-up found has left behind.
             (Some(seq), Some(head)) if pass.is_some() && head.seq == seq => {
-                (Some((seq, head.seq)), base.dirs)
+                (Some((Some(seq), head.seq)), base.dirs)
             }
-            (Some(seq), Some(head)) => (Some((seq, head.seq)), head.dir_stats),
+            (Some(seq), Some(head)) => (Some((Some(seq), head.seq)), head.dir_stats),
             (None, None) => (None, base.dirs),
-            // The handle opened before any write made the journal. What changed since is named by
-            // the watcher, which was armed before the first walk and is drained after the barrier
-            // (`unvouched` below sends a write it cannot vouch for to the node check), so the
-            // journal has nothing to add but the stats the directories must stand at. Its first
-            // `seq` is random (`journal::new_base`), so the records cannot be asked for by a
-            // position anyway. Only the first pass: a retake has no new drain to rely on. Not when
-            // this write's recovery redid an interrupted one: its files were written by this
-            // handle after the drain, no watcher has named them, and the journal is the one that
-            // recovery made, so only the node check finds them.
-            (None, Some(head)) if pass.is_none() && !recovered => (None, head.dir_stats),
+            // The handle opened before any write made the journal. The watcher, drained after the
+            // barrier, names what changed before the call, but FSEvents is not guaranteed to have
+            // delivered the files of a writer that released after the barrier and before this
+            // lock: its records are in the journal, which is new, so they are all applied, from
+            // its first (`Journal::since_start`, O(changes); a ring that has wrapped since is a
+            // gap). No node check, which is O(n): the journal names what the watcher missed. Its
+            // first `seq` is random (`journal::new_base`), so the records cannot be asked for by a
+            // position. Only the first pass: a retake has a position. Not when this write's
+            // recovery redid an interrupted one: its files were written by this handle after the
+            // drain, no watcher has named them, and the journal is the one that recovery made, so
+            // only the node check finds them.
+            (None, Some(head)) if pass.is_none() && !recovered => {
+                (Some((None, head.seq)), head.dir_stats)
+            }
             _ => {
                 return Ok(journal_gap);
             }
@@ -791,7 +801,7 @@ impl Store {
         let exact = !self.entries.is_stale();
         let mut read = BTreeSet::new();
         if let Some((seq, head_seq)) = since {
-            match self.journal.since(seq) {
+            match seq.map_or_else(|| self.journal.since_start(), |seq| self.journal.since(seq)) {
                 Since::Gap => {
                     return Ok(journal_gap);
                 }
@@ -815,6 +825,23 @@ impl Store {
                 dirs,
             });
         }
+        self.read_reported(ops, read, exact, unvouched, false)
+    }
+
+    /// What the drain of the write named, read again, and, when the watcher could not vouch, the
+    /// read set from the disk; the views brought up to it. `read` is what the caller already read
+    /// again and applied to the entries, `exact` whether the views were exact before those rereads.
+    /// Off the lock a stale view is the answer [`Validated::Stale`], for the caller to catch up
+    /// from; under it (`locked`, after [`Store::catch_up_locked`]) the views are rebuilt here, since
+    /// no pass follows.
+    fn read_reported(
+        &mut self,
+        ops: &[Op],
+        mut read: BTreeSet<(RecordKind, String)>,
+        exact: bool,
+        unvouched: bool,
+        locked: bool,
+    ) -> Result<Validated, StoreError> {
         // The files the drain named are read again, and nothing else: O(changes), whatever the
         // width of the parent a node is placed in.
         read.extend(
@@ -822,13 +849,13 @@ impl Store {
                 .reread_reported(&*self.options.fs, &self.root)?,
         );
         if !unvouched {
-            return Ok(
-                if self.entries.is_stale() && !(exact && self.apply_files(&read)) {
-                    Validated::Stale
-                } else {
-                    Validated::Valid
-                },
-            );
+            if self.entries.is_stale() && !(exact && self.apply_files(&read)) {
+                if !locked {
+                    return Ok(Validated::Stale);
+                }
+                self.rebuild_if_stale()?;
+            }
+            return Ok(Validated::Valid);
         }
         // The watcher cannot vouch (it is not armed, or the git stamp moved): the files the write
         // reads come from the disk, never from a signature, until the set is closed: what a stale
@@ -837,7 +864,10 @@ impl Store {
         loop {
             // The read set is computed from the views: they must hold what was read.
             if self.entries.is_stale() {
-                return Ok(Validated::Stale);
+                if !locked {
+                    return Ok(Validated::Stale);
+                }
+                self.rebuild_if_stale()?;
             }
             let wanted: BTreeSet<NodeId> =
                 self.read_set(ops).difference(&reread).cloned().collect();

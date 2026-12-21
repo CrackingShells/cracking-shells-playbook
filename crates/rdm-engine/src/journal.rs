@@ -143,6 +143,52 @@ impl Journal {
         self.changes_since(seq).map_or(Since::Gap, Since::Changes)
     }
 
+    /// What changed since the journal was made: every record it holds, oldest first, or
+    /// [`Since::Gap`] when the ring has wrapped, so that the first record may be gone. The first
+    /// `seq` of a new file is random, so the first record is found from the last: the run of
+    /// records that number down to a slot nothing was written to. O(c) for the `c` records.
+    #[must_use]
+    pub fn since_start(&self) -> Since {
+        crate::span!(crate::span::IO, "journal.catch_up");
+        self.changes_from_start().map_or(Since::Gap, Since::Changes)
+    }
+
+    fn changes_from_start(&self) -> Option<Vec<(RecordKind, String)>> {
+        /// Slots read at once going back from the last.
+        const CHUNK: u64 = 64;
+        let file = File::open(&self.path).ok()?;
+        let head = read_header(&file)?;
+        let len = file.metadata().ok()?.len();
+        // The lowest `seq` known to be a record; `head.seq + 1` while none is.
+        let mut first = head.seq + 1;
+        'back: while head.seq + 1 - first < JOURNAL_CAP && first > 1 {
+            let want = first - 1;
+            let slot = want % JOURNAL_CAP;
+            // Past the end of the file nothing was written.
+            if record_offset(slot) + big(RECORD_LEN) > len {
+                break;
+            }
+            let run = (slot + 1).min(CHUNK).min(want);
+            let mut buf = vec![0_u8; usize::try_from(run).ok()? * RECORD_LEN];
+            read_at(&file, record_offset(slot + 1 - run), &mut buf).ok()?;
+            for (s, record) in (1..=want)
+                .rev()
+                .zip(buf.as_chunks::<RECORD_LEN>().0.iter().rev())
+            {
+                match record.first_chunk::<8>().map(|b| u64::from_le_bytes(*b)) {
+                    Some(found) if found == s => first = s,
+                    // A slot no write touched is where the journal began.
+                    Some(0) => break 'back,
+                    _ => return None,
+                }
+            }
+        }
+        if head.seq + 1 - first >= JOURNAL_CAP {
+            return None;
+        }
+        self.changes_since(first - 1)
+    }
+
     fn changes_since(&self, seq: u64) -> Option<Vec<(RecordKind, String)>> {
         let file = File::open(&self.path).ok()?;
         let head = read_header(&file)?;
@@ -477,5 +523,33 @@ mod tests {
             let read = journal.position().expect("a journal that reads");
             assert_eq!(answered, read);
         }
+    }
+
+    #[test]
+    fn since_start_answers_every_record_of_a_new_journal_and_a_gap_once_the_ring_wrapped() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(dir.path().join(".rdm")).expect("the .rdm directory");
+        let journal = Journal::open(dir.path());
+        let named =
+            |n: usize| -> Vec<String> { (0..n).map(|i| format!("nodes/n{i}.json")).collect() };
+        let append = |names: &[String]| {
+            let files: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
+            journal.append(&files, [None; 3]).expect("appends");
+        };
+        assert_eq!(journal.since_start(), Since::Gap, "no journal");
+        // Counts that cross a chunk, and a ring end whatever the random first `seq`.
+        for n in [1, 3, 64, 65, 200, 5_000] {
+            std::fs::remove_file(layout::journal_path(dir.path())).ok();
+            let names = named(n);
+            append(&names[..n / 2]);
+            append(&names[n / 2..]);
+            let want: Vec<_> = names
+                .iter()
+                .map(|f| (RecordKind::Node, f.clone()))
+                .collect();
+            assert_eq!(journal.since_start(), Since::Changes(want), "{n} records");
+        }
+        append(&named(5_000));
+        assert_eq!(journal.since_start(), Since::Gap, "the ring wrapped");
     }
 }

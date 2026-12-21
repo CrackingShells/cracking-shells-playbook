@@ -1092,6 +1092,116 @@ fn a_write_reads_the_stores_clock_as_often_with_a_catch_up_as_without_one() {
     assert_eq!(caught_up, plain, "the catch-up read the clock again");
 }
 
+/// A handle opened before the journal existed, whose watcher hears nothing (the files of a writer
+/// that released after its barrier and before its lock, which FSEvents has not delivered), and a
+/// second handle whose first write makes the journal and a node.
+fn a_deaf_handle_and_a_writer_that_made_the_journal(
+    disk: &Disk,
+) -> (CachedCampaign, CachedCampaign) {
+    let mut a = handle(&disk.root, 1);
+    let mut b = handle(&disk.root, 2);
+    a.deafen_watch();
+    assert!(
+        !journal_file(&disk.root).exists(),
+        "the journal predates the handles"
+    );
+    b.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(20, "one", 2, "X"), None),
+    ))
+    .unwrap();
+    (a, b)
+}
+
+#[test]
+fn a_handles_first_write_builds_on_the_write_of_a_writer_that_made_the_journal_after_its_open() {
+    // Bug caught (round 9, `32e274a4`): a handle opened before `.rdm/journal` existed holds no
+    // position, and its first write asked the journal nothing, trusting the watcher. B committed
+    // and released between A's barrier and A's lock, FSEvents had not delivered B's files past A's
+    // marker, the directories stood as the header said, and A built on views without B's write:
+    // a lost update, and an `expected_tree_rev` taken before B's write was accepted. A's watcher
+    // is deaf here (any OS). The result of the write is inspected, never a read of A, which
+    // revalidates by itself and hides the hole. Seen red on `cb2cc11e`.
+    for presenting in [true, false] {
+        let disk = wide_disk();
+        let before = {
+            let mut cold =
+                CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+            cold.read().unwrap().tree_rev()
+        };
+        let (mut a, _b) = a_deaf_handle_and_a_writer_that_made_the_journal(&disk);
+        if presenting {
+            let batch = rdm_schema::ops::BatchOp {
+                expected_tree_rev: Some(before),
+                ops: vec![rdm_schema::ops::Op::Comment(comment(3))],
+                dry_run: false,
+            };
+            match a.batch(req(None, None, batch)) {
+                Err(StoreError::Stale { .. }) => {}
+                other => panic!("want Stale, got {other:?}"),
+            }
+        } else {
+            // B's node is A's to comment on only if A built on B's write.
+            let made = a
+                .comment(req(None, None, comment(20)))
+                .expect("A's write is built on B's");
+            let mut cold =
+                CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+            assert_eq!(made.tree_rev, cold.read().unwrap().tree_rev());
+        }
+    }
+}
+
+#[test]
+fn an_edit_in_place_completed_before_the_call_is_seen_when_every_pass_finds_a_gap() {
+    // Bug caught (round 9, `cd4542be`): the write ends its validation at the catch-up under the
+    // lock, and that skipped what the second validation did: the files the first drain named were
+    // never read again (every pass found the ring wrapped, a gap, before `reread_reported`), and
+    // a comment is checked by name only in the node checks. Another hand rewrote a comment in
+    // place, before the call, so that it carries the `op_id` of the request: the write must replay
+    // it from the op index, not write a second comment. Seen red on `cb2cc11e`.
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments", ".rdm/intent"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    age(&disk.root);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, root, watched) = (
+        Arc::clone(&armed),
+        disk.root.clone(),
+        disk.root.join(file(4)),
+    );
+    let mut options = seeded_options(1, None);
+    options.fs = Arc::new(Spy {
+        refuse: Box::new(|| false),
+        seen: Box::new(move |p| {
+            if p == watched && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                wrap_ring(&root);
+            }
+        }),
+    });
+    let mut a = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    a.read().unwrap();
+    a.comment(req(None, Some("op-aaaa"), comment(3))).unwrap();
+    age(&disk.root);
+    a.read().unwrap();
+    let edited = std::fs::read_dir(disk.root.join("_comments"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("op-aaaa")))
+        .expect("the comment A made");
+    rewrite_in_place(&edited, "op-aaaa", "op-bbbb");
+    wrap_ring(&disk.root);
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let again = a.comment(req(None, Some("op-bbbb"), comment(3)));
+    armed.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        again.expect("the write is accepted").replayed,
+        "a second comment was written for an `op_id` the file already carried"
+    );
+}
+
 #[cfg(feature = "lock-trace")]
 #[test]
 fn a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal_after_its_open() {
@@ -1110,14 +1220,21 @@ fn a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal
         !journal_file(&disk.root).exists(),
         "the journal predates the handles"
     );
-    b.comment(req(None, None, comment(3))).unwrap();
+    b.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(20, "one", 2, "X"), None),
+    ))
+    .unwrap();
     assert!(
         journal_file(&disk.root).exists(),
         "the other writer made the journal"
     );
     let before = a.read().unwrap().journal_counts();
+    let mut made = None;
     let visits = visits_under_the_lock(|| {
-        a.comment(req(None, None, comment(3))).unwrap();
+        // A node only B's write made: the comment is refused unless A builds on that write.
+        made = Some(a.comment(req(None, None, comment(20))).unwrap());
     });
     let after = a.read().unwrap().journal_counts();
     assert_eq!(
@@ -1126,8 +1243,14 @@ fn a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal
         "the first write ran a node check"
     );
     assert!(visits < 100, "the lock was held over {visits} visits");
-    // What the other writer wrote is in A's views.
-    assert_eq!(a.read().unwrap().comments().len(), 2);
+    // The write's own result is the campaign as a cold reader finds it: B's node and A's comment.
+    let mut cold =
+        CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+    assert_eq!(
+        made.unwrap().tree_rev,
+        cold.read().unwrap().tree_rev(),
+        "the write was not built on the other writer's"
+    );
 }
 
 #[cfg(feature = "lock-trace")]
