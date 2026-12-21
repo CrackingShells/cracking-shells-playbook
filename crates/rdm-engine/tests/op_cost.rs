@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::after_delivery;
 use common::campaign::*;
@@ -786,23 +786,25 @@ fn ops() -> [OpFn; 20] {
 /// window and a read that settles the entries.
 const RACY_WAIT: Duration = Duration::from_millis(2_100);
 
+/// How long the watcher must have reported nothing before an op is measured. Windows delivers
+/// late and not in step with the marker of `await_delivery`, so the events an op leaves behind
+/// reach the next write unless they are waited out; the other platforms have delivered by then.
+const QUIET_FOR: Duration = Duration::from_millis(if cfg!(windows) { 500 } else { 50 });
+
 impl Bench {
     fn settle(&mut self) {
-        // Reads until two in a row cost nothing: a platform that delivers late (Windows) has the
-        // events of the op before in the watcher some time after its marker, and each read is
-        // what rereads them. A quiet read makes no call at all.
-        let mut quiet = 0;
-        for _ in 0..200 {
+        // Reads until the watcher has been quiet for `QUIET_FOR`: a platform that delivers late
+        // (Windows) has the events of the op before in the watcher some time after its marker, and
+        // each read is what rereads them. A quiet read makes no call at all.
+        let (began, mut quiet_since) = (Instant::now(), Instant::now());
+        while began.elapsed() < Duration::from_secs(60) {
             after_delivery(&mut self.store);
             self.fs.reset();
             self.store.read().unwrap();
-            if fs_counts(&self.fs).is_empty() {
-                quiet += 1;
-                if quiet == 2 {
-                    return;
-                }
-            } else {
-                quiet = 0;
+            if !fs_counts(&self.fs).is_empty() {
+                quiet_since = Instant::now();
+            } else if quiet_since.elapsed() >= QUIET_FOR {
+                return;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
