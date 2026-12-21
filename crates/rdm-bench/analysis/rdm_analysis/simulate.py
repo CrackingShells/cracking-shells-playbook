@@ -149,7 +149,8 @@ _READ_PATHS = ("cold_open", "warm_read_nochange", "warm_read_after_change", "sin
                "project_outline")
 _WRITE_KINDS = ("create", "replace", "move", "comment", "delete_subtree_10", "batch_10")
 # The write cells the write-path campaign added to the registry (`bench_cells`): the process tier only, no fsync twin.
-_WRITE_PATH_KINDS = ("move_dir", "rename_dir", "batch_1", "batch_100", "refused_batch_10", "dryrun_batch_10")
+_WRITE_PATH_KINDS = ("move_dir", "rename_dir", "batch_1", "batch_100", "refused_batch_10", "dryrun_batch_10",
+                     "create_tail", "create_skew")
 _CEILINGS = ("list_only", "list_stat_nodes", "read_no_revalidate", "decode_typed", "decode_value",
              "rev_one_encode", "rev_two_encodes", "digest", "list_with_meta", "stat_by_name", "list_bulk_attr",
              "list_statx_loop", "list_statx_uring", "decode_value_mimalloc",
@@ -165,15 +166,17 @@ _BASE_TODAY = {"cold_open": 8.0e7, "warm_read_nochange": 3.5e6, "warm_read_after
 _BASE_REDESIGN = {"warm_read_nochange": 9.0e4, "warm_read_after_change": 1.6e5, "single_node_read": 6.0e4}
 # The write-path campaign's cells (`_WRITE_PATH_KINDS`) are planted as assumptions: a move or rename of a directory
 # costs a move's order, a batch of 1 a replace's, a batch of 100 about eight batches of 10, a refused or dry-run batch
-# of 10 less than an applied one (nothing reaches the disk); the redesign keeps today's ratio to a replace.
+# of 10 less than an applied one (nothing reaches the disk), a create whose id sorts at the tail or in the middle a create; the redesign keeps today's ratio to a replace.
 _WRITE_BASE_TODAY = {"create": 9.0e6, "replace": 8.0e6, "move": 1.0e7, "comment": 7.5e6,
                      "delete_subtree_10": 2.2e7, "batch_10": 3.5e7,
                      "move_dir": 1.2e7, "rename_dir": 1.2e7, "batch_1": 8.0e6, "batch_100": 3.2e8,
-                     "refused_batch_10": 1.8e7, "dryrun_batch_10": 2.8e7}
+                     "refused_batch_10": 1.8e7, "dryrun_batch_10": 2.8e7,
+                     "create_tail": 9.0e6, "create_skew": 9.0e6}
 _WRITE_BASE_REDESIGN = {"create": 3.5e5, "replace": 3.0e5, "move": 4.0e5, "comment": 2.8e5,
                         "delete_subtree_10": 9.0e5, "batch_10": 1.4e6,
                         "move_dir": 4.5e5, "rename_dir": 4.5e5, "batch_1": 3.0e5, "batch_100": 1.2e7,
-                        "refused_batch_10": 7.0e5, "dryrun_batch_10": 1.1e6}
+                        "refused_batch_10": 7.0e5, "dryrun_batch_10": 1.1e6,
+                        "create_tail": 3.5e5, "create_skew": 3.5e5}
 _FSYNC_FACTOR = {"today": 1.5, "redesign": 3.0}
 _CEILING_BASE = {"list_only": 4.0e5, "list_stat_nodes": 2.4e6, "read_no_revalidate": 5.0e4, "decode_typed": 3.0e6,
                  "decode_value": 7.5e6, "rev_one_encode": 2.1e6, "rev_two_encodes": 4.2e6, "digest": 3.4e6,
@@ -254,7 +257,7 @@ _WRITE_WEIGHTS_REDESIGN = {"store.run": .05, "lock.acquire": .05, "entries.reval
                            "run.plan": .05, "run.encode": .12, "run.write_through": .08, "rev.tree_rev": .10}
 _WRITE_KIND_SCALE = {"create": 1.0, "replace": 1.0, "move": 1.5, "comment": 0.8, "delete_subtree_10": 3.0, "batch_10": 4.0,
                      "move_dir": 1.5, "rename_dir": 1.5, "batch_1": 1.0, "batch_100": 6.0, "refused_batch_10": 4.0,
-                     "dryrun_batch_10": 4.0}
+                     "dryrun_batch_10": 4.0, "create_tail": 1.0, "create_skew": 1.0}
 _CEILING_WEIGHTS = {
     "list_only": {"entries.list": .97, "cached_campaign.read": .03},
     "list_stat_nodes": {"entries.list": .12, "load_file.stat": .85, "cached_campaign.read": .03},

@@ -227,9 +227,9 @@ def test_check_coverage_reads_the_write_grid_by_name(tmp_path):
         assert f"expected={want} " in summary, (name, summary)
         assert len(problems) == want, name
     both, _ = _coverage(tmp_path, "--grid", "write_path,write_leaf_probe")
-    assert "expected=147 " in both, both
+    assert "expected=151 " in both, both
     default, _ = _coverage(tmp_path)
-    assert "expected=147 " not in default and "expected=123 " not in default, default
+    assert "expected=151 " not in default and "expected=123 " not in default, default
     baseline, _ = _coverage(tmp_path, "--grid", "write_path_baseline")
     assert "expected=123 " in baseline, baseline
 
@@ -240,7 +240,9 @@ def test_the_write_path_battery_asks_every_write_cell_at_every_size():
     rows = [r for r in budget.write_path_grid("mac", args)]
     for cell in budget.WRITE_PATH_WRITES:
         got = {(int(r["nodes"]), int(r["history"])) for r in rows if r["path"] == cell}
-        assert got == {(n, h) for n in SIZES for h in (1, 10)}, cell
+        # The clock cells are the stage probe's: the battery does not ask them.
+        want = set() if cell in budget.CLOCK_CELLS else {(n, h) for n in SIZES for h in (1, 10)}
+        assert got == want, cell
     assert {r["build_profile"] for r in rows} == {"off"}
     assert [(r["nodes"], r["history"]) for r in rows if r["path"] == budget.WRITE_PATH_CONC] == [("16000", "10")]
     probe = budget.write_leaf_probe_grid("mac", args)

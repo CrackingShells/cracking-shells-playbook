@@ -2995,9 +2995,9 @@ mod tests {
         // (`budget.py`'s `ci_grid` writes them): the cells CI alone must establish, each with `runs` 9
         // (nine replicate jobs of one dispatch), and on Windows the Defender cells with role `ci_defender`.
         let expected = |host: &str| match host {
-            "mac" => 153,
-            "dlb2" => 155,
-            "bicmsi" => 100,
+            "mac" => 159,
+            "dlb2" => 161,
+            "bicmsi" => 104,
             "ubuntu" | "macos" => 15,
             _ => 17,
         };
