@@ -1154,6 +1154,61 @@ fn a_handles_first_write_builds_on_the_write_of_a_writer_that_made_the_journal_a
 }
 
 #[test]
+fn a_handles_first_write_builds_on_a_write_only_the_journal_before_a_recreation_recorded() {
+    // Bug caught (round 10, `137d6258`): a first write with no position applied the journal from
+    // its first record, which holds every write only if no journal came before it. The engine
+    // recreated the journal (`forget_journal`) after B's write and C wrote into the new one: B's
+    // records were in no journal A could read, A's watcher had not delivered B's files (deaf here,
+    // any OS), and A built on views without B's write, a lost update. The journal's generation
+    // (0 for the first, one more for each recreation) makes that first pass a gap, caught up off
+    // the lock. The result of the write is inspected, never a read of A. Seen red on `e35a429f`.
+    for presenting in [true, false] {
+        let disk = wide_disk();
+        let before = {
+            let mut cold =
+                CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+            cold.read().unwrap().tree_rev()
+        };
+        let (mut a, b) = a_deaf_handle_and_a_writer_that_made_the_journal(&disk);
+        assert!(b.forget_journal(), "the journal is recreated");
+        let mut c = handle(&disk.root, 3);
+        if presenting {
+            // A write that leaves the tree revision where B's write put it: only A's lack of B's
+            // write can then make the revision A presents the current one.
+            c.comment(req(None, None, comment(20))).unwrap();
+        } else {
+            c.create(req(
+                Some("n"),
+                None,
+                create_op(leaf_n(21, "two", 2, "Y"), None),
+            ))
+            .unwrap();
+        }
+        if presenting {
+            let batch = rdm_schema::ops::BatchOp {
+                expected_tree_rev: Some(before),
+                ops: vec![rdm_schema::ops::Op::Comment(comment(3))],
+                dry_run: false,
+            };
+            match a.batch(req(None, None, batch)) {
+                Err(StoreError::Stale { .. }) => {}
+                other => panic!("want Stale, got {other:?}"),
+            }
+        } else {
+            // B's node is A's to comment on only if A built on B's write, and C's on C's.
+            a.comment(req(None, None, comment(20)))
+                .expect("A's write is built on B's");
+            let made = a
+                .comment(req(None, None, comment(21)))
+                .expect("A's write is built on C's");
+            let mut cold =
+                CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+            assert_eq!(made.tree_rev, cold.read().unwrap().tree_rev());
+        }
+    }
+}
+
+#[test]
 fn an_edit_in_place_completed_before_the_call_is_seen_when_every_pass_finds_a_gap() {
     // Bug caught (round 9, `cd4542be`): the write ends its validation at the catch-up under the
     // lock, and that skipped what the second validation did: the files the first drain named were

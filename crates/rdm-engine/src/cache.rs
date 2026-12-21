@@ -1102,6 +1102,13 @@ impl CachedCampaign {
         self.store.entries.deaf = true;
     }
 
+    /// Recreates the journal as the engine does when it drops one (an outside change that no
+    /// record names, a failed append): unreadable now, a new generation at the next append.
+    #[cfg(feature = "test-support")]
+    pub fn forget_journal(&self) -> bool {
+        self.store.forget_journal()
+    }
+
     /// The deaf watcher reports one loss at the next write, as an overflow of the OS's queue
     /// would: the write must run the node check and cannot take what it reads for complete.
     #[cfg(feature = "test-support")]

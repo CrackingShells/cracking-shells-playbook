@@ -773,11 +773,15 @@ impl Store {
             // its first (`Journal::since_start`, O(changes); a ring that has wrapped since is a
             // gap). No node check, which is O(n): the journal names what the watcher missed. Its
             // first `seq` is random (`journal::new_base`), so the records cannot be asked for by a
-            // position. Only the first pass: a retake has a position. Not when this write's
+            // position. Only for generation 0, the journal made where none ever existed: a
+            // recreated one (`Journal::forget`, a failed append) does not hold the writes that
+            // only the journal before it recorded, and a handle opened before the first cannot tell
+            // what they were, so it is a gap. Only the first pass: a retake has a position. Not
+            // when this write's
             // recovery redid an interrupted one: its files were written by this handle after the
             // drain, no watcher has named them, and the journal is the one that recovery made, so
             // only the node check finds them.
-            (None, Some(head)) if pass.is_none() && !recovered => {
+            (None, Some(head)) if pass.is_none() && !recovered && head.generation == 0 => {
                 (Some((None, head.seq)), head.dir_stats)
             }
             _ => {
@@ -1105,14 +1109,12 @@ impl Store {
         }
     }
 
-    /// An outside change the journal did not record was found: the journal is deleted, so that
-    /// every other process, whose directory stats may by now agree with the header of a later
-    /// write, takes one catch-up rather than miss it.
-    fn forget_journal(&self) -> bool {
-        match std::fs::remove_file(layout::journal_path(&self.root)) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        }
+    /// An outside change the journal did not record was found: the journal is made unreadable (its
+    /// generation kept, so that the next one is a new generation), so that every other process,
+    /// whose directory stats may by now agree with the header of a later write, takes one catch-up
+    /// rather than miss it.
+    pub(crate) fn forget_journal(&self) -> bool {
+        self.journal.forget()
     }
 
     /// 3.1: the first outcome of a known `op_id`, with nothing written. The result is rebuilt from
