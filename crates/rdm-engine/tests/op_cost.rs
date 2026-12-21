@@ -149,28 +149,28 @@ const EXPECTED_OPS: [(&str, Row); 20] = [
 
 /// The memmoves of the sorted tables of the cache (`VisitKind::Shift`), which the sorted `Vec`s of
 /// `cache.rs` pay on an insert or a remove at the front and which `derived_views` removes. Strict
-/// in both directions like [`EXPECTED_OPS`]; the rows that grow are expected-red and reported.
+/// in both directions like [`EXPECTED_OPS`]; a Table that shifts rows fails it.
 const EXPECTED_SHIFT: [(&str, Row); 20] = [
     ("replace", Green),
-    ("create", Red),
+    ("create", Green),
     ("rename", Green),
     ("move", Green),
     ("comment", Green),
-    ("delete a leaf", Red),
-    ("batch of 10", Red),
+    ("delete a leaf", Green),
+    ("batch of 10", Green),
     ("refused create", Green),
     ("dry run", Green),
     ("read after an outside change", Green),
-    ("create in a wide directory", Red),
+    ("create in a wide directory", Green),
     ("move into a wide directory", Green),
-    ("create at the bottom of a deep chain", Red),
+    ("create at the bottom of a deep chain", Green),
     ("move a directory to the bottom of a deep chain", Green),
     ("write after another writer's one-record write", Green),
     ("write after a journal overrun", Green),
     ("write after an outside create", Green),
     ("write after a watcher loss", Green),
     ("write after a git move", Green),
-    ("write after another writer's write, counted whole", Red),
+    ("write after another writer's write, counted whole", Green),
 ];
 
 /// The words of growth that are allocations, which `snapshot::format::read_diagnostics` makes grow

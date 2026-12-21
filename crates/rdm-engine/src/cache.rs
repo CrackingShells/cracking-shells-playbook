@@ -11,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -85,11 +86,16 @@ pub(crate) struct Entry<T, A = ()> {
     diags: Vec<Diagnostic>,
 }
 
-/// The entries of one directory, sorted by file name, as the listing is: a revalidation walks the
-/// listing and the table together in one pass.
+/// The entries of one directory by file name, which sort as the listing does: a revalidation walks
+/// the listing and the table together in one ordered pass. A B-tree, so that an entry lands at the
+/// same cost wherever its name sorts (a sorted `Vec` shifts every row after it).
+///
+/// It remembers the names whose entry was put or taken since the views last settled
+/// ([`Entries::changes`]).
 #[derive(Debug)]
 struct Table<T, A = ()> {
-    rows: Vec<(String, Entry<T, A>)>,
+    rows: BTreeMap<String, Entry<T, A>>,
+    touched: BTreeSet<String>,
 }
 
 /// Calls `f` for each row of `t`, in name order, counting each as a visit.
@@ -102,41 +108,58 @@ fn walk_rows<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u6
 
 impl<T, A> Default for Table<T, A> {
     fn default() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: BTreeMap::new(),
+            touched: BTreeSet::new(),
+        }
     }
 }
 
 impl<T, A> Table<T, A> {
-    fn find(&self, name: &str) -> Result<usize, usize> {
-        self.rows.binary_search_by(|(n, _)| n.as_str().cmp(name))
-    }
-
     fn get(&self, name: &str) -> Option<&Entry<T, A>> {
-        self.find(name).ok().map(|i| &self.rows[i].1)
+        self.rows.get(name)
     }
 
     fn put(&mut self, name: String, entry: Entry<T, A>) {
-        match self.find(&name) {
-            Ok(i) => self.rows[i].1 = entry,
-            Err(i) => {
-                // The insert shifts every row after `i`: a memmove that allocates nothing.
-                visit_n(VisitKind::Shift, self.rows.len() - i);
-                self.rows.insert(i, (name, entry));
-            }
-        }
+        self.touched.insert(name.clone());
+        self.rows.insert(name, entry);
     }
 
     fn take(&mut self, name: &str) -> bool {
-        self.find(name)
-            .map(|i| {
-                visit_n(VisitKind::Shift, self.rows.len() - i);
-                self.rows.remove(i)
-            })
-            .is_ok()
+        let gone = self.rows.remove(name).is_some();
+        if gone {
+            self.touched.insert(name.to_owned());
+        }
+        gone
+    }
+
+    /// Takes every row whose name sorts strictly between `after` and `before`.
+    fn take_between(&mut self, after: Option<&str>, before: Option<&str>) {
+        fn bound(b: Option<&str>) -> Bound<&str> {
+            b.map_or(Bound::Unbounded, Bound::Excluded)
+        }
+        let names: Vec<String> = self
+            .rows
+            .range::<str, _>((bound(after), bound(before)))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for name in names {
+            visit(VisitKind::State);
+            self.take(&name);
+        }
+    }
+
+    /// A re-read that found the bytes the entry holds: only its signature moves, and nothing
+    /// changed for the views.
+    fn restat(&mut self, name: &str, stat: FileStat, racy: bool) {
+        if let Some(e) = self.rows.get_mut(name) {
+            e.stat = stat;
+            e.racy = racy;
+        }
     }
 
     fn values(&self) -> impl Iterator<Item = &Entry<T, A>> {
-        self.rows.iter().map(|(_, e)| {
+        self.rows.values().map(|e| {
             visit(VisitKind::State);
             e
         })
@@ -370,7 +393,7 @@ fn sync_kind<T: Stored, A>(
             // and a stray one (a `.DS_Store`, another writer's temp file) is passed over, so it costs
             // one test and does not send the read through the filter and the merge.
             visit_n(VisitKind::State, names.len() + table.rows.len());
-            let mut held = table.rows.iter().map(|(h, _)| h).peekable();
+            let mut held = table.rows.keys().peekable();
             let unchanged = names.iter().all(|n| {
                 if held.peek() == Some(&n) {
                     held.next();
@@ -389,81 +412,48 @@ fn sync_kind<T: Stored, A>(
     };
     let mut path = kind.record.dir_path(root);
     let mut changed = false;
-    let mut i = 0;
+    // The last listed name: the rows between it and the next listed name are no longer listed.
+    let mut prev: Option<&str> = None;
     for (at, name) in names.iter().enumerate() {
         visit(VisitKind::State);
-        // Entries sorted before this name are no longer listed.
-        let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
-        if gone > 0 {
-            visit_n(VisitKind::Shift, table.rows.len() - i);
-            table.rows.drain(i..i + gone);
-            changed = true;
-        }
-        let have = table.rows.get(i).is_some_and(|(n, _)| n == name);
-        let trusted = have
+        let before = table.touched.len();
+        table.take_between(prev, Some(name));
+        changed |= table.touched.len() != before;
+        prev = Some(name);
+        let held = table.rows.get(name);
+        let trusted = held.is_some()
             && match check {
                 Check::Stat => false,
                 Check::Name => true,
-                Check::Listing => table.rows.get(i).is_some_and(|(_, e)| {
+                Check::Listing => held.is_some_and(|e| {
                     listed_stats
                         .get(at)
                         .is_some_and(|l| kept(&e.stat, e.racy, l))
                 }),
             };
         if trusted {
-            i += 1;
             continue;
         }
         path.push(name);
-        let loaded = load_file(
-            fs,
-            &path,
-            kind,
-            name,
-            have.then(|| &table.rows[i].1),
-            read_at,
-            false,
-        );
+        let loaded = load_file(fs, &path, kind, name, held, read_at, false);
         path.pop();
         match loaded {
             Err(e) => {
-                if have {
-                    visit_n(VisitKind::Shift, table.rows.len() - i);
-                    table.rows.remove(i);
-                }
+                table.take(name);
                 return Err(e);
             }
-            Ok(Loaded::Gone) => {
-                if have {
-                    visit_n(VisitKind::Shift, table.rows.len() - i);
-                    table.rows.remove(i);
-                    changed = true;
-                }
-            }
-            Ok(Loaded::Kept) => i += 1,
-            Ok(Loaded::Same(stat, racy)) => {
-                let e = &mut table.rows[i].1;
-                e.stat = stat;
-                e.racy = racy;
-                i += 1;
-            }
+            Ok(Loaded::Gone) => changed |= table.take(name),
+            Ok(Loaded::Kept) => {}
+            Ok(Loaded::Same(stat, racy)) => table.restat(name, stat, racy),
             Ok(Loaded::New(entry)) => {
-                if have {
-                    table.rows[i].1 = entry;
-                } else {
-                    visit_n(VisitKind::Shift, table.rows.len() - i);
-                    table.rows.insert(i, (name.clone(), entry));
-                }
-                i += 1;
+                table.put(name.clone(), entry);
                 changed = true;
             }
         }
     }
-    if i < table.rows.len() {
-        table.rows.truncate(i);
-        changed = true;
-    }
-    Ok(changed)
+    let before = table.touched.len();
+    table.take_between(prev, None);
+    Ok(changed || table.touched.len() != before)
 }
 
 /// Reads one file of a table from the disk whatever its entry says, and says whether the entry
@@ -488,10 +478,7 @@ fn reread_file<T: Stored, A>(
         Ok(Loaded::Gone) => Ok(table.take(name)),
         Ok(Loaded::Kept) => Ok(false),
         Ok(Loaded::Same(stat, racy)) => {
-            if let Ok(i) = table.find(name) {
-                table.rows[i].1.stat = stat;
-                table.rows[i].1.racy = racy;
-            }
+            table.restat(name, stat, racy);
             Ok(false)
         }
         Ok(Loaded::New(entry)) => {
@@ -1256,8 +1243,6 @@ impl CachedCampaign {
     }
 }
 
-/// The sites of the sorted tables: a memmove allocates nothing and yields no element, so only its
-/// `visit_n` shows that an insert at the front of a table costs the table.
 #[cfg(all(test, feature = "test-support"))]
 mod sites {
     use std::time::UNIX_EPOCH;
@@ -1291,33 +1276,24 @@ mod sites {
     }
 
     #[test]
-    fn an_insert_and_a_remove_at_the_front_count_the_rows_they_shift() {
-        let mut t = table(500);
-        let _ = visits_taken();
-        t.put("a-first".to_owned(), entry());
-        assert_eq!(
-            visits_taken().shift,
-            500,
-            "an insert at the front shifts every row"
-        );
-        t.put("z-last".to_owned(), entry());
-        assert_eq!(visits_taken().shift, 0, "an insert at the back shifts none");
-        assert!(t.take("a-first"));
-        assert_eq!(
-            visits_taken().shift,
-            502,
-            "a remove at the front shifts the others"
-        );
-        assert!(!t.take("absent"));
-        assert_eq!(visits_taken().state, 0);
-    }
-
-    #[test]
     fn each_file_counts_the_rows_it_walks() {
         let t = table(40);
         let _ = visits_taken();
         let mut seen = 0;
         super::walk_rows(&t, &mut |_, _, _, _| seen += 1);
         assert_eq!((seen, visits_taken().state), (40, 40));
+    }
+
+    #[test]
+    fn an_insert_and_a_remove_anywhere_cost_no_walk_of_the_table() {
+        // Bug caught: a table that keeps its rows in one sorted array shifts every row after an
+        // insert at the front, which a state visit would count.
+        let mut t = table(500);
+        let _ = visits_taken();
+        t.put("a-first".to_owned(), entry());
+        assert!(t.take("a-first"));
+        assert!(!t.take("absent"));
+        let seen = visits_taken();
+        assert_eq!((seen.state, seen.shift), (0, 0));
     }
 }
