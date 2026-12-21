@@ -83,6 +83,7 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     ("write.rs", "store.run", "CALL"),
     ("write.rs", "run.barrier", "IO"),
     ("write.rs", "run.validate_reads", "IO"),
+    ("write.rs", "run.apply_files", "COMPUTE"),
     ("write.rs", "run.catch_up", "CALL"),
     ("store.rs", "run.tick_wait", "IO"),
     ("write.rs", "run.apply", "COMPUTE"),
