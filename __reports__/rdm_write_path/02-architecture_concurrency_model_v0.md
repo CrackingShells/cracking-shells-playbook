@@ -295,6 +295,8 @@ cases rather than a second copy of it.
    so a usage share observed later is read against it without a rerun (Eliott, 2026-12-20). On the Mac at
    16k, with h̄ₑ = 146 ms and h̄ assumed at 5 ms, s* is about 0.20.
 
+6. **E5 amended (Eliott, 2026-12-21).** A macOS write that presents `expected_tree_rev` no longer runs the node check under the lock. It runs the marker barrier before the lock and drains its watcher under the lock, like every other write: equally exact, about 13 ms of latency off the lock against 146 ms of hold at 16k (`05-findings_macos_delivery_barrier_v0.md`). C11's saturation share s* for that class is moot, because its hold is now the ordinary hold.
+
 The allocator and the directory fan-out are judged after C9 to C12 are measured: they shorten what remains
 under the lock and do not change what is there.
 

@@ -89,3 +89,22 @@ Is off-lock placement exact? My argument, for the coordinator to rule on:
   - Both sibling-reread variants of report 04: O(k).
 - **Not measured, carried into round 4's guards:** an outside writer in a child process (the probe wrote in-process through the same kernel path), and the end-to-end hold and latency of a real write.
 - **For Eliott.** His ruling E5 keeps the node check under the lock for a macOS write that presents `expected_tree_rev`. The barrier gives that write the same exactness for about 13 ms of latency off the lock, against 146 ms under it. E5 stays as ruled until he decides.
+
+## Units: what each cost scales with (2026-12-21)
+
+**What this means.** The barrier has no file dimension. It costs a fixed time per write, set by the OS rather than by the campaign. The costs it replaces are a time per file multiplied by a file count. A per-file unit therefore cannot express the barrier; the comparison that holds across runs is the exponent of each cost in n (the campaign's node count) and k (the parent's child count), together with its coefficient.
+
+| Cost (Mac) | Form | Coefficient | Exponent in n, k | Resource |
+|:--|:--|:--|:--|:--|
+| Node check (E5, `expected_tree_rev`) | c·n | 146 ms ÷ 16 000 = 9.1 µs·file⁻¹ | 1 in n | lock hold |
+| Sibling reread (report 04, A) | c·k | 15.2 µs·file⁻¹ | 1 in k | lock hold |
+| Sibling stat (report 04, B) | c·k | 2.0 µs·file⁻¹ | 1 in k | lock hold |
+| Marker barrier | τ | 11.2 ms·write⁻¹ (condition-variable wake, quiet cell, p50) | 0 in both | latency of the one write |
+
+- **The exponent is measured.** Between 160 and 16 000 nodes, the barrier's p50 went from 11.19 to 11.14 ms (condition-variable wake), from 12.85 to 12.79 ms (poll) and from 11.27 to 11.11 ms (raw stream). The fitted exponents are −0.001, −0.001 and −0.003, which is 0 within noise.
+- **τ is a time constant of fseventsd, not of the data.** Under churn, other events flush it sooner (2.7 ms p50), and a stall of fseventsd lengthens it (once, 0.5 to 1.5 s).
+- **Break-even sizes:** τ ÷ c is about 740 siblings against the reread, about 5 600 against the stat, and about 1 230 nodes against the node check. These compare only latency. The O(k) and O(n) costs are paid under the lock, where every writer waits for them: utilisation ρ = λ·h, and the queueing delay grows like ρ ÷ (1 − ρ). The barrier is paid by its own writer, outside the lock. It is therefore the cheaper choice for throughput at every size, and for latency as well above the break-even size.
+
+## Eliott's decision on E5 (2026-12-21)
+
+On the comparison above (146 ms under the lock at 16k against about 13 ms before the lock, equally exact), Eliott: "Presented like this, I suppose your solution is much better indeed." E5 is amended: a macOS write that presents `expected_tree_rev` runs the barrier before the lock and drains its watcher under the lock, like every other write. The node check under the lock goes. `engine_write`'s round 4 implements this.
