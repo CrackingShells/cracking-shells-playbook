@@ -237,3 +237,83 @@ The whole-write row is `CountingFs` and is identical to `baseline_v3/bicmsi` in 
 | `delivery` feature | `watch/mod.rs` | macOS barrier is product code; the polling `await_delivery` of Linux and Windows and `CachedCampaign::await_delivery` stay behind `delivery` (tests, bench) |
 
 Guards (each red before the fix, or with the mutant named in section 5): the drain comes after the barrier on the same watcher (mutants: no barrier; barrier after the drain), the parent's view comes from that drain (the name-collision guards), a barrier timeout or a gap falls back to the catch-up (`journal.fallbacks`), a second handle's marker leaves the reported set unchanged, an outside child process rewrites a sibling in place. Round 3 leftovers: S1 `run.commit` (found and fixed or priced in section 5), G-a (guard of the plan's stale branch), the `migrate_publish_form` paragraph.
+
+## 5. Round 3 (finish) and round 4: result
+
+**So what.** On every OS a write now rereads only the files its own watcher and the journal name, so its cost no longer depends on the width of the directory it writes in, and macOS pays for that with one wait before the lock: 7.9 ms on a 16k-node campaign, a constant (report 05's tau, about 11 ms per write, independent of n and k). The write's own latency on the Mac rises from 3.4 and 2.8 ms to 12.3 and 12.5 ms, almost all of it that wait; the time the writer lock is held does not move (about 10 ms at p50, set by the O(n) sorted-table insert that `derived_views` owns). One thing is not closed: on Windows the op-cost guards still need a platform rule (section 5.5).
+
+### 5.1 Round 3 items
+
+| Item | Status | Commit |
+|:--|:--|:--|
+| S1 `run.commit` grows with n | Cause found, not this leaf's. `entries.wrote_amendment` (`Table::put` in `cache.rs`, a sorted `Vec` insert, `VisitKind::Shift`) costs about 2.0 ms of every 16k replace; the rest of `commit` (revisions, restructure, reverse, ops, encode, decode) is under 0.2 ms. `cache.rs` outside `poll_gap` is `derived_views`'. Priced: about 2 ms of a 3.4 ms write before round 4 | none (priced) |
+| S2 `journal.append` +7 to 9 ms on bic-msi | The second open is gone and the append takes its position from itself. Re-measure: see 5.6 | `f66ddfff`, `563feea4` |
+| S3 lock holder record in place | done | `b933b1cf` |
+| S4 each directory made once per handle | done | `8bbe4efd` |
+| S5 bench held a write's rereads to the read set | superseded: the bench no longer holds reads (5.4); the restatement of the read set it added is deleted | `b5dde558`, `72c6c59e`, `3c093e24` |
+| S6 spans for the directory stats, a span tuple rustfmt split | done | `aa6361df`, `b406272d` |
+| G-b a journal name that is no record file is a gap | done, guarded | `c6402969` |
+| name collisions through the (parent, name) index | done | `ee801840` |
+| rustfmt | done | `4fc45016` |
+| G-a guard for the plan's stale branch | not built, and the branch is not reached: an assert on it, run across the whole engine suite with `test-support` and `lock-trace`, never fired. By construction it cannot fire either: `read_set` already holds the parent's children, which are what a rebalance renumbers. It stays as the fail-safe for a put the set missed; the `read_set` doc said the opposite and now says why (`92e60e86`). Removing it is a one-line decision for the coordinator; it costs a filter over the plan's puts per write | `92e60e86` (doc) |
+| `migrate_publish_form` paragraph | below | none |
+
+**`migrate_publish_form` (`write.rs`, macOS only).** Under the writer lock a handle's first write checks one marker (a `symlink_metadata`, not an `Fs` call, so no row of a write's signature). If the store lacks the marker it republishes every record file by replace-by-rename of its own bytes (so each gets a new inode, which macOS needs to report a later unlink), syncs each directory once, and writes the marker last. That is O(files) once per store, not per write: the flag `publish_form_seen` ends the check for the handle, and the marker ends it for the store. A store written by this engine from the start has the marker; only a store an older engine made pays, once, on its first macOS write, with the lock held.
+
+### 5.2 Round 4: what changed
+
+| Piece | Commit |
+|:--|:--|
+| A node is placed by the neighbours at its end of the sorted children (`bounds`, O(log k)), not by a listing of every sibling | `a0862c2c` |
+| The barrier before the lock (macOS), the drain and the reread of only the named files (every OS), `Condvar` wake-up, a timeout is a gap | `5500a543` |
+| Docs: `lock.rs` module doc, `store.md` (the node check under the lock goes with E5's amendment) | `dedd92dc` |
+| The bench holds a write to its stats and listings, not to its reads | `72c6c59e` |
+| `op_cost` settles the watcher before it measures (three commits, 5.5) | `b7cfe1e5`, `288096a0`, `f4271a49` |
+| rustfmt, the wide-row comment, the read-after-outside-change row | `60c0f317`, `6fcf4f8d`, `868fd15f` |
+| The read-set restatement of the cells deleted | `3c093e24` |
+
+The `delivery` feature stays defined and nothing in the product uses it any more: the macOS barrier is product code. It still gates `Watch::await_delivery` on Linux and Windows and `CachedCampaign::await_delivery`, which the tests and the bench call.
+
+### 5.3 Guards, and the mutant that makes each red
+
+| Guard | Mutant (restored afterwards) | Red |
+|:--|:--|:--|
+| a write sees an edit in place made just before the call; a sibling renamed in place by another process is a name collision; a barrier that times out goes through the catch-up and still sees the edit | no barrier | 3 |
+| the same | the barrier after the drain | 3 |
+| a watcher loss or a git move goes through the node check | the drain before the barrier | 1 |
+| the timeout test | a timeout that is not a gap | 1 |
+| the name-collision guards | the names not reread | 2 |
+| `the_barrier_wakes_when_the_stream_reports_its_marker` | no `notify_all` | 1 |
+| `another_handles_marker_leaves_the_reported_set_unchanged` | the root arm a gap on any directory | 1 |
+| `a_placement_in_a_wide_directory_visits_no_sibling` | `Last` by a full filter scan: State 109 against 15 949 | 1 |
+
+The outside-writer guard runs a child process that rewrites a sibling in place; it passes on the Mac, on Linux (dlb2) and on Windows (bic-msi).
+
+### 5.4 Mac, 16k nodes, history 10, 5 runs of 10 writes, release (before is `4fc45016`, after is the round-4 head; the machine was busy, load average 3.0 to 3.6 before and 3.3 to 4.7 after)
+
+| Cell | Before median (p95) ms | After median (p95) ms |
+|:--|--:|--:|
+| `write_create_process` | 3.43 (4.01) | 12.33 (15.64) |
+| `write_replace_process` | 2.75 (3.21) | 12.52 (14.05) |
+
+The mean `run.barrier` span is 7.9 ms per write, 64 % of the after latency; the rest of the rise (about 1 ms) is within the noise of the higher load. 30 reader processes and 4 writers (`conc_procs_p30_w4`, load 4 to 23, noisy), accepted writes only: hold p50 10.03 to 10.52 ms, hold p99 48.3 to 39.4 ms; wait p50 0 in both, wait p99 48.5 to 43.4. So the hold is unchanged: it is the sorted-table insert (S1), not the validation.
+
+**The wide rows.** In `op_cost` the file system and State counts of a create and a move into a wide directory are now constant from 160 to 16 000 siblings (create State 5, move State 11). The campaign visits still grow by about 14 (the log term of `rdm-schema`'s children index) and the allocations still grow (`snapshot_layout4`), so the two `EXPECTED_OPS` rows "create in a wide directory" and "move into a wide directory" stay Red; a comment on them says why.
+
+**The bench no longer holds reads.** A write's `read` count is the number of changes made outside it that its watcher names, and the cells' `prepare` makes some (their stamps), so it is not a function of the cell's shape and a ceiling on it failed small campaigns. The bench holds stats and listings to the full path's counts; that a write reads no sibling is held where the changes are known, by `read_set` and `op_cost`.
+
+**Bench tests that fail on this Mac, not in write-path code and not this leaf's.** At `4fc45016`, `cargo test -p rdm-bench --test cells --test generator` gave 18 failed tests (20 lines with the summaries): the cost table has no row for macos, the counting-fs test (stat 4 against 1), `cold_open` stat 2080 against 2083, the k-rule, the writers' window, and the sharded-master tests. After round 4: 7 failed, then 6 after the dead code went (`counting_fs_counts_the_stores_calls_through_options_fs`, `the_cold_open_runs_in_a_session_of_its_own`, `the_k_rule_decides_after_the_first_iteration`, `every_write_of_a_window_of_writers_...`, `signature_of_every_cell_holds_on_a_small_campaign` (only `cold_open`, as at baseline), `sharded_master_opens_cold_with_no_diagnostics`). Every write cell's signature now passes.
+
+### 5.5 Windows (bic-msi): what the guards found
+
+- **Baseline failure, now fixed.** `a_watcher_loss_or_a_git_move_sends_the_write_through_the_node_check` failed at `4fc45016`: Windows gives a stat no change time (`FileStat::ctime` is `None`), so an in-place edit that restores size and modification time leaves a node check nothing to see. The test now moves the modification time on Windows, the one signal that platform has. This is a platform limit, not a defect of the check.
+- **`op_cost` is timing-sensitive on Windows and was made not to be.** Two causes, both in how time reaches the count, neither a function of the campaign's size: (1) the watcher delivers an op's events late, so a write measured right after the previous op rereads them (one stat each): `settle` now waits until the watcher has been quiet for 500 ms on Windows (50 ms elsewhere), reading until it is; (2) the tick wait (`run.tick_wait`, NTFS only) stats the three record directories again after each 1 ms pause, so the stats of a write depend on how soon after its last effect it stats: `store::tick_pauses()` (a thread-local counter, `test-support` only) gives the pauses and the guard takes 3 stats per pause out of the count, in the unlocked and the lock-held measures.
+- Result at the final head (`92e60e86`): `op_cost` 12 of 12 and `read_set` 17 of 17 passed in four full runs in a row (one with `notify`; three repeats), and `lib`, `cache`, `oracles`, `watch_removals` and `notify` passed. The runs before the tick normalization failed one `op_cost` row each time (a different row each run, stat 12 against 9, or 14 against 17), which is how the cause was found.
+
+### 5.6 Remote runs and what is pending
+
+- **Linux (dlb2), final head:** `lib` 38, `notify` 9, `cache` 4, `op_cost` 12, `watch_removals` 18, `read_set` 6 groups: all passed.
+- **macOS:** `op_cost` 10 of 10 repeats on the head before the tick normalization (that change is in the test and under `test-support` only); `read_set` 20 of 20 under `lock-trace`; the workspace passes except the six `rdm-bench` tests of 5.4.
+- **Not measured: S2.** The `journal.append` cost on bic-msi (Table 5) needs a release `rdm-bench` build with `profile` and a 1600-node matrix run there; it was not done, so the leaf makes no claim about it. The second open of the journal is gone by construction; the effect on NTFS is to be read from the after-A matrix.
+- **Hygiene:** `hygiene.py engine_write` fails only on ownership of `crates/rdm-bench/src/cells/write.rs` (18 lines in two earlier-round commits, `b5dde558` and `4fc45016`, in a file `bench_cells` owns; the coordinator should fold it into `bench_cells`' merge). `check_default_build.py`: G1 ok. Workspace clippy with `-D warnings` and `cargo fmt --check`: clean.
+- **Waits used for the remote runs:** every build and test on bic-msi was started detached (`Invoke-CimMethod Win32_Process Create`, a script that writes an `.exit` file) and waited on with `wait_for.sh --cmd` on that file (`tr -d '\r'` for Windows line ends), re-armed after each harness timeout. On dlb2 the job was started with `setsid nohup` and a `.exit` file and waited on the same way. Before the instruction arrived, three earlier Windows runs were polled with short `sleep` checks; those results are the older logs, not the ones cited above. One launch had a typo in the PowerShell flag and never started: I found it by the missing log, not by the exit file, and relaunched. Remote directories and files (`ew4-*`) were removed from both hosts; no process of mine remains on either.
