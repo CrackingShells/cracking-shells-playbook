@@ -450,11 +450,15 @@ impl Bench {
         self.fs.reset();
         let _ = take();
         let started = mark();
+        let paused = rdm_engine::store::tick_pauses();
         op(&mut self.store);
+        let paused = rdm_engine::store::tick_pauses() - paused;
+        let mut fs = fs_counts(&self.fs);
+        without_tick_stats(&mut fs, paused);
         Cost {
             allocated: since(&started),
             visits: take(),
-            fs: fs_counts(&self.fs),
+            fs,
         }
     }
 
@@ -495,12 +499,17 @@ impl Bench {
                 HoldEdge::Taken => {
                     let _ = take();
                     h.fs_at_take = fs_counts(&fs);
+                    h.paused_at_take = rdm_engine::store::tick_pauses();
                     h.mark = Some(mark());
                 }
                 HoldEdge::Released => {
                     let allocated = since(h.mark.as_ref().expect("a hold begins before it ends"));
                     let visits = take();
-                    let spent = fs_since(&fs_counts(&fs), &h.fs_at_take);
+                    let mut spent = fs_since(&fs_counts(&fs), &h.fs_at_take);
+                    without_tick_stats(
+                        &mut spent,
+                        rdm_engine::store::tick_pauses() - h.paused_at_take,
+                    );
                     h.add(spent, visits, allocated);
                 }
             }
@@ -516,8 +525,18 @@ impl Bench {
 #[derive(Default)]
 struct Held {
     fs_at_take: BTreeMap<&'static str, Method>,
+    paused_at_take: u64,
     mark: Option<Mark>,
     cost: Option<Cost>,
+}
+
+/// Takes out of the stats the ones the tick wait made after each of its `paused` pauses (NTFS
+/// only): it stats the three record directories again, so their number is how soon the write got
+/// there and not the size of the campaign.
+fn without_tick_stats(fs: &mut BTreeMap<&'static str, Method>, paused: u64) {
+    if let Some(stat) = fs.get_mut("stat") {
+        stat.0 -= 3 * paused;
+    }
 }
 
 /// `after` less `before`, by method, the methods that were called.

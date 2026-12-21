@@ -364,9 +364,25 @@ fn dir_stats_after_tick(
             break;
         }
         pause();
+        #[cfg(feature = "test-support")]
+        TICK_PAUSES.set(TICK_PAUSES.get() + 1);
         stats = dir_stats(fs, root);
     }
     stats
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TICK_PAUSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pauses the tick waits of this thread have made. Each pause makes the three directory
+/// stats again, so on NTFS the stats of a write depend on how soon after its last effect it
+/// stats: a count that is time and not size, which a test of cost subtracts (`tests/op_cost.rs`).
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn tick_pauses() -> u64 {
+    TICK_PAUSES.get()
 }
 
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
@@ -578,11 +594,15 @@ mod tick_tests {
             });
             pauses.get()
         };
+        #[cfg(feature = "test-support")]
+        let before = super::tick_pauses();
         assert_eq!(
             run(true, Duration::from_millis(1)),
             8,
             "young for the whole wait"
         );
+        #[cfg(feature = "test-support")]
+        assert_eq!(super::tick_pauses() - before, 8, "each pause is counted");
         assert_eq!(run(true, Duration::from_millis(3)), 0, "older than a tick");
         assert_eq!(
             run(false, Duration::from_millis(1)),
