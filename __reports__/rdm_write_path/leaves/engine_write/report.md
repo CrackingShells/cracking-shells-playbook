@@ -443,3 +443,59 @@ These are measured with 14 burners on 12 cores, so they include being deschedule
 - `cache.rs`: `reread_reported` now returns the names it reread, and three read accessors (`node_entry`, `comment_entry`, `amendment_entry`) were added. That file is in the engine_write globs but ruled `derived_views`' beyond `poll_gap`; this needs a ruling (alternative: move the three accessors to `derived_views`).
 - `journal_retries` now counts falls to the lock, not refusals; `Locked` only comes from the lock-wait timeout.
 - One unloaded probe run had `first:unvouched` 81 and 84 node-check catch-ups, which I could not explain (cell setup under no load); not seen under load.
+
+## 13. Round 9: design
+
+**What this means.** The two round-8 observations were one cause, and it was not under the lock: a handle opened before the first write of a campaign held no journal position, and its first write met the journal another writer had made since as a position it could not use, so it ran the whole node check, O(n), with the lock released. Three of the four writers of the 4-writer window did, and the cell counted their off-lock time as hold. The fix keeps the first write of every handle at O(changes). Four smaller items of the round-8 review are also done.
+
+**Probe (item 1).** Throwaway counters in `validate_reads`, `catch_up`, the watcher's `poll`, the barrier and each stage of `run`, with the elapsed time since the call began (`lock-trace` build, release, not committed; log lines tagged by process id). Cell `conc_procs_p30_w4`, 1.6k, 8 s window, head `fc437836`.
+
+| Observation | Count | Cause |
+|:--|--:|:--|
+| Writes by the master generator (the first run on a new `RDM_BENCH_HOME` generates the 1.6k master through 4 threads of the engine) with `first:unvouched` and `watch:gaps_bits=0b1000` (`Gap::Directory`) | 82 of 29 104 | The generator creates `_comments/` and `_amendments/` while 4 handles watch the root: a record directory appearing is a gap, by design. These are round 8's "81 unvouched" and "84 node-check catch-ups" (91 here): they came from generating the master, not from the cell's writers. Not a write path of a campaign. |
+| The cell's own writers, unloaded, 3 runs, 105 writes | 0 unvouched, 9 first passes with `first:seq_mismatch`, 9 node checks, all off the lock | The "12 cold-start first passes" of round 8 (3 a run, 4 runs). |
+| The cell's own writers, 14 burners, 4 runs, 134 writes | 0 unvouched, 12 `first:seq_mismatch`, 12 node checks off the lock, 170 to 215 ms each (the time the probe puts between the first pass and the retake) | The same: 3 of the 4 writers of every run. |
+
+Why `first:seq_mismatch`: the master has no `.rdm/journal`, so each handle opens with `Baseline { seq: None }`. The first writer to finish makes the journal (with a random first `seq`, `journal::new_base`); the three others then find `(None, Some(head))`, which `validate_reads` answered with a journal gap. A gap on the first pass is a node check with the lock released: O(n) of stats, 170 to 215 ms at 1.6k under load, 3 of 4 writers, once per handle.
+
+The 377 ms first-write hold of rounds 7 and 8 was that off-lock check counted as hold: the cell's `hold_ns` is the writer's time from its first take to its release, and an off-lock catch-up lies inside it. In the probe the lock was held for 4 to 20 ms by every first write, at every stage (`lock_taken` to `published`), and no write ran a node check under the lock. The watcher never failed to vouch for a write of the cell (0 `unvouched` in 239 writes), the barrier never timed out, and the git stamp never moved.
+
+**Design (item 2).**
+
+| Part | What it does | Rule |
+|:--|:--|:--|
+| Baseline `(None, Some(head))` | On the first pass only, a handle with no journal position and a journal that exists takes the header's directory stats as the stats the directories must stand at, and names what changed from the watcher alone. The watcher was armed before the first walk and is drained after the barrier, and a write it cannot vouch for already goes to the node check (`unvouched`), so the journal has nothing more to say: the records could not be asked for anyway, since the first `seq` of a journal is random. The baseline then holds the position, so the next write asks the journal as before. A retake keeps the journal gap: it has no drain of its own. | R1: the first write is O(changes) like any other. R2: nothing O(n) runs, under the lock or off it. |
+| Catch-up under the lock (item E) | After `catch_up_locked` the write goes on from the state it established and validates no more. `Locked` comes only from the lock-wait timeout. An edit that lands during the hold is concurrent with the call, and exactness covers the edits completed before it began. A test seam, `HoldEdge::CaughtUpLocked`, lets a test land one. | R1, R2. |
+| One tail (item F) | `put_node_views`, `delete_node_views`, `add_comment_views`, `add_amendment_views` and one `restructure` serve `commit` and `apply_files`. | The two cannot drift (O3). |
+
+No whole check is left that cannot be avoided for a case the cell meets. A node check is still run, off the lock, for what the watcher or the journal cannot explain: a watcher that lost events or is not armed, a git move, an outside create or delete (the directory stats), a ring that wrapped, and a handle whose first write finds the journal poisoned. Under the lock it runs only after two catch-ups off the lock were overtaken (`catch_up_locked`), which the bench never reached.
+
+**Guards.**
+- `a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal_after_its_open` (read_set, `lock-trace`): two handles on a campaign of 300 leaves with no journal, one writes, the other's first write runs no node check (`journal_fallbacks` and `journal_retries` unchanged) and holds the lock over fewer than 100 visits. Red on `fc437836`: 1 node check.
+- `an_outside_edit_landing_during_the_catch_up_under_the_lock_is_not_owed_and_the_write_is_accepted` (read_set): an outside node file is made at `HoldEdge::CaughtUpLocked`; the write is accepted. Red on `fc437836`: panics in `catch_up_locked`.
+- O3 (`what_another_writer_did_is_applied_as_a_cold_open_holds_it`): the follower's write is asserted accepted, and each step is followed by an order-only reposition, a leaf whose file has an unknown-key warning, or two creates in two writes. Red with a mutant of `put_node_views` that skips the `file_diags` update.
+
+## 14. Round 9: result
+
+**What this means.** The first write of a handle no longer runs a node check anywhere, and the cell's 300 to 380 ms first-write hold at 1.6k is gone: first writes now hold as long as later ones. At 16k the first write costs more than at 1.6k but no more than a later one under the same load, and nothing is refused. One loaded first write at 1.6k (253 ms) is not explained.
+
+`conc_procs_p30_w4`, `lock-trace` release build, 8 s window, 4 writer processes, 1.6k and 16k nodes. Hold is the cell's `hold_ns` (first take to release). The Mac was not idle (load average 9 to 12 unloaded, 11 to 26 under 14 `yes` burners): the table carries it, it is not a gate.
+
+| Nodes | Condition (runs) | Writes | Refused | Later-write hold p50 / p99 / max (ms) | First-write hold p50 / max (ms) | Node checks (cell writers) |
+|:--|:--|--:|--:|:--|:--|:--|
+| 1.6k | before, unloaded (3) | 93 | 0 | 9.1 / 32.8 / 33.2 | 8.8 / 15.2 | 9, off the lock |
+| 1.6k | before, loaded (4) | 118 | 0 | 7.9 / 51.8 / 87.7 | 10.2 / **383.2** | 12, off the lock |
+| 1.6k | after, unloaded (3) | 96 | 0 | 8.6 / 36.0 / 40.8 | 12.9 / 55.6 | 0 |
+| 1.6k | after, loaded (4) | 121 | 0 | 8.0 / 35.4 / 52.1 | 9.2 / 253.4 | 0 |
+| 1.6k | after, loaded, timed build (3) | 90 | 0 | 7.3 / 30.7 / 35.3 | 10.2 / 33.1 | 0 |
+| 16k | after, unloaded (3) | 78 | 0 | 17.6 / 137.5 / 138.6 | 51.7 / 134.4 | 0 |
+| 16k | after, loaded (4) | 104 | 0 | 17.3 / 111.5 / 163.1 | 43.4 / 198.3 | 0 |
+
+- Node checks under the lock: 0 in every row, before and after. Before, the checks were off the lock and the cell counted them as hold. Unvouched first passes in the cell's writers: 0 in every run (the 82 of the unloaded round-8 probe were the master generator).
+- 16k has no "before" arm in this round. Its holds are the cost of the stages (about 8 ms for validation at 16k per write, 2 to 4 ms for the apply and commit tails at the same scale, in the per-stage probe) and of the 4 writers sharing the lock; a first write is above a later one by its cold caches and its first `publish` (a first write p50 of 52 ms against 18 ms later, at 16k).
+- Not explained: one loaded 1.6k first write at 253 ms (every stage of `run` was under 34 ms for all four writers in its run; the time is outside `run`, probably the process descheduled at a load average near 24). It did not come back in the 3 runs that followed (max 33 ms), and the 16k loaded first-write max (198 ms) is of the same kind.
+- The probe's seam is off the committed build: these numbers are from builds that carry the throwaway counters of this round, whose cost is a few lines of `eprintln` a write; the committed build without them was gated by the tests below, not re-measured.
+
+## 15. The ruling on the fallbacks under the lock (item H)
+
+The fallbacks that take the whole campaign under the lock (`catch_up_locked`, and `apply_files` answering `false` so that the views are rebuilt) fire only on outside events: a git merge or checkout, a hand edit of a record file, a ring that wrapped, a watcher that lost events. The engine's own operations never reach them: they create comments and amendments and never rewrite or remove one, and a node they write is a node `apply_files` applies. A campaign worked on through the engine alone sees none of them.
