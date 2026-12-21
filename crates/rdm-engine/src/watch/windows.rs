@@ -250,30 +250,55 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
-    fn handles() -> u32 {
-        let mut count = 0u32;
-        // SAFETY: the pseudo-handle of the current process is always valid, and `count` is a live
-        // `u32` for the call to write to.
-        unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) };
-        count
+    /// Opens `dir` with share mode 0: the open succeeds only when no other handle to it is open.
+    fn open_exclusively(dir: &Path) -> io::Result<()> {
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the security attributes and the
+        // template handle are null, which the call accepts.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_LIST_DIRECTORY,
+                0,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `handle` was just opened here and is closed once.
+        unsafe { CloseHandle(handle) };
+        Ok(())
     }
 
-    /// Dropping the backend cancels each outstanding read, waits for it and closes the handle. Seen
-    /// red with the backend leaked.
+    /// Dropping the backend cancels each outstanding read, waits for it and closes the handle: once
+    /// it is dropped each watched directory opens with share mode 0, which a leaked handle refuses.
+    /// Checks the two handles themselves, so no other test thread can move it. Seen red with the
+    /// handle of `nodes/` leaked.
     #[test]
     fn a_dropped_backend_closes_its_handles() {
         let _turn = crate::watch::SERIAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("nodes")).unwrap();
-        let before = handles();
+        let nodes = dir.path().join("nodes");
+        std::fs::create_dir(&nodes).unwrap();
         let backend = Backend::open(dir.path()).unwrap();
-        assert_eq!(handles(), before + 2, "the root and nodes/ are watched");
+        for watched in [dir.path(), nodes.as_path()] {
+            assert!(
+                open_exclusively(watched).is_err(),
+                "{watched:?} is not watched"
+            );
+        }
         drop(backend);
-        assert_eq!(handles(), before, "a handle outlived its backend");
+        for watched in [dir.path(), nodes.as_path()] {
+            open_exclusively(watched)
+                .unwrap_or_else(|e| panic!("a handle of {watched:?} outlived its backend: {e}"));
+        }
     }
 
     /// A buffer too small for the events the kernel holds raises the overflow gap, by the zero-length
