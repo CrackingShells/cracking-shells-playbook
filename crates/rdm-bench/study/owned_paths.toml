@@ -470,6 +470,25 @@ globs = [
     "__reports__/rdm_write_path/leaves/concurrency_probe/**",
 ]
 
+[owner.bench_features]
+kind = "leaf"
+# Integration fix (coordinator, 2026-12-21): six rdm-bench tests fail under `cargo test --workspace`,
+# where rdm-engine's self dev-dependency unifies `test-support` into the bench's build; green with
+# `-p rdm-bench` alone. Found by engine_write's verification; not that leaf's code.
+level = 5
+globs = [
+    "crates/rdm-bench/tests/**",
+    "crates/rdm-bench/src/countingfs.rs",
+    "crates/rdm-bench/src/generator.rs",
+    "crates/rdm-bench/src/main.rs",
+    "crates/rdm-bench/src/matrix.rs",
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/ceilings.rs",
+    "crates/rdm-bench/src/cells/controls.rs",
+    "__reports__/rdm_write_path/leaves/bench_features/**",
+]
+
 # --- history: merged integration fixes of this campaign, not checked ---------------------------------
 # Retired 2026-12-20 (amendment A1): they are merged, and their globs at levels 3 to 5 would block the leaves
 # that now own those files.
