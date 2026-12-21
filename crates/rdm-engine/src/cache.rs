@@ -159,9 +159,13 @@ pub(crate) struct Entries {
     verify_pending: bool,
     /// What the OS reports changed; `None` until armed.
     watch: Option<Watch>,
-    /// The files the watcher reported to a write ([`Entries::poll_gap`]) that no read has taken
-    /// yet: the next read rereads them.
+    /// The files the watcher reported to a write ([`Entries::settle_for_write`]) or to a read
+    /// ([`Entries::poll_gap`]) that no read has taken yet: the next read rereads them.
     reported: BTreeSet<(RecordKind, String)>,
+    /// The last drain of a write ([`Entries::settle_for_write`]) found a loss or a git move, or the
+    /// watcher is not armed: it cannot vouch. It stands for every pass of that write
+    /// ([`Entries::unvouched`]), which an unarmed watcher would say again at each.
+    unvouched: bool,
     /// A test drops what the watcher reports ([`CachedCampaign::deafen_watch`]).
     #[cfg(feature = "test-support")]
     deaf: bool,
@@ -579,7 +583,7 @@ impl Entries {
         result
     }
 
-    /// Reads again the files [`Entries::poll_gap`] kept from the watcher, and forgets them. A read
+    /// Reads again the files the last drain kept from the watcher, and forgets them. A read
     /// that fails leaves the next read to run the node check, so a file that does not decode keeps
     /// failing it.
     pub(crate) fn reread_reported(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
@@ -596,12 +600,19 @@ impl Entries {
         result
     }
 
-    /// The barrier of a write, before it takes the writer lock: macOS waits until the watcher has
-    /// delivered what was changed before now, so the drain under the lock sees it (`Watch::barrier`).
-    pub(crate) fn barrier(&mut self, root: &Path) {
-        if let Some(watch) = self.watch.as_mut() {
-            watch.barrier(root);
-        }
+    /// The one drain of a write, before it takes the writer lock: the watcher's barrier, then its
+    /// drain, in the one call [`Watch::poll_delivered`], so the order cannot be written the other
+    /// way. A write never calls [`Entries::poll_gap`], which is the read's, without the barrier.
+    /// What it found waits for [`Entries::take_settled`] under the lock, and the files it named
+    /// wait in `reported` for the reread there.
+    pub(crate) fn settle_for_write(&mut self, root: &Path) {
+        self.unvouched = self.drain(root, Watch::poll_delivered);
+    }
+
+    /// What [`Entries::settle_for_write`] found: whether the watcher could vouch for the write's
+    /// reads. It stays the same across the passes of one write.
+    pub(crate) fn unvouched(&self) -> bool {
+        self.unvouched
     }
 
     /// Reads what the watcher and the git stamp say, for a write that cannot name the files that
@@ -612,13 +623,18 @@ impl Entries {
     ///
     /// A watcher that is not armed says "gap" for ever, so a caller that has just run the node
     /// check cannot take a gap for news.
-    pub(crate) fn poll_gap(&mut self, root: &Path) -> bool {
+    fn poll_gap(&mut self, root: &Path) -> bool {
+        self.drain(root, Watch::poll)
+    }
+
+    /// The drain both callers share: `poll` is the watcher's own, with the barrier or without.
+    fn drain(&mut self, root: &Path, poll: fn(&mut Watch, &Path) -> crate::watch::Polled) -> bool {
         let moved = self.git.as_mut().is_some_and(GitStamp::moved);
         let Some(watch) = self.watch.as_mut() else {
             self.verify_pending |= moved;
             return true;
         };
-        let polled = watch.poll(root);
+        let polled = poll(watch, root);
         #[cfg(feature = "test-support")]
         let polled = if self.deaf {
             crate::watch::Polled {

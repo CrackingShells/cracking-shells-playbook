@@ -291,14 +291,22 @@ impl Watch {
         self.backend = None;
     }
 
-    /// The barrier of a write, before it takes the writer lock (`store.md`, §Cache). macOS delivers
-    /// late, so a drain taken at once misses an outside edit made just before the call. This waits
-    /// until the stream has reported a marker made now, and the stream delivers in order, so the
-    /// drain the write takes afterwards, on this same watcher, has every edit made before the call
-    /// began. A marker that cannot be made or was not reported in time is a [`Gap::Error`]: the
-    /// drain sends the write to the catch-up. Elsewhere the kernel queues an event with the
-    /// operation, and there is nothing to wait for.
-    pub(crate) fn barrier(&mut self, root: &Path) {
+    /// The drain of a write: [`Watch::barrier`], then [`Watch::poll`], on this one watcher
+    /// (`store.md`, §Cache). It is the only drain a write has, so the order is fixed here and
+    /// nowhere else: a drain taken before the barrier misses what the OS delivers late.
+    pub(crate) fn poll_delivered(&mut self, root: &Path) -> Polled {
+        self.barrier(root);
+        self.poll(root)
+    }
+
+    /// The barrier of a write (`store.md`, §Cache). macOS delivers late, so a drain taken at once
+    /// misses an outside edit made just before the call. This waits until the stream has reported a
+    /// marker made now, and the stream delivers in order, so the drain after it, on this same
+    /// watcher, has every edit made before the call began. A marker that cannot be made or was not
+    /// reported in time is a [`Gap::Error`]: the drain sends the write to the catch-up. Elsewhere
+    /// the kernel queues an event with the operation, and there is nothing to wait for. An OS that
+    /// turns out to deliver late plugs its wait in here, and every write has it.
+    fn barrier(&mut self, root: &Path) {
         #[cfg(target_os = "macos")]
         if self.await_delivery(root).is_err() {
             self.reported.gap(Gap::Error);
@@ -446,5 +454,40 @@ mod tests {
             polled.names.is_empty(),
             "another handle's marker was reported as a record"
         );
+    }
+
+    /// A write's drain names a file edited in place just before the call, whichever OS: the barrier
+    /// runs, then the drain, in the one method. Fifty rounds, each an edit and a call with nothing
+    /// between them, because macOS delivers late and a drain taken first misses the edit some of the
+    /// time. Seen red on macOS with `Watch::poll` moved before `Watch::barrier` in `poll_delivered`.
+    #[test]
+    fn a_write_drain_names_the_file_edited_in_place_just_before_it() {
+        use std::io::{Seek, Write};
+        let _turn = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["nodes", "_comments", "_amendments"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        let file = RecordKind::Node.dir_path(dir.path()).join("n1.json");
+        std::fs::write(&file, b"{\"v\":0}").unwrap();
+        let mut watch = Watch::arm(dir.path());
+        for round in 0..50_u8 {
+            // What the setup reported is not what is tested: take it, after the stream is up to date.
+            watch.poll_delivered(dir.path());
+            let mut f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+            f.seek(std::io::SeekFrom::Start(5)).unwrap();
+            f.write_all(&[b'0' + round % 10]).unwrap();
+            drop(f);
+            let polled = watch.poll_delivered(dir.path());
+            assert!(!polled.lost, "round {round}: the watcher lost events");
+            assert!(
+                polled
+                    .names
+                    .contains(&(RecordKind::Node, "n1.json".to_owned())),
+                "round {round}: the edit made just before the call was not named"
+            );
+        }
     }
 }

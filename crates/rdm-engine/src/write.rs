@@ -499,11 +499,12 @@ impl Store {
         // 1. Take the lock. 2. Recover. 3. Validate what the write reads against the journal. The
         // guard releases the lock on every return. A dry run writes nothing, so it takes the plain
         // lock: the migration waits for the first real write.
-        // On macOS the barrier comes first, before the lock: the stream has reported everything
-        // changed before this call when the drain under the lock is taken, on this same watcher.
+        // The drain comes first, before the lock, in one call with the barrier on macOS
+        // (`Watch::poll_delivered`): the stream has reported everything changed before this call
+        // when it is taken. `validate_reads` under the lock takes what it found.
         {
             crate::span!(crate::span::IO, "run.barrier");
-            self.entries.barrier(&self.root);
+            self.entries.settle_for_write(&self.root);
         }
         let mut passes = Passes {
             lock: Some(self.take_writer(dry_run)?),
@@ -714,7 +715,7 @@ impl Store {
     /// comes from the change journal since the position the state holds (`Journal::since`); an
     /// outside create or delete from the three directory stats against the journal's header; an
     /// outside edit of a file the write reads from the forced reread of the read set; a git
-    /// operation and a lost watcher from [`Entries::poll_gap`]. When the journal cannot say (a
+    /// operation and a lost watcher from [`Entries::unvouched`]. When the journal cannot say (a
     /// [`Gap`](Validated::Gap)) nothing is read here: the caller catches up with the lock released
     /// (R2). Returns the ids read.
     fn validate_reads(
@@ -742,10 +743,11 @@ impl Store {
                 return Ok(journal_gap);
             }
         };
-        // The drain: on macOS the barrier ran before the lock, on this same watcher, so what it
-        // names is every change made before the call. A watcher that is not armed is a gap for
-        // ever, so after the catch-up a gap is not news: it only means the watcher cannot vouch.
-        let unvouched = self.entries.poll_gap(&self.root);
+        // What the drain before the lock found (`Entries::settle_for_write`), taken after the
+        // barrier on the same watcher, so it names every change made before the call. A watcher
+        // that is not armed is a gap for ever, so after the catch-up a gap is not news: it only
+        // means the watcher cannot vouch.
+        let unvouched = self.entries.unvouched();
         if unvouched && pass.is_none() {
             return Ok(outside_gap);
         }
