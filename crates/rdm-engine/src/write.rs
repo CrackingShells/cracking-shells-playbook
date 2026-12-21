@@ -2294,4 +2294,147 @@ mod tests {
             assert_eq!(named_files(&files), None, "{bad:?} among good names");
         }
     }
+
+    /// A directory `n` under `parent`, with the fields a campaign needs and nothing else.
+    fn dir(n: u32, name: &str, parent: Option<&NodeId>, order: &str) -> (NodeId, Node) {
+        use rdm_schema::ids::{CriterionId, ID_ALPHABET};
+        use rdm_schema::stored::{Criterion, Directory, DirectoryKind};
+        let digits = ID_ALPHABET.as_bytes();
+        let low: String = (0..6)
+            .rev()
+            .map(|i| char::from(digits[usize::try_from((n >> (5 * i)) % 32).unwrap()]))
+            .collect();
+        let body = format!("00{low}");
+        let id = NodeId::parse(&format!("n_{body}")).unwrap();
+        let criterion = |lead: char| Criterion {
+            id: CriterionId::parse(&format!("c_{lead}{}", &body[3..])).unwrap(),
+            text: "criterion".into(),
+            met: false,
+            extra: Default::default(),
+        };
+        let node = Node::Directory(Directory {
+            schema_version: version_string(FORMAT_VERSION),
+            kind: if parent.is_some() {
+                DirectoryKind::Directory
+            } else {
+                DirectoryKind::Campaign
+            },
+            name: Name::parse(name).unwrap(),
+            order: parent.map(|_| OrderKey::new(order)),
+            parent_id: parent.cloned(),
+            title: "t".into(),
+            context: vec!["c".into()],
+            references: vec![],
+            goal: "g".into(),
+            preconditions: vec![criterion('p')],
+            success_gates: vec![criterion('q')],
+            gotchas: vec![],
+            notes: vec![],
+            marks: vec![],
+            extra: Default::default(),
+            id: id.clone(),
+        });
+        (id, node)
+    }
+
+    /// What `bounds` must say, from the siblings that count in `(order, id)` order: the keys of the
+    /// neighbours at `position`, or `None` when the position names no sibling that counts.
+    fn model_bounds(
+        live: &[(String, NodeId)],
+        position: &Position,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let key = |i: usize| live.get(i).map(|(k, _)| k.clone());
+        let at = |s: &NodeId| live.iter().position(|(_, id)| id == s);
+        match position {
+            Position::First => Some((None, key(0))),
+            Position::Last => Some((live.len().checked_sub(1).and_then(key), None)),
+            Position::Before(s) => {
+                let i = at(s)?;
+                Some((i.checked_sub(1).and_then(key), key(i)))
+            }
+            Position::After(s) => {
+                let i = at(s)?;
+                Some((key(i), key(i + 1)))
+            }
+        }
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+        /// `bounds` equals a `Vec` ordered by `(order, id)` after any run of creates and moves
+        /// under one parent: keys that tie (three letters among up to six children, and the keys
+        /// `between` makes), a move that leaves its own node out (`exclude`), children that are not
+        /// validated (two share a name), and a position that names no sibling that counts, which is
+        /// `PositionNotSibling`. Seen red with the id half of the tie-break reversed in `at`.
+        #[test]
+        fn bounds_equal_a_vec_ordered_by_order_and_id(
+            keys in proptest::collection::vec(0..3_usize, 0..7),
+            clash in any::<bool>(),
+            steps in proptest::collection::vec((any::<bool>(), 0..4_u8, any::<usize>(), any::<usize>()), 1..10),
+        ) {
+            let (root, root_node) = dir(1, "demo", None, "");
+            let (parent, parent_node) = dir(2, "p", Some(&root), "m");
+            let mut nodes = vec![root_node, parent_node];
+            // The model: every child with its key and whether it counts (it is validated).
+            let mut model: Vec<(String, NodeId, bool)> = Vec::new();
+            for (i, k) in keys.iter().enumerate() {
+                let n = 10 + u32::try_from(i).unwrap();
+                let shared = clash && i < 2 && keys.len() >= 2;
+                let name = if shared { "dup".to_owned() } else { format!("c{i}") };
+                let order = ["a", "b", "c"][*k];
+                let (id, node) = dir(n, &name, Some(&parent), order);
+                model.push((order.to_owned(), id, !shared));
+                nodes.push(node);
+            }
+            let mut campaign = Campaign::open(nodes, &Name::parse("demo").unwrap()).unwrap().campaign;
+            let mut next = 100;
+            for (is_move, kind, pick, mover) in steps {
+                model.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+                let counting: Vec<usize> = (0..model.len()).filter(|i| model[*i].2).collect();
+                let moved = (is_move && !counting.is_empty()).then(|| counting[mover % counting.len()]);
+                let exclude = moved.map(|i| model[i].1.clone());
+                // A sibling, or the parent itself, which is no sibling of its own children.
+                let named = pick % (model.len() + 1);
+                let target = model.get(named).map_or_else(|| parent.clone(), |m| m.1.clone());
+                let position = match kind {
+                    0 => Position::First,
+                    1 => Position::Last,
+                    2 => Position::Before(target),
+                    _ => Position::After(target),
+                };
+                let live: Vec<(String, NodeId)> = model
+                    .iter()
+                    .filter(|m| m.2 && Some(&m.1) != exclude.as_ref())
+                    .map(|m| (m.0.clone(), m.1.clone()))
+                    .collect();
+                let got = bounds(&campaign, &parent, &position, exclude.as_ref());
+                let Some(want) = model_bounds(&live, &position) else {
+                    prop_assert!(
+                        matches!(&got, Err(StoreError::Invalid { rule: Rule::PositionNotSibling, .. })),
+                        "{position:?} names no sibling that counts: {got:?}"
+                    );
+                    continue;
+                };
+                prop_assert_eq!(got.unwrap(), want.clone(), "{:?} among {:?}", position, live);
+                let Ok(key) = between(want.0.as_deref(), want.1.as_deref()) else {
+                    continue;
+                };
+                if let Some(i) = moved {
+                    let mut node = campaign.get(&model[i].1).unwrap().clone();
+                    let name = node.name().clone();
+                    set_place(&mut node, &name, Some(&parent), Some(&OrderKey::new(key.clone())));
+                    campaign.insert(node);
+                    model[i].0 = key;
+                } else {
+                    next += 1;
+                    let (id, node) = dir(next, &format!("n{next}"), Some(&parent), &key);
+                    campaign.insert(node);
+                    model.push((key, id, true));
+                }
+            }
+        }
+    }
 }
