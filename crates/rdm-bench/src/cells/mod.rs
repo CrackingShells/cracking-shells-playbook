@@ -141,7 +141,6 @@ pub fn is_pure(def: &PathDef) -> bool {
         nodes: 1,
         comments: 0,
         amendments: 0,
-        reads: 0,
     });
     calls.write_new + calls.rename + calls.hard_link + calls.remove_file == 0
         && !def.writer
@@ -216,9 +215,6 @@ pub struct Shape {
     pub comments: u64,
     /// Amendment files.
     pub amendments: u64,
-    /// The existing node files the first write of a write cell rereads and validates (its read
-    /// set, `Store::read_set`); 0 for a cell that is no write.
-    pub reads: u64,
 }
 
 impl Shape {
