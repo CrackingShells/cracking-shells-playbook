@@ -264,6 +264,9 @@ globs = [
     # is validated by draining the watcher, and macOS runs the marker barrier before the lock.
     "crates/rdm-engine/src/watch/**",
     "__design__/rdm/store.md",
+    # Round 11 bumped the journal header's layout (a generation field), so the journal's own
+    # integration tests follow it.
+    "crates/rdm-engine/tests/journal.rs",
     "__reports__/rdm_write_path/leaves/engine_write/**",
 ]
 shared = ["crates/rdm-engine/src/span_sites.rs"]
