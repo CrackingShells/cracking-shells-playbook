@@ -35,9 +35,9 @@ use crate::layout::{self, RecordKind};
 use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
-use crate::watch::Delivered;
 use crate::rev::{self, Revisions};
 use crate::store::{Baseline, OpRef, Store, dir_stats, io_error, settled_dir_stats};
+use crate::watch::Delivered;
 use std::sync::Arc;
 
 fn request_fault(rule: Rule, detail: impl Into<String>) -> StoreError {

@@ -30,9 +30,9 @@ pub(super) use off::{Held, Waited};
 #[cfg(feature = "lock-trace")]
 pub(crate) use on::{Counts, drained, event};
 #[cfg(feature = "lock-trace")]
-pub(super) use on::{Held, Waited};
-#[cfg(feature = "lock-trace")]
 pub use on::{Drains, RoleStats, Trace, drains, reset, stats};
+#[cfg(feature = "lock-trace")]
+pub(super) use on::{Held, Waited};
 
 #[cfg(feature = "lock-trace")]
 mod on {

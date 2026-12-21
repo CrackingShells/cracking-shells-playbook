@@ -154,7 +154,10 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
         vec![
             ("read", 1),
             ("list_dir", 4),
-            ("stat", 1 + u64::try_from(RECORD_DIRS).expect("a small count"))
+            (
+                "stat",
+                1 + u64::try_from(RECORD_DIRS).expect("a small count")
+            )
         ]
     );
 

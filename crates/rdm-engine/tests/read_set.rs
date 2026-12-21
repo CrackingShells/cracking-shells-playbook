@@ -1056,5 +1056,8 @@ fn the_barriers_marker_is_in_the_private_directory_and_never_in_the_campaign_roo
     done.store(true, Ordering::SeqCst);
     let (in_root, in_rdm) = lister.join().unwrap();
     assert!(!in_root, "a marker was listed in the campaign root");
-    assert!(in_rdm, "the lister never saw a marker, so it proves nothing");
+    assert!(
+        in_rdm,
+        "the lister never saw a marker, so it proves nothing"
+    );
 }
