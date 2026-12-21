@@ -36,6 +36,9 @@
 //! ([`Journal::since_start`]) is complete only for generation 0: the records of an earlier journal
 //! are gone, and a handle that opened before the first one cannot tell what they held. A journal
 //! of another layout (the previous build's, which had no generation) reads as `Gap`.
+//! When the magic cannot be overwritten, the journal is deleted instead and the generation is lost:
+//! the fallback fires for a file that cannot be opened for write, and also for one that opens for
+//! write but whose 8-byte overwrite fails.
 //!
 //! The file is derived data: deleting it at any time costs each process one catch-up.
 //!
