@@ -84,10 +84,8 @@ enum Appended {
 
 /// What [`Store::validate_reads`] found.
 enum Validated {
-    /// The state holds what the write reads. `None`: the watcher drained under the lock vouches for
-    /// every file. `Some`: it could not (a gap that stands after the catch-up), and these are the
-    /// ids read from the disk instead.
-    Valid(Option<BTreeSet<NodeId>>),
+    /// The state holds what the write reads.
+    Valid,
     /// The journal cannot say what changed (`outside: false`), or a change it did not record was
     /// seen (`outside: true`): the caller catches up with the lock released.
     Gap { outside: bool },
@@ -512,87 +510,64 @@ impl Store {
             made: 0,
             outside: false,
         };
-        let (mut w, plan, began) = 'attempt: loop {
-            let (read, began) = loop {
-                // The instant the entries this write publishes count as read at (`store.md`,
-                // §Cache).
-                let began = std::time::SystemTime::now();
-                self.ignore_scratch()?;
-                let report = self.recover_locked()?;
-                if !report.redone.is_empty() {
-                    self.entries.changed_unreported();
-                }
-                if passes.made == 0 || !report.redone.is_empty() {
-                    self.last_recovered = Some(report);
-                }
-                match self.validate_reads(ops, passes.baseline.as_ref())? {
-                    Validated::Valid(read) => break (read, began),
-                    Validated::Gap { outside } => {
-                        passes.outside |= outside;
-                        self.catch_up(&mut passes, dry_run, true)?;
-                    }
-                    Validated::Stale => self.catch_up(&mut passes, dry_run, false)?,
-                }
-            };
-            // 3.1 Replay.
-            if let Some(op_id) = &header.op_id
-                && let Some(receipt) = self.replay(op_id, ops)?
-            {
-                return Ok(receipt);
+        let began = loop {
+            // The instant the entries this write publishes count as read at (`store.md`,
+            // §Cache).
+            let began = std::time::SystemTime::now();
+            self.ignore_scratch()?;
+            let report = self.recover_locked()?;
+            if !report.redone.is_empty() {
+                self.entries.changed_unreported();
             }
-            // The revision of the whole campaign, when presented.
-            if let Some(expected) = expected_tree_rev {
-                let current = {
-                    crate::span!(crate::span::COMPUTE, "run.tree_rev");
-                    self.tree_rev()
-                };
-                if *expected != current {
-                    return Err(StoreError::Stale {
-                        current: Current::Tree { tree_rev: current },
-                    });
-                }
+            if passes.made == 0 || !report.redone.is_empty() {
+                self.last_recovered = Some(report);
             }
-            let mut w = Working {
-                undo: Vec::new(),
-                before: BTreeMap::new(),
-                root_before: self.state.campaign.root().is_some(),
-                created: Vec::new(),
-                changes: Vec::new(),
-                comments: Vec::new(),
-                results: Vec::new(),
-                structural: false,
-                snapshot: serde_json::Map::new(),
-                removed: Vec::new(),
-            };
-            self.state.campaign.mark();
-            let plan = match self.stage(&mut w, header, ops, in_batch, &wrap) {
-                Ok(plan) => plan,
-                Err(e) => {
-                    self.rollback(&mut w);
-                    return Err(e);
+            match self.validate_reads(ops, passes.baseline.as_ref())? {
+                Validated::Valid => break began,
+                Validated::Gap { outside } => {
+                    passes.outside |= outside;
+                    self.catch_up(&mut passes, dry_run, true)?;
                 }
-            };
-            // A file the plan rewrites that was not read from the disk yet (a sibling a rebalance
-            // renumbers) is read now; if it differs from its entry the request is computed again.
-            let extra: BTreeSet<NodeId> = read.as_ref().map_or_else(BTreeSet::new, |read| {
-                plan.puts
-                    .iter()
-                    .map(|n| n.id().clone())
-                    .filter(|id| !read.contains(id))
-                    .collect()
-            });
-            if !extra.is_empty() {
-                self.entries
-                    .reread_nodes(&*self.options.fs, &self.root, &extra)?;
-                if self.entries.is_stale() {
-                    // What was read differs from what the plan was computed on: the views are
-                    // rebuilt with the lock released and the write validated again.
-                    self.rollback(&mut w);
-                    self.catch_up(&mut passes, dry_run, false)?;
-                    continue 'attempt;
-                }
+                Validated::Stale => self.catch_up(&mut passes, dry_run, false)?,
             }
-            break 'attempt (w, plan, began);
+        };
+        // 3.1 Replay.
+        if let Some(op_id) = &header.op_id
+            && let Some(receipt) = self.replay(op_id, ops)?
+        {
+            return Ok(receipt);
+        }
+        // The revision of the whole campaign, when presented.
+        if let Some(expected) = expected_tree_rev {
+            let current = {
+                crate::span!(crate::span::COMPUTE, "run.tree_rev");
+                self.tree_rev()
+            };
+            if *expected != current {
+                return Err(StoreError::Stale {
+                    current: Current::Tree { tree_rev: current },
+                });
+            }
+        }
+        let mut w = Working {
+            undo: Vec::new(),
+            before: BTreeMap::new(),
+            root_before: self.state.campaign.root().is_some(),
+            created: Vec::new(),
+            changes: Vec::new(),
+            comments: Vec::new(),
+            results: Vec::new(),
+            structural: false,
+            snapshot: serde_json::Map::new(),
+            removed: Vec::new(),
+        };
+        self.state.campaign.mark();
+        let plan = match self.stage(&mut w, header, ops, in_batch, &wrap) {
+            Ok(plan) => plan,
+            Err(e) => {
+                self.rollback(&mut w);
+                return Err(e);
+            }
         };
         let outside = passes.outside;
         if dry_run {
@@ -651,8 +626,9 @@ impl Store {
     /// a deleted node's subtree, and for each place a node takes or leaves what the structural
     /// rules read there (`scope_of`): the parent, its children (siblings), its ancestors, the root
     /// candidates, and the targets of the references the request introduces. The siblings a
-    /// rebalance renumbers are the parent's children, so they are in the set; the plan's own check
-    /// of the files it rewrites (`run`, after `stage`) is the fail-safe for a put the set missed.
+    /// rebalance renumbers are the parent's children, so they are in the set, and so is every file
+    /// the plan rewrites: a replace rewrites its own node, a relocate and a create rebalance only
+    /// under a parent `place` has added, and a replace cannot change `parent_id`, `name` or `order`.
     fn read_set(&self, ops: &[Op]) -> BTreeSet<NodeId> {
         let campaign = &self.state.campaign;
         let mut out = BTreeSet::new();
@@ -783,7 +759,7 @@ impl Store {
             return Ok(if self.entries.is_stale() {
                 Validated::Stale
             } else {
-                Validated::Valid(None)
+                Validated::Valid
             });
         }
         // The watcher cannot vouch (it is not armed, or the git stamp moved): the files the write
@@ -803,7 +779,7 @@ impl Store {
                 .reread_nodes(&*self.options.fs, &self.root, &wanted)?;
             read.extend(wanted);
         }
-        Ok(Validated::Valid(Some(read)))
+        Ok(Validated::Valid)
     }
 
     /// R2: one pass of catching up, with nothing O(n) under the lock. Records where the journal
