@@ -188,7 +188,7 @@ pub(super) fn settled_handle(
     };
     // What happened to the files before the handle watched them may still be on its way: the reads
     // that settle it must take those events, not the cell's.
-    handle.await_delivery().map_err(io::Error::other)?;
+    super::delivered(&mut handle, dir)?;
     settle(&mut handle, fs)?;
     Ok(handle)
 }
@@ -280,7 +280,7 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     // The timed read would find nothing to read before the OS has delivered the change: wait for
     // the delivery here, outside the timing (macOS delivers late, `store.md`, §Cache; elsewhere the
     // report is read at the read and the wait ends at once).
-    warm.handle.await_delivery().map_err(io::Error::other)?;
+    super::delivered(&mut warm.handle, &warm.dir)?;
     Ok(())
 }
 
@@ -382,11 +382,15 @@ pub(super) fn warm_calls(_: &Shape) -> Calls {
 }
 
 /// Cold open: the root is listed once to check it is a directory (`Store::open`), then the three
-/// record directories, and every file is statted and read.
+/// record directories, and every file is statted and read. Besides, `Store::open` stats each
+/// record directory (`RECORD_DIRS` of the engine) before its first walk, for the position in the
+/// change journal the first write starts from. Without it the first write of every handle would
+/// run the node check.
 pub(super) fn cold_calls(shape: &Shape) -> Calls {
     Calls {
         list_dir: 4,
-        stat: shape.files(),
+        // CAST: usize to u64, a count of three
+        stat: shape.files() + rdm_engine::store::RECORD_DIRS as u64,
         read: shape.files(),
         ..Calls::default()
     }

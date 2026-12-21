@@ -41,8 +41,53 @@
 //! The one invariant of the snapshot: under `.rdm/lock`, a publisher writes only to the file that
 //! is at `.rdm/snapshot` now. A writer opens the path at each publish; a reader checks the id in
 //! the header at the path before it patches, and reopens if the file was replaced.
+//!
+//! # What a write does under the `Writer` lock (R1 to R5)
+//!
+//! **R1, the hold costs the write.** Under `.rdm/lock` a write does work in proportion to its own
+//! effects plus the changes other writers made since this process last looked, never in the size
+//! of the campaign. It validates its read set (R2), plans, applies, appends to the journal and
+//! publishes. The node check of the whole campaign is not among them, not even for a batch that
+//! presents an `expected_tree_rev`: that write takes the same path as any other.
+//!
+//! **R2, catch up off the lock, apply the tail under it.** The read set is the files the write
+//! touches, the children and ancestors of where it places a node, the roots and the targets of
+//! the references it adds. It is validated against the journal (`.rdm/journal`): the handle's held
+//! position and the three directories' stats against the journal's header, the records since that
+//! position reread, then the files the handle's own watcher names reread (the drain, O(changes),
+//! whatever the width of the parent a node is placed in; on macOS a barrier on that same watcher
+//! ran before the lock was taken, so the drain has every edit made before the call). A watcher
+//! that cannot vouch (not armed) keeps the forced reread of the read set. A position the
+//! journal cannot answer (a record ring that wrapped, a torn or poisoned journal, a lost watcher,
+//! a moved git stamp, an outside change the journal does not record) is a `Gap`: the write releases
+//! the lock, catches up off it (the node check, in `run.catch_up`) from a position and the stats
+//! recorded before the pass, retakes it and applies the tail since that position: the files the
+//! journal names are reread and the views follow them in O(changes), so other writers' journaled
+//! writes are no gap. If that is a gap again it repeats once; the next catch-up is made under the
+//! lock (`journal.retries`), and the write goes on from the state it establishes without validating
+//! again, so a write that keeps being overtaken ends, and `Locked` comes only from the lock-wait
+//! timeout. Each is counted, as `journal.fallbacks` and `journal.retries` in
+//! [`observe`].
+//!
+//! **R3, waiters are served in order.** Not this leaf's, and not yet true: the lock is a plain
+//! `take` with backoff, so a waiter can be overtaken, and a write that caught up retakes it the
+//! same way, its timeout running from there. R3 comes with `fair_lock`.
+//!
+//! **R4, a reader's answer never waits on a write.** Unchanged: the roles and holds above. The
+//! journal is read by no reader.
+//!
+//! **R5, a writer holds no whole store.** Not this leaf's: the shared snapshot and the undo log of
+//! the write are what a writer holds; what the snapshot publish still allocates under the lock is
+//! counted apart in `op_cost` (`EXPECTED_ALLOC`).
+//!
+//! The journal is appended after a write's effects and before its intent record is removed; a
+//! recovery that redoes an intent record appends too. It is derived data: deleting it makes every
+//! holder take one catch-up, and a write that caught up with a change the journal never recorded
+//! deletes it, so that the header's stats do not hide the change from others. On Windows the
+//! directories' timestamps tick coarsely, so a write waits out the tick (`run.tick_wait`) before
+//! it takes the stats it puts in the header.
 
-use crate::fs::{Durability, Fs, RealFs, atomic_replace};
+use crate::fs::{Fs, RealFs};
 use crate::layout;
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -111,6 +156,13 @@ pub enum HoldEdge {
     Taken,
     /// The `Writer` lock is about to be released, after its holder record was removed.
     Released,
+    /// A write that caught up with the lock released is about to retake it: the views are
+    /// current, nothing is held, and whatever another handle commits now is the write's to
+    /// apply at the retake.
+    Retaking,
+    /// A write made its catch-up under the lock and recorded the position the directories stand
+    /// at: whatever lands now is concurrent with the write and not owed to it.
+    CaughtUpLocked,
 }
 
 #[cfg(feature = "test-support")]
@@ -140,6 +192,28 @@ fn edge(at: HoldEdge) {
         }
     });
 }
+
+/// The write is between its catch-up and its retake ([`HoldEdge::Retaking`]).
+#[cfg(feature = "test-support")]
+pub(crate) fn retaking() {
+    edge(HoldEdge::Retaking);
+}
+
+/// Nothing: the product build has no probe.
+#[cfg(not(feature = "test-support"))]
+#[inline(always)]
+pub(crate) fn retaking() {}
+
+/// The write has made its catch-up under the lock ([`HoldEdge::CaughtUpLocked`]).
+#[cfg(feature = "test-support")]
+pub(crate) fn caught_up_locked() {
+    edge(HoldEdge::CaughtUpLocked);
+}
+
+/// Nothing: the product build has no probe.
+#[cfg(not(feature = "test-support"))]
+#[inline(always)]
+pub(crate) fn caught_up_locked() {}
 
 fn record_writer(f: impl FnOnce(&mut WriterTimes)) {
     WRITER_TIMES.with(|c| {
@@ -306,17 +380,26 @@ impl Lock {
         holder_record: &[u8],
     ) -> Result<Lock, LockError> {
         crate::span!(crate::span::IO, "lock.acquire");
-        // `create_dir`, not `create_dir_all`: a missing root is an error and creates nothing.
-        layout::make_rdm_dir(root).map_err(LockError::Io)?;
         let (lock_path, holder_path) = role.files(root);
         // Opened for writing only so that it can be created; its bytes are never touched.
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(LockError::Io)?;
+        let open = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+        };
+        // `.rdm` is made only when the open says it is not there: a store that has been written to
+        // before pays no `create_dir` per acquire. `create_dir`, not `create_dir_all`: a missing
+        // root is an error and creates nothing.
+        let file = match open() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                layout::make_rdm_dir(root).map_err(LockError::Io)?;
+                open().map_err(LockError::Io)?
+            }
+            opened => opened.map_err(LockError::Io)?,
+        };
 
         let waited = observe::Waited::start();
         let began = Instant::now();
@@ -360,13 +443,11 @@ impl Lock {
             edge(HoldEdge::Taken);
         }
         waited.taken(role);
-        let _ = atomic_replace(
-            &RealFs,
-            &holder_path,
-            &layout::tmp_dir(root),
-            holder_record,
-            Durability::Process,
-        );
+        // Best effort, in place: one open that truncates and one write. A reader that meets it
+        // half written parses garbage, which is an unknown holder; no crash makes it wrong for
+        // long, because the next take rewrites it, so it needs neither a temporary file, a rename
+        // nor an fsync.
+        let _ = std::fs::write(&holder_path, holder_record);
         Ok(Lock {
             file: Some(file),
             holder_path,
@@ -414,6 +495,26 @@ mod tests {
     }
 
     const MS: Duration = Duration::from_millis(1);
+
+    /// The record is written into the file that is there, not into a temporary file renamed over
+    /// it: a second name of the holder file (a hard link) sees the new bytes, and no temporary
+    /// directory is made.
+    #[test]
+    fn the_holder_record_is_written_in_place_with_no_temporary_file() {
+        let dir = campaign();
+        layout::make_rdm_dir(dir.path()).expect(".rdm");
+        let holder = layout::holder_path(dir.path());
+        std::fs::write(&holder, b"old").expect("an old record");
+        let alias = dir.path().join("alias");
+        std::fs::hard_link(&holder, &alias).expect("a second name");
+        let lock = Lock::acquire(dir.path(), Duration::from_secs(1), b"new").expect("the lock");
+        assert_eq!(std::fs::read(&alias).expect("alias"), b"new");
+        assert!(
+            !layout::tmp_dir(dir.path()).exists(),
+            "a temporary directory was made"
+        );
+        lock.release();
+    }
 
     #[test]
     fn a_writer_take_records_its_hold_and_nothing_else_is_recorded() {

@@ -692,13 +692,11 @@ const PROLOGUE: Calls = Calls {
     list_dir: 5,
     ..Calls::NONE
 };
-/// `publish::create`: the parent and the temporary directory are made, the bytes are staged and
-/// synced, then published by the exclusive rename (`Fs::rename_new`: one `rename`, the temporary
+/// `publish::create`: the bytes are staged and synced, then published by the exclusive rename (`Fs::rename_new`: one `rename`, the temporary
 /// name goes with it) where the platform has it, macOS and Linux, and elsewhere by hard link
 /// followed by the unlink of the temporary name; both directories are synced.
 const CREATE_EFFECT: Calls = if cfg!(any(target_os = "macos", target_os = "linux")) {
     Calls {
-        create_dir_all: 2,
         write_new: 1,
         sync_file: 1,
         rename: 1,
@@ -707,7 +705,6 @@ const CREATE_EFFECT: Calls = if cfg!(any(target_os = "macos", target_os = "linux
     }
 } else {
     Calls {
-        create_dir_all: 2,
         write_new: 1,
         sync_file: 1,
         hard_link: 1,
@@ -718,7 +715,6 @@ const CREATE_EFFECT: Calls = if cfg!(any(target_os = "macos", target_os = "linux
 };
 /// `publish::put`: staged, synced, renamed over the target, both directories synced.
 const PUT_EFFECT: Calls = Calls {
-    create_dir_all: 2,
     write_new: 1,
     sync_file: 1,
     rename: 1,
@@ -735,7 +731,6 @@ const DEL_EFFECT: Calls = Calls {
 /// has two effects or more.
 const INTENT: Calls = Calls {
     read: 1,
-    create_dir_all: 2,
     write_new: 1,
     sync_file: 1,
     rename: 1,
@@ -758,6 +753,11 @@ struct Plan {
     dels: u64,
     /// Files statted after the write, one for each file written (not for a removed one).
     stats_after: u64,
+    /// Directories the write makes that its handle has not made yet: the handle makes each once
+    /// (`store::KnownDirs`), and the cell's `prepare` has written through it, so only a directory
+    /// that no earlier write of the handle put a file in is made here: the comments' directory
+    /// of a comment cell.
+    fresh_dirs: u64,
 }
 
 fn write_calls(shape: &Shape, plan: &Plan) -> Calls {
@@ -766,6 +766,7 @@ fn write_calls(shape: &Shape, plan: &Plan) -> Calls {
         .plus(Calls {
             stat: shape.files() + plan.touched + plan.missing + plan.stats_after,
             read: plan.touched,
+            create_dir_all: plan.fresh_dirs,
             ..Calls::NONE
         })
         .plus(CREATE_EFFECT.times(plan.creates))
@@ -789,6 +790,7 @@ pub(super) fn create_calls(shape: &Shape) -> Calls {
             puts: 0,
             dels: 0,
             stats_after: 2,
+            fresh_dirs: 0,
         },
     )
 }
@@ -804,6 +806,7 @@ pub(super) fn replace_calls(shape: &Shape) -> Calls {
             puts: 1,
             dels: 0,
             stats_after: 2,
+            fresh_dirs: 0,
         },
     )
 }
@@ -819,11 +822,13 @@ pub(super) fn move_calls(shape: &Shape) -> Calls {
             puts: 1,
             dels: 0,
             stats_after: 2,
+            fresh_dirs: 0,
         },
     )
 }
 
-/// A comment: one file is created, with no amendment and no intent record.
+/// A comment: one file is created, with no amendment and no intent record, in a directory the
+/// handle has not made yet.
 pub(super) fn comment_calls(shape: &Shape) -> Calls {
     write_calls(
         shape,
@@ -834,6 +839,7 @@ pub(super) fn comment_calls(shape: &Shape) -> Calls {
             puts: 0,
             dels: 0,
             stats_after: 1,
+            fresh_dirs: 1,
         },
     )
 }
@@ -850,6 +856,7 @@ pub(super) fn delete_calls(shape: &Shape) -> Calls {
             puts: 0,
             dels: 10,
             stats_after: 1,
+            fresh_dirs: 0,
         },
     )
 }
@@ -865,6 +872,7 @@ fn batch_k_calls(shape: &Shape, k: u64) -> Calls {
             puts: k,
             dels: 0,
             stats_after: k + 1,
+            fresh_dirs: 0,
         },
     )
 }
@@ -896,6 +904,7 @@ pub(super) fn move_dir_calls(shape: &Shape) -> Calls {
             puts: 1,
             dels: 0,
             stats_after: 2,
+            fresh_dirs: 0,
         },
     )
 }
@@ -911,6 +920,7 @@ pub(super) fn rename_dir_calls(shape: &Shape) -> Calls {
             puts: 1,
             dels: 0,
             stats_after: 2,
+            fresh_dirs: 0,
         },
     )
 }
@@ -927,6 +937,7 @@ pub(super) fn writes_nothing_calls(shape: &Shape) -> Calls {
             puts: 0,
             dels: 0,
             stats_after: 0,
+            fresh_dirs: 0,
         },
     )
 }

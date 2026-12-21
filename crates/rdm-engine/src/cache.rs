@@ -30,7 +30,7 @@ use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
 use crate::rev::{self, Revisions};
 use crate::store::{OpIndex, Options, State, Store, io_error};
-use crate::watch::Watch;
+use crate::watch::{Delivered, Watch};
 use crate::write::Recovered;
 use rdm_schema::links::ReverseIndex;
 
@@ -120,7 +120,7 @@ impl<T, A> Table<T, A> {
             Ok(i) => self.rows[i].1 = entry,
             Err(i) => {
                 // The insert shifts every row after `i`: a memmove that allocates nothing.
-                visit_n(VisitKind::State, self.rows.len() - i);
+                visit_n(VisitKind::Shift, self.rows.len() - i);
                 self.rows.insert(i, (name, entry));
             }
         }
@@ -129,7 +129,7 @@ impl<T, A> Table<T, A> {
     fn take(&mut self, name: &str) -> bool {
         self.find(name)
             .map(|i| {
-                visit_n(VisitKind::State, self.rows.len() - i);
+                visit_n(VisitKind::Shift, self.rows.len() - i);
                 self.rows.remove(i)
             })
             .is_ok()
@@ -159,6 +159,20 @@ pub(crate) struct Entries {
     verify_pending: bool,
     /// What the OS reports changed; `None` until armed.
     watch: Option<Watch>,
+    /// The files the watcher reported to a write ([`Entries::settle_for_write`]) or to a read
+    /// ([`Entries::poll_gap`]) that no read has taken yet: the next read rereads them.
+    reported: BTreeSet<(RecordKind, String)>,
+    /// The last drain of a write ([`Entries::settle_for_write`]) found a loss or a git move, or the
+    /// watcher is not armed: it cannot vouch. It stands for every pass of that write
+    /// ([`Entries::unvouched`]), which an unarmed watcher would say again at each.
+    unvouched: bool,
+    /// A test drops what the watcher reports ([`CachedCampaign::deafen_watch`]).
+    #[cfg(feature = "test-support")]
+    deaf: bool,
+    /// A deaf watcher reports one loss, the next time a write polls it
+    /// ([`CachedCampaign::lose_watch`]).
+    #[cfg(feature = "test-support")]
+    lose: bool,
 }
 
 /// The file names of a directory, sorted, as the file system lists them: a missing directory has
@@ -255,6 +269,14 @@ enum Loaded<T, A> {
     New(Entry<T, A>),
 }
 
+/// One stat, as the `load_file.stat` span: the single site of the stats the engine makes outside a
+/// write (a record file's, the record directories'), so that the profile's hits and the calls of
+/// `CountingFs` count the same stats.
+pub(crate) fn stat_counted(fs: &dyn Fs, path: &Path) -> io::Result<FileStat> {
+    crate::span!(crate::span::IO, "load_file.stat");
+    fs.stat(path)
+}
+
 /// Looks at one file: stat, and read it again unless its entry is clean and its signature
 /// unchanged (`force` reads regardless, for the files a write touches). A file that is gone is
 /// absent and never an `Io` error (`store.md`, §Cache, revalidation step 4).
@@ -269,13 +291,10 @@ fn load_file<T: Stored, A>(
 ) -> Result<Loaded<T, A>, StoreError> {
     crate::span!(crate::span::CALL, "load_file");
     let file = kind.record.logical_of_file(name);
-    let stat = {
-        crate::span!(crate::span::IO, "load_file.stat");
-        match fs.stat(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
-            Err(e) => return Err(io_error(&file, &e)),
-        }
+    let stat = match stat_counted(fs, path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Gone),
+        Err(e) => return Err(io_error(&file, &e)),
     };
     if !force
         && let Some(e) = prev
@@ -376,7 +395,7 @@ fn sync_kind<T: Stored, A>(
         // Entries sorted before this name are no longer listed.
         let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
         if gone > 0 {
-            visit_n(VisitKind::State, table.rows.len() - i);
+            visit_n(VisitKind::Shift, table.rows.len() - i);
             table.rows.drain(i..i + gone);
             changed = true;
         }
@@ -409,14 +428,14 @@ fn sync_kind<T: Stored, A>(
         match loaded {
             Err(e) => {
                 if have {
-                    visit_n(VisitKind::State, table.rows.len() - i);
+                    visit_n(VisitKind::Shift, table.rows.len() - i);
                     table.rows.remove(i);
                 }
                 return Err(e);
             }
             Ok(Loaded::Gone) => {
                 if have {
-                    visit_n(VisitKind::State, table.rows.len() - i);
+                    visit_n(VisitKind::Shift, table.rows.len() - i);
                     table.rows.remove(i);
                     changed = true;
                 }
@@ -432,7 +451,7 @@ fn sync_kind<T: Stored, A>(
                 if have {
                     table.rows[i].1 = entry;
                 } else {
-                    visit_n(VisitKind::State, table.rows.len() - i);
+                    visit_n(VisitKind::Shift, table.rows.len() - i);
                     table.rows.insert(i, (name.clone(), entry));
                 }
                 i += 1;
@@ -548,37 +567,130 @@ impl Entries {
         fs: &dyn Fs,
         root: &Path,
     ) -> Result<(), StoreError> {
-        let moved = self.git.as_mut().is_some_and(GitStamp::moved);
-        // `watch` is an `Option` (it is `None` until armed) and the lints deny
-        // `expect` and `unreachable!`, so the unarmed case runs the node check.
-        let Some(watch) = self.watch.as_mut() else {
-            self.verify_pending |= moved;
-            return self.revalidate_nodes(fs, root);
-        };
-        let polled = watch.poll(root);
-        let result = if polled.lost {
-            self.verify_pending |= moved;
-            self.revalidate_nodes(fs, root)
-        } else {
-            let reread = if polled.names.is_empty() {
-                Ok(())
+        let gap = self.poll_gap(root);
+        let result = self.reread_reported(fs, root).and_then(|_| {
+            if gap {
+                self.revalidate_nodes(fs, root)
             } else {
-                self.reread(fs, root, &polled.names)
-            };
-            reread.and_then(|()| {
-                if moved {
-                    self.walk(fs, root, [Check::Listing, Check::Name, Check::Name])
-                } else {
-                    Ok(())
-                }
-            })
-        };
+                Ok(())
+            }
+        });
         if result.is_err()
             && let Some(watch) = self.watch.as_mut()
         {
             watch.unsettled();
         }
         result
+    }
+
+    /// Reads again the files the last drain kept from the watcher, and forgets them. A read
+    /// that fails leaves the next read to run the node check, so a file that does not decode keeps
+    /// failing it.
+    ///
+    /// Answers the files it read again, for the caller that brings the derived views up to them
+    /// ([`Entries::node_entry`]).
+    pub(crate) fn reread_reported(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+    ) -> Result<BTreeSet<(RecordKind, String)>, StoreError> {
+        let names = std::mem::take(&mut self.reported);
+        if names.is_empty() {
+            return Ok(names);
+        }
+        let result = self.reread(fs, root, &names);
+        if result.is_err()
+            && let Some(watch) = self.watch.as_mut()
+        {
+            watch.unsettled();
+        }
+        result.map(|()| names)
+    }
+
+    /// The entry of the node file `name`: the record, its `rev` and the warnings its file made.
+    pub(crate) fn node_entry(&self, name: &str) -> Option<(&Node, &Rev, &[Diagnostic])> {
+        let e = self.nodes.get(name)?;
+        Some((&e.record, &e.aux, &e.diags))
+    }
+
+    /// The entry of the comment file `name`: the record and the warnings its file made.
+    pub(crate) fn comment_entry(&self, name: &str) -> Option<(&Comment, &[Diagnostic])> {
+        let e = self.comments.get(name)?;
+        Some((&e.record, &e.diags))
+    }
+
+    /// The entry of the amendment file `name`: the record and the warnings its file made.
+    pub(crate) fn amendment_entry(&self, name: &str) -> Option<(&Amendment, &[Diagnostic])> {
+        let e = self.amendments.get(name)?;
+        Some((&e.record, &e.diags))
+    }
+
+    /// The barrier of a write, run before it takes the writer lock (`store.md`, §Cache): the
+    /// stream has reported everything changed before this call when it returns. It gives the proof
+    /// [`Entries::settle_for_write`] needs, so the drain cannot come first.
+    pub(crate) fn barrier_for_write(&mut self, root: &Path) -> Delivered {
+        self.watch
+            .as_mut()
+            .map_or_else(Delivered::unwatched, |w| w.barrier(root))
+    }
+
+    /// The one drain of a write, under the writer lock, on the watcher its barrier ran on
+    /// ([`Entries::barrier_for_write`]): under the lock, so that what an outside edit does between
+    /// the drain and the publish is the hold's length and not the lock wait's too. A write never
+    /// calls [`Entries::poll_gap`], which is the read's, without the barrier. The files the drain
+    /// named wait in `reported` for the reread in `validate_reads`, and whether the watcher could
+    /// vouch is [`Entries::unvouched`].
+    pub(crate) fn settle_for_write(&mut self, root: &Path, proof: Delivered) {
+        debug_assert!(
+            self.watch.is_some() || proof.is_unwatched(),
+            "a barrier ran on a watcher this handle no longer has"
+        );
+        crate::lock::observe::drained();
+        self.unvouched = self.drain(root, |watch, root| watch.poll_delivered(root, proof));
+    }
+
+    /// What [`Entries::settle_for_write`] found: whether the watcher could vouch for the write's
+    /// reads. It stays the same across the passes of one write.
+    pub(crate) fn unvouched(&self) -> bool {
+        self.unvouched
+    }
+
+    /// Reads what the watcher and the git stamp say, for a write that cannot name the files that
+    /// changed from them: whether the node check is due (the watcher lost events, is not armed, or
+    /// the git stamp moved; a move together with a loss also sets `verify_pending`, so the check
+    /// verifies the history in full). The files the watcher did report are kept for the next read. The gap is cleared here, so the caller that sees `true` runs
+    /// [`Entries::revalidate_nodes`] itself.
+    ///
+    /// A watcher that is not armed says "gap" for ever, so a caller that has just run the node
+    /// check cannot take a gap for news.
+    fn poll_gap(&mut self, root: &Path) -> bool {
+        self.drain(root, Watch::poll)
+    }
+
+    /// The drain both callers share: `poll` is the watcher's own, with the barrier's proof or without.
+    fn drain(
+        &mut self,
+        root: &Path,
+        poll: impl FnOnce(&mut Watch, &Path) -> crate::watch::Polled,
+    ) -> bool {
+        let moved = self.git.as_mut().is_some_and(GitStamp::moved);
+        let Some(watch) = self.watch.as_mut() else {
+            self.verify_pending |= moved;
+            return true;
+        };
+        let polled = poll(watch, root);
+        #[cfg(feature = "test-support")]
+        let polled = if self.deaf {
+            crate::watch::Polled {
+                lost: std::mem::take(&mut self.lose),
+                ..crate::watch::Polled::default()
+            }
+        } else {
+            polled
+        };
+        self.verify_pending |= moved && polled.lost;
+        self.reported.extend(polled.names);
+        polled.lost || moved
     }
 
     fn walk(&mut self, fs: &dyn Fs, root: &Path, checks: [Check; 3]) -> Result<(), StoreError> {
@@ -709,6 +821,10 @@ impl Entries {
     /// the op index and the diagnostics of the files.
     pub(crate) fn build(&mut self, slug: &Name) -> Result<State, StoreError> {
         crate::span!(crate::span::COMPUTE, "entries.build");
+        visit_n(
+            VisitKind::State,
+            self.nodes.rows.len() + self.comments.rows.len() + self.amendments.rows.len(),
+        );
         let opened = {
             crate::span!(crate::span::COMPUTE, "entries.build.campaign");
             Campaign::open(
@@ -978,6 +1094,37 @@ impl CachedCampaign {
         }
     }
 
+    /// Keeps the watcher armed and drops everything it reports from now on, losses included: the
+    /// reads and the writes of this handle have only the journal, the directory stats and the
+    /// files' own stats to tell them what others changed.
+    #[cfg(feature = "test-support")]
+    pub fn deafen_watch(&mut self) {
+        self.store.entries.deaf = true;
+    }
+
+    /// Recreates the journal as the engine does when it drops one (an outside change that no
+    /// record names, a failed append): unreadable now, a new generation at the next append.
+    #[cfg(feature = "test-support")]
+    pub fn forget_journal(&self) -> bool {
+        self.store.forget_journal()
+    }
+
+    /// The deaf watcher reports one loss at the next write, as an overflow of the OS's queue
+    /// would: the write must run the node check and cannot take what it reads for complete.
+    #[cfg(feature = "test-support")]
+    pub fn lose_watch(&mut self) {
+        self.store.entries.lose = true;
+    }
+
+    /// The barrier a write runs before it takes the lock gives up at once, as if the marker were
+    /// never reported (macOS): the write must take the catch-up.
+    #[cfg(all(target_os = "macos", feature = "test-support"))]
+    pub fn stall_delivery(&mut self) {
+        if let Some(w) = self.store.entries.watch.as_mut() {
+            w.set_delivery_timeout(std::time::Duration::ZERO);
+        }
+    }
+
     /// Waits until the watcher has reported a marker file written in the root now, and with it
     /// every change made before: a test that must read after the OS has delivered waits here, not
     /// for a fixed time. Nothing the next read would take is taken.
@@ -1149,15 +1296,15 @@ mod sites {
         let _ = visits_taken();
         t.put("a-first".to_owned(), entry());
         assert_eq!(
-            visits_taken().state,
+            visits_taken().shift,
             500,
             "an insert at the front shifts every row"
         );
         t.put("z-last".to_owned(), entry());
-        assert_eq!(visits_taken().state, 0, "an insert at the back shifts none");
+        assert_eq!(visits_taken().shift, 0, "an insert at the back shifts none");
         assert!(t.take("a-first"));
         assert_eq!(
-            visits_taken().state,
+            visits_taken().shift,
             502,
             "a remove at the front shifts the others"
         );

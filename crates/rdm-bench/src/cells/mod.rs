@@ -115,8 +115,43 @@ pub fn await_delivery() -> io::Result<()> {
         s.borrow_mut()
             .handles
             .iter_mut()
-            .try_for_each(|(_, _, handle)| handle.await_delivery().map_err(io::Error::other))
+            .try_for_each(|(dir, _, handle)| delivered(handle, dir))
     })
+}
+
+/// The wait of one handle of the parent process for its watcher's delivery, and then
+/// [`leave_no_private_dir`]. Not for a reader process: its siblings wait on the same `.rdm/`
+/// at once, and one that took it away would fail the others' marker; the parent does it, once all
+/// have answered ([`concurrency::await_reader_delivery`]).
+///
+/// # Errors
+///
+/// A marker that was not reported in time, or a `.rdm/` that cannot be taken away.
+pub(crate) fn delivered(handle: &mut CachedCampaign, dir: &Path) -> io::Result<()> {
+    handle.await_delivery().map_err(io::Error::other)?;
+    leave_no_private_dir(dir)
+}
+
+/// Take away the `.rdm/` a delivery wait made in the working copy, when it holds only the
+/// publish-form marker the engine writes with it: the copy must be the master's after a restore
+/// (`copy_dirty`), and a wait made between cells has no writer beside it, which a reader's removal
+/// of it would race. A `.rdm/` that holds anything else is somebody's store and stays.
+pub(crate) fn leave_no_private_dir(dir: &Path) -> io::Result<()> {
+    let rdm = dir.join(".rdm");
+    let names: Vec<_> = match std::fs::read_dir(&rdm) {
+        Ok(entries) => entries
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if names.iter().all(|n| n == "publish-form.2") {
+        for name in &names {
+            std::fs::remove_file(rdm.join(name))?;
+        }
+        std::fs::remove_dir(&rdm)?;
+    }
+    Ok(())
 }
 
 /// Give a handle back to the session when a cell is done with it; outside a session it is dropped.
@@ -1106,20 +1141,24 @@ fn signature_diff(expected: &SyscallCounts, got: &SyscallCounts, times: u64) -> 
         .join("; ")
 }
 
-/// A write holds the path's own reads to the full path's counts as a ceiling, not as an equality:
-/// under another read path the stats, listings and reads it makes are the path's to decide, but
-/// not to make more of than the full path does, so a notified write that fell back to a sweep still
-/// fails. The effect calls, the writes and the syncs stay held to the signature.
+/// A write holds the path's stats and listings to the full path's counts as a ceiling, not as an
+/// equality: under another read path they are the path's to decide, but not to make more of than
+/// the full path does, so a notified write that fell back to a sweep still fails. Its `read` calls
+/// are not held: a write rereads the files its handle's watcher and the journal name, so their
+/// number is that of the changes made outside it (the stamps of a cell's `prepare` among them), not
+/// a function of its shape. That it reads no sibling is held where the changes are known, by the
+/// engine's `tests/read_set.rs` and `tests/op_cost.rs` (the same counts at 160 and at 16 000
+/// nodes). The effect calls, the writes and the syncs stay held to the signature.
 fn ceiling_for_reads(expected: &mut SyscallCounts, got: &SyscallCounts) {
     for (want, made) in [
         (&mut expected.stat, got.stat),
         (&mut expected.list_dir, got.list_dir),
-        (&mut expected.read, got.read),
     ] {
         if made.calls <= want.calls {
             *want = made;
         }
     }
+    expected.read = got.read;
 }
 
 /// Hold the counts so far to the cell's signature, recording the result in `measured`.
@@ -1345,6 +1384,49 @@ mod tests {
 
     fn secs(s: f64) -> Duration {
         Duration::from_secs_f64(s)
+    }
+
+    /// What a write holds itself to: `signature_diff` of the signature after `ceiling_for_reads`.
+    fn write_diff(expected: Calls, got: Calls) -> String {
+        let (mut expected, got) = (expected.counts(), got.counts());
+        ceiling_for_reads(&mut expected, &got);
+        signature_diff(&expected, &got, 1)
+    }
+
+    #[test]
+    fn a_write_is_held_to_its_stats_and_listings_but_not_to_the_files_it_rereads() {
+        let set = Calls {
+            read: 8,
+            stat: 20,
+            list_dir: 5,
+            write_new: 2,
+            ..Calls::NONE
+        };
+        assert_eq!(write_diff(set, set), "", "the signature exactly");
+        for read in [2, 9] {
+            let named = Calls { read, ..set };
+            assert_eq!(
+                write_diff(set, named),
+                "",
+                "the files the watcher names are the write's"
+            );
+        }
+        let sweep = Calls { stat: 21, ..set };
+        assert_eq!(
+            write_diff(set, sweep),
+            "stat: 20, 21",
+            "a stat above the ceiling"
+        );
+        let notified = Calls {
+            stat: 3,
+            list_dir: 1,
+            ..set
+        };
+        assert_eq!(
+            write_diff(set, notified),
+            "",
+            "fewer stats and listings are the path's"
+        );
     }
 
     #[test]

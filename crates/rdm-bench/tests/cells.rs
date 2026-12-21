@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
 use rdm_engine::fs::{Durability, Fs};
-use rdm_engine::store::Options;
+use rdm_engine::store::{Options, RECORD_DIRS};
 use rdm_schema::ids::{CriterionId, Name, NodeId};
 use rdm_schema::stored::{Criterion, Directory, DirectoryKind, Node};
 use rdm_schema::{FORMAT_VERSION, version_string};
@@ -146,9 +146,20 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
     };
 
     // Cold open of a campaign of one file: the root is listed once to check it is a directory, then
-    // each of the three record directories is listed, and the one file is statted and read.
+    // each of the three record directories is listed, and the one file is statted and read. Each
+    // record directory is statted too, once, for the journal position the first write starts from.
     let mut campaign = CachedCampaign::open(dir.path(), &slug, options).expect("opens cold");
-    assert_eq!(called(&fs), vec![("read", 1), ("list_dir", 4), ("stat", 1)]);
+    assert_eq!(
+        called(&fs),
+        vec![
+            ("read", 1),
+            ("list_dir", 4),
+            (
+                "stat",
+                1 + u64::try_from(RECORD_DIRS).expect("a small count")
+            )
+        ]
+    );
 
     // A warm read with no change makes no call: the OS has reported nothing. The events of the
     // campaign's own creation are delivered first, and a read takes them.
@@ -2425,7 +2436,9 @@ fn a_writer_that_fails_mid_window_gives_the_copy_back_and_the_matrix_goes_on() {
 
 /// A writer that ends without a word (killed, its pipe broken, or gone while it opened) cannot say
 /// what it changed: the copy is brought back from the master itself, said in the failed run's
-/// reason, and the cells after it run on a copy that is the master's. A writer that panics says so
+/// reason (with how many paths, which may be none: the writer ends after its first write, accepted
+/// or refused, so that the test does not depend on winning a write on a loaded host), and the cells
+/// after it run on a copy that is the master's. A writer that panics says so
 /// itself, and what it changed, and needs no resync. One run of the same matrix for each way a
 /// writer can end (`RDM_BENCH_FAULT_WRITER=1:die`, `1:panic`, `1:eof`, debug builds).
 #[cfg(debug_assertions)]
@@ -2468,8 +2481,10 @@ fn a_writer_that_ends_mid_window_or_in_opening_gives_the_copy_back_and_the_matri
                     .nth(1)
                     .and_then(|n| n.trim().parse::<u32>().ok());
                 if resynced {
+                    // Zero paths is an answer: the writer ends after its first write whatever the
+                    // engine said, and a loaded host may have refused it (nothing changed).
                     assert!(
-                        paths.is_some_and(|n| n >= 1),
+                        paths.is_some(),
                         "{fault}: the copy was given back from the master, and the reason says how much: {row:?}"
                     );
                 } else {
@@ -3493,8 +3508,14 @@ fn a_working_copy_that_is_not_the_master_is_made_again() {
 
 /// What a window of writer processes says of each write: its wait and hold for the lock, and how it
 /// ended. The 4-writer cell and the 1-writer-process cell leave one row each in `writes.csv`; an accepted
-/// write took the lock (a hold, and a wait and hold within the time of the call), a refused one took
-/// none, none of them presents `expected_tree_rev`, and every writer of the window is there.
+/// write took the lock (a hold, and a wait and hold within the time of the call), none of them presents
+/// `expected_tree_rev`, and every writer of the window is there. A refused write is a `Locked`, which has
+/// two sources. Either the wait for the lock ran out (no take, no hold). Or the write took the lock, found
+/// the journal unable to say what the other writers changed, caught up with the lock released and found it
+/// unable twice (`Store::catch_up`): it took the lock once and again after each catch-up, held it for its
+/// validations, and was refused with it held. That one is decided on the campaign's state, which is read
+/// under the lock, so it cannot be refused before it. A refusal that depends on no state would be refused
+/// before the lock, and the mix has none: every refusal of the window is a `Locked`.
 #[test]
 fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcome() {
     let home = Home::new();
@@ -3543,7 +3564,15 @@ fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcom
                     assert!(n("takes") >= 1 && n("hold_ns") > 0, "{r:?}");
                     assert!(n("hold_ns") + n("wait_ns") <= n("ask_ns"), "{r:?}");
                 }
-                "refused" => assert_eq!((n("takes"), n("hold_ns")), (0, 0), "{r:?}"),
+                "refused" => {
+                    // Took the lock (a hold), or never did (no hold): never one without the other.
+                    assert_eq!(n("takes") == 0, n("hold_ns") == 0, "{r:?}");
+                    // The first take and the retake after each catch-up, and no more.
+                    assert!(
+                        n("takes") <= u64::from(rdm_engine::write::MAX_CATCH_UPS) + 1,
+                        "{r:?}"
+                    );
+                }
                 other => panic!("an unexpected outcome {other}: {r:?}"),
             }
         }

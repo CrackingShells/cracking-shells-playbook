@@ -9,7 +9,8 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use notify::event::ModifyKind;
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -23,11 +24,13 @@ struct Shared {
     /// Bumped after every delivery, so a drain with nothing new takes no lock.
     seq: AtomicU64,
     reported: Mutex<Reported>,
+    /// Woken, with `reported`'s mutex, when a delivery reports the marker a barrier waits for.
+    arrived: Condvar,
 }
 
 impl Shared {
     fn deliver(&self, root: &Path, event: notify::Result<Event>) {
-        {
+        let arrived = {
             let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
             match event {
                 Err(_) => reported.gap(Gap::Error),
@@ -40,15 +43,34 @@ impl Shared {
                     }
                 }
             }
-        }
+            reported.delivered
+        };
         self.seq.fetch_add(1, Ordering::Release);
+        if arrived {
+            // The waiter tests `delivered` under the mutex, so a wake-up cannot be lost.
+            self.arrived.notify_all();
+        }
+    }
+}
+
+impl Shared {
+    /// Sleeps until the stream's thread has reported the marker [`Backend::expect`] armed, or
+    /// `timeout` has passed; says whether it was reported.
+    fn wait_delivered(&self, timeout: Duration) -> bool {
+        let held = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut held, _) = self
+            .arrived
+            .wait_timeout_while(held, timeout, |r| !r.delivered)
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut held.delivered)
     }
 }
 
 /// Files an event under a record directory by name. At root level, a record directory that comes,
 /// goes or is renamed is a [`Gap::Directory`], and so is any event kind but a data or metadata
 /// change, because FSEvents may carry no file or directory flag (`Create(Other)`, `Remove(Other)`).
-/// The root itself removed or renamed is a [`Gap::Error`], as on Linux and Windows. Everything else
+/// The root itself removed or renamed is a [`Gap::Error`], as on Linux and Windows. The marker a
+/// barrier armed, made in `.rdm/`, is taken before anything else there is dropped. Everything else
 /// under the root (`.rdm/`, a git directory) is dropped by its parent.
 fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path) {
     let Ok(rel) = path.strip_prefix(root) else {
@@ -81,6 +103,10 @@ fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path)
         (Some(dir), Some(file), None) => {
             if let Some(record) = RecordKind::from_dir(dir) {
                 reported.entry(Place::Record(record), file, false);
+            } else if super::is_private_dir(dir) {
+                // The marker of a barrier, if this is the one a waiter armed. Before the drop of
+                // everything else under `.rdm/`.
+                reported.marker(file);
             }
         }
         _ => {}
@@ -116,13 +142,17 @@ impl Backend {
     }
 
     /// Arms or disarms the wait for a marker in what the stream's thread fills.
-    #[cfg(feature = "delivery")]
     pub(super) fn expect(&self, name: Option<&str>) {
         self.shared
             .reported
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .expect(name);
+    }
+
+    /// See [`Shared::wait_delivered`].
+    pub(super) fn wait_delivered(&self, timeout: Duration) -> bool {
+        self.shared.wait_delivered(timeout)
     }
 
     pub(super) fn drain(&mut self, out: &mut Reported) {
@@ -161,6 +191,40 @@ mod tests {
             shared.upgrade().is_none(),
             "the stream's callback still holds the state"
         );
+    }
+
+    /// The barrier sleeps on the condition variable and is woken by the stream's own delivery of the
+    /// marker, not by a poll; one that is never reported gives up at its timeout. Seen red with the
+    /// `notify_all` of `Shared::deliver` removed: the wait then ends only at its timeout.
+    #[test]
+    fn the_barrier_wakes_when_the_stream_reports_its_marker() {
+        let shared = Arc::new(Shared::default());
+        shared
+            .reported
+            .lock()
+            .unwrap()
+            .expect(Some(".delivery-1-1"));
+        let stream = std::thread::spawn({
+            let shared = Arc::clone(&shared);
+            move || {
+                std::thread::sleep(Duration::from_millis(50));
+                let event = Event::new(EventKind::Create(CreateKind::Folder))
+                    .add_path(PathBuf::from("/campaign/.rdm/.delivery-1-1"));
+                shared.deliver(Path::new("/campaign"), Ok(event));
+            }
+        });
+        let began = std::time::Instant::now();
+        assert!(
+            shared.wait_delivered(Duration::from_secs(5)),
+            "the marker was not reported"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "woken only by the timeout"
+        );
+        stream.join().unwrap();
+        // Nothing is armed now: a wait for a marker that never comes ends at its timeout.
+        assert!(!shared.wait_delivered(Duration::from_millis(20)));
     }
 
     /// FSEvents may carry no file or directory flag, and the root itself removed is not a record

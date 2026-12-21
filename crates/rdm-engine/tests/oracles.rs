@@ -21,7 +21,9 @@ use rdm_schema::campaign::{Campaign, DiagDelta, Diagnostic};
 use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
 use rdm_schema::links::ReverseIndex;
-use rdm_schema::ops::{BatchOp, CommentOp, CreateOp, DeleteOp, Op, ReplaceOp};
+use rdm_schema::ops::{
+    BatchOp, CommentOp, CreateOp, DeleteOp, Op, Position, RelocateOp, ReplaceOp,
+};
 use rdm_schema::stored::*;
 
 fn open(disk: &Disk) -> CachedCampaign {
@@ -278,6 +280,124 @@ proptest! {
     }
 }
 
+/// What the writer of O3 does besides a generated step, by `kind`: nothing, an order-only
+/// reposition inside one parent (a relocate with a `position`), a leaf whose file decodes with a
+/// warning (an unknown key, kept in `extra`), or two creates in two writes, so that the follower's
+/// next write finds more than one node file to apply in one retake. A request that is refused is
+/// not an error here: the step that came before may have taken what it needs away.
+fn extra_step(writer: &mut CachedCampaign, kind: u8, next: &mut u32) {
+    let made = |writer: &mut CachedCampaign, next: &mut u32, warn: bool| {
+        let at = *next;
+        *next += 1;
+        let Some(parent) = writer
+            .read()
+            .unwrap()
+            .campaign()
+            .nodes()
+            .find(|n| matches!(n, Node::Directory(_)))
+            .map(|n| n.id().clone())
+        else {
+            return;
+        };
+        let mut node = leaf_node(nid(60_000 + at), &format!("x{at}"), parent, "V");
+        if let (true, Node::Leaf(l)) = (warn, &mut node) {
+            l.extra.insert("zz".into(), serde_json::json!(1));
+        }
+        let _ = writer.create(req(Some("x"), None, create_op(node, None)));
+    };
+    match kind % 4 {
+        0 => {}
+        1 => {
+            let pick = {
+                let s = writer.read().unwrap();
+                let c = s.campaign();
+                c.nodes().find_map(|n| {
+                    let parent = n.parent_id()?;
+                    (c.children(parent).len() >= 2).then(|| (n.id().clone(), parent.clone()))
+                })
+            };
+            if let Some((id, parent)) = pick {
+                let expected_rev = writer.read().unwrap().rev(&id).cloned();
+                let _ = writer.move_node(req(
+                    Some("x"),
+                    None,
+                    RelocateOp {
+                        id,
+                        expected_rev,
+                        parent_id: Some(parent),
+                        name: None,
+                        position: Some(Position::First),
+                    },
+                ));
+            }
+        }
+        2 => made(writer, next, true),
+        _ => {
+            made(writer, next, false);
+            made(writer, next, false);
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(32), ..ProptestConfig::default() })]
+
+    /// O3. A write that finds what another handle journaled applies it to its views in
+    /// O(changes) instead of rebuilding them (R2): after each step another handle made, a write
+    /// of the follower, whose watcher hears nothing, leaves it holding what a cold open of the
+    /// files holds, down to the reverse index, the op index, each node's revisions and the files'
+    /// warnings. The steps move, delete, rename, change the kind of and create nodes, and
+    /// comment; each is followed by one of four more: nothing, an order-only reposition in one
+    /// parent, a leaf whose file decodes with a warning, or two creates in two writes (several
+    /// files in one retake). The follower's write must be accepted: a step that is skipped is a
+    /// step that proved nothing. An edit outside any handle is left out: a write that does not
+    /// read the edited file cannot see it, and that is I5's, not this oracle's.
+    #[test]
+    fn what_another_writer_did_is_applied_as_a_cold_open_holds_it(
+        steps in arb_ops(10),
+        extras in prop::collection::vec(0_u8..4, 10),
+    ) {
+        let mut next = 100;
+        let nodes = damaged_start(&[], &mut next);
+        let disk = Disk::with(&nodes.values().cloned().collect::<Vec<_>>());
+        for dir in ["_comments", "_amendments", ".rdm/intent"] {
+            std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+        }
+        age(&disk.root);
+        let comment_on = |h: &mut CachedCampaign| {
+            let id = h.read().unwrap().campaign().nodes().next()?.id().clone();
+            Some(h.comment(req(None, None, CommentOp { node_id: id, text: vec!["c".into()] })))
+        };
+        let (mut writer, mut follower) = (open(&disk), open(&disk));
+        // Both write once, so the journal exists and each holds a position in it.
+        prop_assert!(matches!(comment_on(&mut writer), Some(Ok(_))));
+        prop_assert!(matches!(comment_on(&mut follower), Some(Ok(_))));
+        follower.deafen_watch();
+        let steps = steps.iter().filter(|s| !matches!(s, common::ops::Step::Outside(_)));
+        for (step, kind) in steps.zip(extras.iter().cycle()) {
+            let _ = apply(&mut writer, step, &mut next);
+            extra_step(&mut writer, *kind, &mut next);
+            match comment_on(&mut follower) {
+                Some(written) => {
+                    prop_assert!(written.is_ok(), "the follower's write after {:?}: {:?}", step, written);
+                    prop_assert_eq!(
+                        held_by(&mut follower),
+                        held_by(&mut open(&disk)),
+                        "the follower does not hold what a cold open holds after {:?}",
+                        step
+                    );
+                }
+                // A step can delete every node, the root with them: nothing is left to comment on.
+                None => prop_assert!(
+                    open(&disk).read().unwrap().campaign().nodes().next().is_none(),
+                    "the follower sees no node and the files hold some after {:?}",
+                    step
+                ),
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // O2: a refusal changes nothing
 
@@ -382,6 +502,60 @@ proptest! {
         prop_assert!(scratch_is_empty(&disk.root), "a refusal left an intent or a temporary file");
         let mut cold = open(&disk);
         prop_assert_eq!(held_by(&mut cold), before.held, "a cold open agrees");
+    }
+}
+
+/// The rules that report damage between files, as the whole-campaign check listed them before
+/// `check_scoped`: O3's reference, kept apart from `rdm_schema::scope::is_structural` so that a
+/// rule dropped from that list is seen.
+fn reference_structural(rule: Rule) -> bool {
+    matches!(
+        rule,
+        Rule::ParentMissing
+            | Rule::ParentNotDirectory
+            | Rule::Cycle
+            | Rule::RootCount
+            | Rule::RootNameMismatch
+            | Rule::NameCollision
+            | Rule::DuplicateId
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(48), ..ProptestConfig::default() })]
+
+    /// O3. The scoped check agrees with the whole one: a write the store accepts adds no
+    /// diagnostic of a structural rule that the campaign did not already hold for that file
+    /// (the root family excepted while there was no validated root), over sequences that mix
+    /// client writes with damage appearing under the store.
+    #[test]
+    fn scoped_equals_whole(steps in arb_ops(10)) {
+        let disk = Disk::with(&start());
+        let mut store = open(&disk);
+        let mut next = 100;
+        for step in &steps {
+            let before = diagnostic_keys(&mut store);
+            let no_root = store.read().unwrap().campaign().root().is_none();
+            let Some(done) = apply(&mut store, step, &mut next) else { continue };
+            let client = !matches!(
+                step,
+                common::ops::Step::Outside(_)
+                    | common::ops::Step::Orphan { .. }
+                    | common::ops::Step::Revive { .. }
+            );
+            if done.is_err() || !client {
+                continue;
+            }
+            for (file, rule) in diagnostic_keys(&mut store) {
+                let family = matches!(rule, Rule::RootCount | Rule::RootNameMismatch);
+                if reference_structural(rule) && !(family && no_root) {
+                    prop_assert!(
+                        before.contains(&(file.clone(), rule)),
+                        "an accepted write ({:?}) added {:?} to {}", step, rule, file
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -810,6 +984,49 @@ fn a_collision_under_a_missing_parent_follows_the_parent() {
         pure.apply(&edit);
         assert_eq!(pure.disagreement(), None, "{what}");
         assert_eq!(computed_paths_disagree(&pure), None, "{what}");
+    }
+}
+
+/// The file and rule of every diagnostic the campaign holds.
+fn rule_keys(c: &Campaign) -> std::collections::BTreeSet<(String, Rule)> {
+    c.diagnostics().map(|d| (d.file.clone(), d.rule)).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: soak_cases(48), ..ProptestConfig::default() })]
+
+    /// O3, on deltas a client cannot make. Edits go through the campaign's own mutators, which
+    /// accept a second root, a name twin, a node under a leaf and a cycle, and `check_scoped`'s
+    /// judgement (`scoped_defect`, on the delta since the mark) must equal the whole check as it
+    /// was: some structural pair of file and rule present after and absent before (the root
+    /// family excepted while there was no validated root). Dropping `ParentNotDirectory`,
+    /// `NameCollision`, `RootCount` or `Cycle` from `is_structural` makes them disagree.
+    #[test]
+    fn scoped_defect_equals_whole_on_raw_deltas(steps in arb_ops(12)) {
+        let mut pure = Pure::open(&name("demo"), start());
+        let mut next = 100;
+        for step in &steps {
+            let Some(edit) = edit_of(step, &pure.campaign, &pure.graveyard, &mut next) else {
+                continue;
+            };
+            let held = rule_keys(&pure.campaign);
+            let root_before = pure.campaign.root().is_some();
+            pure.campaign.mark();
+            pure.apply(&edit);
+            let whole = rule_keys(&pure.campaign).into_iter().find(|(file, rule)| {
+                let family = matches!(rule, Rule::RootCount | Rule::RootNameMismatch);
+                reference_structural(*rule)
+                    && !(family && !root_before)
+                    && !held.contains(&(file.clone(), *rule))
+            });
+            let scoped = rdm_engine::write::scoped_defect(&pure.campaign, root_before);
+            prop_assert_eq!(
+                scoped.is_some(),
+                whole.is_some(),
+                "step {:?}: the scoped check says {:?}, the whole one {:?}",
+                step, scoped, whole
+            );
+        }
     }
 }
 

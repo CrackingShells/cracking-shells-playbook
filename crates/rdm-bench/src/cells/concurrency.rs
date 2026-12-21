@@ -803,9 +803,10 @@ impl Drop for ReaderPool {
 /// A reader that failed, or whose marker was not reported in time.
 pub fn await_reader_delivery() -> io::Result<()> {
     READERS.with(|r| {
-        r.borrow_mut()
-            .as_mut()
-            .map_or(Ok(()), ReaderPool::await_delivery)
+        r.borrow_mut().as_mut().map_or(Ok(()), |pool| {
+            pool.await_delivery()?;
+            super::leave_no_private_dir(&pool.dir)
+        })
     })
 }
 
@@ -1679,13 +1680,17 @@ fn fault_at_first_slot(
     done
 }
 
-/// An end made on purpose, as soon as one write of the writer was accepted (the copy has changed and
-/// nobody was told): a debug build reads `RDM_BENCH_FAULT_WRITER=<index>:die` and ends that writer's
-/// process with nothing said, as a process the OS killed would, or `<index>:panic` and makes it
-/// panic, which the writer catches and says.
+/// An end made on purpose, as soon as the writer's first write has been answered, whatever the
+/// answer (accepted, refused for the lock, stale): a debug build reads
+/// `RDM_BENCH_FAULT_WRITER=<index>:die` and ends that writer's process with nothing said, as a
+/// process the OS killed would, or `<index>:panic` and makes it panic, which the writer catches and
+/// says. The fault was keyed on an accepted write, and a loaded host can refuse a writer every write
+/// of the window (a write that catches up twice is refused, and nothing orders the waiters before
+/// R3's fair lock), so the fault never fired and the run was not excluded. A writer that ends
+/// before any write was accepted has changed nothing: the resync then gives back no path.
 #[cfg(debug_assertions)]
 fn writer_dies(index: usize, outcomes: &[WriteRow]) {
-    if outcomes.iter().any(|w| w.outcome == "accepted") {
+    if !outcomes.is_empty() {
         let fault = std::env::var("RDM_BENCH_FAULT_WRITER").unwrap_or_default();
         if fault == format!("{index}:die") {
             std::process::exit(9);

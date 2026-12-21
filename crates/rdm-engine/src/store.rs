@@ -17,11 +17,101 @@ use rdm_schema::stored::{Amendment, ChangeOp, Comment, Node};
 use rdm_schema::visits::{VisitKind, visit};
 
 use crate::cache::Entries;
-use crate::fs::{Durability, Fs, RealFs};
+use crate::fs::{Durability, FileStat, Fs, RealFs};
 use crate::ids::{IdRng, OsRng, UlidMint};
+use crate::journal::Journal;
 use crate::layout::RecordKind;
 use crate::rev::Revisions;
 use rdm_schema::links::ReverseIndex;
+
+/// The file system of one handle, which makes each directory once: a write calls `create_dir_all`
+/// for the directories it publishes into (the record directories, the temporary and intent
+/// directories) and every such call after the first on the same path is a system call that finds
+/// the directory there. This remembers the paths it made or found and skips them.
+///
+/// A directory removed outside is found out by the operation that needed it: a `write_new`, a
+/// `rename`, a `rename_new` or a `hard_link` that fails with `NotFound` makes the parent of its
+/// target again and runs that one operation once more. The cache therefore never turns a write
+/// into a failure: at worst it costs the retry.
+struct KnownDirs {
+    inner: Arc<dyn Fs + Send + Sync>,
+    known: std::sync::Mutex<BTreeSet<PathBuf>>,
+}
+
+impl KnownDirs {
+    fn new(inner: Arc<dyn Fs + Send + Sync>) -> Self {
+        Self {
+            inner,
+            known: std::sync::Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
+        // A set of paths cannot be left half updated: a poisoned lock is still a good set.
+        self.known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `op`, and once more after the parent of `target` is made when it failed with `NotFound`.
+    fn healing<T>(&self, target: &Path, op: impl Fn() -> io::Result<T>) -> io::Result<T> {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = target.parent() else {
+                    return Err(e);
+                };
+                self.known().remove(parent);
+                self.create_dir_all(parent)?;
+                op()
+            }
+            done => done,
+        }
+    }
+}
+
+impl Fs for KnownDirs {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        if self.known().contains(path) {
+            return Ok(());
+        }
+        self.inner.create_dir_all(path)?;
+        self.known().insert(path.to_path_buf());
+        Ok(())
+    }
+    fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.healing(path, || self.inner.write_new(path, bytes))
+    }
+    fn sync_file(&self, path: &Path, tier: Durability) -> io::Result<()> {
+        self.inner.sync_file(path, tier)
+    }
+    fn sync_dir(&self, path: &Path, tier: Durability) -> io::Result<()> {
+        self.inner.sync_dir(path, tier)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.healing(to, || self.inner.rename(from, to))
+    }
+    fn hard_link(&self, original: &Path, link: &Path) -> io::Result<()> {
+        self.healing(link, || self.inner.hard_link(original, link))
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.healing(to, || self.inner.rename_new(from, to))
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<String>> {
+        self.inner.list_dir(path)
+    }
+    fn stat(&self, path: &Path) -> io::Result<FileStat> {
+        self.inner.stat(path)
+    }
+    fn list_dir_stat(&self, path: &Path) -> io::Result<Vec<(String, FileStat)>> {
+        self.inner.list_dir_stat(path)
+    }
+}
 
 /// How a store runs. Every field has a default; tests replace the generator, the clock and the
 /// file system.
@@ -203,6 +293,99 @@ pub struct Store {
     pub(crate) publish_form_seen: bool,
     /// The pages of the snapshot this handle replaced lately.
     pub(crate) pool: crate::snapshot::Pool,
+    /// The change journal of the campaign (`.rdm/journal`), derived data a write appends to.
+    pub(crate) journal: Journal,
+    /// What the state is known to hold, in the journal's terms; `None` when that is not known.
+    pub(crate) baseline: Option<Baseline>,
+    /// What this handle's writes did on the journal path, for a guard that must not hear the
+    /// other handles of the process.
+    pub(crate) counts: crate::lock::observe::Counts,
+    /// A journal append failed and no later one has worked: the journal does not say what the
+    /// writes since did, so the first append that works drops it first.
+    pub(crate) poisoned: bool,
+}
+
+/// A point of the change journal the state of a store holds everything up to: the sequence number
+/// of the last write whose files were read (`None`: there was no journal), and the stats of the
+/// three record directories at that time, in the order node, comment, amendment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Baseline {
+    pub(crate) seq: Option<u64>,
+    pub(crate) dirs: [Option<FileStat>; 3],
+}
+
+/// How many record directories a write stats (`dir_stats`): the node, comment and amendment ones.
+pub const RECORD_DIRS: usize = 3;
+
+/// The stats of the record directories, in the order node, comment, amendment; `None` for
+/// one that is not there. Each stat is a `load_file.stat` span, like the stat of a record file, so
+/// that the profile's span hits and `CountingFs`'s calls count the same stats.
+pub(crate) fn dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; RECORD_DIRS] {
+    [RecordKind::Node, RecordKind::Comment, RecordKind::Amendment]
+        .map(|kind| crate::cache::stat_counted(fs, &kind.dir_path(root)).ok())
+}
+
+/// NTFS stamps a directory with a 1 ms tick: a create that follows another inside it leaves the
+/// stat unchanged. A stat a baseline or a journal record keeps is taken after the directories'
+/// modification times are more than [`TICK`] old, so no later change can share their tick (option
+/// B of the journal's probe). Other file systems stamp finely and wait for nothing.
+pub(crate) fn settled_dir_stats(fs: &dyn Fs, root: &Path) -> [Option<FileStat>; RECORD_DIRS] {
+    dir_stats_after_tick(fs, root, cfg!(windows), SystemTime::now, || {
+        std::thread::sleep(Duration::from_millis(1))
+    })
+}
+
+/// How close to now a directory's modification time may be for a later change to share its tick.
+const TICK: Duration = Duration::from_millis(2);
+
+/// Whether a stat taken at `now` may share its tick with a later change: some directory was
+/// modified less than [`TICK`] ago.
+fn within_tick(stats: &[Option<FileStat>; RECORD_DIRS], now: SystemTime) -> bool {
+    stats
+        .iter()
+        .flatten()
+        .any(|d| now.duration_since(d.mtime).is_ok_and(|age| age < TICK))
+}
+
+/// [`settled_dir_stats`] with the clock, the pause and whether the file system ticks given, so
+/// that the decision is driven on every OS: up to eight pauses, and the stats are taken again
+/// after each.
+fn dir_stats_after_tick(
+    fs: &dyn Fs,
+    root: &Path,
+    ticks: bool,
+    now: impl Fn() -> SystemTime,
+    pause: impl Fn(),
+) -> [Option<FileStat>; RECORD_DIRS] {
+    let mut stats = dir_stats(fs, root);
+    if !ticks {
+        return stats;
+    }
+    crate::span!(crate::span::IO, "run.tick_wait");
+    for _ in 0..8 {
+        if !within_tick(&stats, now()) {
+            break;
+        }
+        pause();
+        #[cfg(feature = "test-support")]
+        TICK_PAUSES.set(TICK_PAUSES.get() + 1);
+        stats = dir_stats(fs, root);
+    }
+    stats
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TICK_PAUSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pauses the tick waits of this thread have made. Each pause makes the three directory
+/// stats again, so on NTFS the stats of a write depend on how soon after its last effect it
+/// stats: a count that is time and not size, which a test of cost subtracts (`tests/op_cost.rs`).
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn tick_pauses() -> u64 {
+    TICK_PAUSES.get()
 }
 
 pub(crate) fn io_error(file: &str, e: &io::Error) -> StoreError {
@@ -218,12 +401,20 @@ impl Store {
     pub(crate) fn open(
         root: impl Into<PathBuf>,
         slug: &Name,
-        options: Options,
+        mut options: Options,
     ) -> Result<Self, StoreError> {
         let root = root.into();
+        options.fs = Arc::new(KnownDirs::new(Arc::clone(&options.fs)));
         // A root that is not a directory is refused here: reading it as an empty campaign would
         // let the first write create the whole path, and a typo would leave a stray tree.
         options.fs.list_dir(&root).map_err(|e| io_error(".", &e))?;
+        let journal = Journal::open(&root);
+        // The journal's position and the directories' stats are taken before the first walk, so a
+        // write between them and the walk is seen again by the first write and never missed.
+        let baseline = Baseline {
+            seq: journal.position().map(|p| p.seq),
+            dirs: settled_dir_stats(&*options.fs, &root),
+        };
         let mut entries = Entries::default();
         // The git stamp is taken before the first walk, so an operation between the walk and the
         // first read is seen.
@@ -240,6 +431,10 @@ impl Store {
             last_recovered: None,
             publish_form_seen: false,
             pool: crate::snapshot::Pool::default(),
+            journal,
+            baseline: Some(baseline),
+            counts: crate::lock::observe::Counts::default(),
+            poisoned: false,
         })
     }
 
@@ -254,9 +449,9 @@ impl Store {
         self.rebuild_if_stale()
     }
 
-    /// The revalidation a write runs under the lock. On macOS, where FSEvents delivers
-    /// late, it is the node check, so the replay and stale checks see every change another process made;
-    /// elsewhere it is [`Store::refresh`], which is already exact.
+    /// The revalidation of the full snapshot publish: the node check on macOS, where FSEvents
+    /// delivers late, and [`Store::refresh`] elsewhere. A write does not run it: it drains its
+    /// watcher after the barrier (`Store::validate_reads`).
     ///
     /// # Errors
     /// As [`Store::refresh`].
@@ -278,12 +473,19 @@ impl Store {
         self.rebuild_if_stale()
     }
 
-    fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
         if self.entries.is_stale() {
             let slug = self.state.campaign.slug().clone();
             self.state = self.entries.build(&slug)?;
         }
         Ok(())
+    }
+
+    /// What this handle's writes did on the journal path (`lock-trace` only).
+    #[cfg(feature = "lock-trace")]
+    #[must_use]
+    pub fn journal_counts(&self) -> crate::lock::observe::Counts {
+        self.counts
     }
 
     /// The campaign root directory.
@@ -370,5 +572,45 @@ impl Store {
     #[must_use]
     pub fn subtree_rev(&self, id: &NodeId) -> Option<SubtreeRev> {
         self.state.revisions.subtree(id, &self.state.campaign)
+    }
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_directory_changed_within_a_tick_is_waited_for_and_one_changed_before_is_not() {
+        // Bug caught: a baseline or record stat taken inside the tick of the last change, which
+        // NTFS cannot tell from a later one. The clock is faked, so this runs on every OS.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("nodes")).unwrap();
+        let stat = dir_stats(&crate::fs::RealFs, root)[0].unwrap();
+        let pauses = Cell::new(0_u32);
+        let at = |after: Duration| move || stat.mtime + after;
+        let run = |ticks, after| {
+            pauses.set(0);
+            dir_stats_after_tick(&crate::fs::RealFs, root, ticks, at(after), || {
+                pauses.set(pauses.get() + 1);
+            });
+            pauses.get()
+        };
+        #[cfg(feature = "test-support")]
+        let before = super::tick_pauses();
+        assert_eq!(
+            run(true, Duration::from_millis(1)),
+            8,
+            "young for the whole wait"
+        );
+        #[cfg(feature = "test-support")]
+        assert_eq!(super::tick_pauses() - before, 8, "each pause is counted");
+        assert_eq!(run(true, Duration::from_millis(3)), 0, "older than a tick");
+        assert_eq!(
+            run(false, Duration::from_millis(1)),
+            0,
+            "a file system that does not tick"
+        );
     }
 }

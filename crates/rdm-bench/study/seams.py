@@ -114,7 +114,7 @@ def engine_sites():
     text = (ENGINE_SRC / "span_sites.rs").read_text(encoding="utf-8")
     body = text[text.index("const EXPECTED"):]
     body = body[: body.index("];")]
-    return re.findall(r'\(\s*"([a-z_/]+\.rs)",\s*"([^"]+)",\s*"([A-Z]+)"\s*\)', body)
+    return re.findall(r'\(\s*"([a-z_/]+\.rs)",\s*"([^"]+)",\s*"([A-Z]+)"\s*,?\s*\)', body)
 
 
 def bench_sites():

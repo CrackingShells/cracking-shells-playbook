@@ -16,23 +16,29 @@ pub(crate) enum Event {
     BuildDropped,
     /// A reader found another process rebuilding.
     BuildBusy,
+    /// A write found the change journal unable to say what changed and caught up with the lock
+    /// released (R2).
+    JournalFallback,
+    /// A write used up its catch-ups off the lock and made the next under it.
+    JournalRetry,
 }
 
 #[cfg(not(feature = "lock-trace"))]
-pub(crate) use off::event;
+pub(crate) use off::{Counts, drained, event};
 #[cfg(not(feature = "lock-trace"))]
 pub(super) use off::{Held, Waited};
 #[cfg(feature = "lock-trace")]
-pub(crate) use on::event;
+pub(crate) use on::{Counts, drained, event};
+#[cfg(feature = "lock-trace")]
+pub use on::{Drains, RoleStats, Trace, drains, reset, stats};
 #[cfg(feature = "lock-trace")]
 pub(super) use on::{Held, Waited};
-#[cfg(feature = "lock-trace")]
-pub use on::{RoleStats, Trace, reset, stats};
 
 #[cfg(feature = "lock-trace")]
 mod on {
     use super::Event;
     use crate::lock::Role;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
@@ -58,7 +64,7 @@ mod on {
             hold_max_ns: AtomicU64::new(0),
         }
     }; 4];
-    static EVENTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static EVENTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
     fn ns(d: Duration) -> u64 {
         u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
@@ -87,24 +93,81 @@ mod on {
         }
     }
 
+    thread_local! {
+        /// The writer locks this thread holds, and the drains of a write it made under one and
+        /// outside one: per thread, so a guard hears no other test.
+        static WRITER_LOCKS: Cell<u32> = const { Cell::new(0) };
+        static DRAINS: Cell<Drains> = const { Cell::new(Drains { under_lock: 0, outside_lock: 0 }) };
+    }
+
     /// A lock held, since when and in which role.
     #[derive(Debug)]
     pub struct Held(Role, Instant);
 
     impl Held {
         pub fn begin(role: Role) -> Self {
+            if role == Role::Writer {
+                WRITER_LOCKS.set(WRITER_LOCKS.get() + 1);
+            }
             Self(role, Instant::now())
         }
 
         pub fn end(&self) {
+            if self.0 == Role::Writer {
+                WRITER_LOCKS.set(WRITER_LOCKS.get().saturating_sub(1));
+            }
             ROLE_COUNTERS[index(self.0)]
                 .hold_max_ns
                 .fetch_max(ns(self.1.elapsed()), Ordering::Relaxed);
         }
     }
 
+    /// How many drains of a write this thread made, by whether it held a writer lock at the time.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Drains {
+        pub under_lock: u64,
+        pub outside_lock: u64,
+    }
+
+    /// A write drained its watcher (`Entries::settle_for_write`).
+    pub(crate) fn drained() {
+        let mut d = DRAINS.get();
+        if WRITER_LOCKS.get() > 0 {
+            d.under_lock += 1;
+        } else {
+            d.outside_lock += 1;
+        }
+        DRAINS.set(d);
+    }
+
+    /// The drains of a write this thread has made.
+    #[must_use]
+    pub fn drains() -> Drains {
+        DRAINS.get()
+    }
+
     pub(crate) fn event(e: Event) {
         EVENTS[e as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// What one handle's writes did on the journal path: the process-wide counters above are shared
+    /// by every handle and thread of the process, so a guard that reads them is at the mercy of
+    /// every other test. Each event is counted here and in the process's total.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Counts {
+        pub journal_fallbacks: u64,
+        pub journal_retries: u64,
+    }
+
+    impl Counts {
+        pub(crate) fn event(&mut self, e: Event) {
+            match e {
+                Event::JournalFallback => self.journal_fallbacks += 1,
+                Event::JournalRetry => self.journal_retries += 1,
+                _ => {}
+            }
+            event(e);
+        }
     }
 
     /// What this process did with the locks of one role: how often it took one, how often it was
@@ -126,6 +189,8 @@ mod on {
         pub builds_swapped: u64,
         pub builds_dropped: u64,
         pub builds_busy: u64,
+        pub journal_fallbacks: u64,
+        pub journal_retries: u64,
     }
 
     /// Starts the counts again from zero: a run reports its own window, not the process's life.
@@ -159,6 +224,8 @@ mod on {
             builds_swapped: get(Event::BuildSwapped),
             builds_dropped: get(Event::BuildDropped),
             builds_busy: get(Event::BuildBusy),
+            journal_fallbacks: get(Event::JournalFallback),
+            journal_retries: get(Event::JournalRetry),
         }
     }
 }
@@ -170,6 +237,19 @@ mod off {
     /// Nothing: the build counts no events.
     #[inline(always)]
     pub(crate) fn event(_: super::Event) {}
+
+    /// Nothing: the build counts no drains.
+    #[inline(always)]
+    pub(crate) fn drained() {}
+
+    /// Nothing: the build counts no events.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) struct Counts {}
+
+    impl Counts {
+        #[inline(always)]
+        pub(crate) fn event(&mut self, _: super::Event) {}
+    }
 
     /// Nothing: the build counts no waits.
     pub struct Waited;

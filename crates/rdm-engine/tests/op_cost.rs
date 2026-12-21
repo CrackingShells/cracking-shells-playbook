@@ -35,14 +35,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::after_delivery;
 use common::campaign::*;
 use common::ops::{create_op, start, step_reference};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
-use rdm_engine::fs::{CountingFs, Fs};
+use rdm_engine::fs::{CountingFs, FileStat, Fs};
 use rdm_engine::lock::{self, HoldEdge};
 use rdm_schema::campaign::{Campaign, node_file};
 use rdm_schema::error::{Rule, StoreError};
@@ -121,7 +121,66 @@ use Row::{Green, Red};
 /// What each op does today, in the order they are done: every op still scans, clones or derives
 /// the whole campaign. A leaf that makes one incremental changes its row to `Green`. A row is
 /// `Red` when the op grows in either neighbourhood.
-const EXPECTED_OPS: [(&str, Row); 15] = [
+const EXPECTED_OPS: [(&str, Row); 20] = [
+    ("replace", Green),
+    ("create", Green),
+    ("rename", Green),
+    ("move", Green),
+    ("comment", Green),
+    ("delete a leaf", Green),
+    ("batch of 10", Green),
+    ("refused create", Green),
+    ("dry run", Green),
+    ("read after an outside change", Red),
+    // The two wide rows stay red for a cost that is not this leaf's: the file system calls and the
+    // state they visit are constant in the width (`a_placement_in_a_wide_directory_visits_no_sibling`),
+    // and the campaign visits still grow by the log term of `rdm-schema`'s children index.
+    ("create in a wide directory", Red),
+    ("move into a wide directory", Red),
+    ("create at the bottom of a deep chain", Green),
+    ("move a directory to the bottom of a deep chain", Green),
+    ("write after another writer's one-record write", Green),
+    ("write after a journal overrun", Green),
+    ("write after an outside create", Green),
+    ("write after a watcher loss", Green),
+    ("write after a git move", Green),
+    ("write after another writer's write, counted whole", Green),
+];
+
+/// The memmoves of the sorted tables of the cache (`VisitKind::Shift`), which the sorted `Vec`s of
+/// `cache.rs` pay on an insert or a remove at the front and which `derived_views` removes. Strict
+/// in both directions like [`EXPECTED_OPS`]; the rows that grow are expected-red and reported.
+const EXPECTED_SHIFT: [(&str, Row); 20] = [
+    ("replace", Green),
+    ("create", Red),
+    ("rename", Green),
+    ("move", Green),
+    ("comment", Green),
+    ("delete a leaf", Red),
+    ("batch of 10", Red),
+    ("refused create", Green),
+    ("dry run", Green),
+    ("read after an outside change", Green),
+    ("create in a wide directory", Red),
+    ("move into a wide directory", Green),
+    ("create at the bottom of a deep chain", Red),
+    ("move a directory to the bottom of a deep chain", Green),
+    ("write after another writer's one-record write", Green),
+    ("write after a journal overrun", Green),
+    ("write after an outside create", Green),
+    ("write after a watcher loss", Green),
+    ("write after a git move", Green),
+    ("write after another writer's write, counted whole", Red),
+];
+
+/// The words of growth that are allocations, which `snapshot::format::read_diagnostics` makes grow
+/// on every write: the snapshot a write publishes decodes the diagnostics of the whole campaign
+/// (one in eight pad leaves carries a warning, and each costs four allocations). `snapshot_layout4`
+/// owns it, so these are judged apart from the visits and the file system, strict in both
+/// directions like [`EXPECTED_OPS`]: an op that writes is expected-red.
+const ALLOCATION_WORDS: [&str; 3] = ["allocations", "bytes allocated", "peak bytes"];
+
+const EXPECTED_ALLOC: [(&str, Row); 20] = [
     ("replace", Red),
     ("create", Red),
     ("rename", Red),
@@ -129,14 +188,19 @@ const EXPECTED_OPS: [(&str, Row); 15] = [
     ("comment", Red),
     ("delete a leaf", Red),
     ("batch of 10", Red),
-    ("refused create", Red),
-    ("dry run", Red),
+    ("refused create", Green),
+    ("dry run", Green),
     ("read after an outside change", Red),
     ("create in a wide directory", Red),
     ("move into a wide directory", Red),
     ("create at the bottom of a deep chain", Red),
     ("move a directory to the bottom of a deep chain", Red),
     ("write after another writer's one-record write", Red),
+    ("write after a journal overrun", Red),
+    ("write after an outside create", Red),
+    ("write after a watcher loss", Red),
+    ("write after a git move", Red),
+    ("write after another writer's write, counted whole", Red),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -281,8 +345,12 @@ impl Cost {
                 grew.push(word);
             }
         }
-        if self.visits != large.visits {
+        let (a, b) = (self.visits, large.visits);
+        if (a.campaign, a.state) != (b.campaign, b.state) {
             grew.push("visits");
+        }
+        if a.shift != b.shift {
+            grew.push("shift");
         }
         let (a, b) = (self.allocated, large.allocated);
         if a.count.abs_diff(b.count) > ALLOCATION_SLACK {
@@ -352,6 +420,9 @@ struct Bench {
 
 fn bench(n: u32) -> Bench {
     let disk = Disk::with(&sized(n));
+    // A repository with no file in it: the git stamp is there to move (`write after a git move`).
+    git(&disk.root, &["init", "-b", "main"]);
+    git(&disk.root, &["commit", "--allow-empty", "-m", "base"]);
     let counting = Arc::new(CountingFs::new());
     let fs: Arc<dyn Fs + Send + Sync> = Arc::clone(&counting) as Arc<dyn Fs + Send + Sync>;
     let store =
@@ -368,15 +439,26 @@ impl Bench {
     /// Does `op`, and counts what it cost. What the watcher still has to deliver of the ops
     /// before it is delivered first, outside the count.
     fn measure(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        // What the op before this one left in the watcher is reread by a read, not by this write.
+        self.settle();
+        self.measure_unread(op)
+    }
+
+    /// [`Bench::measure`] without the read: what the watcher holds is the write's to reread.
+    fn measure_unread(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
         after_delivery(&mut self.store);
         self.fs.reset();
         let _ = take();
         let started = mark();
+        let paused = rdm_engine::store::tick_pauses();
         op(&mut self.store);
+        let paused = rdm_engine::store::tick_pauses() - paused;
+        let mut fs = fs_counts(&self.fs);
+        without_tick_stats(&mut fs, paused);
         Cost {
             allocated: since(&started),
             visits: take(),
-            fs: fs_counts(&self.fs),
+            fs,
         }
     }
 
@@ -384,12 +466,31 @@ impl Bench {
     /// counted is only what this thread did while it held the `Writer` lock (`lock::hold_probe`): the
     /// file system's calls, the visits and the allocations between the two edges of the hold.
     fn measure_held(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        self.another_writes();
+        self.measure_lock(op)
+    }
+
+    /// [`Bench::measure_held`] with everything the op does counted: the rebuild it runs off the
+    /// lock is O(n) until `derived_views` makes `Entries::build` incremental.
+    fn measure_after_other(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        self.another_writes();
+        self.measure_unread(op)
+    }
+
+    fn another_writes(&self) {
         // Each handle its own seed: two with the same one would draw the same comment id.
         static OTHERS: AtomicU64 = AtomicU64::new(100);
         let seed = OTHERS.fetch_add(1, Ordering::Relaxed);
         let mut other =
             CachedCampaign::open(&self.root, &name("demo"), seeded_options(seed, None)).unwrap();
         other.comment(req(None, None, comment_on(3))).unwrap();
+    }
+
+    /// `op`, counted only while this thread holds the `Writer` lock: what a write does under the
+    /// lock, which every other writer waits for. What it does before taking it and between two
+    /// holds (the catch-up of R2) is not counted.
+    fn measure_lock(&mut self, op: impl FnOnce(&mut CachedCampaign)) -> Cost {
+        after_delivery(&mut self.store);
         let held = Rc::new(RefCell::new(Held::default()));
         let (state, fs) = (Rc::clone(&held), Arc::clone(&self.fs));
         lock::hold_probe(Some(Box::new(move |edge| {
@@ -398,14 +499,21 @@ impl Bench {
                 HoldEdge::Taken => {
                     let _ = take();
                     h.fs_at_take = fs_counts(&fs);
+                    h.paused_at_take = rdm_engine::store::tick_pauses();
                     h.mark = Some(mark());
                 }
                 HoldEdge::Released => {
                     let allocated = since(h.mark.as_ref().expect("a hold begins before it ends"));
                     let visits = take();
-                    let spent = fs_since(&fs_counts(&fs), &h.fs_at_take);
+                    let mut spent = fs_since(&fs_counts(&fs), &h.fs_at_take);
+                    without_tick_stats(
+                        &mut spent,
+                        rdm_engine::store::tick_pauses() - h.paused_at_take,
+                    );
                     h.add(spent, visits, allocated);
                 }
+                // Between a catch-up and its retake nothing is held: nothing to count.
+                HoldEdge::Retaking | HoldEdge::CaughtUpLocked => {}
             }
         })));
         op(&mut self.store);
@@ -419,8 +527,18 @@ impl Bench {
 #[derive(Default)]
 struct Held {
     fs_at_take: BTreeMap<&'static str, Method>,
+    paused_at_take: u64,
     mark: Option<Mark>,
     cost: Option<Cost>,
+}
+
+/// Takes out of the stats the ones the tick wait made after each of its `paused` pauses (NTFS
+/// only): it stats the three record directories again, so their number is how soon the write got
+/// there and not the size of the campaign.
+fn without_tick_stats(fs: &mut BTreeMap<&'static str, Method>, paused: u64) {
+    if let Some(stat) = fs.get_mut("stat") {
+        stat.0 -= u64::try_from(rdm_engine::store::RECORD_DIRS).expect("three") * paused;
+    }
 }
 
 /// `after` less `before`, by method, the methods that were called.
@@ -498,7 +616,7 @@ fn is_missing_parent(e: &StoreError) -> bool {
 }
 
 /// The ops, in the order [`EXPECTED_OPS`] names them. Each acts on the nodes of one `Site`.
-fn ops() -> [OpFn; 15] {
+fn ops() -> [OpFn; 20] {
     [
         |b, s| {
             b.measure(|st| {
@@ -576,12 +694,14 @@ fn ops() -> [OpFn; 15] {
             })
         },
         |b, s| {
-            // Another hand rewrites a node file; the cost is the read that sees it.
+            // Another hand rewrites a node file; the cost is the read that sees it, so the watcher
+            // is settled before the edit and the measured read is the first to see it.
+            b.settle();
             let mut edited = leaf_of(&mut b.store, s.other);
             edited.goal = "edited outside".into();
             let file = b.root.join(node_file(&nid(s.other)));
             std::fs::write(file, encode(&Node::Leaf(edited))).unwrap();
-            b.measure(|st| {
+            b.measure_unread(|st| {
                 st.read().unwrap();
             })
         },
@@ -627,6 +747,56 @@ fn ops() -> [OpFn; 15] {
                 st.comment(req(None, None, comment_on(s.leaf))).unwrap();
             })
         },
+        // The next four are a write after something its journal position cannot account for: the
+        // fallback (R2) runs off the lock, and what is counted is what the write does under it.
+        |b, _| {
+            // Other writers' records wrap the ring: the held position is older than the oldest
+            // record, a `Gap` however few files they name.
+            let journal = rdm_engine::journal::Journal::open(&b.root);
+            let dirs = journal
+                .position()
+                .map_or([None, None, None], |p| p.dir_stats);
+            let names: Vec<String> = (0..1_000)
+                .map(|i| format!("nodes/n_{:08}.json", i + 1))
+                .collect();
+            let files: Vec<(&str, Option<FileStat>)> =
+                names.iter().map(|n| (n.as_str(), None)).collect();
+            for _ in 0..9 {
+                journal.append(&files, dirs).unwrap();
+            }
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(3))).unwrap();
+            })
+        },
+        |b, s| {
+            // A file made by hand, which no journal records.
+            let file = b.root.join(node_file(&nid(s.fresh + 30)));
+            std::fs::write(file, encode(&leaf_n(s.fresh + 30, "byhand", s.dir, "W"))).unwrap();
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
+        |b, s| {
+            b.store.inject_gap(rdm_engine::Gap::Overflow);
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
+        |b, s| {
+            static BRANCHES: AtomicU64 = AtomicU64::new(0);
+            let branch = format!("moved{}", BRANCHES.fetch_add(1, Ordering::Relaxed));
+            git(&b.root, &["switch", "-c", &branch]);
+            b.measure_lock(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
+        // The same write, counted whole: the views follow the journaled files in O(changes)
+        // (`apply_files`), so no rebuild runs, off the lock or under it.
+        |b, s| {
+            b.measure_after_other(|st| {
+                st.comment(req(None, None, comment_on(s.leaf))).unwrap();
+            })
+        },
     ]
 }
 
@@ -637,10 +807,29 @@ fn ops() -> [OpFn; 15] {
 /// window and a read that settles the entries.
 const RACY_WAIT: Duration = Duration::from_millis(2_100);
 
+/// How long the watcher must have reported nothing before an op is measured. Windows delivers
+/// late and not in step with the marker of `await_delivery`, so the events an op leaves behind
+/// reach the next write unless they are waited out; the other platforms have delivered by then.
+const QUIET_FOR: Duration = Duration::from_millis(if cfg!(windows) { 500 } else { 50 });
+
 impl Bench {
     fn settle(&mut self) {
-        self.store.read().unwrap();
-        after_delivery(&mut self.store);
+        // Reads until the watcher has been quiet for `QUIET_FOR`: a platform that delivers late
+        // (Windows) has the events of the op before in the watcher some time after its marker, and
+        // each read is what rereads them. A quiet read makes no call at all.
+        let (began, mut quiet_since) = (Instant::now(), Instant::now());
+        while began.elapsed() < Duration::from_secs(60) {
+            after_delivery(&mut self.store);
+            self.fs.reset();
+            self.store.read().unwrap();
+            if !fs_counts(&self.fs).is_empty() {
+                quiet_since = Instant::now();
+            } else if quiet_since.elapsed() >= QUIET_FOR {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the watcher never went quiet");
     }
 }
 
@@ -697,6 +886,8 @@ fn op_cost_does_not_grow_with_the_campaign() {
     let measured = costs();
     let mut report = String::from("op | site | small | large | grows in\n");
     let mut wrong = Vec::new();
+    let mut expected_red = Vec::new();
+    let mut alloc_red = Vec::new();
     for ((label, expected), pairs) in EXPECTED_OPS.iter().zip(&measured) {
         for ((site, _), (small, large)) in SITES.iter().zip(pairs) {
             let (a, b) = (small.allocated, large.allocated);
@@ -715,8 +906,45 @@ fn op_cost_does_not_grow_with_the_campaign() {
                 small.growth(large).join(", "),
             );
         }
-        wrong.extend(verdict(label, *expected, &grown(pairs)));
+        let words = grown(pairs);
+        let main: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| *w != "shift" && !ALLOCATION_WORDS.contains(w))
+            .collect();
+        let allocs: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| ALLOCATION_WORDS.contains(w))
+            .collect();
+        let (_, expected_alloc) = EXPECTED_ALLOC
+            .iter()
+            .find(|(l, _)| l == label)
+            .expect("every op has an allocation row");
+        wrong
+            .extend(verdict(label, *expected_alloc, &allocs).map(|w| format!("{w} (allocations)")));
+        if *expected_alloc == Red {
+            alloc_red.push(*label);
+        }
+        wrong.extend(verdict(label, *expected, &main));
+        let shifts: &[&str] = if words.contains(&"shift") {
+            &["shift"]
+        } else {
+            &[]
+        };
+        let (_, expected_shift) = EXPECTED_SHIFT
+            .iter()
+            .find(|(l, _)| l == label)
+            .expect("every op has a shift row");
+        wrong.extend(verdict(label, *expected_shift, shifts).map(|w| format!("{w} (memmoves)")));
+        if *expected_shift == Red {
+            expected_red.push(*label);
+        }
     }
+    eprintln!(
+        "expected red, for snapshot_layout4 (the snapshot decodes every warning): {alloc_red:?}"
+    );
+    eprintln!("expected red, for derived_views (memmoves of the sorted tables): {expected_red:?}");
     eprintln!("{report}");
     assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
 }
@@ -728,6 +956,12 @@ fn op_cost_does_not_grow_with_the_campaign() {
 #[test]
 fn the_table_is_strict_in_both_directions() {
     assert_eq!(EXPECTED_OPS.len(), ops().len());
+    assert!(
+        EXPECTED_OPS
+            .iter()
+            .zip(&EXPECTED_SHIFT)
+            .all(|(a, b)| a.0 == b.0)
+    );
     assert!(verdict("op", Red, &["visits"]).is_none());
     assert!(verdict("op", Green, &[]).is_none());
     assert!(
@@ -788,6 +1022,7 @@ fn growth_is_judged_on_each_count_and_the_slacks_are_exact() {
         "a listing of more names by the same number of calls is growth"
     );
     assert_eq!(more(&|c| c.visits.state = 1), ["visits"]);
+    assert_eq!(more(&|c| c.visits.shift = 1), ["shift"]);
     assert_eq!(more(&|c| c.visits.campaign = 1), ["visits"]);
     assert!(more(&|c| c.allocated.count += ALLOCATION_SLACK).is_empty());
     assert_eq!(
@@ -878,12 +1113,15 @@ fn the_counters_see_what_the_accessors_and_loops_walk() {
 }
 
 #[test]
-fn a_create_clones_and_walks_the_whole_campaign_and_the_counters_say_so() {
+fn a_create_no_longer_clones_or_walks_the_campaign_and_the_counters_say_so() {
     // The clones and the memmoves of the sorted tables are counted by `visit_n`, by length.
     let disk = Disk::with(&sized(SMALL));
     let mut store =
         CachedCampaign::open(&disk.root, &name("demo"), seeded_options(7, None)).unwrap();
     store.comment(req(None, None, comment_on(3))).unwrap();
+    // The first comment made `_comments`: its appearance is a watcher gap (a catch-up off the
+    // lock, which this count would hold) once the OS has delivered it.
+    after_delivery(&mut store);
     store.read().unwrap();
     let _ = take();
     store
@@ -895,11 +1133,17 @@ fn a_create_clones_and_walks_the_whole_campaign_and_the_counters_say_so() {
         .create(note(create_op(leaf_n(31, "made", 2, "W"), None)))
         .unwrap();
     let created = take();
+    // The batch runs in place under an undo log: the campaign is neither cloned nor walked, and no
+    // node check runs under the lock (the state counter holds the few rows the write reads; the
+    // cache's memmoves are counted apart, as `Shift`).
     assert!(
-        created.state >= u64::from(SMALL) && created.campaign >= u64::from(SMALL),
-        "a create walks and clones the whole campaign today, and says so: {created:?}"
+        created.campaign < u64::from(SMALL),
+        "a create no longer walks the whole campaign: {created:?}"
     );
-    assert!(refused > 0);
+    assert!(
+        created.state < u64::from(SMALL) && refused < u64::from(SMALL),
+        "no node check under the lock: {created:?} {refused}"
+    );
 }
 
 #[test]
@@ -1009,6 +1253,95 @@ fn a_scan_that_stops_at_its_hit_is_seen_from_the_back_and_not_from_the_front() {
         visits_to_find(LARGE, BACK.leaf) > 100 * visits_to_find(SMALL, FRONT.leaf),
         "and from the back it pays the campaign"
     );
+}
+
+/// Bug caught: the name check of a create and of a move walked every sibling of the parent to
+/// compare names (`write.rs`), so a refusal in a wide directory cost the directory. It asks the
+/// `(parent, name)` index now, whose group is the nodes that already carry the name. The padding
+/// of the large campaign is one directory of 16 000 leaves, the first of them named `p0`; a create
+/// and a move take that name and are refused at the check, before anything reads the siblings, so
+/// what they count is the check and not the placement or the validation.
+#[test]
+fn a_name_collision_in_a_wide_directory_costs_the_group_and_not_the_siblings() {
+    let refused = |e: &StoreError| {
+        matches!(
+            e,
+            StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            }
+        )
+    };
+    let mut counts = Vec::new();
+    for n in [SMALL, LARGE] {
+        let mut b = bench(n);
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        std::thread::sleep(RACY_WAIT);
+        b.settle();
+        let created = b.measure(|st| {
+            let op = create_op(leaf_n(FRONT.fresh, "p0", PAD, "W"), None);
+            assert!(refused(&st.create(note(op)).unwrap_err()));
+        });
+        let moved = b.measure(|st| {
+            let op = relocate(st, FRONT.leaf, Some(PAD), Some("p0"));
+            assert!(refused(&st.move_node(note(op)).unwrap_err()));
+        });
+        counts.push([created.visits, moved.visits]);
+    }
+    for (what, (small, large)) in ["create", "move"]
+        .into_iter()
+        .zip(counts[0].iter().zip(&counts[1]))
+    {
+        assert_eq!(
+            (small.campaign, small.state),
+            (large.campaign, large.state),
+            "a refused {what} in a wide directory walks the directory"
+        );
+    }
+}
+
+/// Bug caught: the order key of a node placed last (the default) was worked out from a listing of
+/// every sibling of the parent (`write.rs`, `siblings`), so a create or a move into a wide
+/// directory cost the directory in visits and allocations. `bounds` finds the neighbour from the
+/// end of the sorted children now. The two rows of the table still read red for the log of the
+/// width in the index of the children (`derived_views`'), which is why this asks the State
+/// visits alone, and the file system, to be equal at both sizes. Seen red with `bounds` replaced by
+/// the listing.
+#[test]
+fn a_placement_in_a_wide_directory_visits_no_sibling() {
+    let mut counts = Vec::new();
+    for n in [SMALL, LARGE] {
+        let mut b = bench(n);
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        b.store.comment(req(None, None, comment_on(3))).unwrap();
+        std::thread::sleep(RACY_WAIT);
+        b.settle();
+        let created = b.measure(|st| {
+            let op = create_op(leaf_n(FRONT.fresh + 30, "placed", PAD, "W"), None);
+            st.create(note(op)).unwrap();
+        });
+        std::thread::sleep(RACY_WAIT);
+        b.settle();
+        let moved = b.measure(|st| {
+            let op = relocate(st, FRONT.leaf, Some(PAD), Some("placed-by-move"));
+            st.move_node(note(op)).unwrap();
+        });
+        counts.push([created, moved]);
+    }
+    for (what, (small, large)) in ["create", "move"]
+        .into_iter()
+        .zip(counts[0].iter().zip(&counts[1]))
+    {
+        assert_eq!(
+            small.visits.state, large.visits.state,
+            "a {what} into a wide directory visits its siblings"
+        );
+        assert_eq!(
+            small.fs, large.fs,
+            "a {what} into a wide directory reads its siblings"
+        );
+    }
 }
 
 /// The sources of the crates the engine's counters live in, outside the watcher, which owns the

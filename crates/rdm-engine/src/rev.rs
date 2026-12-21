@@ -185,12 +185,70 @@ pub fn subtree_rev<'a>(
     SubtreeRev::new(acc.finish())
 }
 
+/// The two questions the revisions ask of a campaign before or after a change.
+trait Shape {
+    fn get(&self, id: &NodeId) -> Option<&Node>;
+    /// The parent of `id`, when it is a node of the campaign.
+    fn parent(&self, id: &NodeId) -> Option<&NodeId>;
+}
+
+impl Shape for Campaign {
+    fn get(&self, id: &NodeId) -> Option<&Node> {
+        Campaign::get(self, id)
+    }
+    fn parent(&self, id: &NodeId) -> Option<&NodeId> {
+        Campaign::parent(self, id)
+    }
+}
+
+/// The campaign as it was before a change, seen through the campaign after it and the
+/// before-images of the nodes the change touched (`None`: the node did not exist). A node with no
+/// image had the same parent and kind before as after, so nothing of the before campaign is built.
+struct Prior<'a> {
+    after: &'a Campaign,
+    images: &'a BTreeMap<NodeId, Option<Node>>,
+}
+
+impl Shape for Prior<'_> {
+    fn get(&self, id: &NodeId) -> Option<&Node> {
+        match self.images.get(id) {
+            Some(prior) => prior.as_ref(),
+            None => self.after.get(id),
+        }
+    }
+    fn parent(&self, id: &NodeId) -> Option<&NodeId> {
+        let p = self.get(id)?.parent_id()?;
+        self.get(p).map(Node::id)
+    }
+}
+
+impl Prior<'_> {
+    /// The children `id` had when it was a directory: those still under it and those the change
+    /// moved away. A node that changed kind from a directory has its children among the images.
+    fn children(&self, id: &NodeId) -> Vec<&NodeId> {
+        if !matches!(self.get(id), Some(Node::Directory(_))) {
+            return Vec::new();
+        }
+        let still = self
+            .after
+            .children(id)
+            .iter()
+            .filter(|c| !self.images.contains_key(*c));
+        let imaged = self
+            .images
+            .iter()
+            .filter(|(_, p)| p.as_ref().and_then(Node::parent_id) == Some(id))
+            .map(|(c, _)| c);
+        still.chain(imaged).collect()
+    }
+}
+
 /// The ancestors of `id` that hold an accumulator: `id` and every directory above it, up to the
 /// top of its component, nearest first. A parent that is not a directory is not an ancestor (a
 /// node under a leaf is a top, as [`Campaign::subtree`] has it). When the walk comes back to a
 /// node it has seen, the component has a `parent_id` cycle: the second value is a member of it, and
 /// the members are not in the list, because a cycle component has no accumulator.
-fn ascend<'a>(campaign: &'a Campaign, id: &'a NodeId) -> (Vec<&'a NodeId>, Option<&'a NodeId>) {
+fn ascend<'a>(campaign: &'a impl Shape, id: &'a NodeId) -> (Vec<&'a NodeId>, Option<&'a NodeId>) {
     let mut chain = vec![id];
     let mut seen: BTreeSet<&NodeId> = BTreeSet::from([id]);
     let mut at = id;
@@ -228,7 +286,7 @@ struct Moves<'a> {
 
 /// The nodes of a change placed so far: each is placed once, however many reasons name it.
 struct Placing<'a> {
-    before: &'a Campaign,
+    before: &'a Prior<'a>,
     after: &'a Campaign,
     placed: BTreeSet<&'a NodeId>,
     moves: Moves<'a>,
@@ -259,7 +317,7 @@ impl<'a> Placing<'a> {
 
 /// The moves of the change from `before` to `after`, among `candidates`.
 fn plan_moves<'a>(
-    before: &'a Campaign,
+    before: &'a Prior<'a>,
     after: &'a Campaign,
     candidates: impl Iterator<Item = &'a NodeId>,
 ) -> Moves<'a> {
@@ -286,7 +344,7 @@ fn plan_moves<'a>(
                 .moves
                 .kind_changed
                 .push((id, matches!(new, Node::Directory(_))));
-            for c in before.children(id).iter().chain(after.children(id)) {
+            for c in before.children(id).into_iter().chain(after.children(id)) {
                 if before.get(c).is_some() && after.get(c).is_some() {
                     placing.place(c);
                 }
@@ -410,7 +468,7 @@ impl Revisions {
     }
 
     /// Adds `delta` along the accumulators `id` belongs to in `campaign`, or takes it away.
-    fn fold(&mut self, campaign: &Campaign, id: &NodeId, delta: &RevAcc, add: bool) {
+    fn fold(&mut self, campaign: &impl Shape, id: &NodeId, delta: &RevAcc, add: bool) {
         let (chain, _) = ascend(campaign, id);
         if add {
             self.tree += delta;
@@ -444,7 +502,7 @@ impl Revisions {
     /// Forgets the node `id`, which `campaign` (the campaign before the change) held: its line is
     /// taken from the tree and from each of its ancestors, and its own accumulator is dropped.
     /// O(d). [`Revisions::restructure`] calls it per node when it cannot take a subtree at once.
-    fn remove(&mut self, campaign: &Campaign, id: &NodeId) {
+    fn remove(&mut self, campaign: &impl Shape, id: &NodeId) {
         crate::span!(crate::span::COMPUTE, "rev.delta");
         let Some(rev) = self.revs.remove(id) else {
             return;
@@ -456,8 +514,10 @@ impl Revisions {
     }
 
     /// The structure of a change, before any rev is set: the nodes of `deleted` leave, and the
-    /// nodes among `candidates` whose parent differs between `before` and `after` (or that changed
-    /// kind) change place. `before` and `after` are the campaigns around the change. O(S + m d
+    /// nodes among `candidates` whose parent differs before and after (or that changed kind)
+    /// change place. `after` is the campaign after the change and `images` the before-images of
+    /// every node it touched (`None`: created). A node with no image had the same parent and kind
+    /// before; a node that changed kind from a directory has its children among the images. O(S + m d
     /// log m) for S deleted nodes and m moves, and no line is hashed but a leaf's that is deleted
     /// as a top.
     ///
@@ -471,13 +531,16 @@ impl Revisions {
     /// costs that.
     pub(crate) fn restructure<'a>(
         &mut self,
-        before: &'a Campaign,
         after: &'a Campaign,
+        images: &'a BTreeMap<NodeId, Option<Node>>,
         deleted: &[NodeId],
         candidates: impl Iterator<Item = &'a NodeId>,
     ) {
         crate::span!(crate::span::COMPUTE, "rev.delta");
-        let moves = plan_moves(before, after, candidates);
+        let before = &Prior { after, images };
+        // The ids are held for as long as `before` lives, which is shorter than the caller's.
+        let candidates: Vec<&NodeId> = candidates.collect();
+        let moves = plan_moves(before, after, candidates.iter().copied());
         let summed = deleted.iter().all(|id| {
             !matches!(before.get(id), Some(Node::Directory(_))) || self.subtree.contains_key(id)
         });
@@ -493,7 +556,7 @@ impl Revisions {
     }
 
     /// Takes the deleted nodes away once their movers have left: see [`Revisions::restructure`].
-    fn drop_deleted(&mut self, before: &Campaign, after: &Campaign, deleted: &[NodeId]) {
+    fn drop_deleted(&mut self, before: &Prior<'_>, after: &Campaign, deleted: &[NodeId]) {
         let gone: BTreeSet<&NodeId> = deleted.iter().collect();
         for id in deleted {
             visit(VisitKind::State);
@@ -642,7 +705,7 @@ impl Revisions {
 }
 
 /// Guards of the accumulators, at `Revisions`' own interface: a change that went through
-/// `restructure` and `set`, in the order of `Store::write_through`, leaves exactly what a build
+/// `restructure` and `set`, in the order of `Store::commit`, leaves exactly what a build
 /// from the new nodes holds, and costs the nodes it touches.
 #[cfg(all(test, feature = "test-support"))]
 mod guards {
@@ -708,8 +771,31 @@ mod guards {
         nodes.iter().map(|n| (n.id().clone(), rev(n))).collect()
     }
 
-    /// `write_through`'s revision steps for the change from `before` to `after`.
+    /// `Store::commit`'s revision steps for the change from `before` to `after`.
     fn through(held: &mut Revisions, before: &Campaign, after: &Campaign) {
+        let mut images: BTreeMap<NodeId, Option<Node>> = BTreeMap::new();
+        for n in before.nodes().filter(|n| after.get(n.id()) != Some(*n)) {
+            images.insert(n.id().clone(), Some(n.clone()));
+        }
+        for n in after.nodes().filter(|n| before.get(n.id()).is_none()) {
+            images.insert(n.id().clone(), None);
+        }
+        // A directory that became a leaf: its children are named, as the caller must.
+        let was_directory: Vec<NodeId> = images
+            .iter()
+            .filter(|(id, prior)| {
+                matches!(prior, Some(Node::Directory(_)))
+                    && matches!(after.get(id), Some(Node::Leaf(_)))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for d in was_directory {
+            for c in before.children(&d) {
+                images
+                    .entry(c.clone())
+                    .or_insert_with(|| before.get(c).cloned());
+            }
+        }
         let gone: Vec<NodeId> = before
             .nodes()
             .filter(|n| after.get(n.id()).is_none())
@@ -719,7 +805,7 @@ mod guards {
             .nodes()
             .filter(|n| before.get(n.id()) != Some(*n))
             .collect();
-        held.restructure(before, after, &gone, changed.iter().map(|n| n.id()));
+        held.restructure(after, &images, &gone, changed.iter().map(|n| n.id()));
         for n in changed {
             held.set(after, n.id(), rev(n));
         }
@@ -1277,7 +1363,7 @@ mod guards {
     }
 
     /// The differential guard: random small campaigns, three rounds of one to six random changes
-    /// each, kept by `restructure` and `set` in the order `write_through` uses, must equal a build
+    /// each, kept by `restructure` and `set` in the order `Store::commit` uses, must equal a build
     /// of the new nodes, the full fold and the subtree fold of every node, after every round. In
     /// the strict mode the campaign stays a tree under root 0 (the fast ways of `restructure`); in
     /// the damage mode it starts and goes on with cycles, orphans and second roots (the slow ways).

@@ -9,7 +9,7 @@ use rdm_engine::journal::{JOURNAL_CAP, Journal, JournalPoisoned, Since, between_
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
-const HEADER_LEN: usize = 168;
+const HEADER_LEN: usize = 176;
 const RECORD_LEN: usize = 96;
 
 struct Campaign {
@@ -42,7 +42,7 @@ impl Campaign {
     /// The journal as a writer that numbered its last record `seq` left it, with no records.
     fn plant(&self, seq: u64) {
         let mut head = b"RDMJRNL\0".to_vec();
-        head.extend_from_slice(&1_u64.to_le_bytes());
+        head.extend_from_slice(&2_u64.to_le_bytes());
         head.extend_from_slice(&seq.to_le_bytes());
         head.resize(HEADER_LEN, 0);
         std::fs::write(self.file(), head).expect("the planted header");
@@ -168,7 +168,7 @@ fn a_journal_that_cannot_be_read_is_a_gap_and_has_no_position() {
     assert!(c.journal.position().is_none());
 
     std::fs::write(c.file(), &intact).unwrap();
-    c.overwrite(8, &2_u64.to_le_bytes());
+    c.overwrite(8, &3_u64.to_le_bytes());
     assert_eq!(c.journal.since(before), Since::Gap, "another layout");
     assert!(c.journal.position().is_none());
 
