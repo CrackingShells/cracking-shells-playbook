@@ -722,7 +722,8 @@ fn a_write_that_could_not_be_journalled_is_caught_up_by_the_others_after_the_nex
 }
 
 /// A write made on the files of another handle, in a campaign under git, whose watcher is deaf:
-/// node 5 was edited in place, with the same size and mtime, after the handle read it. A comment
+/// node 5 was edited in place, with the same size and mtime (a later mtime on Windows, which has no
+/// change time to see the edit by), after the handle read it. A comment
 /// on node 4 does not read node 5, so only a node check, which a watcher loss or a git operation
 /// asks for (`Entries::poll_gap`), brings it into the revision the write returns.
 fn unread_edit_is_seen_by(
@@ -735,6 +736,19 @@ fn unread_edit_is_seen_by(
     git(&disk.root, &["commit", "--allow-empty", "-m", "base"]);
     let (mut a, _b) = pair(&disk);
     rewrite_in_place(&disk.path(&file(5)), "spare", "spore");
+    // Windows gives a stat no change time (`FileStat::ctime`), so an edit that restores the size
+    // and the modification time leaves nothing for a node check to see there: the edit moves the
+    // modification time, the one signal that platform has.
+    #[cfg(windows)]
+    {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(disk.path(&file(5)))
+            .unwrap();
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(mtime + std::time::Duration::from_secs(60))
+            .unwrap();
+    }
     std::thread::sleep(SETTLED);
     trigger(&disk, &mut a);
     let made = a.comment(req(None, None, comment(4))).unwrap();

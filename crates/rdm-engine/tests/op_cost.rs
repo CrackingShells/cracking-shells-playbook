@@ -673,12 +673,14 @@ fn ops() -> [OpFn; 20] {
             })
         },
         |b, s| {
-            // Another hand rewrites a node file; the cost is the read that sees it.
+            // Another hand rewrites a node file; the cost is the read that sees it, so the watcher
+            // is settled before the edit and the measured read is the first to see it.
+            b.settle();
             let mut edited = leaf_of(&mut b.store, s.other);
             edited.goal = "edited outside".into();
             let file = b.root.join(node_file(&nid(s.other)));
             std::fs::write(file, encode(&Node::Leaf(edited))).unwrap();
-            b.measure(|st| {
+            b.measure_unread(|st| {
                 st.read().unwrap();
             })
         },
