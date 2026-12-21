@@ -66,7 +66,7 @@ fn held_by(store: &mut CachedCampaign) -> Held {
                 )
             })
             .collect(),
-        reverse: s.reverse().clone(),
+        reverse: s.reverse(),
         diagnostics: s.diagnostics(),
         ops: s.ops().clone(),
     }

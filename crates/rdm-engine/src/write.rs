@@ -1208,7 +1208,7 @@ impl Store {
         let inside: BTreeSet<&NodeId> = removed.iter().collect();
         let mut out = Vec::new();
         for id in removed {
-            for r in self.state.reverse.referrers(id) {
+            for r in self.state.referrers(id) {
                 let outside = !matches!(&r.from, RecordRef::Node(n) if inside.contains(n));
                 if outside && LINKS[r.link].on_delete == OnDelete::Report {
                     out.push(r.clone());

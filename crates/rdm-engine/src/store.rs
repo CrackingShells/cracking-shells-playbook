@@ -22,7 +22,7 @@ use crate::ids::{IdRng, OsRng, UlidMint};
 use crate::journal::Journal;
 use crate::layout::RecordKind;
 use crate::rev::Revisions;
-use rdm_schema::links::{Record, RecordRef, ReverseIndex};
+use rdm_schema::links::{Record, RecordRef, Referrer, ReverseIndex};
 use rdm_schema::validate::check_node;
 
 /// The file system of one handle, which makes each directory once: a write calls `create_dir_all`
@@ -159,6 +159,7 @@ pub(crate) struct State {
     pub(crate) revisions: Revisions,
     /// The warnings of each file the codec read (`unknown_key`), by file.
     pub(crate) file_diags: BTreeMap<String, Vec<Diagnostic>>,
+    /// The references of the comments and the amendments; those of the nodes are the campaign's.
     pub(crate) reverse: ReverseIndex,
     pub(crate) ops: OpIndex,
     pub(crate) marks: Marks,
@@ -301,6 +302,16 @@ fn restructure<'a>(
 }
 
 impl State {
+    /// Every record that points at `target`: the nodes' references from the campaign, then the
+    /// comments' and the amendments' (`RecordRef` orders the nodes first, so the run stays sorted).
+    pub(crate) fn referrers(&self, target: &NodeId) -> impl Iterator<Item = &Referrer> {
+        self.campaign
+            .refs()
+            .referrers(target)
+            .iter()
+            .chain(self.reverse.referrers(target))
+    }
+
     /// The one place the derived views follow a change: the campaign, the revisions, the reverse
     /// index, the op index and the file diagnostics, in O(changes). `prior` is `Some` when the
     /// caller has already put the change into the campaign (a write: its ops ran on it) and holds
@@ -372,15 +383,11 @@ impl State {
         for a in puts {
             let id = a.node.id().clone();
             self.revisions.set(&self.campaign, &id, a.rev);
-            self.reverse
-                .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(&a.node)));
             self.ops.replace_node(&id, Some(&a.node));
             self.marks.set_node(&a.node);
             self.set_file_diags(RecordKind::Node.logical(&id), a.diags);
         }
         for id in &deletes {
-            self.reverse
-                .replace_record(RecordRef::Node(id.clone()), None);
             self.ops.replace_node(id, None);
             self.marks.by_node.remove(id);
             self.file_diags.remove(&RecordKind::Node.logical(id));
@@ -880,10 +887,22 @@ impl Store {
         &self.state.ops
     }
 
-    /// The reverse link index.
+    /// The reverse link index, built whole from the three kinds of record: O(n), for comparison.
+    /// The store keeps the references of the nodes in the campaign and those of the comments and
+    /// amendments in a [`State`] index of their own; [`Store::referrers`] reads both.
     #[must_use]
-    pub fn reverse(&self) -> &ReverseIndex {
-        &self.state.reverse
+    pub fn reverse(&self) -> ReverseIndex {
+        ReverseIndex::build(
+            &self.state.campaign,
+            &self.state.comments.values().cloned().collect::<Vec<_>>(),
+            &self.state.amendments.values().cloned().collect::<Vec<_>>(),
+        )
+    }
+
+    /// Every record that points at `target`, ordered by `(from, at)`: the nodes, then the comments,
+    /// then the amendments.
+    pub fn referrers(&self, target: &NodeId) -> impl Iterator<Item = &Referrer> {
+        self.state.referrers(target)
     }
 
     /// The comments read, by id.

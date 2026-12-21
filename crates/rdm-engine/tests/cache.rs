@@ -68,6 +68,12 @@ fn assert_same_as_cold(row: &str, warm: &Store, root: &Path) {
     assert_eq!(warm.comments(), cold.comments(), "{row}: comments");
     assert_eq!(warm.amendments(), cold.amendments(), "{row}: amendments");
     assert_eq!(warm.reverse(), cold.reverse(), "{row}: reverse index");
+    // The warm store answers from the campaign's references and its own for the comments and
+    // the amendments: a node's links counted in both would show here as a referrer twice.
+    for (target, want) in cold.reverse().entries() {
+        let got: Vec<_> = warm.referrers(target).collect();
+        assert_eq!(got, want.iter().collect::<Vec<_>>(), "{row}: referrers");
+    }
     assert_eq!(warm.ops(), cold.ops(), "{row}: op index");
     assert_eq!(warm.tree_rev(), cold.tree_rev(), "{row}: tree_rev");
     for node in cold.campaign().nodes() {
@@ -688,12 +694,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     read_same("a node created with a link", &mut cache, &root);
     in_place("a node created with a link", &mut cache, &mut seen, 0);
     assert!(
-        !cache
-            .read()
-            .unwrap()
-            .reverse()
-            .referrers(&nid(4))
-            .is_empty(),
+        cache.read().unwrap().referrers(&nid(4)).next().is_some(),
         "the reverse index holds the new link"
     );
 
@@ -713,12 +714,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     read_same("a node deleted", &mut cache, &root);
     in_place("a node deleted", &mut cache, &mut seen, 0);
     assert!(
-        cache
-            .read()
-            .unwrap()
-            .reverse()
-            .referrers(&nid(4))
-            .is_empty(),
+        cache.read().unwrap().referrers(&nid(4)).next().is_none(),
         "the link of the deleted node is gone from the reverse index"
     );
 

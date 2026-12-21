@@ -33,7 +33,7 @@ use crate::rev::{self, Revisions};
 use crate::store::{Changes, Marks, NodeAfter, OpIndex, Options, State, Store, io_error};
 use crate::watch::{Delivered, Watch};
 use crate::write::Recovered;
-use rdm_schema::links::ReverseIndex;
+use rdm_schema::links::{Record, ReverseIndex};
 
 /// A file whose modification time is not older than this when it was read is read again on every
 /// validation until a read finds it old enough (git's racily-clean rule). It covers FAT (2 s) and
@@ -859,10 +859,13 @@ impl Entries {
         };
         let reverse = {
             crate::span!(crate::span::COMPUTE, "entries.build.reverse");
-            ReverseIndex::build(
-                &campaign,
-                &comments.values().cloned().collect::<Vec<_>>(),
-                &amendments.values().cloned().collect::<Vec<_>>(),
+            // The references of the nodes are the campaign's own (`Campaign::refs`): this index
+            // holds those of the comments and the amendments.
+            ReverseIndex::from_records(
+                comments
+                    .values()
+                    .map(Record::Comment)
+                    .chain(amendments.values().map(Record::Amendment)),
             )
         };
         let ops = {

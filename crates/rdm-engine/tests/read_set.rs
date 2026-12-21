@@ -93,6 +93,12 @@ fn locked_builds(c: &mut CachedCampaign) -> u64 {
     c.read().unwrap().journal_counts().locked_builds
 }
 
+/// Without the trace there is nothing to read: the guard is the lock-trace run's.
+#[cfg(not(feature = "lock-trace"))]
+fn locked_builds(_: &mut CachedCampaign) -> u64 {
+    0
+}
+
 fn journal_file(root: &Path) -> std::path::PathBuf {
     root.join(".rdm").join("journal")
 }

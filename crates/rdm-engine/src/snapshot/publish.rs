@@ -402,7 +402,7 @@ fn create_node(
         node: encode(&node),
         ..Bundle::default()
     };
-    for referrer in store.reverse().referrers(id) {
+    for referrer in store.referrers(id) {
         match &referrer.from {
             RecordRef::Comment(c) => {
                 if let Some(c) = store.comments().get(c).filter(|c| c.node_id == *id) {

@@ -195,6 +195,13 @@ pub struct Opened {
 }
 
 impl Campaign {
+    /// Who points at each node, from node records: the index the campaign keeps for its own
+    /// diagnostics, so a holder of comments and amendments needs only theirs beside it.
+    #[must_use]
+    pub fn refs(&self) -> &ReverseIndex {
+        &self.refs
+    }
+
     /// The only constructor. `expected_slug` is the campaign's name as its caller knows it: the
     /// root is the parentless node that carries it. The relations are built in bulk
     /// (`Campaign::bulk`: sorted runs, one walk for the cycles, each owner's diagnostics once);
