@@ -203,6 +203,28 @@ fn a_write_sees_an_edit_in_place_made_just_before_the_call() {
 }
 
 #[test]
+fn a_write_presenting_the_tree_revision_is_refused_after_an_outside_edit_just_before_the_call() {
+    // Bug caught (E5): a write that presents `expected_tree_rev` and takes its drain without the
+    // barrier. The node check under the lock is gone, so the drain is all that tells the write the
+    // campaign moved: another hand rewrote a node the write does not read, in place, the same size,
+    // right before the call, and the write must still be refused as stale. Seen red with the barrier
+    // removed from `Watch::poll_delivered` (macOS).
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    let expected = a.read().unwrap().tree_rev();
+    rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+    let batch = rdm_schema::ops::BatchOp {
+        expected_tree_rev: Some(expected),
+        ops: vec![rdm_schema::ops::Op::Comment(comment(3))],
+        dry_run: false,
+    };
+    match a.batch(req(None, None, batch)) {
+        Err(StoreError::Stale { .. }) => {}
+        other => panic!("want Stale, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_write_sees_a_sibling_another_process_renamed_in_place_as_a_name_collision() {
     // Bug caught: a create that places a node among siblings it never drains the watcher for. A
     // separate process renames a sibling in place (the same size: no directory stat moves, no
