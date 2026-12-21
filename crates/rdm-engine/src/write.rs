@@ -336,22 +336,25 @@ impl Store {
             &layout::snapshot_path(&self.root),
             crate::clock::unix_ms(SystemTime::now()),
             false,
+            true,
         )
     }
 
     /// Revalidates the store against the files and publishes all of it to `path`. The caller holds
     /// the writer lock when `path` is the live snapshot; a rebuild writes a side file with none.
     /// `at_ms` is when the store began to be brought up to the files, which the snapshot records
-    /// as its sweep.
+    /// as its sweep. `locked` is whether the caller holds the writer lock (a build of the views is
+    /// then counted).
     pub(crate) fn publish_snapshot_to(
         &mut self,
         path: &std::path::Path,
         at_ms: u64,
         caught_up: bool,
+        locked: bool,
     ) -> Result<(), StoreError> {
         // A store that the journal brought up to date needs no node check (O(n) stats).
         if !caught_up {
-            self.refresh_for_write()?;
+            self.refresh_for_write(locked)?;
         }
         crate::snapshot::publish_full(self, at_ms, path)
     }
@@ -1639,7 +1642,7 @@ impl Store {
         if !report.redone.is_empty() {
             self.entries.changed_unreported();
         }
-        self.refresh()?;
+        self.refresh_locked()?;
         self.last_recovered = Some(report.clone());
         Ok(report)
     }

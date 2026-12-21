@@ -456,6 +456,38 @@ fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
     );
 }
 
+#[cfg(feature = "lock-trace")]
+#[test]
+fn a_recovery_that_redoes_a_write_applies_it_and_builds_nothing_under_the_lock() {
+    // Bug caught: a recovery that builds the views (O(n)) while it holds the writer lock. It reads
+    // the files it redid by the node check and applies them; the count of builds under the lock
+    // is the one that every locked path goes through (`settle_views_locked`). Seen red with the
+    // recovery's refresh always building: the count is 1.
+    use rdm_engine::intent::{self, Intent, IntentEffect};
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair(&disk);
+    let planted = leaf_n(71, "planted", 2, "W");
+    intent::begin(
+        &RealFs,
+        &disk.root,
+        "01M88Y1HSKTXC19PQH7AQK75A4",
+        &Intent::new(vec![IntentEffect::Create {
+            path: node_file(planted.id()),
+            bytes: encode(&planted),
+        }]),
+        Durability::default(),
+    )
+    .unwrap();
+    let before = locked_builds(&mut a);
+    a.recover().unwrap();
+    assert!(disk.root.join(node_file(planted.id())).exists(), "redone");
+    assert_eq!(
+        locked_builds(&mut a),
+        before,
+        "the recovery built the views under the lock"
+    );
+}
+
 #[test]
 fn a_refused_batch_leaves_no_file_behind() {
     // Bug caught: a batch whose second create finds a file another hand made after the lock was

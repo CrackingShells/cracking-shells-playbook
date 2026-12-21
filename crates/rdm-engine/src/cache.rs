@@ -1245,7 +1245,8 @@ impl CachedCampaign {
         at_ms: u64,
         caught_up: bool,
     ) -> Result<(), StoreError> {
-        self.store.publish_snapshot_to(path, at_ms, caught_up)
+        self.store
+            .publish_snapshot_to(path, at_ms, caught_up, false)
     }
 
     /// Brings the store up to the files by what the journal and the watcher name, in O(changes):

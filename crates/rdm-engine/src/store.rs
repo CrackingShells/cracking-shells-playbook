@@ -777,19 +777,38 @@ impl Store {
         self.rebuild_if_stale()
     }
 
+    /// [`Store::refresh`] with the writer lock held: a build of the views is counted
+    /// ([`Store::settle_views_locked`]).
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_locked(&mut self) -> Result<(), StoreError> {
+        self.entries
+            .revalidate_notified(&*self.options.fs, &self.root)?;
+        self.settle_views_locked()
+    }
+
     /// The revalidation of the full snapshot publish: the node check on macOS, where FSEvents
     /// delivers late, and [`Store::refresh`] elsewhere. A write does not run it: it drains its
     /// watcher after the barrier (`Store::validate_reads`).
     ///
     /// # Errors
     /// As [`Store::refresh`].
-    pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn refresh_for_write(&mut self, locked: bool) -> Result<(), StoreError> {
         if cfg!(target_os = "macos") {
             self.entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
-            return self.rebuild_if_stale();
+            return if locked {
+                self.settle_views_locked()
+            } else {
+                self.rebuild_if_stale()
+            };
         }
-        self.refresh()
+        if locked {
+            self.refresh_locked()
+        } else {
+            self.refresh()
+        }
     }
 
     /// [`Store::refresh`] with every file verified (`read_verified`).
@@ -825,7 +844,8 @@ impl Store {
 
     /// Under the writer lock: the views are applied, and built only for a change nobody named (a
     /// watcher that overflowed, a gap) that both catch-ups off the lock left. The build finishes
-    /// the write rather than refusing it, and is counted.
+    /// the write rather than refusing it, and is counted. Every build of the views while the lock
+    /// is held goes through here: a write's settle, the recovery, the full snapshot publish.
     pub(crate) fn settle_views_locked(&mut self) -> Result<(), StoreError> {
         if !self.apply_pending()? {
             self.counts.event(crate::lock::observe::Event::LockedBuild);
