@@ -469,7 +469,7 @@ fn a_reader_that_rebuilds_again_catches_up_through_the_journal_and_opens_the_cam
 /// its rebuilds were served. `RDM_SCALE_CAMPAIGN` is a run copy of a master of the benchmark (slug
 /// `camp`); four handles, each in a thread of its own, create four leaves under the root, a second
 /// apart; the reader calls `node` as a reader of the concurrency cell does. One line is printed:
-/// `scale longest_call_s=.. calls=.. opens=.. journal=.. node_checks=.. full_publishes=..
+/// `scale longest_call_s=.. calls=.. slow_calls=.. (over half a second) slow_total_s=.. opens=.. journal=.. node_checks=.. full_publishes=..
 /// locked_builds=..` (the last only under `lock-trace`, else `na`).
 #[test]
 #[ignore = "a measurement: RDM_SCALE_CAMPAIGN=<a run copy of a master>"]
@@ -493,6 +493,7 @@ fn the_rebuilding_readers_longest_call_at_scale() {
     let root = ids[0].clone();
     let done = Arc::new(AtomicBool::new(false));
     let (mut longest, mut calls) = (Duration::ZERO, 0_u64);
+    let (mut slow, mut slow_total) = (0_u64, Duration::ZERO);
     let locked = std::thread::scope(|scope| {
         let writers: Vec<_> = (0..4_u32)
             .map(|w| {
@@ -520,13 +521,25 @@ fn the_rebuilding_readers_longest_call_at_scale() {
         });
         let mut i = 0;
         let mut settled = 0;
+        let mut delivered = false;
         while settled < 3 {
             let began = Instant::now();
             let got = reader.node(&ids[i % ids.len()]).unwrap();
-            longest = longest.max(began.elapsed());
+            let took = began.elapsed();
+            longest = longest.max(took);
+            if took > Duration::from_millis(500) {
+                slow += 1;
+                slow_total += took;
+            }
             calls += 1;
             i += 1;
             if done.load(Ordering::SeqCst) {
+                if !delivered {
+                    // The events of the last create are delivered now, not at some later call.
+                    reader_after_delivery(&mut reader);
+                    delivered = true;
+                    continue;
+                }
                 settled += u32::from(!got.stale);
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -546,8 +559,9 @@ fn the_rebuilding_readers_longest_call_at_scale() {
         })
         .collect();
     println!(
-        "scale longest_call_s={:.3} calls={calls} opens={} journal={} node_checks={} full_publishes={} locked_builds={}",
+        "scale longest_call_s={:.3} calls={calls} slow_calls={slow} slow_total_s={:.3} opens={} journal={} node_checks={} full_publishes={} locked_builds={}",
         longest.as_secs_f64(),
+        slow_total.as_secs_f64(),
         rebuilt.opens,
         rebuilt.journal,
         rebuilt.node_checks,
