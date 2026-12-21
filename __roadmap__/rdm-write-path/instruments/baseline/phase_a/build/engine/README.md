@@ -10,13 +10,13 @@ A write costs O(t + k + d + r + c).
 - [ ] The depth-4 leaves are `done`
 
 ## Success Gates
-- ⬜ `engine_write.md` is `done`
+- ✅ `engine_write.md` is `done`
 - ⬜ `views/` is `done`
 
 ## Status
 ```mermaid
 graph TD
-    engine_write[Engine write]:::inprogress
+    engine_write[Engine write]:::done
     views[Derived views]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -28,7 +28,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `engine_write.md` | 📄 Leaf Task | 🔄 In Progress |
+| `engine_write.md` | 📄 Leaf Task | ✅ Done |
 | `views/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

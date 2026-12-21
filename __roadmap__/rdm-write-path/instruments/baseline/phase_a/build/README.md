@@ -10,7 +10,7 @@ The campaign, its revisions and the journal are maintained per change.
 - [ ] `findings_baseline.md` and `concurrency_probe.md` are `done`
 
 ## Success Gates
-- ⬜ The three leaves are `done`
+- ✅ The three leaves are `done`
 - ⬜ `engine/` is `done`
 
 ## Status
@@ -19,7 +19,7 @@ graph TD
     campaign_index[Campaign index]:::done
     revisions[Revisions]:::done
     change_journal[Change journal]:::done
-    engine[Engine write]:::planned
+    engine[Engine write]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -33,7 +33,7 @@ graph TD
 | `campaign_index.md` | 📄 Leaf Task | ✅ Done |
 | `revisions.md` | 📄 Leaf Task | ✅ Done |
 | `change_journal.md` | 📄 Leaf Task | ✅ Done |
-| `engine/` | 📁 Directory | ⬜ Planned |
+| `engine/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
