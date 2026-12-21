@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::campaign::*;
-use common::{child_role, spawn_child};
 use common::ops::create_op;
+use common::{child_role, spawn_child};
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
 use rdm_engine::fs::{Durability, FileStat, Fs, RealFs};
@@ -78,7 +78,11 @@ fn stale_replace_is_refused(label: &str, change: impl FnOnce(&Disk, &mut CachedC
         Err(StoreError::Stale { .. }) => {}
         other => panic!("{label}: want Stale, got {other:?}"),
     }
-    assert_ne!(goal_on_disk(&disk.root, 4), "mine", "{label}: nothing was written");
+    assert_ne!(
+        goal_on_disk(&disk.root, 4),
+        "mine",
+        "{label}: nothing was written"
+    );
 }
 
 fn journal_file(root: &Path) -> std::path::PathBuf {
@@ -108,7 +112,9 @@ fn a_write_sees_what_other_writers_changed() {
         b.replace(req(Some("n"), None, op)).unwrap();
         let journal = Journal::open(&d.root);
         let dirs = journal.position().unwrap().dir_stats;
-        let names: Vec<String> = (0..1_000).map(|i| format!("nodes/{}", file(100 + i))).collect();
+        let names: Vec<String> = (0..1_000)
+            .map(|i| format!("nodes/{}", file(100 + i)))
+            .collect();
         let files: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
         for _ in 0..9 {
             journal.append(&files, dirs).unwrap();
@@ -131,9 +137,19 @@ fn a_write_sees_a_sibling_made_outside_it_as_a_name_collision() {
     let (mut a, _b) = pair(&disk);
     let sibling = leaf_n(70, "twin", 2, "W");
     std::fs::write(disk.root.join(node_file(sibling.id())), encode(&sibling)).unwrap();
-    let made = a.create(req(Some("n"), None, create_op(leaf_n(71, "twin", 2, "X"), None)));
+    let made = a.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(71, "twin", 2, "X"), None),
+    ));
     assert!(
-        matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        matches!(
+            &made,
+            Err(StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            })
+        ),
         "the name is taken: {made:?}"
     );
     assert!(
@@ -206,12 +222,25 @@ fn a_write_sees_a_sibling_another_process_renamed_in_place_as_a_name_collision()
         &[],
     );
     child.wait_ok();
-    let made = a.create(req(Some("n"), None, create_op(leaf_n(71, "gamma", 2, "X"), None)));
+    let made = a.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(71, "gamma", 2, "X"), None),
+    ));
     assert!(
-        matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        matches!(
+            &made,
+            Err(StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            })
+        ),
         "the name is taken: {made:?}"
     );
-    assert!(!disk.root.join(node_file(&nid(71))).exists(), "nothing was written");
+    assert!(
+        !disk.root.join(node_file(&nid(71))).exists(),
+        "nothing was written"
+    );
 }
 
 #[cfg(all(target_os = "macos", feature = "lock-trace"))]
@@ -364,7 +393,10 @@ fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
     let before = a.read().unwrap().journal_counts();
     a.comment(req(None, None, comment(3))).unwrap();
     let t = a.read().unwrap().journal_counts();
-    assert_eq!(t, before, "a catch-up was taken for a change the journal could have named");
+    assert_eq!(
+        t, before,
+        "a catch-up was taken for a change the journal could have named"
+    );
 }
 
 #[test]
@@ -397,8 +429,10 @@ fn a_refused_batch_leaves_no_file_behind() {
         assert!(
             matches!(
                 refused,
-                StoreError::Invalid { rule: Rule::DuplicateId, .. }
-                    | StoreError::InBatch { .. }
+                StoreError::Invalid {
+                    rule: Rule::DuplicateId,
+                    ..
+                } | StoreError::InBatch { .. }
             ),
             "{label}: {refused:?}"
         );
@@ -413,13 +447,19 @@ fn a_refused_batch_leaves_no_file_behind() {
         let left: Vec<_> = std::fs::read_dir(disk.root.join(".rdm").join("intent"))
             .map(|d| d.flatten().map(|e| e.file_name()).collect())
             .unwrap_or_default();
-        assert!(left.is_empty(), "{label}: an intent record is left: {left:?}");
+        assert!(
+            left.is_empty(),
+            "{label}: an intent record is left: {left:?}"
+        );
         // The external file is not a campaign node; the next write, by any handle, is not blocked.
         std::fs::remove_file(disk.root.join(file(collides))).unwrap();
         let mut next = handle(&disk.root, 5);
         next.comment(req(None, None, comment(3))).unwrap();
         assert!(
-            !disk.root.join(file(if collides == 20 { 21 } else { 20 })).exists(),
+            !disk
+                .root
+                .join(file(if collides == 20 { 21 } else { 20 }))
+                .exists(),
             "{label}: nothing resurrected"
         );
     }
@@ -445,7 +485,13 @@ fn a_file_made_half_a_millisecond_after_a_write_is_not_taken_for_part_of_it() {
             create_op(leaf_n(200 + round, &format!("out{round}"), 2, "X"), None),
         ));
         assert!(
-            matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+            matches!(
+                &made,
+                Err(StoreError::Invalid {
+                    rule: Rule::NameCollision,
+                    ..
+                })
+            ),
             "round {round}: the outside file was not seen: {made:?}"
         );
     }
@@ -455,7 +501,9 @@ fn a_file_made_half_a_millisecond_after_a_write_is_not_taken_for_part_of_it() {
 fn wrap_ring(root: &Path) {
     let journal = Journal::open(root);
     let dirs = journal.position().unwrap().dir_stats;
-    let names: Vec<String> = (0..1_000).map(|i| format!("nodes/{}", file(1_000 + i))).collect();
+    let names: Vec<String> = (0..1_000)
+        .map(|i| format!("nodes/{}", file(1_000 + i)))
+        .collect();
     let files: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
     for _ in 0..9 {
         journal.append(&files, dirs).unwrap();
@@ -476,7 +524,11 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
     }
     age(&disk.root);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (flag, root, watched) = (Arc::clone(&armed), disk.root.clone(), disk.root.join(file(4)));
+    let (flag, root, watched) = (
+        Arc::clone(&armed),
+        disk.root.clone(),
+        disk.root.join(file(4)),
+    );
     let fs = Arc::new(Spy {
         refuse: Box::new(|| false),
         seen: Box::new(move |p| {
@@ -491,14 +543,21 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
     a.read().unwrap();
     a.comment(req(None, None, comment(3))).unwrap();
     a.deafen_watch();
-    let comments = || std::fs::read_dir(disk.root.join("_comments")).unwrap().count();
+    let comments = || {
+        std::fs::read_dir(disk.root.join("_comments"))
+            .unwrap()
+            .count()
+    };
     let before = comments();
     wrap_ring(&disk.root);
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "lock-trace")]
     let counted = a.read().unwrap().journal_counts();
     let refused = a.comment(req(None, None, comment(3)));
-    assert!(matches!(refused, Err(StoreError::Locked { .. })), "{refused:?}");
+    assert!(
+        matches!(refused, Err(StoreError::Locked { .. })),
+        "{refused:?}"
+    );
     assert_eq!(comments(), before, "a refused write wrote nothing");
     #[cfg(feature = "lock-trace")]
     {
@@ -528,9 +587,15 @@ fn a_retry_after_another_handle_made_the_write_replays_it_from_the_journal_alone
     let first = b.comment(req(None, Some("op-x"), comment(3))).unwrap();
     assert!(!first.replayed);
     let again = a.comment(req(None, Some("op-x"), comment(3))).unwrap();
-    assert!(again.replayed, "a second comment was written for the same op_id");
-    let comments = std::fs::read_dir(disk.root.join("_comments")).unwrap().count();
-    let mut cold = CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+    assert!(
+        again.replayed,
+        "a second comment was written for the same op_id"
+    );
+    let comments = std::fs::read_dir(disk.root.join("_comments"))
+        .unwrap()
+        .count();
+    let mut cold =
+        CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
     assert_eq!(cold.read().unwrap().comments().len(), comments);
 }
 
@@ -624,17 +689,34 @@ fn a_write_that_could_not_be_journalled_is_caught_up_by_the_others_after_the_nex
     let rdm = disk.root.join(".rdm");
     let set = |dir: u32, file: u32| {
         std::fs::set_permissions(&rdm, std::fs::Permissions::from_mode(dir)).unwrap();
-        std::fs::set_permissions(journal_file(&disk.root), std::fs::Permissions::from_mode(file))
-            .unwrap();
+        std::fs::set_permissions(
+            journal_file(&disk.root),
+            std::fs::Permissions::from_mode(file),
+        )
+        .unwrap();
     };
     set(0o555, 0o444);
-    let made = writer.create(req(Some("n"), None, create_op(leaf_n(80, "twin", 2, "W"), None)));
+    let made = writer.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(80, "twin", 2, "W"), None),
+    ));
     set(0o755, 0o644);
     made.expect("a journal that cannot be appended never fails the write");
     writer.comment(req(None, None, comment(3))).unwrap();
-    let twice = deaf.create(req(Some("n"), None, create_op(leaf_n(81, "twin", 2, "X"), None)));
+    let twice = deaf.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(81, "twin", 2, "X"), None),
+    ));
     assert!(
-        matches!(&twice, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        matches!(
+            &twice,
+            Err(StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            })
+        ),
         "the name is taken by the write the journal missed: {twice:?}"
     );
 }
@@ -643,7 +725,11 @@ fn a_write_that_could_not_be_journalled_is_caught_up_by_the_others_after_the_nex
 /// node 5 was edited in place, with the same size and mtime, after the handle read it. A comment
 /// on node 4 does not read node 5, so only a node check, which a watcher loss or a git operation
 /// asks for (`Entries::poll_gap`), brings it into the revision the write returns.
-fn unread_edit_is_seen_by(label: &str, expect_seen: bool, trigger: impl FnOnce(&Disk, &mut CachedCampaign)) {
+fn unread_edit_is_seen_by(
+    label: &str,
+    expect_seen: bool,
+    trigger: impl FnOnce(&Disk, &mut CachedCampaign),
+) {
     let disk = Disk::with(&base());
     git(&disk.root, &["init", "-b", "main"]);
     git(&disk.root, &["commit", "--allow-empty", "-m", "base"]);
@@ -652,9 +738,13 @@ fn unread_edit_is_seen_by(label: &str, expect_seen: bool, trigger: impl FnOnce(&
     std::thread::sleep(SETTLED);
     trigger(&disk, &mut a);
     let made = a.comment(req(None, None, comment(4))).unwrap();
-    let mut cold = CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
+    let mut cold =
+        CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
     let seen = made.tree_rev == cold.read().unwrap().tree_rev();
-    assert_eq!(seen, expect_seen, "{label}: the revision the write returned");
+    assert_eq!(
+        seen, expect_seen,
+        "{label}: the revision the write returned"
+    );
 }
 
 #[test]
@@ -664,7 +754,9 @@ fn a_watcher_loss_or_a_git_move_sends_the_write_through_the_node_check() {
     // test can see: with neither, the write does not look at a node it does not read.
     unread_edit_is_seen_by("neither", false, |_, _| {});
     unread_edit_is_seen_by("a watcher loss", true, |_, a| a.lose_watch());
-    unread_edit_is_seen_by("a git move", true, |d, _| git(&d.root, &["switch", "-c", "other"]));
+    unread_edit_is_seen_by("a git move", true, |d, _| {
+        git(&d.root, &["switch", "-c", "other"])
+    });
 }
 
 thread_local! {
@@ -683,17 +775,18 @@ fn a_change_that_lands_between_the_catch_up_and_the_retake_is_seen_by_the_write(
     }
     age(&disk.root);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (flag, root, last) = (Arc::clone(&armed), disk.root.clone(), disk.root.join("_amendments"));
+    let (flag, root, last) = (
+        Arc::clone(&armed),
+        disk.root.clone(),
+        disk.root.join("_amendments"),
+    );
     let mut options = seeded_options(1, None);
     options.fs = Arc::new(Spy {
         refuse: Box::new(|| false),
         seen: Box::new(move |p| {
             // The node check of the catch-up lists the amendments last: another handle writes now,
             // too late for the check and early for the retake.
-            if p == last
-                && !HELD.get()
-                && flag.swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
+            if p == last && !HELD.get() && flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 let mut other = handle(&root, 7);
                 other.comment(req(None, Some("op-y"), comment(3))).unwrap();
             }
@@ -710,11 +803,15 @@ fn a_change_that_lands_between_the_catch_up_and_the_retake_is_seen_by_the_write(
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let again = a.comment(req(None, Some("op-y"), comment(3))).unwrap();
     rdm_engine::lock::hold_probe(None);
-    assert!(again.replayed, "a second comment was written for the same op_id");
+    assert!(
+        again.replayed,
+        "a second comment was written for the same op_id"
+    );
 }
 
 #[test]
-fn an_outside_create_the_journal_never_recorded_is_found_by_the_other_handles_after_the_next_write() {
+fn an_outside_create_the_journal_never_recorded_is_found_by_the_other_handles_after_the_next_write()
+{
     // Bug caught: the writer that caught up with an outside create appends a header whose stats
     // include it, and keeps the old journal: a deaf handle sees stats that agree with the header
     // and no record of the file. The writer must drop the journal (`forget_journal`).
@@ -724,15 +821,26 @@ fn an_outside_create_the_journal_never_recorded_is_found_by_the_other_handles_af
     let outside = leaf_n(70, "twin", 2, "W");
     std::fs::write(disk.root.join(node_file(outside.id())), encode(&outside)).unwrap();
     writer.comment(req(None, None, comment(3))).unwrap();
-    let twice = deaf.create(req(Some("n"), None, create_op(leaf_n(71, "twin", 2, "X"), None)));
+    let twice = deaf.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(71, "twin", 2, "X"), None),
+    ));
     assert!(
-        matches!(&twice, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        matches!(
+            &twice,
+            Err(StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            })
+        ),
         "the outside file is there: {twice:?}"
     );
 }
 
 #[test]
-fn a_refused_batch_leaves_the_journal_saying_what_the_directories_hold_and_the_outside_file_found() {
+fn a_refused_batch_leaves_the_journal_saying_what_the_directories_hold_and_the_outside_file_found()
+{
     // Bug caught (1): a take-back that does not append: the journal's header then keeps the stats
     // from before the refused write, and every other handle takes a catch-up for nothing.
     // Bug caught (2): a take-back that stamps the directories as they are, with the outside file
@@ -744,7 +852,11 @@ fn a_refused_batch_leaves_the_journal_saying_what_the_directories_hold_and_the_o
     }
     age(&disk.root);
     let outside = leaf_n(21, "twin", 2, "W");
-    let (fs, armed) = race_at_link(false, &disk.root.join(file(21)), encode(&outside).as_bytes());
+    let (fs, armed) = race_at_link(
+        false,
+        &disk.root.join(file(21)),
+        encode(&outside).as_bytes(),
+    );
     let mut writer = CachedCampaign::open(&disk.root, &name("demo"), options_with(fs)).unwrap();
     writer.read().unwrap();
     let mut deaf = handle(&disk.root, 2);
@@ -756,16 +868,35 @@ fn a_refused_batch_leaves_the_journal_saying_what_the_directories_hold_and_the_o
         rdm_schema::ops::Op::Create(create_op(leaf_n(20, "one", 2, "X"), None)),
         rdm_schema::ops::Op::Create(create_op(leaf_n(21, "two", 2, "Y"), None)),
     ];
-    let batch = rdm_schema::ops::BatchOp { expected_tree_rev: None, ops, dry_run: false };
+    let batch = rdm_schema::ops::BatchOp {
+        expected_tree_rev: None,
+        ops,
+        dry_run: false,
+    };
     writer.batch(req(Some("n"), None, batch)).unwrap_err();
     // (1) The header holds the stats of the directories as they are.
-    let header = Journal::open(&disk.root).position().expect("the refusal left a journal");
+    let header = Journal::open(&disk.root)
+        .position()
+        .expect("the refusal left a journal");
     let now = ["nodes", "_comments", "_amendments"].map(|d| RealFs.stat(&disk.root.join(d)).ok());
-    assert_eq!(header.dir_stats, now, "the journal does not say where the directories stand");
+    assert_eq!(
+        header.dir_stats, now,
+        "the journal does not say where the directories stand"
+    );
     // (2) The deaf handle finds the outside file.
-    let twice = deaf.create(req(Some("n"), None, create_op(leaf_n(30, "twin", 2, "X"), None)));
+    let twice = deaf.create(req(
+        Some("n"),
+        None,
+        create_op(leaf_n(30, "twin", 2, "X"), None),
+    ));
     assert!(
-        matches!(&twice, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
+        matches!(
+            &twice,
+            Err(StoreError::Invalid {
+                rule: Rule::NameCollision,
+                ..
+            })
+        ),
         "the outside file is there: {twice:?}"
     );
 }

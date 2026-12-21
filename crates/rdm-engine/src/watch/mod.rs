@@ -121,10 +121,10 @@ pub(crate) struct Reported {
     gaps: u8,
     /// The name of the marker file a waiter wrote and has not yet seen reported; `None` unless a
     /// wait is under way.
-#[cfg(any(target_os = "macos", feature = "delivery"))]
+    #[cfg(any(target_os = "macos", feature = "delivery"))]
     expected: Option<String>,
     /// The expected marker was reported, and the waiter has not taken that yet.
-#[cfg(any(target_os = "macos", feature = "delivery"))]
+    #[cfg(any(target_os = "macos", feature = "delivery"))]
     delivered: bool,
 }
 
@@ -423,7 +423,9 @@ mod tests {
     /// directory arm of `Reported::entry` raising `Gap::Directory` for any directory name.
     #[test]
     fn another_handles_marker_leaves_the_reported_set_unchanged() {
-        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         for sub in ["nodes", "_comments", "_amendments"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
@@ -440,6 +442,9 @@ mod tests {
         mine.await_delivery(dir.path()).unwrap();
         let polled = mine.poll(dir.path());
         assert!(!polled.lost, "another handle's marker raised a gap");
-        assert!(polled.names.is_empty(), "another handle's marker was reported as a record");
+        assert!(
+            polled.names.is_empty(),
+            "another handle's marker was reported as a record"
+        );
     }
 }

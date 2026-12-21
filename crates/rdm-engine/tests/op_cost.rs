@@ -1292,7 +1292,10 @@ fn a_placement_in_a_wide_directory_visits_no_sibling() {
             small.visits.state, large.visits.state,
             "a {what} into a wide directory visits its siblings"
         );
-        assert_eq!(small.fs, large.fs, "a {what} into a wide directory reads its siblings");
+        assert_eq!(
+            small.fs, large.fs,
+            "a {what} into a wide directory reads its siblings"
+        );
     }
 }
 

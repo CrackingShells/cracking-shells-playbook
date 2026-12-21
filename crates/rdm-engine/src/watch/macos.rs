@@ -209,8 +209,14 @@ mod tests {
             }
         });
         let began = std::time::Instant::now();
-        assert!(shared.wait_delivered(Duration::from_secs(5)), "the marker was not reported");
-        assert!(began.elapsed() < Duration::from_secs(2), "woken only by the timeout");
+        assert!(
+            shared.wait_delivered(Duration::from_secs(5)),
+            "the marker was not reported"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "woken only by the timeout"
+        );
         stream.join().unwrap();
         // Nothing is armed now: a wait for a marker that never comes ends at its timeout.
         assert!(!shared.wait_delivered(Duration::from_millis(20)));

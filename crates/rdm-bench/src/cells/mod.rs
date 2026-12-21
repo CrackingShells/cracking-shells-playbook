@@ -1374,7 +1374,11 @@ mod tests {
         assert_eq!(write_diff(set, set), "", "the signature exactly");
         for read in [2, 9] {
             let named = Calls { read, ..set };
-            assert_eq!(write_diff(set, named), "", "the files the watcher names are the write's");
+            assert_eq!(
+                write_diff(set, named),
+                "",
+                "the files the watcher names are the write's"
+            );
         }
         let sweep = Calls { stat: 21, ..set };
         assert_eq!(

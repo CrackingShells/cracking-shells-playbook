@@ -774,7 +774,8 @@ impl Store {
         }
         // The files the drain named are read again, and nothing else: O(changes), whatever the
         // width of the parent a node is placed in.
-        self.entries.reread_reported(&*self.options.fs, &self.root)?;
+        self.entries
+            .reread_reported(&*self.options.fs, &self.root)?;
         if !unvouched {
             return Ok(if self.entries.is_stale() {
                 Validated::Stale
