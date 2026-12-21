@@ -356,7 +356,7 @@ impl Watch {
     /// write has it.
     pub(crate) fn barrier(&mut self, root: &Path) -> Delivered {
         #[cfg(target_os = "macos")]
-        if self.deliver(root, true).is_err() {
+        if self.deliver(root).is_err() {
             self.reported.gap(Gap::Error);
         }
         #[cfg(not(target_os = "macos"))]
@@ -374,30 +374,25 @@ impl Watch {
     /// removal leaves nothing behind, other handles ignore it (`classify` takes only the marker it
     /// armed for), and nobody who lists the campaign sees it.
     ///
-    /// `for_write` is the barrier of a write, which makes `.rdm/` as it makes it for its lock. The
-    /// wait of a reader (a test or the bench, to start delivered) writes nothing that stays: a
-    /// `.rdm/` it had to make is removed again with the marker, so a campaign that is only read is
-    /// as it was.
+    /// Both the barrier of a write and the wait of a reader (a test or the bench, to start
+    /// delivered) make `.rdm/` through [`crate::layout::make_rdm_dir`], and neither removes it: a
+    /// reader that removed a `.rdm/` it made could remove it between a writer's `make_rdm_dir`
+    /// (which found it there) and the writer's lock `open`, which then failed with ENOENT, and a
+    /// bare `create_dir` would leave no publish-form marker, so the next write on macOS would
+    /// migrate every record file, O(n). What stays is what `make_rdm_dir` writes, no more: the
+    /// bench's manifest does not count a `.rdm/` that holds only it.
     ///
     /// # Errors
     /// The marker cannot be created, or it was not reported within ten seconds.
     #[cfg(target_os = "macos")]
-    fn deliver(&mut self, root: &Path, for_write: bool) -> Result<(), String> {
+    fn deliver(&mut self, root: &Path) -> Result<(), String> {
         let Some(backend) = self.backend.as_ref() else {
             return Ok(());
         };
         let name = marker_name();
         let marker = crate::layout::rdm_dir(root).join(&name);
         backend.expect(Some(&name));
-        let mut made_private = false;
-        let made = (|| {
-            if for_write {
-                crate::layout::make_rdm_dir(root)?;
-            } else {
-                made_private = std::fs::create_dir(crate::layout::rdm_dir(root)).is_ok();
-            }
-            std::fs::create_dir(&marker)
-        })();
+        let made = crate::layout::make_rdm_dir(root).and_then(|()| std::fs::create_dir(&marker));
         let result = match made {
             Err(e) => Err(format!("{}: {e}", marker.display())),
             Ok(()) => {
@@ -414,9 +409,6 @@ impl Watch {
         };
         backend.expect(None);
         let _ = std::fs::remove_dir(&marker);
-        if made_private {
-            let _ = std::fs::remove_dir(crate::layout::rdm_dir(root));
-        }
         result
     }
 
@@ -426,7 +418,7 @@ impl Watch {
     /// The marker cannot be created, or it was not reported within ten seconds.
     #[cfg(all(target_os = "macos", feature = "delivery"))]
     pub(crate) fn await_delivery(&mut self, root: &Path) -> Result<(), String> {
-        self.deliver(root, false)
+        self.deliver(root)
     }
 
     /// As the macOS one, polled: Linux and Windows have no thread to wake us, and only the tests
@@ -533,11 +525,14 @@ mod tests {
         );
     }
 
-    /// A wait for the delivery that only reads leaves the campaign as it was: no `.rdm/` stays, with or
-    /// without the marker in it (a bench cell is held to a working copy equal to its master). Seen red
-    /// with the wait made as a write's barrier is, which makes `.rdm/` and its publish-form marker.
+    /// A wait for the delivery that only reads, on macOS, makes `.rdm/` as a write does and leaves
+    /// it: holding the publish-form marker and nothing else (no barrier marker). A reader that
+    /// removed it again raced a writer's `make_rdm_dir` and lock `open` (ENOENT), and a bare
+    /// `create_dir` left no marker, so the next write migrated every record. Seen red with the
+    /// wait's `.rdm/` made by a bare `create_dir`. Linux and Windows wait on a marker in the root
+    /// and make no `.rdm/`: the campaign is as it was.
     #[test]
-    fn a_read_only_wait_for_delivery_leaves_no_private_directory_behind() {
+    fn a_read_only_wait_for_delivery_leaves_only_the_publish_form_marker() {
         let _turn = SERIAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -547,12 +542,26 @@ mod tests {
         }
         let mut watch = Watch::arm(dir.path());
         watch.await_delivery(dir.path()).unwrap();
-        let mut left: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["_amendments", "_comments", "nodes"]);
+        let names = |at: &Path| {
+            let mut v: Vec<_> = std::fs::read_dir(at)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                names(dir.path()),
+                [".rdm", "_amendments", "_comments", "nodes"]
+            );
+            assert_eq!(
+                names(&crate::layout::rdm_dir(dir.path())),
+                [crate::layout::PUBLISH_FORM_MARKER_FILE]
+            );
+        } else {
+            assert_eq!(names(dir.path()), ["_amendments", "_comments", "nodes"]);
+        }
     }
 
     /// A write's drain names a file edited in place just before the call, whichever OS: the barrier
