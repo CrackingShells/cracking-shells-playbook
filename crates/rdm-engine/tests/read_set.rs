@@ -85,6 +85,14 @@ fn stale_replace_is_refused(label: &str, change: impl FnOnce(&Disk, &mut CachedC
     );
 }
 
+/// How many times this handle's writes finished under the writer lock with `Entries::build`
+/// (`Event::LockedBuild`): the one build left under it, for a change nobody named. Every engine-only
+/// path of this file names its changes (the watcher, the journal or the node check), so it is 0.
+#[cfg(feature = "lock-trace")]
+fn locked_builds(c: &mut CachedCampaign) -> u64 {
+    c.read().unwrap().journal_counts().locked_builds
+}
+
 fn journal_file(root: &Path) -> std::path::PathBuf {
     root.join(".rdm").join("journal")
 }
@@ -594,6 +602,12 @@ fn a_ring_that_wraps_during_both_catch_ups_has_the_write_catch_up_under_the_lock
     armed.store(false, std::sync::atomic::Ordering::SeqCst);
     a.comment(req(None, None, comment(3))).unwrap();
     assert_eq!(comments(), before + 2, "one comment, not two");
+    #[cfg(feature = "lock-trace")]
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "the catch-up under the lock applied what it found, and built nothing"
+    );
 }
 
 #[test]
@@ -724,6 +738,11 @@ fn the_views_are_not_rebuilt_under_the_writer_lock_after_another_writers_write()
         a.comment(req(None, None, comment(3))).unwrap();
     });
     assert!(visits < 100, "the lock was held over {visits} visits");
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "a write built the views under the lock"
+    );
 }
 
 #[test]
@@ -781,6 +800,11 @@ fn journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_th
         "the lock was held over {} visits",
         held.get()
     );
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "a retake built the views under the lock"
+    );
 }
 
 #[test]
@@ -808,6 +832,11 @@ fn the_views_are_not_rebuilt_under_the_writer_lock_after_a_write_that_failed() {
     });
     assert!(failed, "the write was to fail");
     assert!(visits < 100, "the lock was held over {visits} visits");
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "the failure built the views under the lock"
+    );
 }
 
 #[cfg(unix)]
@@ -1298,6 +1327,12 @@ fn a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal
         "the first write ran a node check"
     );
     assert!(visits < 100, "the lock was held over {visits} visits");
+    #[cfg(feature = "lock-trace")]
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "the first write built the views under the lock"
+    );
     // The write's own result is the campaign as a cold reader finds it: B's node and A's comment.
     let mut cold =
         CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();

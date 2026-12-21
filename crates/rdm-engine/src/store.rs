@@ -626,16 +626,6 @@ pub struct Store {
     pub(crate) poisoned: bool,
 }
 
-static LOCKED_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many times a write built the views under the writer lock, in this process: only for a change
-/// nobody named (a watcher that overflowed, a journal gap) that both catch-ups off the lock left.
-/// Zero in a run that has no such change.
-#[must_use]
-pub fn locked_builds() -> u64 {
-    LOCKED_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// A point of the change journal the state of a store holds everything up to: the sequence number
 /// of the last write whose files were read (`None`: there was no journal), and the stats of the
 /// three record directories at that time, in the order node, comment, amendment.
@@ -831,9 +821,7 @@ impl Store {
     /// the write rather than refusing it, and is counted.
     pub(crate) fn settle_views_locked(&mut self) -> Result<(), StoreError> {
         if !self.apply_pending()? {
-            LOCKED_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            #[cfg(feature = "lock-trace")]
-            eprintln!("rdm-engine: locked build of the views (an unnamed change)");
+            self.counts.event(crate::lock::observe::Event::LockedBuild);
             self.build_views()?;
         }
         Ok(())
