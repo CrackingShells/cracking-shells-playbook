@@ -61,9 +61,12 @@
 //! journal cannot answer (a record ring that wrapped, a torn or poisoned journal, a lost watcher,
 //! a moved git stamp, an outside change the journal does not record) is a `Gap`: the write releases
 //! the lock, catches up off it (the node check, in `run.catch_up`) from a position and the stats
-//! recorded before the pass, retakes it and applies the tail since that position. If that is a
-//! gap again it repeats once, and a second repeat answers `Locked`. Each is counted, as
-//! `journal.fallbacks` and `journal.retries` in [`observe`].
+//! recorded before the pass, retakes it and applies the tail since that position: the files the
+//! journal names are reread and the views follow them in O(changes), so other writers' journaled
+//! writes are no gap. If that is a gap again it repeats once; the next catch-up is made under the
+//! lock (`journal.retries`), so a write that keeps being overtaken ends, and `Locked` is left to
+//! the lock-wait timeout. Each is counted, as `journal.fallbacks` and `journal.retries` in
+//! [`observe`].
 //!
 //! **R3, waiters are served in order.** Not this leaf's, and not yet true: the lock is a plain
 //! `take` with backoff, so a waiter can be overtaken, and a write that caught up retakes it the

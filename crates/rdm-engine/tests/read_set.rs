@@ -533,13 +533,14 @@ fn wrap_ring(root: &Path) {
 }
 
 #[test]
-fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_nothing() {
-    // Bug caught: a retry loop with no end, or one that applies a write twice. The journal wraps
-    // before the write (a gap), and again during each of the two catch-ups the write makes off
-    // the lock (the hook runs when the node check stats a node file, which only a catch-up does),
-    // so the position each pass recorded is gone when the lock is retaken: after the second
-    // repeat the write is refused with the retryable `Locked`, having written nothing, and the
-    // next write, with the ring quiet, makes one comment and no more.
+fn a_ring_that_wraps_during_both_catch_ups_has_the_write_catch_up_under_the_lock_and_write_once() {
+    // Bug caught: a retry loop with no end, one that refuses a write that only lost a race, or
+    // one that applies a write twice. The journal wraps before the write (a gap), and again
+    // during each of the two catch-ups the write makes off the lock (the hook runs when the node
+    // check stats a node file, which only a catch-up does), so the position each pass recorded
+    // is gone when the lock is retaken: the third catch-up is made under the lock (R1), the
+    // write is accepted and makes one comment, and the next write, with the ring quiet, makes
+    // one more and no more.
     let disk = Disk::with(&base());
     for dir in ["_comments", "_amendments", ".rdm/intent"] {
         std::fs::create_dir_all(disk.root.join(dir)).unwrap();
@@ -575,12 +576,9 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "lock-trace")]
     let counted = a.read().unwrap().journal_counts();
-    let refused = a.comment(req(None, None, comment(3)));
-    assert!(
-        matches!(refused, Err(StoreError::Locked { .. })),
-        "{refused:?}"
-    );
-    assert_eq!(comments(), before, "a refused write wrote nothing");
+    a.comment(req(None, None, comment(3)))
+        .expect("the third catch-up is made under the lock, not refused");
+    assert_eq!(comments(), before + 1, "one comment, not two");
     #[cfg(feature = "lock-trace")]
     {
         let t = a.read().unwrap().journal_counts();
@@ -589,13 +587,13 @@ fn a_ring_that_wraps_during_both_catch_ups_refuses_the_write_once_and_loses_noth
                 t.journal_fallbacks - counted.journal_fallbacks,
                 t.journal_retries - counted.journal_retries
             ),
-            (2, 1),
+            (3, 1),
             "{t:?}"
         );
     }
     armed.store(false, std::sync::atomic::Ordering::SeqCst);
     a.comment(req(None, None, comment(3))).unwrap();
-    assert_eq!(comments(), before + 1, "one comment, not two");
+    assert_eq!(comments(), before + 2, "one comment, not two");
 }
 
 #[test]

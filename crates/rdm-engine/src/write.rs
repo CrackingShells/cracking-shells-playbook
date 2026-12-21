@@ -95,8 +95,9 @@ enum Validated {
     Stale,
 }
 
-/// How many times a write catches up (`Store::catch_up`) before it is refused with `Locked`: it takes
-/// the lock once, and once more after each catch-up, so at most `MAX_CATCH_UPS + 1` takes.
+/// How many times a write catches up (`Store::catch_up`) with the lock released before it does the
+/// rest under the lock (`Store::catch_up_locked`): it takes the lock once, and once more after each
+/// catch-up, so at most `MAX_CATCH_UPS + 1` takes.
 pub const MAX_CATCH_UPS: u8 = 2;
 
 /// The state a write keeps between its passes at the lock (R2): the lock itself, which a pass
@@ -110,6 +111,8 @@ struct Passes {
     at: std::time::SystemTime,
     baseline: Option<Baseline>,
     made: u8,
+    /// The write did its catch-up under the lock (`Store::catch_up_locked`).
+    locked: bool,
     /// A change the journal did not record was met (`Validated::Gap { outside: true }`).
     outside: bool,
 }
@@ -532,6 +535,7 @@ impl Store {
             delivered: Some(delivered),
             baseline: None,
             made: 0,
+            locked: false,
             outside: false,
         };
         let began = loop {
@@ -830,8 +834,8 @@ impl Store {
     /// journal could not say what changed) and rebuilds the views the entries have left behind,
     /// then retakes the lock, where `validate_reads` applies what the journal recorded meanwhile.
     /// The retake is a plain `take` with backoff, not a queue (R3 comes with `fair_lock`). A pass
-    /// is repeated up to [`MAX_CATCH_UPS`] times; the next is refused with the retryable `Locked`,
-    /// counted.
+    /// is repeated up to [`MAX_CATCH_UPS`] times; the next is made under the lock
+    /// ([`Store::catch_up_locked`]), so that a write that is overtaken at every retake still ends.
     fn catch_up(
         &mut self,
         passes: &mut Passes,
@@ -839,8 +843,7 @@ impl Store {
         node_check: bool,
     ) -> Result<(), StoreError> {
         if passes.made == MAX_CATCH_UPS {
-            self.counts.event(crate::lock::observe::Event::JournalRetry);
-            return Err(StoreError::Locked { holder: None });
+            return self.catch_up_locked(passes, node_check);
         }
         passes.made += 1;
         passes.baseline = Some(Baseline {
@@ -860,6 +863,39 @@ impl Store {
         self.rebuild_if_stale()?;
         crate::lock::retaking();
         passes.lock = Some(self.take_writer(dry_run, passes.at)?);
+        Ok(())
+    }
+
+    /// R1: the catch-up a write makes when [`MAX_CATCH_UPS`] retakes each found more to apply,
+    /// done under the lock it holds, as the one pass that cannot be overtaken: optimistic retries
+    /// make no progress while others keep writing, and the lock is what ends them (hybrid lock
+    /// elision falls back to the lock the same way). What is left is the writes since the last
+    /// catch-up, which `validate_reads` applies in O(changes), and the whole campaign only for
+    /// what the journal cannot explain (a ring that wrapped, a watcher that lost events, an
+    /// outside edit): R1's price for an outside event. Counted as a journal retry. The write is
+    /// refused with `Locked` only when the lock itself cannot be had (`take_writer`).
+    fn catch_up_locked(&mut self, passes: &mut Passes, node_check: bool) -> Result<(), StoreError> {
+        if std::mem::replace(&mut passes.locked, true) {
+            // Under the lock nothing is left to see but the write's own: a view that is still not
+            // exact is a defect, and the write must not spin on it.
+            debug_assert!(false, "the catch-up under the lock left the state inexact");
+            return Err(StoreError::Locked { holder: None });
+        }
+        self.counts.event(crate::lock::observe::Event::JournalRetry);
+        if node_check {
+            self.counts
+                .event(crate::lock::observe::Event::JournalFallback);
+            crate::span!(crate::span::CALL, "run.catch_up");
+            self.entries
+                .revalidate_nodes(&*self.options.fs, &self.root)?;
+        }
+        self.rebuild_if_stale()?;
+        // No writer appends while the lock is held, so the position is the one the views now
+        // hold; an outside edit has the hold's length to land unseen in, as at the first pass.
+        passes.baseline = Some(Baseline {
+            seq: self.journal.position().map(|p| p.seq),
+            dirs: settled_dir_stats(&*self.options.fs, &self.root),
+        });
         Ok(())
     }
 

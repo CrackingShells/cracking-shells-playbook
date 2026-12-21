@@ -19,7 +19,7 @@ pub(crate) enum Event {
     /// A write found the change journal unable to say what changed and caught up with the lock
     /// released (R2).
     JournalFallback,
-    /// A write's catch-up met a second overrun and the write was refused with `Locked`.
+    /// A write used up its catch-ups off the lock and made the next under it.
     JournalRetry,
 }
 
