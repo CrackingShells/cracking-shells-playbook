@@ -549,13 +549,14 @@ impl Store {
             }
             self.ignore_scratch()?;
             let report = self.recover_locked()?;
-            if !report.redone.is_empty() {
+            let recovered = !report.redone.is_empty();
+            if recovered {
                 self.entries.changed_unreported();
             }
-            if passes.made == 0 || !report.redone.is_empty() {
+            if passes.made == 0 || recovered {
                 self.last_recovered = Some(report);
             }
-            match self.validate_reads(ops, passes.baseline.as_ref())? {
+            match self.validate_reads(ops, passes.baseline.as_ref(), recovered)? {
                 Validated::Valid => break began,
                 Validated::Gap { outside } => {
                     passes.outside |= outside;
@@ -733,13 +734,15 @@ impl Store {
     /// comes from the change journal since the position the state holds (`Journal::since`); an
     /// outside create or delete from the three directory stats against the journal's header; an
     /// outside edit of a file the write reads from the forced reread of the read set; a git
-    /// operation and a lost watcher from [`Entries::unvouched`]. When the journal cannot say (a
+    /// operation and a lost watcher from [`Entries::unvouched`]. `recovered` is whether this write
+    /// redid an interrupted one first. When the journal cannot say (a
     /// [`Gap`](Validated::Gap)) nothing is read here: the caller catches up with the lock released
     /// (R2). Returns the ids read.
     fn validate_reads(
         &mut self,
         ops: &[Op],
         pass: Option<&Baseline>,
+        recovered: bool,
     ) -> Result<Validated, StoreError> {
         crate::span!(crate::span::IO, "run.validate_reads");
         let journal_gap = Validated::Gap { outside: false };
@@ -762,8 +765,11 @@ impl Store {
             // (`unvouched` below sends a write it cannot vouch for to the node check), so the
             // journal has nothing to add but the stats the directories must stand at. Its first
             // `seq` is random (`journal::new_base`), so the records cannot be asked for by a
-            // position anyway. Only the first pass: a retake has no new drain to rely on.
-            (None, Some(head)) if pass.is_none() => (None, head.dir_stats),
+            // position anyway. Only the first pass: a retake has no new drain to rely on. Not when
+            // this write's recovery redid an interrupted one: its files were written by this
+            // handle after the drain, no watcher has named them, and the journal is the one that
+            // recovery made, so only the node check finds them.
+            (None, Some(head)) if pass.is_none() && !recovered => (None, head.dir_stats),
             _ => {
                 return Ok(journal_gap);
             }
