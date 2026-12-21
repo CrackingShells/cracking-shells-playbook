@@ -936,3 +936,46 @@ fn a_refused_batch_leaves_the_journal_saying_what_the_directories_hold_and_the_o
         "the outside file is there: {twice:?}"
     );
 }
+
+#[test]
+fn a_write_reads_the_stores_clock_as_often_with_a_catch_up_as_without_one() {
+    // Bug caught: the retake of the lock after a catch-up named the holder from a second reading
+    // of the store's clock. Whether a write catches up depends on what the OS reported, and the
+    // bench generator's clock counts its readings, so the same shard stamped its ULIDs a second
+    // apart from one run to the next ("the spine of s26 is not the spine of the first shard").
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments", ".rdm/intent"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    age(&disk.root);
+    let readings = Arc::new(AtomicU64::new(0));
+    let mut options = seeded_options(1, None);
+    let fixed = std::mem::replace(&mut options.clock, Box::new(|| unreachable!()));
+    let counter = Arc::clone(&readings);
+    options.clock = Box::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        fixed()
+    });
+    let mut h = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    h.read().unwrap();
+    h.comment(req(None, None, comment(3))).unwrap();
+    h.deafen_watch();
+    let count = |h: &mut CachedCampaign| {
+        let before = readings.load(Ordering::SeqCst);
+        h.comment(req(None, None, comment(3))).unwrap();
+        readings.load(Ordering::SeqCst) - before
+    };
+    let plain = count(&mut h);
+    #[cfg(feature = "lock-trace")]
+    let fallbacks = h.read().unwrap().journal_counts().journal_fallbacks;
+    h.lose_watch();
+    let caught_up = count(&mut h);
+    #[cfg(feature = "lock-trace")]
+    assert_eq!(
+        h.read().unwrap().journal_counts().journal_fallbacks,
+        fallbacks + 1,
+        "the loss was to send the write through the catch-up"
+    );
+    assert_eq!(caught_up, plain, "the catch-up read the clock again");
+}

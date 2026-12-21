@@ -95,9 +95,12 @@ enum Validated {
 }
 
 /// The state a write keeps between its passes at the lock (R2): the lock itself, which a pass
-/// that catches up releases, the baseline recorded before that pass, and the count of passes.
+/// that catches up releases, the instant its holder record names at every take, the baseline
+/// recorded before that pass, and the count of passes.
 struct Passes {
     lock: Option<Lock>,
+    /// The one reading of the store's clock a write makes for its lock ([`Store::lock_at`]).
+    at: std::time::SystemTime,
     baseline: Option<Baseline>,
     made: u8,
     /// A change the journal did not record was met (`Validated::Gap { outside: true }`).
@@ -195,18 +198,28 @@ impl Store {
 
     /// Takes the writer lock, naming the holder in the record it leaves.
     fn lock(&self) -> Result<Lock, StoreError> {
-        take(
-            &self.root,
-            Role::Writer,
-            self.options.lock_timeout,
-            self.now(),
-        )
+        self.lock_at(self.now())
     }
 
-    /// [`Store::lock`], then the migration to the current publish form if the working directory
-    /// has not got it. Every writer of a record, and a recovery, takes the lock through here.
+    /// [`Store::lock`], with the instant the holder record names given. A write that retakes the
+    /// lock after a catch-up names the instant it read once, so the number of readings of the
+    /// store's clock is the same for every write: what a catch-up does depends on what the OS
+    /// reported, and a clock that counts its readings (the generator's) would otherwise stamp the
+    /// same write differently from one run to the next.
+    fn lock_at(&self, at: std::time::SystemTime) -> Result<Lock, StoreError> {
+        take(&self.root, Role::Writer, self.options.lock_timeout, at)
+    }
+
+    /// [`Store::lock_migrated_at`], at the clock's reading now.
     fn lock_migrated(&mut self) -> Result<Lock, StoreError> {
-        let lock = self.lock()?;
+        let at = self.now();
+        self.lock_migrated_at(at)
+    }
+
+    /// [`Store::lock_at`], then the migration to the current publish form if the working directory
+    /// has not got it. Every writer of a record, and a recovery, takes the lock through here.
+    fn lock_migrated_at(&mut self, at: std::time::SystemTime) -> Result<Lock, StoreError> {
+        let lock = self.lock_at(at)?;
         // The republished files have the bytes the cache holds under another identity, so no read
         // is wrong while the watcher has not told of it, and the next write's node check sees it.
         self.migrate_publish_form()?;
@@ -504,8 +517,10 @@ impl Store {
             crate::span!(crate::span::IO, "run.barrier");
             self.entries.settle_for_write(&self.root);
         }
+        let at = self.now();
         let mut passes = Passes {
-            lock: Some(self.take_writer(dry_run)?),
+            lock: Some(self.take_writer(dry_run, at)?),
+            at,
             baseline: None,
             made: 0,
             outside: false,
@@ -678,11 +693,15 @@ impl Store {
 
     /// Takes the writer lock for a write: the plain lock for a dry run, which writes nothing, the
     /// migrating one for a write.
-    fn take_writer(&mut self, dry_run: bool) -> Result<Lock, StoreError> {
+    fn take_writer(
+        &mut self,
+        dry_run: bool,
+        at: std::time::SystemTime,
+    ) -> Result<Lock, StoreError> {
         if dry_run {
-            self.lock()
+            self.lock_at(at)
         } else {
-            self.lock_migrated()
+            self.lock_migrated_at(at)
         }
     }
 
@@ -814,7 +833,7 @@ impl Store {
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
         }
         self.rebuild_if_stale()?;
-        passes.lock = Some(self.take_writer(dry_run)?);
+        passes.lock = Some(self.take_writer(dry_run, passes.at)?);
         Ok(())
     }
 
