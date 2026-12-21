@@ -223,7 +223,7 @@ Every primitive runs these steps; the table below gives step 5 per primitive.
 2. Recover: if `.rdm/intent/` or `.rdm/tmp/` holds anything, run Intent and recovery first.
 3. Under the lock, in this order:
    1. **Replay.** If the request carries an `op_id` and the op index finds a record that carries it (Cache), write nothing and return the first outcome with `replayed: true`. The check and the write are one critical section, which is why the store, not M2, owns it. Guarded by `replayed_op_id_writes_nothing`.
-   2. Read the files the operation touches **from disk**, not from the cache: the nodes the request names, their parents, and a deleted subtree, read again until the set is closed; a sibling the plan rewrites (an order-key rebalance) is read before it is written, and the plan is recomputed if it differed. Check `expected_rev`, `expected_subtree_rev` and `expected_tree_rev` where given. On a mismatch release the lock and return `Stale { current }`; nothing has been written. This makes a stale write harmless whatever any cache or earlier read held. Guarded by `stale_replace_changes_nothing`.
+   2. Validate what the operation reads against the disk, not against the cache: the files the other writers changed (the journal) and the files the handle's own watcher names (a drain under the lock, after the barrier on macOS), read again, so the nodes the request names, their parents and siblings, and a deleted subtree are what the disk holds. A handle whose watcher is not armed reads the set itself from the disk, until it is closed. A gap in what the watcher says takes the catch-up off the lock. Check `expected_rev`, `expected_subtree_rev` and `expected_tree_rev` where given. On a mismatch release the lock and return `Stale { current }`; nothing has been written. This makes a stale write harmless whatever any cache or earlier read held. Guarded by `stale_replace_changes_nothing`.
    3. Check the structure: sibling `name` unique, no cycle, the parent exists and is a directory, and every id the request introduces is absent from the disk (`duplicate_id`).
    4. **Unvalidated nodes.** If the request builds on a node that is not reachable from the root, refuse it with `Invalid` unless it is a repair (relocate it into the validated tree, rename a colliding sibling, delete). Guarded by `open_names_invalid_campaigns`.
 4. Compute every after-image, mint the amendment's ULID (the only id the store mints), build the amendment.
@@ -436,9 +436,18 @@ closes it.
   `data/mac/probe/late.txt`). A read made inside the delay
   does not see the change. By Eliott's ruling (2026-12-10), **on macOS I10 for changes made outside the handle holds up to
   the FSEvents delivery window; `read_verified` is exact, and so are the writes through the handle**: a write updates its own
-  entries, and a recovery it ran makes its next read run the node check. On macOS a write makes the node check
-  instead of draining the watcher, so its replay by `op_id` and its `expected_tree_rev` see every change
-  another process made: writes are exact, at the node check's cost. Reads keep the watcher's path.
+  entries, and a recovery it ran makes its next read run the node check. On macOS a write first runs a
+  barrier on its handle's watcher, **before it takes the writer lock**: it makes an empty dot-directory in the
+  campaign root and sleeps (on a condition variable the stream's thread wakes) until the stream reports it. The
+  stream delivers in order, so the drain the write takes under the lock, on that same watcher, names every change
+  made before the call began; a change made after the marker is concurrent with the call. It costs the write 11 to
+  13 ms of latency (p50; 12 to 18 ms at p99) and no hold, whatever the size of the campaign
+  (`__reports__/rdm_write_path/05-findings_macos_delivery_barrier_v0.md`). A marker that cannot be made, or is
+  not reported in ten seconds, is a gap, and takes the catch-up. So the replay by `op_id` and the
+  `expected_tree_rev` of a write see every change another process made, and a write that presents
+  `expected_tree_rev` runs no node check under the lock (Eliott, 2026-12-21, amending E5). Other handles ignore
+  the marker, which `Reported::entry` does not take for a record directory. Reads keep the watcher's path, with
+  no barrier.
 - *macOS reports no unlink of a name made by hard link* (`__reports__/rdm_write_path/leaves/watch_removals/`, probed with
   `kFSEventStreamCreateFlagFileEvents` on APFS: the unlink of such a name gives no event on any path, and none of the
   flags of its creation can tell the unlink later; the unlink of a name made by rename, or by a replace, is a `Removed`).

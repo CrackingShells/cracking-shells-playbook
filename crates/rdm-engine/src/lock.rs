@@ -47,15 +47,17 @@
 //! **R1, the hold costs the write.** Under `.rdm/lock` a write does work in proportion to its own
 //! effects plus the changes other writers made since this process last looked, never in the size
 //! of the campaign. It validates its read set (R2), plans, applies, appends to the journal and
-//! publishes. The node check of the whole campaign is not among them; only a batch that presents
-//! an `expected_tree_rev` keeps it, because that revision is exact only against every file (such
-//! writes are a class of their own).
+//! publishes. The node check of the whole campaign is not among them, not even for a batch that
+//! presents an `expected_tree_rev`: that write takes the same path as any other.
 //!
 //! **R2, catch up off the lock, apply the tail under it.** The read set is the files the write
 //! touches, the children and ancestors of where it places a node, the roots and the targets of
 //! the references it adds. It is validated against the journal (`.rdm/journal`): the handle's held
 //! position and the three directories' stats against the journal's header, the records since that
-//! position reread, then the read set reread from the disk whatever the stats say. A position the
+//! position reread, then the files the handle's own watcher names reread (the drain, O(changes),
+//! whatever the width of the parent a node is placed in; on macOS a barrier on that same watcher
+//! ran before the lock was taken, so the drain has every edit made before the call). A watcher
+//! that cannot vouch (not armed) keeps the forced reread of the read set. A position the
 //! journal cannot answer (a record ring that wrapped, a torn or poisoned journal, a lost watcher,
 //! a moved git stamp, an outside change the journal does not record) is a `Gap`: the write releases
 //! the lock, catches up off it (the node check, in `run.catch_up`) from a position and the stats
