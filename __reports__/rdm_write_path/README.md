@@ -40,6 +40,10 @@ with one PR to `main` when phase B is done.
 - [06-findings_commit_step_shift_v0.md](06-findings_commit_step_shift_v0.md) (2026-12-21): the commit step's O(n) is the
   sorted amendments table's insert, a memmove that today's masters trigger because their ULIDs are future-dated. Ruling:
   `derived_views` makes the insert's cost independent of its position, and the bench mints from a clock it sets.
+- [07-findings_windows_delivery_v0.md](07-findings_windows_delivery_v0.md) (2026-12-21): whether Windows needs a
+  delivery barrier. It does not: a drain with no waiting held every completed edit, 0 misses in 2 800 trials on
+  bic-msi at 160 and 4 000 entries. The only miss is a writer still running with an unflushed open handle, which
+  is concurrent by definition. Raw data in `data/windows_delivery/`.
 
 ## Status
 
