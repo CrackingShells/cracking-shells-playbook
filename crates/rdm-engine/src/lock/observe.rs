@@ -24,20 +24,21 @@ pub(crate) enum Event {
 }
 
 #[cfg(not(feature = "lock-trace"))]
-pub(crate) use off::{Counts, event};
+pub(crate) use off::{Counts, drained, event};
 #[cfg(not(feature = "lock-trace"))]
 pub(super) use off::{Held, Waited};
 #[cfg(feature = "lock-trace")]
-pub(crate) use on::{Counts, event};
+pub(crate) use on::{Counts, drained, event};
 #[cfg(feature = "lock-trace")]
 pub(super) use on::{Held, Waited};
 #[cfg(feature = "lock-trace")]
-pub use on::{RoleStats, Trace, reset, stats};
+pub use on::{Drains, RoleStats, Trace, drains, reset, stats};
 
 #[cfg(feature = "lock-trace")]
 mod on {
     use super::Event;
     use crate::lock::Role;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
@@ -92,20 +93,57 @@ mod on {
         }
     }
 
+    thread_local! {
+        /// The writer locks this thread holds, and the drains of a write it made under one and
+        /// outside one: per thread, so a guard hears no other test.
+        static WRITER_LOCKS: Cell<u32> = const { Cell::new(0) };
+        static DRAINS: Cell<Drains> = const { Cell::new(Drains { under_lock: 0, outside_lock: 0 }) };
+    }
+
     /// A lock held, since when and in which role.
     #[derive(Debug)]
     pub struct Held(Role, Instant);
 
     impl Held {
         pub fn begin(role: Role) -> Self {
+            if role == Role::Writer {
+                WRITER_LOCKS.set(WRITER_LOCKS.get() + 1);
+            }
             Self(role, Instant::now())
         }
 
         pub fn end(&self) {
+            if self.0 == Role::Writer {
+                WRITER_LOCKS.set(WRITER_LOCKS.get().saturating_sub(1));
+            }
             ROLE_COUNTERS[index(self.0)]
                 .hold_max_ns
                 .fetch_max(ns(self.1.elapsed()), Ordering::Relaxed);
         }
+    }
+
+    /// How many drains of a write this thread made, by whether it held a writer lock at the time.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Drains {
+        pub under_lock: u64,
+        pub outside_lock: u64,
+    }
+
+    /// A write drained its watcher (`Entries::settle_for_write`).
+    pub(crate) fn drained() {
+        let mut d = DRAINS.get();
+        if WRITER_LOCKS.get() > 0 {
+            d.under_lock += 1;
+        } else {
+            d.outside_lock += 1;
+        }
+        DRAINS.set(d);
+    }
+
+    /// The drains of a write this thread has made.
+    #[must_use]
+    pub fn drains() -> Drains {
+        DRAINS.get()
     }
 
     pub(crate) fn event(e: Event) {
@@ -199,6 +237,10 @@ mod off {
     /// Nothing: the build counts no events.
     #[inline(always)]
     pub(crate) fn event(_: super::Event) {}
+
+    /// Nothing: the build counts no drains.
+    #[inline(always)]
+    pub(crate) fn drained() {}
 
     /// Nothing: the build counts no events.
     #[derive(Clone, Copy, Debug, Default)]

@@ -979,3 +979,40 @@ fn a_write_reads_the_stores_clock_as_often_with_a_catch_up_as_without_one() {
     );
     assert_eq!(caught_up, plain, "the catch-up read the clock again");
 }
+
+#[cfg(feature = "lock-trace")]
+#[test]
+fn a_write_drains_its_watcher_inside_the_lock() {
+    // Bug caught: the drain taken before the lock. An outside edit that lands between the drain
+    // and the publish is overwritten unseen, and the window then holds the whole lock wait, which
+    // with 30 writers is hundreds of ms. Only the barrier is off the lock (macOS); the drain is
+    // under it, whichever OS. The counter is the thread's own (`observe::drains`), made where the
+    // drain is, so moving the drain moves the count. Seen red with the drain moved before the lock.
+    use rdm_engine::lock::observe::drains;
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    let before = drains();
+    a.comment(req(None, None, comment(3))).unwrap();
+    let after = drains();
+    assert_eq!(
+        (
+            after.under_lock - before.under_lock,
+            after.outside_lock - before.outside_lock
+        ),
+        (1, 0),
+        "a write drains once, under the lock"
+    );
+    // A write that catches up retakes the lock and does not drain again.
+    a.deafen_watch();
+    a.lose_watch();
+    a.comment(req(None, None, comment(3))).unwrap();
+    let again = drains();
+    assert_eq!(
+        (
+            again.under_lock - after.under_lock,
+            again.outside_lock - after.outside_lock
+        ),
+        (1, 0),
+        "the catch-up drains no second time"
+    );
+}

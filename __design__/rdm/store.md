@@ -446,7 +446,9 @@ closes it.
   not reported in ten seconds, is a gap, and takes the catch-up. So the replay by `op_id` and the
   `expected_tree_rev` of a write see every change another process made, and a write that presents
   `expected_tree_rev` runs no node check under the lock (Eliott, 2026-12-21, amending E5). Other handles ignore
-  the marker, which `Reported::entry` does not take for a record directory. Reads keep the watcher's path, with
+  the marker, which `Reported::entry` does not take for a record directory. The barrier returns a proof that the
+  drain requires by value, so the order (barrier, then drain, on the same watcher) is the compiler's, and the drain
+  stays under the lock. Reads keep the watcher's path, with
   no barrier.
 - *macOS reports no unlink of a name made by hard link* (`__reports__/rdm_write_path/leaves/watch_removals/`, probed with
   `kFSEventStreamCreateFlagFileEvents` on APFS: the unlink of such a name gives no event on any path, and none of the

@@ -35,6 +35,7 @@ use crate::layout::{self, RecordKind};
 use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
+use crate::watch::Delivered;
 use crate::rev::{self, Revisions};
 use crate::store::{Baseline, OpRef, Store, dir_stats, io_error, settled_dir_stats};
 use std::sync::Arc;
@@ -99,6 +100,8 @@ enum Validated {
 /// recorded before that pass, and the count of passes.
 struct Passes {
     lock: Option<Lock>,
+    /// The proof of the write's barrier, until the first pass drains with it.
+    delivered: Option<Delivered>,
     /// The one reading of the store's clock a write makes for its lock ([`Store::lock_at`]).
     at: std::time::SystemTime,
     baseline: Option<Baseline>,
@@ -510,17 +513,19 @@ impl Store {
         // 1. Take the lock. 2. Recover. 3. Validate what the write reads against the journal. The
         // guard releases the lock on every return. A dry run writes nothing, so it takes the plain
         // lock: the migration waits for the first real write.
-        // The drain comes first, before the lock, in one call with the barrier on macOS
-        // (`Watch::poll_delivered`): the stream has reported everything changed before this call
-        // when it is taken. `validate_reads` under the lock takes what it found.
-        {
+        // The barrier comes before the lock (macOS; free elsewhere): when it returns, the stream has
+        // reported everything changed before this call. Its proof is what the drain, under the
+        // lock, needs (`Delivered`), so the order is the compiler's. The drain is under the lock, so
+        // an outside edit has only the hold's length to land unseen in, not the lock wait's too.
+        let delivered = {
             crate::span!(crate::span::IO, "run.barrier");
-            self.entries.settle_for_write(&self.root);
-        }
+            self.entries.barrier_for_write(&self.root)
+        };
         let at = self.now();
         let mut passes = Passes {
             lock: Some(self.take_writer(dry_run, at)?),
             at,
+            delivered: Some(delivered),
             baseline: None,
             made: 0,
             outside: false,
@@ -529,6 +534,11 @@ impl Store {
             // The instant the entries this write publishes count as read at (`store.md`,
             // §Cache).
             let began = std::time::SystemTime::now();
+            // The one drain of the write, on the first pass: the later passes keep what it found
+            // (`Entries::unvouched`).
+            if let Some(proof) = passes.delivered.take() {
+                self.entries.settle_for_write(&self.root, proof);
+            }
             self.ignore_scratch()?;
             let report = self.recover_locked()?;
             if !report.redone.is_empty() {
@@ -738,7 +748,7 @@ impl Store {
                 return Ok(journal_gap);
             }
         };
-        // What the drain before the lock found (`Entries::settle_for_write`), taken after the
+        // What the drain at the first pass found (`Entries::settle_for_write`), taken after the
         // barrier on the same watcher, so it names every change made before the call. A watcher
         // that is not armed is a gap for ever, so after the catch-up a gap is not news: it only
         // means the watcher cannot vouch.

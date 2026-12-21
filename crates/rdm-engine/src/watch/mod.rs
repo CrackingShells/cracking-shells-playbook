@@ -184,6 +184,29 @@ impl Reported {
     }
 }
 
+/// Proof that the barrier of a write ran on a watcher ([`Watch::barrier`]): [`Watch::poll_delivered`]
+/// takes it by value, so a write cannot drain before the barrier, and cannot drain twice on one.
+/// Only [`Watch::barrier`] makes one for a watcher, and it is for that watcher: a stream orders its
+/// own events and no other's, so a drain on a different watcher is a `debug_assert` failure. A handle
+/// with no watcher has nothing to wait for and nothing to drain, and says so ([`Delivered::unwatched`]).
+#[derive(Debug)]
+#[must_use = "a barrier is run to be followed by the drain it proves"]
+pub(crate) struct Delivered {
+    watcher: Option<u64>,
+}
+
+impl Delivered {
+    /// For a handle that has no watcher.
+    pub(crate) const fn unwatched() -> Self {
+        Self { watcher: None }
+    }
+
+    /// Whether this is [`Delivered::unwatched`].
+    pub(crate) const fn is_unwatched(&self) -> bool {
+        self.watcher.is_none()
+    }
+}
+
 /// What a read is told.
 #[derive(Debug, Default)]
 pub(crate) struct Polled {
@@ -197,6 +220,8 @@ pub(crate) struct Polled {
 /// The watcher of one handle: owned by its `Entries`, so dropping the handle drops the backend and
 /// its OS resources.
 pub(crate) struct Watch {
+    /// Which watcher this is, for the proof a barrier gives ([`Delivered`]).
+    id: u64,
     /// How the backend is armed; tests replace it.
     arm: fn(&Path) -> io::Result<Backend>,
     backend: Option<Backend>,
@@ -220,8 +245,10 @@ impl Watch {
     /// Arms the watcher on the campaign at `root`. A backend that cannot start leaves it unarmed:
     /// every read then runs the node check, and tries to arm again first.
     pub(crate) fn arm(root: &Path) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let arm: fn(&Path) -> io::Result<Backend> = Backend::open;
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             arm,
             backend: arm(root).ok(),
             reported: Reported::default(),
@@ -291,28 +318,36 @@ impl Watch {
         self.backend = None;
     }
 
-    /// The drain of a write: [`Watch::barrier`], then [`Watch::poll`], on this one watcher
-    /// (`store.md`, §Cache). It is the only drain a write has, so the order is fixed here and
-    /// nowhere else: a drain taken before the barrier misses what the OS delivers late.
-    pub(crate) fn poll_delivered(&mut self, root: &Path) -> Polled {
-        self.barrier(root);
+    /// The drain of a write, taken under the writer lock: [`Watch::poll`], on the watcher whose
+    /// barrier gave `proof` (`store.md`, §Cache). The proof is the order, enforced by the types: a
+    /// drain taken before the barrier misses what the OS delivers late.
+    pub(crate) fn poll_delivered(&mut self, root: &Path, proof: Delivered) -> Polled {
+        debug_assert_eq!(
+            proof.watcher,
+            Some(self.id),
+            "the barrier ran on another watcher: its stream does not order this one's events"
+        );
         self.poll(root)
     }
 
-    /// The barrier of a write (`store.md`, §Cache). macOS delivers late, so a drain taken at once
-    /// misses an outside edit made just before the call. This waits until the stream has reported a
-    /// marker made now, and the stream delivers in order, so the drain after it, on this same
-    /// watcher, has every edit made before the call began. A marker that cannot be made or was not
-    /// reported in time is a [`Gap::Error`]: the drain sends the write to the catch-up. Elsewhere
-    /// the kernel queues an event with the operation, and there is nothing to wait for. An OS that
-    /// turns out to deliver late plugs its wait in here, and every write has it.
-    fn barrier(&mut self, root: &Path) {
+    /// The barrier of a write, run before it takes the lock (`store.md`, §Cache). macOS delivers
+    /// late, so a drain taken at once misses an outside edit made just before the call. This waits
+    /// until the stream has reported a marker made now, and the stream delivers in order, so the
+    /// drain after it, on this same watcher, has every edit made before the call began. A marker
+    /// that cannot be made or was not reported in time is a [`Gap::Error`]: the drain sends the write
+    /// to the catch-up. Elsewhere the kernel queues an event with the operation, and there is
+    /// nothing to wait for. An OS that turns out to deliver late plugs its wait in here, and every
+    /// write has it.
+    pub(crate) fn barrier(&mut self, root: &Path) -> Delivered {
         #[cfg(target_os = "macos")]
         if self.await_delivery(root).is_err() {
             self.reported.gap(Gap::Error);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = root;
+        Delivered {
+            watcher: Some(self.id),
+        }
     }
 
     /// Creates a marker directory in the root of the campaign and waits until the stream has
@@ -457,9 +492,9 @@ mod tests {
     }
 
     /// A write's drain names a file edited in place just before the call, whichever OS: the barrier
-    /// runs, then the drain, in the one method. Fifty rounds, each an edit and a call with nothing
+    /// runs, then the drain with its proof. Fifty rounds, each an edit and a call with nothing
     /// between them, because macOS delivers late and a drain taken first misses the edit some of the
-    /// time. Seen red on macOS with `Watch::poll` moved before `Watch::barrier` in `poll_delivered`.
+    /// time. Seen red on macOS with the barrier left out, the drain a bare `Watch::poll`.
     #[test]
     fn a_write_drain_names_the_file_edited_in_place_just_before_it() {
         use std::io::{Seek, Write};
@@ -475,12 +510,14 @@ mod tests {
         let mut watch = Watch::arm(dir.path());
         for round in 0..50_u8 {
             // What the setup reported is not what is tested: take it, after the stream is up to date.
-            watch.poll_delivered(dir.path());
+            let proof = watch.barrier(dir.path());
+            watch.poll_delivered(dir.path(), proof);
             let mut f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
             f.seek(std::io::SeekFrom::Start(5)).unwrap();
             f.write_all(&[b'0' + round % 10]).unwrap();
             drop(f);
-            let polled = watch.poll_delivered(dir.path());
+            let proof = watch.barrier(dir.path());
+            let polled = watch.poll_delivered(dir.path(), proof);
             assert!(!polled.lost, "round {round}: the watcher lost events");
             assert!(
                 polled

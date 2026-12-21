@@ -30,7 +30,7 @@ use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
 use crate::rev::{self, Revisions};
 use crate::store::{OpIndex, Options, State, Store, io_error};
-use crate::watch::Watch;
+use crate::watch::{Delivered, Watch};
 use crate::write::Recovered;
 use rdm_schema::links::ReverseIndex;
 
@@ -600,13 +600,28 @@ impl Entries {
         result
     }
 
-    /// The one drain of a write, before it takes the writer lock: the watcher's barrier, then its
-    /// drain, in the one call [`Watch::poll_delivered`], so the order cannot be written the other
-    /// way. A write never calls [`Entries::poll_gap`], which is the read's, without the barrier.
-    /// What it found waits for [`Entries::take_settled`] under the lock, and the files it named
-    /// wait in `reported` for the reread there.
-    pub(crate) fn settle_for_write(&mut self, root: &Path) {
-        self.unvouched = self.drain(root, Watch::poll_delivered);
+    /// The barrier of a write, run before it takes the writer lock (`store.md`, §Cache): the
+    /// stream has reported everything changed before this call when it returns. It gives the proof
+    /// [`Entries::settle_for_write`] needs, so the drain cannot come first.
+    pub(crate) fn barrier_for_write(&mut self, root: &Path) -> Delivered {
+        self.watch
+            .as_mut()
+            .map_or_else(Delivered::unwatched, |w| w.barrier(root))
+    }
+
+    /// The one drain of a write, under the writer lock, on the watcher its barrier ran on
+    /// ([`Entries::barrier_for_write`]): under the lock, so that what an outside edit does between
+    /// the drain and the publish is the hold's length and not the lock wait's too. A write never
+    /// calls [`Entries::poll_gap`], which is the read's, without the barrier. The files the drain
+    /// named wait in `reported` for the reread in `validate_reads`, and whether the watcher could
+    /// vouch is [`Entries::unvouched`].
+    pub(crate) fn settle_for_write(&mut self, root: &Path, proof: Delivered) {
+        debug_assert!(
+            self.watch.is_some() || proof.is_unwatched(),
+            "a barrier ran on a watcher this handle no longer has"
+        );
+        crate::lock::observe::drained();
+        self.unvouched = self.drain(root, |watch, root| watch.poll_delivered(root, proof));
     }
 
     /// What [`Entries::settle_for_write`] found: whether the watcher could vouch for the write's
@@ -627,8 +642,12 @@ impl Entries {
         self.drain(root, Watch::poll)
     }
 
-    /// The drain both callers share: `poll` is the watcher's own, with the barrier or without.
-    fn drain(&mut self, root: &Path, poll: fn(&mut Watch, &Path) -> crate::watch::Polled) -> bool {
+    /// The drain both callers share: `poll` is the watcher's own, with the barrier's proof or without.
+    fn drain(
+        &mut self,
+        root: &Path,
+        poll: impl FnOnce(&mut Watch, &Path) -> crate::watch::Polled,
+    ) -> bool {
         let moved = self.git.as_mut().is_some_and(GitStamp::moved);
         let Some(watch) = self.watch.as_mut() else {
             self.verify_pending |= moved;
