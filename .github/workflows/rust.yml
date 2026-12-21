@@ -72,6 +72,9 @@ jobs:
       # G2: the engine's guard suite with the profiler's spans built in.
       - name: Engine guards with the profile feature
         run: cargo test -p rdm-engine --features profile --locked --no-fail-fast
+      # The read set's lock-hold guards count lock takes and holds, which only the lock-trace build records.
+      - name: Engine lock-hold guards with lock-trace
+        run: cargo test -p rdm-engine --features test-support,lock-trace --test read_set --locked --no-fail-fast
 
   lint:
     name: lint (fmt, clippy)
@@ -141,7 +144,7 @@ jobs:
       matrix:
         host: ${{ fromJSON(inputs.bench_hosts) }}
     env:
-      BENCH_HARNESS_SHA: d919da487f95
+      BENCH_HARNESS_SHA: a63de027ac34
       RDM_BENCH_SHA: 7cc8a78f87bb
     steps:
       - uses: actions/checkout@v4
@@ -186,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      BENCH_HARNESS_SHA: d919da487f95
+      BENCH_HARNESS_SHA: a63de027ac34
       RDM_BENCH_SHA: 7cc8a78f87bb
       BENCH_GRID: ${{ inputs.bench_grid }}
       RDM_BENCH_HOME: ${{ github.workspace }}/.rdm-bench-home
@@ -238,7 +241,7 @@ jobs:
         host: ${{ fromJSON(inputs.bench_hosts) }}
         rep: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      BENCH_HARNESS_SHA: d919da487f95
+      BENCH_HARNESS_SHA: a63de027ac34
       RDM_BENCH_SHA: 7cc8a78f87bb
       BENCH_GRID: ${{ inputs.bench_grid }}
       BENCH_SKIP: ${{ inputs.bench_skip }}
