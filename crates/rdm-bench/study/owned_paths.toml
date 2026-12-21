@@ -278,6 +278,23 @@ globs = [
     "crates/rdm-engine/src/cache.rs",
     "crates/rdm-engine/src/store.rs",
     "crates/rdm-engine/tests/op_cost.rs",
+    # Coordinator ruling 2026-12-22, at engine_write's merge: one apply path means engine_write's
+    # `apply_files` and its view helpers in write.rs become `State::apply`'s callers; revisions are
+    # kept by `restructure` on a refresh; the guards that pin those paths follow them.
+    "crates/rdm-engine/src/write.rs",
+    "crates/rdm-engine/src/rev.rs",
+    "crates/rdm-engine/tests/cache.rs",
+    "crates/rdm-engine/tests/oracles.rs",
+    "crates/rdm-engine/tests/read_set.rs",
+    "crates/rdm-engine/tests/revisions.rs",
+    "crates/rdm-schema/src/visits.rs",
+    # Coordinator ruling 2026-12-21 (report 06): the bench mints ULIDs from a clock it sets, with
+    # one tail cell and one mid-range skew cell, so `Table`'s insert cost stops drifting with the date.
+    "crates/rdm-bench/src/cells/mod.rs",
+    "crates/rdm-bench/src/cells/write.rs",
+    "crates/rdm-bench/tests/cells.rs",
+    "crates/rdm-bench/study/cells_expected.csv",
+    "crates/rdm-bench/study/grids/write_leaf_probe.csv",
     "__reports__/rdm_write_path/leaves/derived_views/**",
 ]
 
