@@ -36,7 +36,7 @@ use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
 use crate::rev::{self, Revisions};
-use crate::store::{Baseline, OpRef, Store, dir_stats, io_error, settled_dir_stats};
+use crate::store::{Baseline, OpRef, State, Store, dir_stats, io_error, settled_dir_stats};
 use crate::watch::Delivered;
 use std::sync::Arc;
 
@@ -1000,54 +1000,24 @@ impl Store {
         for id in &deletes {
             st.campaign.remove(id);
         }
-        let moved = |n: &Node| {
-            before
-                .get(n.id())
-                .and_then(Option::as_ref)
-                .is_some_and(|old| {
-                    old.parent_id() != n.parent_id()
-                        || std::mem::discriminant(old) != std::mem::discriminant(n)
-                })
-        };
-        if !deletes.is_empty() || puts.iter().any(|(n, ..)| moved(n)) {
-            st.revisions.restructure(
-                &st.campaign,
-                &before,
-                &deletes,
-                puts.iter().map(|(n, ..)| n.id()),
-            );
-        }
+        restructure(
+            &mut st.revisions,
+            &st.campaign,
+            &before,
+            &deletes,
+            puts.iter().map(|(n, ..)| n),
+        );
         for (n, rev, diags) in puts {
-            let id = n.id().clone();
-            st.revisions.set(&st.campaign, &id, rev);
-            st.reverse
-                .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(&n)));
-            st.ops.replace_node(&id, Some(&n));
-            let file = RecordKind::Node.logical(&id);
-            if diags.is_empty() {
-                st.file_diags.remove(&file);
-            } else {
-                st.file_diags.insert(file, diags);
-            }
+            put_node_views(st, &n, rev, diags);
         }
         for id in &deletes {
-            st.reverse.replace_record(RecordRef::Node(id.clone()), None);
-            st.ops.replace_node(id, None);
-            st.file_diags.remove(&RecordKind::Node.logical(id));
+            delete_node_views(st, id);
         }
         for c in comments {
-            st.reverse
-                .replace_record(RecordRef::Comment(c.id.clone()), Some(&Record::Comment(&c)));
-            st.ops.add_comment(&c);
-            st.comments.insert(c.id.clone(), c);
+            add_comment_views(st, c);
         }
         for a in amendments {
-            st.reverse.replace_record(
-                RecordRef::Amendment(a.id.clone()),
-                Some(&Record::Amendment(&a)),
-            );
-            st.ops.add_amendment(&a);
-            st.amendments.insert(a.id.clone(), a);
+            add_amendment_views(st, a);
         }
         self.entries.settle(true);
         true
@@ -1621,46 +1591,32 @@ impl Store {
         };
         let (st, entries) = (&mut self.state, &mut self.entries);
         let mut in_step = true;
-        restructure(&mut st.revisions, &st.campaign, w, plan);
+        restructure(
+            &mut st.revisions,
+            &st.campaign,
+            &w.before,
+            &plan.deletes,
+            plan.puts.iter(),
+        );
         for n in plan.creates.iter().chain(&plan.puts) {
-            let id = n.id().clone();
             let rev = rev::rev(n);
-            st.revisions.set(&st.campaign, &id, rev.clone());
-            st.reverse
-                .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(n)));
-            st.ops.replace_node(&id, Some(n));
-            let file = RecordKind::Node.logical(&id);
             let text = encode(n);
-            let diags = decode::<Node>(&file, text.as_bytes())
+            let diags = decode::<Node>(&RecordKind::Node.logical(n.id()), text.as_bytes())
                 .map(|d| d.diagnostics)
                 .unwrap_or_default();
-            if diags.is_empty() {
-                st.file_diags.remove(&file);
-            } else {
-                st.file_diags.insert(file, diags.clone());
-            }
+            put_node_views(st, n, rev.clone(), diags.clone());
             in_step &= entries.wrote_node(&at, n, &text, rev, diags);
         }
         for id in &plan.deletes {
-            st.reverse.replace_record(RecordRef::Node(id.clone()), None);
-            st.ops.replace_node(id, None);
-            st.file_diags.remove(&RecordKind::Node.logical(id));
+            delete_node_views(st, id);
             entries.deleted_node(id);
         }
         for c in &plan.comments {
-            st.reverse
-                .replace_record(RecordRef::Comment(c.id.clone()), Some(&Record::Comment(c)));
-            st.ops.add_comment(c);
-            st.comments.insert(c.id.clone(), c.clone());
+            add_comment_views(st, c.clone());
             in_step &= entries.wrote_comment(&at, c, &encode(c));
         }
         if let Some(a) = &plan.amendment {
-            st.reverse.replace_record(
-                RecordRef::Amendment(a.id.clone()),
-                Some(&Record::Amendment(a)),
-            );
-            st.ops.add_amendment(a);
-            st.amendments.insert(a.id.clone(), a.clone());
+            add_amendment_views(st, a.clone());
             in_step &= entries.wrote_amendment(&at, a, &encode(a));
         }
         entries.settle(in_step);
@@ -2493,10 +2449,19 @@ pub fn scoped_defect(campaign: &Campaign, root_before: bool) -> Option<(String, 
 
 /// The structure of a change, handed to the revisions with the before-images the batch kept: the
 /// nodes that left, and those that changed parent or kind. Nothing to do for a change that only
-/// rewrote records in place. O(touched d), and no campaign is rebuilt.
-fn restructure(revisions: &mut Revisions, after: &Campaign, w: &Working, plan: &Plan) {
+/// rewrote records in place. O(touched d), and no campaign is rebuilt. `before` holds what each
+/// node of `puts` and `deletes` was, `after` is the campaign with the change made. The one test
+/// both `commit` (a write's own change) and `apply_files` (another writer's) apply, so they
+/// cannot differ on what a move is.
+fn restructure<'a>(
+    revisions: &mut Revisions,
+    after: &'a Campaign,
+    before: &'a BTreeMap<NodeId, Option<Node>>,
+    deletes: &'a [NodeId],
+    puts: impl Iterator<Item = &'a Node> + Clone,
+) {
     let moved = |n: &Node| {
-        w.before
+        before
             .get(n.id())
             .and_then(Option::as_ref)
             .is_some_and(|old| {
@@ -2504,15 +2469,53 @@ fn restructure(revisions: &mut Revisions, after: &Campaign, w: &Working, plan: &
                     || std::mem::discriminant(old) != std::mem::discriminant(n)
             })
     };
-    if plan.deletes.is_empty() && !plan.puts.iter().any(moved) {
+    if deletes.is_empty() && !puts.clone().any(moved) {
         return;
     }
-    revisions.restructure(
-        after,
-        &w.before,
-        &plan.deletes,
-        plan.puts.iter().map(Node::id),
+    revisions.restructure(after, before, deletes, puts.map(Node::id));
+}
+
+/// The derived views of a node record that was written or read again, with the `rev` and the
+/// warnings of its file: the revisions, the reverse index, the op index and the file diagnostics.
+/// `commit` takes `rev` and `diags` from the bytes it wrote, `apply_files` from the entry it read;
+/// the update is this one.
+fn put_node_views(st: &mut State, n: &Node, rev: Rev, diags: Vec<Diagnostic>) {
+    let id = n.id().clone();
+    st.revisions.set(&st.campaign, &id, rev);
+    st.reverse
+        .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(n)));
+    st.ops.replace_node(&id, Some(n));
+    let file = RecordKind::Node.logical(&id);
+    if diags.is_empty() {
+        st.file_diags.remove(&file);
+    } else {
+        st.file_diags.insert(file, diags);
+    }
+}
+
+/// The derived views of a node record that is gone.
+fn delete_node_views(st: &mut State, id: &NodeId) {
+    st.reverse.replace_record(RecordRef::Node(id.clone()), None);
+    st.ops.replace_node(id, None);
+    st.file_diags.remove(&RecordKind::Node.logical(id));
+}
+
+/// The derived views of a comment that was added.
+fn add_comment_views(st: &mut State, c: Comment) {
+    st.reverse
+        .replace_record(RecordRef::Comment(c.id.clone()), Some(&Record::Comment(&c)));
+    st.ops.add_comment(&c);
+    st.comments.insert(c.id.clone(), c);
+}
+
+/// The derived views of an amendment that was added.
+fn add_amendment_views(st: &mut State, a: Amendment) {
+    st.reverse.replace_record(
+        RecordRef::Amendment(a.id.clone()),
+        Some(&Record::Amendment(&a)),
     );
+    st.ops.add_amendment(&a);
+    st.amendments.insert(a.id.clone(), a);
 }
 
 #[cfg(test)]
