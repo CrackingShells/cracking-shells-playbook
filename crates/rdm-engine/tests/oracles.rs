@@ -21,7 +21,9 @@ use rdm_schema::campaign::{Campaign, DiagDelta, Diagnostic};
 use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
 use rdm_schema::links::ReverseIndex;
-use rdm_schema::ops::{BatchOp, CommentOp, CreateOp, DeleteOp, Op, ReplaceOp};
+use rdm_schema::ops::{
+    BatchOp, CommentOp, CreateOp, DeleteOp, Op, Position, RelocateOp, ReplaceOp,
+};
 use rdm_schema::stored::*;
 
 fn open(disk: &Disk) -> CachedCampaign {
@@ -278,18 +280,83 @@ proptest! {
     }
 }
 
+/// What the writer of O3 does besides a generated step, by `kind`: nothing, an order-only
+/// reposition inside one parent (a relocate with a `position`), a leaf whose file decodes with a
+/// warning (an unknown key, kept in `extra`), or two creates in two writes, so that the follower's
+/// next write finds more than one node file to apply in one retake. A request that is refused is
+/// not an error here: the step that came before may have taken what it needs away.
+fn extra_step(writer: &mut CachedCampaign, kind: u8, next: &mut u32) {
+    let made = |writer: &mut CachedCampaign, next: &mut u32, warn: bool| {
+        let at = *next;
+        *next += 1;
+        let Some(parent) = writer
+            .read()
+            .unwrap()
+            .campaign()
+            .nodes()
+            .find(|n| matches!(n, Node::Directory(_)))
+            .map(|n| n.id().clone())
+        else {
+            return;
+        };
+        let mut node = leaf_node(nid(60_000 + at), &format!("x{at}"), parent, "V");
+        if let (true, Node::Leaf(l)) = (warn, &mut node) {
+            l.extra.insert("zz".into(), serde_json::json!(1));
+        }
+        let _ = writer.create(req(Some("x"), None, create_op(node, None)));
+    };
+    match kind % 4 {
+        0 => {}
+        1 => {
+            let pick = {
+                let s = writer.read().unwrap();
+                let c = s.campaign();
+                c.nodes().find_map(|n| {
+                    let parent = n.parent_id()?;
+                    (c.children(parent).len() >= 2).then(|| (n.id().clone(), parent.clone()))
+                })
+            };
+            if let Some((id, parent)) = pick {
+                let expected_rev = writer.read().unwrap().rev(&id).cloned();
+                let _ = writer.move_node(req(
+                    Some("x"),
+                    None,
+                    RelocateOp {
+                        id,
+                        expected_rev,
+                        parent_id: Some(parent),
+                        name: None,
+                        position: Some(Position::First),
+                    },
+                ));
+            }
+        }
+        2 => made(writer, next, true),
+        _ => {
+            made(writer, next, false);
+            made(writer, next, false);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: soak_cases(32), ..ProptestConfig::default() })]
 
     /// O3. A write that finds what another handle journaled applies it to its views in
     /// O(changes) instead of rebuilding them (R2): after each step another handle made, a write
     /// of the follower, whose watcher hears nothing, leaves it holding what a cold open of the
-    /// files holds, down to the reverse index, the op index and each node's revisions. The
-    /// steps move, delete, rename, change the kind of and create nodes, and comment. An edit
-    /// outside any handle is left out: a write that does not read the edited file cannot see it,
-    /// and that is I5's, not this oracle's.
+    /// files holds, down to the reverse index, the op index, each node's revisions and the files'
+    /// warnings. The steps move, delete, rename, change the kind of and create nodes, and
+    /// comment; each is followed by one of four more: nothing, an order-only reposition in one
+    /// parent, a leaf whose file decodes with a warning, or two creates in two writes (several
+    /// files in one retake). The follower's write must be accepted: a step that is skipped is a
+    /// step that proved nothing. An edit outside any handle is left out: a write that does not
+    /// read the edited file cannot see it, and that is I5's, not this oracle's.
     #[test]
-    fn what_another_writer_did_is_applied_as_a_cold_open_holds_it(steps in arb_ops(10)) {
+    fn what_another_writer_did_is_applied_as_a_cold_open_holds_it(
+        steps in arb_ops(10),
+        extras in prop::collection::vec(0_u8..4, 10),
+    ) {
         let mut next = 100;
         let nodes = damaged_start(&[], &mut next);
         let disk = Disk::with(&nodes.values().cloned().collect::<Vec<_>>());
@@ -306,15 +373,26 @@ proptest! {
         prop_assert!(matches!(comment_on(&mut writer), Some(Ok(_))));
         prop_assert!(matches!(comment_on(&mut follower), Some(Ok(_))));
         follower.deafen_watch();
-        for step in steps.iter().filter(|s| !matches!(s, common::ops::Step::Outside(_))) {
+        let steps = steps.iter().filter(|s| !matches!(s, common::ops::Step::Outside(_)));
+        for (step, kind) in steps.zip(extras.iter().cycle()) {
             let _ = apply(&mut writer, step, &mut next);
-            if let Some(Ok(_)) = comment_on(&mut follower) {
-                prop_assert_eq!(
-                    held_by(&mut follower),
-                    held_by(&mut open(&disk)),
-                    "the follower does not hold what a cold open holds after {:?}",
+            extra_step(&mut writer, *kind, &mut next);
+            match comment_on(&mut follower) {
+                Some(written) => {
+                    prop_assert!(written.is_ok(), "the follower's write after {:?}: {:?}", step, written);
+                    prop_assert_eq!(
+                        held_by(&mut follower),
+                        held_by(&mut open(&disk)),
+                        "the follower does not hold what a cold open holds after {:?}",
+                        step
+                    );
+                }
+                // A step can delete every node, the root with them: nothing is left to comment on.
+                None => prop_assert!(
+                    open(&disk).read().unwrap().campaign().nodes().next().is_none(),
+                    "the follower sees no node and the files hold some after {:?}",
                     step
-                );
+                ),
             }
         }
     }
