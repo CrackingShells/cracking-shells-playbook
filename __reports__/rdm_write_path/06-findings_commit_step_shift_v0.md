@@ -55,3 +55,22 @@ Master ULIDs (`LC_ALL=C` sorted, from the amendment file names) run from 2026-12
 - **The bench depends on the date.** The masters run to 2027-02-02, and a write mints at the real now. So today 72 % of the amendments sort after a new row, and by February none will: the same cell gets cheaper with the calendar, and runs taken on different days do not compare. The masters stay as they are, since regenerating them breaks every baseline. Instead the bench sets the clock that writes mint from: one cell after the master's last ULID (the production case, tail insert) and one cell mid-range (the skew case, today's numbers).
 - **Baselines already taken** carry the skew at their own date. Read them as the skew case, not as typical writes.
 - engine_write's item S1 closes: no code of that leaf grows with n in `run.commit` (the rest of it measured 72 µs at 1.6k and 91 µs at 16k, exponent 0.10).
+
+## Which structure (coordinator, 2026-12-21, after Eliott's question)
+
+**What this means for `derived_views`.** Replace `Table`'s sorted `Vec` with std's `BTreeMap<String, Entry<T, A>>`, unless its measured read cost regresses beyond the noise. Only if it does, fall back to a sorted base with a sorted delta.
+
+What `Table` must do (`cache.rs:91-140`, `sync_kind` at :333): look up a row by name; insert or remove at any position; iterate in name order; and run a merge-join of the sorted directory listing against the table in one ordered pass. It is private to `cache.rs`, with one field and six methods, so the swap stays inside one file.
+
+| Option | Insert anywhere | Lookup | Ordered walk (`sync_kind`) | Fit |
+|:--|:--|:--|:--|:--|
+| Sorted `Vec` (today) | O(n) memmove of 568 B rows | O(log n), with a heap `String` compare per probe | contiguous | the asymptotic defect |
+| Sorted `Vec` with an append fast path | O(1) at the tail, O(n) elsewhere | same | same | fixes the typical case only; skew and merges keep the O(n) |
+| Narrower rows (keys plus an index into a slab) | O(n) at about 1/18 of the bytes | same plus one indirection | same | a constant factor, not scaling |
+| Sorted base plus a sorted delta, merged in bulk (two-level LSM) | O(√n) or amortized O(log n) | two searches | a three-way merge in `sync_kind` | bespoke code to maintain; the fallback only |
+| **`BTreeMap` (B-tree, Bayer and McCreight)** | **O(log n); a node shift is at most 11 rows** | **O(log n), the same heap-key compares** | **in order, with `range` for the walk's cursor** | **std, no dependency; the codebase's ordered map already (`BTreeMap` in 14 files of rdm-engine and rdm-schema, `HashMap` in 2); `from_iter` of the sorted listing builds it in O(n)** |
+| `HashMap`, sorted on demand | O(1) | O(1) | O(n log n) per validation | breaks the merge-join |
+
+- **The B-tree is the textbook answer to this access pattern:** ordered, any-position updates, cache-friendly nodes. It keeps `Table`'s contract, sorted by file name as the listing is, so readers and `sync_kind` keep their one ordered pass. `sync_kind`'s index arithmetic (`partition_point`, `drain(i..)`) becomes a `range` walk plus removals of the gone names, each O(log n). `extract_if` needs Rust 1.91, above the MSRV of 1.88, so it stays out.
+- **Its tradeoff is the read path's, so it is measured, not argued.** A lookup chases about 4 node pointers at 160 000 rows, where today it searches one contiguous array. Both compare heap `String` keys on every probe, so the difference should be small. Iteration hops between nodes of 11 rows. `derived_views` measures get, iterate and build at 1.6k and 16k × 10 against today's `Vec`, under the read-path cells. It adopts the B-tree if those stay within the noise margin (`margins-are-the-noise-floor`). If not, it falls back to the two-level layout and reports both.
+- **The `VisitKind::Shift` sites follow the structure.** A B-tree insert shifts at most one node, so the op-cost rows' Shift turns constant. That is the Green the rows await from `derived_views`.
