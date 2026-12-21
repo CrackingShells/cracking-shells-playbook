@@ -250,6 +250,13 @@ impl std::fmt::Debug for Watch {
     }
 }
 
+/// Whether `name` is the engine's private directory (`.rdm/`), as `classify` meets it under the
+/// campaign root: the name is the layout's, taken from `rdm_dir` of an empty root.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_private_dir(name: &str) -> bool {
+    crate::layout::rdm_dir(Path::new("")) == Path::new(name)
+}
+
 impl Watch {
     /// Arms the watcher on the campaign at `root`. A backend that cannot start leaves it unarmed:
     /// every read then runs the node check, and tries to arm again first.
@@ -380,7 +387,7 @@ impl Watch {
             return Ok(());
         };
         let name = marker_name();
-        let marker = crate::layout::delivery_marker_path(root, &name);
+        let marker = crate::layout::rdm_dir(root).join(&name);
         backend.expect(Some(&name));
         let mut made_private = false;
         let made = (|| {

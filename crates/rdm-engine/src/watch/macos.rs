@@ -103,7 +103,7 @@ fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path)
         (Some(dir), Some(file), None) => {
             if let Some(record) = RecordKind::from_dir(dir) {
                 reported.entry(Place::Record(record), file, false);
-            } else if dir == crate::layout::RDM_DIR_NAME {
+            } else if super::is_private_dir(dir) {
                 // The marker of a barrier, if this is the one a waiter armed. Before the drop of
                 // everything else under `.rdm/`.
                 reported.marker(file);

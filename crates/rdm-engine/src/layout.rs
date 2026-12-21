@@ -73,18 +73,6 @@ pub(crate) fn make_rdm_dir(root: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `.rdm/<name>`: the marker directory a write's barrier makes and removes within milliseconds
-/// (`Watch::await_delivery`). Private, so that nothing that lists the campaign sees it.
-#[cfg(target_os = "macos")]
-pub(crate) fn delivery_marker_path(root: &Path, name: &str) -> PathBuf {
-    rdm_dir(root).join(name)
-}
-
-/// The name of [`rdm_dir`], for the watcher that must tell an event under it from one under a
-/// record directory.
-#[cfg(target_os = "macos")]
-pub(crate) const RDM_DIR_NAME: &str = RDM_DIR;
-
 /// `.rdm/tmp/`: where a file is staged before it is published. Outside the directories the loader
 /// reads, and on the file system of the records.
 pub(crate) fn tmp_dir(root: &Path) -> PathBuf {
