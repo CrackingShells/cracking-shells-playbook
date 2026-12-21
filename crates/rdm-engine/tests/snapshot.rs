@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::campaign::*;
 use common::hooked::{At, observing, options_with};
+use common::ops::create_op;
 use common::reader_after_delivery;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::lock::Lock;
@@ -391,4 +392,74 @@ fn a_reader_that_held_the_snapshot_from_before_rdm_was_deleted_serves_the_new_on
         "the reader took the new file, it did not rebuild or patch: {stats:?}"
     );
     assert!(!reader.is_fallback());
+}
+
+/// Bug caught: a reader that opens the whole campaign again for every rebuild. At 16 000 x 10 the
+/// reader that wins the builder role read 208 046 files for the snapshot it rebuilt (256 to 287 s
+/// on Windows), though a writer had changed three. The reader keeps its store from its first
+/// rebuild and brings it up through the journal: it opens the campaign once, and each later rebuild
+/// reads the files the journal names, not the campaign. A journal that cannot say (a create made by
+/// hand, which the journal never recorded) is a gap, counted apart, and the answer is still exact.
+#[test]
+fn a_reader_that_rebuilds_again_catches_up_through_the_journal_and_opens_the_campaign_once() {
+    let disk = Disk::with(&base());
+    for dir in ["_comments", "_amendments", ".rdm/intent"] {
+        std::fs::create_dir_all(disk.root.join(dir)).unwrap();
+    }
+    age(&disk.root);
+    published(&disk);
+    let mut writer = CachedCampaign::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    let mut reader = SnapshotReader::open(&disk.root, &name("demo"), Options::default()).unwrap();
+    assert!(!reader.is_fallback());
+    let settle = |reader: &mut SnapshotReader| {
+        reader_after_delivery(reader);
+        let mut got = reader.tree_rev().unwrap();
+        for _ in 0..1000 {
+            if !got.stale {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            got = reader.tree_rev().unwrap();
+        }
+        got
+    };
+    // The first rebuild opens the campaign: a node made by hand, which no snapshot has.
+    disk.write(&leaf_n(8, "first", 2, "f"));
+    assert_eq!(settle(&mut reader).value, cold_tree_rev(&disk));
+    // The next two: a writer makes a node, and the snapshot is put back as it was before (a
+    // writer whose publish was refused, a patch that was dropped), so the reader finds a change of
+    // shape that only the journal can name.
+    let (snapshot, kept) = (disk.path(".rdm/snapshot"), disk.path(".rdm/keep.test"));
+    for round in 0..4 {
+        std::fs::copy(&snapshot, &kept).unwrap();
+        writer
+            .create(req(
+                Some("n"),
+                None,
+                create_op(leaf_n(21 + round, &format!("made{round}"), 2, "m"), None),
+            ))
+            .unwrap();
+        std::fs::rename(&kept, &snapshot).unwrap();
+        assert_eq!(
+            settle(&mut reader).value,
+            cold_tree_rev(&disk),
+            "round {round}"
+        );
+    }
+    let stats = reader.rebuild_stats();
+    assert_eq!(stats.opens, 1, "the campaign was opened once: {stats:?}");
+    // The journal that a hand-made file made over (the first create the writer found it beside)
+    // cannot speak for the store opened before it: one node check, which takes the position the
+    // journal is read from afterwards. Every later rebuild goes through the journal.
+    assert!(
+        stats.journal >= 2,
+        "the later rebuilds went through the journal: {stats:?}"
+    );
+    assert!(stats.node_checks <= 1, "{stats:?}");
+    // A create the journal never recorded: the journal cannot vouch, the node check does.
+    disk.write(&leaf_n(9, "gamma", 2, "x"));
+    assert_eq!(settle(&mut reader).value, cold_tree_rev(&disk));
+    let after = reader.rebuild_stats();
+    assert_eq!(after.opens, 1, "{after:?}");
+    assert_eq!(after.node_checks, stats.node_checks + 1, "{after:?}");
 }

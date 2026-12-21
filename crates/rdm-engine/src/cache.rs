@@ -571,6 +571,19 @@ impl Entries {
         result
     }
 
+    /// The drain of a catch-up that has the journal to name what the watcher missed: the files the
+    /// watcher reported are read again, and `false` says it cannot vouch (a gap, an unarmed
+    /// watcher, a moved git stamp), so the caller does the node check instead.
+    pub(crate) fn drain_for_journal(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+    ) -> Result<bool, StoreError> {
+        let gap = self.poll_gap(root);
+        self.reread_reported(fs, root)?;
+        Ok(!gap)
+    }
+
     /// Reads again the files the last drain kept from the watcher, and forgets them. A read
     /// that fails leaves the next read to run the node check, so a file that does not decode keeps
     /// failing it.
@@ -1192,8 +1205,20 @@ impl CachedCampaign {
         &mut self,
         path: &Path,
         at_ms: u64,
+        caught_up: bool,
     ) -> Result<(), StoreError> {
-        self.store.publish_snapshot_to(path, at_ms)
+        self.store.publish_snapshot_to(path, at_ms, caught_up)
+    }
+
+    /// Brings the store up to the files by what the journal and the watcher name, in O(changes):
+    /// `false` when they cannot say (a gap, a journal that wrapped or was recreated, no position,
+    /// a directory that moved), and the caller does the node check. The reader that holds this
+    /// store across rebuilds ([`crate::snapshot`]) calls it before it publishes.
+    ///
+    /// # Errors
+    /// `Io`, `Invalid` as a read.
+    pub(crate) fn catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
+        self.store.catch_up_from_journal()
     }
 
     /// What the last recovery did.

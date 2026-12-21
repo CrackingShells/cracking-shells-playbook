@@ -28,6 +28,22 @@ pub(super) enum Supply<'a> {
     Open(&'a Name, Options),
     /// The store of a reader that fell back to one, read again before it is written.
     Held(&'a mut CachedCampaign),
+    /// The store a reader keeps across rebuilds: opened once, by the first rebuild this reader
+    /// makes, and brought up to the files by the journal afterwards (O(changes)), never opened
+    /// again unless it is lost.
+    Keep(&'a mut Kept, &'a Name, Options),
+}
+
+/// The store of a reader that rebuilds, kept between its rebuilds, and what each rebuild cost.
+#[derive(Default)]
+pub(super) struct Kept {
+    pub(super) store: Option<Box<CachedCampaign>>,
+    /// Rebuilds that opened the whole campaign (the first one).
+    pub(super) opens: u64,
+    /// Rebuilds that caught up through the journal and the watcher: only the changed files read.
+    pub(super) journal: u64,
+    /// Rebuilds the journal could not vouch for (a gap): the node check, then only what differs.
+    pub(super) node_checks: u64,
 }
 
 /// # Errors
@@ -54,14 +70,34 @@ pub(super) fn rebuild(
         &format!("{}-{}", std::process::id(), unix_nanos(SystemTime::now())),
     );
     let mut opened;
-    let store = match from {
+    let (store, caught_up) = match from {
         Supply::Open(slug, options) => {
             opened = CachedCampaign::open(root, slug, options)?;
-            &mut opened
+            (&mut opened, false)
         }
-        Supply::Held(store) => store,
+        Supply::Held(store) => (store, false),
+        Supply::Keep(kept, slug, options) => {
+            let first = kept.store.is_none();
+            if first {
+                kept.store = Some(Box::new(CachedCampaign::open(root, slug, options)?));
+                kept.opens += 1;
+            }
+            let Some(store) = kept.store.as_deref_mut() else {
+                let _ = std::fs::remove_file(&side);
+                return Ok(Built::Dropped);
+            };
+            let caught = first || store.catch_up_from_journal()?;
+            if !first {
+                if caught {
+                    kept.journal += 1;
+                } else {
+                    kept.node_checks += 1;
+                }
+            }
+            (store, caught)
+        }
     };
-    if let Err(e) = store.publish_snapshot_to(&side, began) {
+    if let Err(e) = store.publish_snapshot_to(&side, began, caught_up) {
         let _ = std::fs::remove_file(&side);
         return Err(e);
     }

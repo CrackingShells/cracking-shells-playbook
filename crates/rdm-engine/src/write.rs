@@ -335,6 +335,7 @@ impl Store {
         self.publish_snapshot_to(
             &layout::snapshot_path(&self.root),
             crate::clock::unix_ms(SystemTime::now()),
+            false,
         )
     }
 
@@ -346,9 +347,76 @@ impl Store {
         &mut self,
         path: &std::path::Path,
         at_ms: u64,
+        caught_up: bool,
     ) -> Result<(), StoreError> {
-        self.refresh_for_write()?;
+        // A store that the journal brought up to date needs no node check (O(n) stats).
+        if !caught_up {
+            self.refresh_for_write()?;
+        }
         crate::snapshot::publish_full(self, at_ms, path)
+    }
+
+    /// Brings the views up to the files by what the journal records since the position the store
+    /// holds (`Journal::since`), the files the watcher reported, and the three directory stats
+    /// against the journal's header, then applies it ([`Store::apply_pending`]): O(changes), for a
+    /// reader that holds its store across snapshot rebuilds. `false` when nothing here can vouch
+    /// (no position, a journal recreated or wrapped, a watcher that lost events, a directory that
+    /// moved, a name that is not a record file): the views are untouched beyond what was read, and
+    /// the caller runs the node check.
+    pub(crate) fn catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
+        // The position and the stats the node check that follows a refusal starts from, taken
+        // before it, so a write that lands during it is named by the journal next time.
+        let next = Baseline {
+            seq: self.journal.position().map(|p| p.seq),
+            dirs: settled_dir_stats(&*self.options.fs, &self.root),
+        };
+        let caught = self.try_catch_up_from_journal()?;
+        if !caught {
+            self.baseline = Some(next);
+        }
+        Ok(caught)
+    }
+
+    fn try_catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
+        let Some(base) = self.baseline else {
+            return Ok(false);
+        };
+        let head = self.journal.position();
+        let (from, expected) = match (base.seq, head) {
+            (Some(seq), Some(head)) => (Some(seq), head.dir_stats),
+            (None, None) => (None, base.dirs),
+            (None, Some(head)) if head.generation == 0 => (None, head.dir_stats),
+            _ => return Ok(false),
+        };
+        if !self
+            .entries
+            .drain_for_journal(&*self.options.fs, &self.root)?
+        {
+            return Ok(false);
+        }
+        let dirs = settled_dir_stats(&*self.options.fs, &self.root);
+        if dirs != expected {
+            return Ok(false);
+        }
+        if let Some(head) = head {
+            let since =
+                from.map_or_else(|| self.journal.since_start(), |seq| self.journal.since(seq));
+            match since {
+                Since::Gap => return Ok(false),
+                Since::Changes(files) if !files.is_empty() => {
+                    let Some(named) = named_files(&files) else {
+                        return Ok(false);
+                    };
+                    self.entries.reread(&*self.options.fs, &self.root, &named)?;
+                }
+                Since::Changes(_) => {}
+            }
+            self.baseline = Some(Baseline {
+                seq: Some(head.seq),
+                dirs,
+            });
+        }
+        self.apply_pending()
     }
 
     /// Makes sure `.rdm/.gitignore` holds `*`, so the repository needs no entry of its own.
