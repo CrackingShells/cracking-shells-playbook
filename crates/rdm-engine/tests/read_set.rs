@@ -1016,3 +1016,45 @@ fn a_write_drains_its_watcher_inside_the_lock() {
         "the catch-up drains no second time"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_barriers_marker_is_in_the_private_directory_and_never_in_the_campaign_root() {
+    // Bug caught: a marker in the campaign root, where an editor, `ls` or a file watcher of
+    // someone else's sees a `.delivery-*` directory for a dozen milliseconds in each write. A
+    // thread lists the root and `.rdm/` as fast as it can while the handle writes: the marker must
+    // be seen in `.rdm/` (so that the lister could have seen it), and never in the root.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    let done = Arc::new(AtomicBool::new(false));
+    let lister = std::thread::spawn({
+        let (root, done) = (disk.root.clone(), Arc::clone(&done));
+        move || {
+            let names = |dir: &Path| -> Vec<String> {
+                std::fs::read_dir(dir)
+                    .map(|d| {
+                        d.flatten()
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let (mut in_root, mut in_rdm) = (false, false);
+            while !done.load(Ordering::SeqCst) {
+                in_root |= names(&root).iter().any(|n| n.contains("delivery"));
+                in_rdm |= names(&root.join(".rdm"))
+                    .iter()
+                    .any(|n| n.contains("delivery"));
+            }
+            (in_root, in_rdm)
+        }
+    });
+    for _ in 0..20 {
+        a.comment(req(None, None, comment(3))).unwrap();
+    }
+    done.store(true, Ordering::SeqCst);
+    let (in_root, in_rdm) = lister.join().unwrap();
+    assert!(!in_root, "a marker was listed in the campaign root");
+    assert!(in_rdm, "the lister never saw a marker, so it proves nothing");
+}

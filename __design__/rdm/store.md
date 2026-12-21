@@ -437,8 +437,8 @@ closes it.
   does not see the change. By Eliott's ruling (2026-12-10), **on macOS I10 for changes made outside the handle holds up to
   the FSEvents delivery window; `read_verified` is exact, and so are the writes through the handle**: a write updates its own
   entries, and a recovery it ran makes its next read run the node check. On macOS a write first runs a
-  barrier on its handle's watcher, **before it takes the writer lock**: it makes an empty dot-directory in the
-  campaign root and sleeps (on a condition variable the stream's thread wakes) until the stream reports it. The
+  barrier on its handle's watcher, **before it takes the writer lock**: it makes an empty dot-directory in `.rdm/`,
+  the engine's private directory, and sleeps (on a condition variable the stream's thread wakes) until the stream reports it. The
   stream delivers in order, so the drain the write takes under the lock, on that same watcher, names every change
   made before the call began; a change made after the marker is concurrent with the call. It costs the write 11 to
   13 ms of latency (p50; 12 to 18 ms at p99) and no hold, whatever the size of the campaign
@@ -446,7 +446,8 @@ closes it.
   not reported in ten seconds, is a gap, and takes the catch-up. So the replay by `op_id` and the
   `expected_tree_rev` of a write see every change another process made, and a write that presents
   `expected_tree_rev` runs no node check under the lock (Eliott, 2026-12-21, amending E5). Other handles ignore
-  the marker, which `Reported::entry` does not take for a record directory. The barrier returns a proof that the
+  the marker (the watcher takes only the one it armed, and drops the rest of `.rdm/`), and nobody who lists the campaign
+  sees it. The barrier returns a proof that the
   drain requires by value, so the order (barrier, then drain, on the same watcher) is the compiler's, and the drain
   stays under the lock. Reads keep the watcher's path, with
   no barrier.

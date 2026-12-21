@@ -69,7 +69,8 @@ impl Shared {
 /// Files an event under a record directory by name. At root level, a record directory that comes,
 /// goes or is renamed is a [`Gap::Directory`], and so is any event kind but a data or metadata
 /// change, because FSEvents may carry no file or directory flag (`Create(Other)`, `Remove(Other)`).
-/// The root itself removed or renamed is a [`Gap::Error`], as on Linux and Windows. Everything else
+/// The root itself removed or renamed is a [`Gap::Error`], as on Linux and Windows. The marker a
+/// barrier armed, made in `.rdm/`, is taken before anything else there is dropped. Everything else
 /// under the root (`.rdm/`, a git directory) is dropped by its parent.
 fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path) {
     let Ok(rel) = path.strip_prefix(root) else {
@@ -102,6 +103,10 @@ fn classify(reported: &mut Reported, root: &Path, kind: &EventKind, path: &Path)
         (Some(dir), Some(file), None) => {
             if let Some(record) = RecordKind::from_dir(dir) {
                 reported.entry(Place::Record(record), file, false);
+            } else if dir == crate::layout::RDM_DIR_NAME {
+                // The marker of a barrier, if this is the one a waiter armed. Before the drop of
+                // everything else under `.rdm/`.
+                reported.marker(file);
             }
         }
         _ => {}
@@ -204,7 +209,7 @@ mod tests {
             move || {
                 std::thread::sleep(Duration::from_millis(50));
                 let event = Event::new(EventKind::Create(CreateKind::Folder))
-                    .add_path(PathBuf::from("/campaign/.delivery-1-1"));
+                    .add_path(PathBuf::from("/campaign/.rdm/.delivery-1-1"));
                 shared.deliver(Path::new("/campaign"), Ok(event));
             }
         });

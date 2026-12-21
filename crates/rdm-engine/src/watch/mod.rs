@@ -136,6 +136,16 @@ impl Reported {
         self.delivered = false;
     }
 
+    /// The entry `name` of a directory the marker may be in was reported: the wait ends if it is the
+    /// marker it armed.
+    #[cfg(any(target_os = "macos", feature = "delivery"))]
+    pub(crate) fn marker(&mut self, name: &str) {
+        if self.expected.as_deref() == Some(name) {
+            self.expected = None;
+            self.delivered = true;
+        }
+    }
+
     pub(crate) fn gap(&mut self, gap: Gap) {
         self.gaps |= gap.bit();
         if gap == Gap::Burst {
@@ -149,11 +159,10 @@ impl Reported {
     pub(crate) fn entry(&mut self, place: Place, name: &str, is_dir: bool) {
         match place {
             Place::Root => {
-                #[cfg(any(target_os = "macos", feature = "delivery"))]
-                if self.expected.as_deref() == Some(name) {
-                    self.expected = None;
-                    self.delivered = true;
-                }
+                // Linux and Windows watch the root itself, so the marker of a test or the bench is
+                // there; macOS makes it in `.rdm/` (`Watch::await_delivery`), which `classify` reads.
+                #[cfg(all(not(target_os = "macos"), feature = "delivery"))]
+                self.marker(name);
                 if is_dir && RecordKind::from_dir(name).is_some() {
                     self.gap(Gap::Directory);
                 }
@@ -340,7 +349,7 @@ impl Watch {
     /// write has it.
     pub(crate) fn barrier(&mut self, root: &Path) -> Delivered {
         #[cfg(target_os = "macos")]
-        if self.await_delivery(root).is_err() {
+        if self.deliver(root, true).is_err() {
             self.reported.gap(Gap::Error);
         }
         #[cfg(not(target_os = "macos"))]
@@ -350,25 +359,39 @@ impl Watch {
         }
     }
 
-    /// Creates a marker directory in the root of the campaign and waits until the stream has
-    /// reported it, so that every change made before it has been delivered too: a stream delivers
-    /// in order. The wait is a condition variable the stream's thread wakes, on the mutex it fills
-    /// the report under. Nothing a read has not taken is taken, and an unarmed watcher has nothing
-    /// to wait for. The marker is expected only during the wait, so the report of its removal leaves
-    /// nothing behind, and other handles ignore it (`Reported::entry` gaps only on the name of a
-    /// record directory).
+    /// Creates a marker directory in `.rdm/`, the engine's private directory, and waits until the
+    /// stream has reported it, so that every change made before it has been delivered too: a stream
+    /// delivers in order. The wait is a condition variable the stream's thread wakes, on the mutex it
+    /// fills the report under. Nothing a read has not taken is taken, and an unarmed watcher has
+    /// nothing to wait for. The marker is expected only during the wait, so the report of its
+    /// removal leaves nothing behind, other handles ignore it (`classify` takes only the marker it
+    /// armed for), and nobody who lists the campaign sees it.
+    ///
+    /// `for_write` is the barrier of a write, which makes `.rdm/` as it makes it for its lock. The
+    /// wait of a reader (a test or the bench, to start delivered) writes nothing that stays: a
+    /// `.rdm/` it had to make is removed again with the marker, so a campaign that is only read is
+    /// as it was.
     ///
     /// # Errors
     /// The marker cannot be created, or it was not reported within ten seconds.
     #[cfg(target_os = "macos")]
-    pub(crate) fn await_delivery(&mut self, root: &Path) -> Result<(), String> {
+    fn deliver(&mut self, root: &Path, for_write: bool) -> Result<(), String> {
         let Some(backend) = self.backend.as_ref() else {
             return Ok(());
         };
         let name = marker_name();
-        let marker = root.join(&name);
+        let marker = crate::layout::delivery_marker_path(root, &name);
         backend.expect(Some(&name));
-        let result = match std::fs::create_dir(&marker) {
+        let mut made_private = false;
+        let made = (|| {
+            if for_write {
+                crate::layout::make_rdm_dir(root)?;
+            } else {
+                made_private = std::fs::create_dir(crate::layout::rdm_dir(root)).is_ok();
+            }
+            std::fs::create_dir(&marker)
+        })();
+        let result = match made {
             Err(e) => Err(format!("{}: {e}", marker.display())),
             Ok(()) => {
                 if backend.wait_delivered(self.delivery_timeout) {
@@ -384,7 +407,19 @@ impl Watch {
         };
         backend.expect(None);
         let _ = std::fs::remove_dir(&marker);
+        if made_private {
+            let _ = std::fs::remove_dir(crate::layout::rdm_dir(root));
+        }
         result
+    }
+
+    /// [`Watch::deliver`] for a test or the bench, which only read.
+    ///
+    /// # Errors
+    /// The marker cannot be created, or it was not reported within ten seconds.
+    #[cfg(all(target_os = "macos", feature = "delivery"))]
+    pub(crate) fn await_delivery(&mut self, root: &Path) -> Result<(), String> {
+        self.deliver(root, false)
     }
 
     /// As the macOS one, polled: Linux and Windows have no thread to wake us, and only the tests
@@ -489,6 +524,28 @@ mod tests {
             polled.names.is_empty(),
             "another handle's marker was reported as a record"
         );
+    }
+
+    /// A wait for the delivery that only reads leaves the campaign as it was: no `.rdm/` stays, with or
+    /// without the marker in it (a bench cell is held to a working copy equal to its master). Seen red
+    /// with the wait made as a write's barrier is, which makes `.rdm/` and its publish-form marker.
+    #[test]
+    fn a_read_only_wait_for_delivery_leaves_no_private_directory_behind() {
+        let _turn = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["nodes", "_comments", "_amendments"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        let mut watch = Watch::arm(dir.path());
+        watch.await_delivery(dir.path()).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["_amendments", "_comments", "nodes"]);
     }
 
     /// A write's drain names a file edited in place just before the call, whichever OS: the barrier
