@@ -545,7 +545,7 @@ const fn procs(name: &'static str, n: u32, writer: bool) -> PathDef {
 }
 
 /// Every path of the study, one row each; the names are the `path` values of `cells_expected.csv`.
-pub static PATHS: [PathDef; 62] = [
+pub static PATHS: [PathDef; 64] = [
     // Reads (P1): cold open, warm read, after one change, single node, diagnostics, tree_rev.
     PathDef {
         warmup: 0,
@@ -574,6 +574,21 @@ pub static PATHS: [PathDef; 62] = [
         "write_create_fsync",
         write::Kind::Create,
         Durability::Fsync,
+        write::create_calls,
+    ),
+    // Report 06: the same create with the store's clock past the newest ULID of the master's history
+    // (the tail) and at the middle of its range (the skew), so the cost of an id that sorts
+    // anywhere is a cell of its own and does not drift with the date.
+    write_row(
+        "write_create_tail_process",
+        write::Kind::CreateTail,
+        Durability::Process,
+        write::create_calls,
+    ),
+    write_row(
+        "write_create_skew_process",
+        write::Kind::CreateSkew,
+        Durability::Process,
         write::create_calls,
     ),
     write_row(

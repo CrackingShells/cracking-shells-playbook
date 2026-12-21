@@ -360,7 +360,7 @@ fn registry_names_equal_cells_expected() {
         "a name is in the registry twice"
     );
     assert_eq!(distinct, expected_paths());
-    assert_eq!(distinct.len(), 62);
+    assert_eq!(distinct.len(), 64);
 }
 
 /// The cells that cannot be measured in this build, and what the reason each gives must name: the
@@ -1369,7 +1369,7 @@ fn pure_cells_leave_the_copy_alone() {
             Some((w.next()?, w.nth(1)? == "pure"))
         })
         .collect();
-    assert_eq!(class.len(), 62);
+    assert_eq!(class.len(), 64);
     let audited: Vec<&str> = class
         .keys()
         .copied()
