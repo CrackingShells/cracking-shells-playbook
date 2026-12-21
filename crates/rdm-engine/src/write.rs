@@ -95,6 +95,10 @@ enum Validated {
     Stale,
 }
 
+/// How many times a write catches up (`Store::catch_up`) before it is refused with `Locked`: it takes
+/// the lock once, and once more after each catch-up, so at most `MAX_CATCH_UPS + 1` takes.
+pub const MAX_CATCH_UPS: u8 = 2;
+
 /// The state a write keeps between its passes at the lock (R2): the lock itself, which a pass
 /// that catches up releases, the instant its holder record names at every take, the baseline
 /// recorded before that pass, and the count of passes.
@@ -816,14 +820,15 @@ impl Store {
     /// journal could not say what changed) and rebuilds the views the entries have left behind,
     /// then retakes the lock, where `validate_reads` applies what the journal recorded meanwhile.
     /// The retake is a plain `take` with backoff, not a queue (R3 comes with `fair_lock`). A pass
-    /// is repeated once; the next is refused with the retryable `Locked`, counted.
+    /// is repeated up to [`MAX_CATCH_UPS`] times; the next is refused with the retryable `Locked`,
+    /// counted.
     fn catch_up(
         &mut self,
         passes: &mut Passes,
         dry_run: bool,
         node_check: bool,
     ) -> Result<(), StoreError> {
-        if passes.made == 2 {
+        if passes.made == MAX_CATCH_UPS {
             self.counts.event(crate::lock::observe::Event::JournalRetry);
             return Err(StoreError::Locked { holder: None });
         }
