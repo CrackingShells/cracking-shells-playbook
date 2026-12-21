@@ -115,8 +115,43 @@ pub fn await_delivery() -> io::Result<()> {
         s.borrow_mut()
             .handles
             .iter_mut()
-            .try_for_each(|(_, _, handle)| handle.await_delivery().map_err(io::Error::other))
+            .try_for_each(|(dir, _, handle)| delivered(handle, dir))
     })
+}
+
+/// The wait of one handle of the parent process for its watcher's delivery, and then
+/// [`leave_no_private_dir`]. Not for a reader process: its siblings wait on the same `.rdm/`
+/// at once, and one that took it away would fail the others' marker; the parent does it, once all
+/// have answered ([`concurrency::await_reader_delivery`]).
+///
+/// # Errors
+///
+/// A marker that was not reported in time, or a `.rdm/` that cannot be taken away.
+pub(crate) fn delivered(handle: &mut CachedCampaign, dir: &Path) -> io::Result<()> {
+    handle.await_delivery().map_err(io::Error::other)?;
+    leave_no_private_dir(dir)
+}
+
+/// Take away the `.rdm/` a delivery wait made in the working copy, when it holds only the
+/// publish-form marker the engine writes with it: the copy must be the master's after a restore
+/// (`copy_dirty`), and a wait made between cells has no writer beside it, which a reader's removal
+/// of it would race. A `.rdm/` that holds anything else is somebody's store and stays.
+pub(crate) fn leave_no_private_dir(dir: &Path) -> io::Result<()> {
+    let rdm = dir.join(".rdm");
+    let names: Vec<_> = match std::fs::read_dir(&rdm) {
+        Ok(entries) => entries
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if names.iter().all(|n| n == "publish-form.2") {
+        for name in &names {
+            std::fs::remove_file(rdm.join(name))?;
+        }
+        std::fs::remove_dir(&rdm)?;
+    }
+    Ok(())
 }
 
 /// Give a handle back to the session when a cell is done with it; outside a session it is dropped.

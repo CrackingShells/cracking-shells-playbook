@@ -803,9 +803,10 @@ impl Drop for ReaderPool {
 /// A reader that failed, or whose marker was not reported in time.
 pub fn await_reader_delivery() -> io::Result<()> {
     READERS.with(|r| {
-        r.borrow_mut()
-            .as_mut()
-            .map_or(Ok(()), ReaderPool::await_delivery)
+        r.borrow_mut().as_mut().map_or(Ok(()), |pool| {
+            pool.await_delivery()?;
+            super::leave_no_private_dir(&pool.dir)
+        })
     })
 }
 

@@ -188,7 +188,7 @@ pub(super) fn settled_handle(
     };
     // What happened to the files before the handle watched them may still be on its way: the reads
     // that settle it must take those events, not the cell's.
-    handle.await_delivery().map_err(io::Error::other)?;
+    super::delivered(&mut handle, dir)?;
     settle(&mut handle, fs)?;
     Ok(handle)
 }
@@ -280,7 +280,7 @@ fn arm_change(_: &PathDef, state: &mut State) -> io::Result<()> {
     // The timed read would find nothing to read before the OS has delivered the change: wait for
     // the delivery here, outside the timing (macOS delivers late, `store.md`, §Cache; elsewhere the
     // report is read at the read and the wait ends at once).
-    warm.handle.await_delivery().map_err(io::Error::other)?;
+    super::delivered(&mut warm.handle, &warm.dir)?;
     Ok(())
 }
 
