@@ -84,8 +84,10 @@ enum Appended {
 
 /// What [`Store::validate_reads`] found.
 enum Validated {
-    /// The state holds what the write reads: the ids read.
-    Valid(BTreeSet<NodeId>),
+    /// The state holds what the write reads. `None`: the watcher drained under the lock vouches for
+    /// every file. `Some`: it could not (a gap that stands after the catch-up), and these are the
+    /// ids read from the disk instead.
+    Valid(Option<BTreeSet<NodeId>>),
     /// The journal cannot say what changed (`outside: false`), or a change it did not record was
     /// seen (`outside: true`): the caller catches up with the lock released.
     Gap { outside: bool },
@@ -497,6 +499,12 @@ impl Store {
         // 1. Take the lock. 2. Recover. 3. Validate what the write reads against the journal. The
         // guard releases the lock on every return. A dry run writes nothing, so it takes the plain
         // lock: the migration waits for the first real write.
+        // On macOS the barrier comes first, before the lock: the stream has reported everything
+        // changed before this call when the drain under the lock is taken, on this same watcher.
+        {
+            crate::span!(crate::span::IO, "run.barrier");
+            self.entries.barrier(&self.root);
+        }
         let mut passes = Passes {
             lock: Some(self.take_writer(dry_run)?),
             baseline: None,
@@ -504,7 +512,7 @@ impl Store {
             outside: false,
         };
         let (mut w, plan, began) = 'attempt: loop {
-            let (mut read, began) = loop {
+            let (read, began) = loop {
                 // The instant the entries this write publishes count as read at (`store.md`,
                 // §Cache).
                 let began = std::time::SystemTime::now();
@@ -515,12 +523,6 @@ impl Store {
                 }
                 if passes.made == 0 || !report.redone.is_empty() {
                     self.last_recovered = Some(report);
-                }
-                // The tree revision of the whole campaign is exact only against every file: the
-                // node check stays under the lock for a batch that presents one (E5).
-                if expected_tree_rev.is_some() {
-                    crate::span!(crate::span::CALL, "run.refresh");
-                    self.refresh_for_write()?;
                 }
                 match self.validate_reads(ops, passes.baseline.as_ref())? {
                     Validated::Valid(read) => break (read, began),
@@ -571,16 +573,16 @@ impl Store {
             };
             // A file the plan rewrites that was not read from the disk yet (a sibling a rebalance
             // renumbers) is read now; if it differs from its entry the request is computed again.
-            let extra: BTreeSet<NodeId> = plan
-                .puts
-                .iter()
-                .map(|n| n.id().clone())
-                .filter(|id| !read.contains(id))
-                .collect();
+            let extra: BTreeSet<NodeId> = read.as_ref().map_or_else(BTreeSet::new, |read| {
+                plan.puts
+                    .iter()
+                    .map(|n| n.id().clone())
+                    .filter(|id| !read.contains(id))
+                    .collect()
+            });
             if !extra.is_empty() {
                 self.entries
                     .reread_nodes(&*self.options.fs, &self.root, &extra)?;
-                read.extend(extra);
                 if self.entries.is_stale() {
                     // What was read differs from what the plan was computed on: the views are
                     // rebuilt with the lock released and the write validated again.
@@ -739,9 +741,11 @@ impl Store {
                 return Ok(journal_gap);
             }
         };
-        // A watcher that is not armed is a gap for ever, so after the catch-up a gap is not news:
-        // what the write reads is reread below, and a create or a delete moves a directory stat.
-        if self.entries.poll_gap(&self.root) && pass.is_none() {
+        // The drain: on macOS the barrier ran before the lock, on this same watcher, so what it
+        // names is every change made before the call. A watcher that is not armed is a gap for
+        // ever, so after the catch-up a gap is not news: it only means the watcher cannot vouch.
+        let unvouched = self.entries.poll_gap(&self.root);
+        if unvouched && pass.is_none() {
             return Ok(outside_gap);
         }
         let dirs = settled_dir_stats(&*self.options.fs, &self.root);
@@ -768,9 +772,19 @@ impl Store {
         } else {
             self.baseline = Some(Baseline { seq: None, dirs });
         }
-        // The files the write reads come from the disk, never from a signature, until the set is
-        // closed: what a stale entry said about a subtree can name files the pass before did not
-        // read.
+        // The files the drain named are read again, and nothing else: O(changes), whatever the
+        // width of the parent a node is placed in.
+        self.entries.reread_reported(&*self.options.fs, &self.root)?;
+        if !unvouched {
+            return Ok(if self.entries.is_stale() {
+                Validated::Stale
+            } else {
+                Validated::Valid(None)
+            });
+        }
+        // The watcher cannot vouch (it is not armed, or the git stamp moved): the files the write
+        // reads come from the disk, never from a signature, until the set is closed: what a stale
+        // entry said about a subtree can name files the pass before did not read.
         let mut read = BTreeSet::new();
         loop {
             // The read set is computed from the views: they must hold what was read.
@@ -1973,29 +1987,8 @@ fn place(
     exclude: Option<&NodeId>,
 ) -> Result<OrderKey, StoreError> {
     for attempt in 0..2 {
-        let sibs = siblings(&*c, parent, exclude);
-        let at = |target: &NodeId| -> Result<usize, StoreError> {
-            sibs.iter().position(|(id, _)| id == target).ok_or_else(|| {
-                request_fault(
-                    Rule::PositionNotSibling,
-                    format!("{target} is not a sibling under {parent}"),
-                )
-            })
-        };
-        let key_at = |i: usize| sibs.get(i).map(|(_, k)| k.as_str());
-        let (lower, upper) = match position {
-            Position::First => (None, key_at(0)),
-            Position::Last => (sibs.len().checked_sub(1).and_then(key_at), None),
-            Position::Before(s) => {
-                let i = at(s)?;
-                (i.checked_sub(1).and_then(key_at), key_at(i))
-            }
-            Position::After(s) => {
-                let i = at(s)?;
-                (key_at(i), key_at(i + 1))
-            }
-        };
-        match between(lower, upper) {
+        let (lower, upper) = bounds(&*c, parent, position, exclude)?;
+        match between(lower.as_deref(), upper.as_deref()) {
             Ok(k) if k.len() <= MAX_KEY_LEN || attempt == 1 => return Ok(OrderKey::new(k)),
             _ if attempt == 0 => rebalance(c, w, parent, exclude),
             Ok(k) => return Ok(OrderKey::new(k)),

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::campaign::*;
+use common::{child_role, spawn_child};
 use common::ops::create_op;
 use rdm_engine::cache::CachedCampaign;
 use rdm_engine::codec::encode;
@@ -19,8 +20,8 @@ use rdm_schema::campaign::node_file;
 use rdm_schema::error::{Rule, StoreError};
 
 /// A file whose stat changed less than two seconds ago is read again by every validation
-/// (`cache.rs`, `RACY_WINDOW`): after this wait only the forced reread of the read set can see an
-/// edit that moved no directory stat.
+/// (`cache.rs`, `RACY_WINDOW`): after this wait only the signature or the watcher can see an edit
+/// that moved no directory stat.
 const SETTLED: std::time::Duration = std::time::Duration::from_millis(2_100);
 
 fn handle(root: &Path, seed: u64) -> CachedCampaign {
@@ -31,6 +32,12 @@ fn handle(root: &Path, seed: u64) -> CachedCampaign {
 
 /// Two handles on a campaign, the first with a watcher that is armed and hears nothing.
 fn pair(disk: &Disk) -> (CachedCampaign, CachedCampaign) {
+    pair_with(disk, true)
+}
+
+/// Two handles on a campaign, the first with a watcher that is armed and, when `deaf`, hears
+/// nothing.
+fn pair_with(disk: &Disk, deaf: bool) -> (CachedCampaign, CachedCampaign) {
     // The record directories exist, so that no handle's watcher raises a gap for one appearing.
     for dir in ["_comments", "_amendments", ".rdm/intent"] {
         std::fs::create_dir_all(disk.root.join(dir)).unwrap();
@@ -42,7 +49,9 @@ fn pair(disk: &Disk) -> (CachedCampaign, CachedCampaign) {
     a.comment(req(None, None, comment(3))).unwrap();
     b.comment(req(None, None, comment(3))).unwrap();
     a.comment(req(None, None, comment(3))).unwrap();
-    a.deafen_watch();
+    if deaf {
+        a.deafen_watch();
+    }
     (a, b)
 }
 
@@ -83,10 +92,6 @@ fn a_write_sees_what_other_writers_changed() {
     stale_replace_is_refused("a write through rdm", |_, b| {
         let op = edit_goal(b.read().unwrap(), 4, "theirs");
         b.replace(req(Some("n"), None, op)).unwrap();
-    });
-    stale_replace_is_refused("a same-size edit by hand, no directory stat moves", |d, _| {
-        rewrite_in_place(&d.path(&file(4)), "a goal", "b goal");
-        std::thread::sleep(SETTLED);
     });
     stale_replace_is_refused("a torn journal", |d, b| {
         let op = edit_goal(b.read().unwrap(), 4, "theirs");
@@ -158,20 +163,77 @@ fn a_writer_whose_journal_cannot_be_appended_still_writes_and_still_sees_others(
     assert_eq!(goal_on_disk(&disk.root, 4), "theirs");
 }
 
+/// The child of the in-place guards: rewrites a file of the campaign in place, same size, mtime
+/// kept, and exits.
+fn child_rewrites(root: &Path) {
+    rewrite_in_place(&root.join(file(4)), "beta", "gamma");
+}
+
 #[test]
-fn a_write_rereads_the_siblings_of_what_it_places_not_only_what_it_touches() {
-    // Bug caught: a read set of the touched files only. Another hand renames a sibling in place
-    // (the same size, so no directory stat moves and no journal record is made) into the name
-    // the create takes: the sibling is in the read set of the create, not among its files.
+fn a_write_sees_an_edit_in_place_made_just_before_the_call() {
+    // Bug caught: a write that drains its watcher before the barrier (macOS delivers an outside
+    // edit ten milliseconds late), or that never drains it: A built its edit on what it read, and
+    // another hand rewrote the same node in place, the same size, so no directory stat and no
+    // journal record says so. Nothing sleeps between the edit and the call. Seen red with the
+    // barrier removed from `Store::run` (macOS) and with the drain removed from `validate_reads`.
     let disk = Disk::with(&base());
-    let (mut a, _b) = pair(&disk);
-    rewrite_in_place(&disk.path(&file(4)), "beta", "gamma");
-    std::thread::sleep(SETTLED);
+    let (mut a, _b) = pair_with(&disk, false);
+    let op = edit_goal(a.read().unwrap(), 4, "mine");
+    rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+    match a.replace(req(Some("n"), None, op)) {
+        Err(StoreError::Stale { .. }) => {}
+        other => panic!("want Stale, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_write_sees_a_sibling_another_process_renamed_in_place_as_a_name_collision() {
+    // Bug caught: a create that places a node among siblings it never drains the watcher for. A
+    // separate process renames a sibling in place (the same size: no directory stat moves, no
+    // journal record is made) into the name the create takes, right before the call. The sibling
+    // is in the read set of the create, not among its files. The in-process probe of report 05
+    // wrote through the same kernel path; this is the writer it did not try.
+    if let Some((role, root)) = child_role() {
+        assert_eq!(role, "rewrite");
+        return child_rewrites(&root);
+    }
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    let mut child = spawn_child(
+        "a_write_sees_a_sibling_another_process_renamed_in_place_as_a_name_collision",
+        "rewrite",
+        &disk.root,
+        &[],
+    );
+    child.wait_ok();
     let made = a.create(req(Some("n"), None, create_op(leaf_n(71, "gamma", 2, "X"), None)));
     assert!(
         matches!(&made, Err(StoreError::Invalid { rule: Rule::NameCollision, .. })),
         "the name is taken: {made:?}"
     );
+    assert!(!disk.root.join(node_file(&nid(71))).exists(), "nothing was written");
+}
+
+#[cfg(all(target_os = "macos", feature = "lock-trace"))]
+#[test]
+fn a_barrier_that_times_out_sends_the_write_through_the_catch_up_and_it_still_sees_the_edit() {
+    // Bug caught: a barrier that gives up and lets the write go on with a drain that is not
+    // complete (macOS only: elsewhere the kernel queues the event with the operation). The
+    // timeout is a gap, not an error to the caller: the write takes the catch-up off the lock,
+    // which counts as a fallback, and the node check finds the edit. Seen red with the gap
+    // dropped from `Watch::barrier`: no fallback, and the write goes through on stale state.
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    let op = edit_goal(a.read().unwrap(), 4, "mine");
+    let before = a.read().unwrap().journal_counts().journal_fallbacks;
+    rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+    a.stall_delivery();
+    match a.replace(req(Some("n"), None, op)) {
+        Err(StoreError::Stale { .. }) => {}
+        other => panic!("want Stale, got {other:?}"),
+    }
+    let after = a.read().unwrap().journal_counts().journal_fallbacks;
+    assert_eq!(after, before + 1, "the write did not take the catch-up");
 }
 
 /// The real file system, telling `seen` about each stat before it is made.

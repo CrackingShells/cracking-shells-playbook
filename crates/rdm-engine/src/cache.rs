@@ -564,13 +564,7 @@ impl Entries {
         root: &Path,
     ) -> Result<(), StoreError> {
         let gap = self.poll_gap(root);
-        let names = std::mem::take(&mut self.reported);
-        let result = if names.is_empty() {
-            Ok(())
-        } else {
-            self.reread(fs, root, &names)
-        };
-        let result = result.and_then(|()| {
+        let result = self.reread_reported(fs, root).and_then(|()| {
             if gap {
                 self.revalidate_nodes(fs, root)
             } else {
@@ -583,6 +577,31 @@ impl Entries {
             watch.unsettled();
         }
         result
+    }
+
+    /// Reads again the files [`Entries::poll_gap`] kept from the watcher, and forgets them. A read
+    /// that fails leaves the next read to run the node check, so a file that does not decode keeps
+    /// failing it.
+    pub(crate) fn reread_reported(&mut self, fs: &dyn Fs, root: &Path) -> Result<(), StoreError> {
+        let names = std::mem::take(&mut self.reported);
+        if names.is_empty() {
+            return Ok(());
+        }
+        let result = self.reread(fs, root, &names);
+        if result.is_err()
+            && let Some(watch) = self.watch.as_mut()
+        {
+            watch.unsettled();
+        }
+        result
+    }
+
+    /// The barrier of a write, before it takes the writer lock: macOS waits until the watcher has
+    /// delivered what was changed before now, so the drain under the lock sees it (`Watch::barrier`).
+    pub(crate) fn barrier(&mut self, root: &Path) {
+        if let Some(watch) = self.watch.as_mut() {
+            watch.barrier(root);
+        }
     }
 
     /// Reads what the watcher and the git stamp say, for a write that cannot name the files that
@@ -1028,6 +1047,15 @@ impl CachedCampaign {
     #[cfg(feature = "test-support")]
     pub fn lose_watch(&mut self) {
         self.store.entries.lose = true;
+    }
+
+    /// The barrier a write runs before it takes the lock gives up at once, as if the marker were
+    /// never reported (macOS): the write must take the catch-up.
+    #[cfg(all(target_os = "macos", feature = "test-support"))]
+    pub fn stall_delivery(&mut self) {
+        if let Some(w) = self.store.entries.watch.as_mut() {
+            w.set_delivery_timeout(std::time::Duration::ZERO);
+        }
     }
 
     /// Waits until the watcher has reported a marker file written in the root now, and with it

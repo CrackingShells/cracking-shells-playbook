@@ -121,16 +121,16 @@ pub(crate) struct Reported {
     gaps: u8,
     /// The name of the marker file a waiter wrote and has not yet seen reported; `None` unless a
     /// wait is under way.
-    #[cfg(feature = "delivery")]
+#[cfg(any(target_os = "macos", feature = "delivery"))]
     expected: Option<String>,
     /// The expected marker was reported, and the waiter has not taken that yet.
-    #[cfg(feature = "delivery")]
+#[cfg(any(target_os = "macos", feature = "delivery"))]
     delivered: bool,
 }
 
 impl Reported {
     /// Arms (or, with `None`, disarms) the wait for a marker.
-    #[cfg(feature = "delivery")]
+    #[cfg(any(target_os = "macos", feature = "delivery"))]
     pub(crate) fn expect(&mut self, name: Option<&str>) {
         self.expected = name.map(str::to_owned);
         self.delivered = false;
@@ -149,7 +149,7 @@ impl Reported {
     pub(crate) fn entry(&mut self, place: Place, name: &str, is_dir: bool) {
         match place {
             Place::Root => {
-                #[cfg(feature = "delivery")]
+                #[cfg(any(target_os = "macos", feature = "delivery"))]
                 if self.expected.as_deref() == Some(name) {
                     self.expected = None;
                     self.delivered = true;
@@ -175,10 +175,6 @@ impl Reported {
     #[cfg(target_os = "macos")]
     pub(crate) fn absorb(&mut self, other: &mut Self) {
         self.gaps |= mem::take(&mut other.gaps);
-        #[cfg(feature = "delivery")]
-        {
-            self.delivered |= mem::take(&mut other.delivered);
-        }
         if self.gaps & Gap::Burst.bit() != 0 {
             other.names.clear();
         }
@@ -207,6 +203,9 @@ pub(crate) struct Watch {
     reported: Reported,
     /// A check or a reread failed after the gap was cleared: the next read runs the node check again.
     unsettled: bool,
+    /// How long the barrier waits for its marker.
+    #[cfg(target_os = "macos")]
+    delivery_timeout: std::time::Duration,
 }
 
 impl std::fmt::Debug for Watch {
@@ -227,6 +226,8 @@ impl Watch {
             backend: arm(root).ok(),
             reported: Reported::default(),
             unsettled: false,
+            #[cfg(target_os = "macos")]
+            delivery_timeout: DELIVERY_TIMEOUT,
         }
     }
 
@@ -290,30 +291,76 @@ impl Watch {
         self.backend = None;
     }
 
-    /// Creates a marker directory in the root of the campaign and waits until the OS has reported it, so
-    /// that every change made before it has been delivered too: a stream delivers in order. Nothing
-    /// a read has not taken is taken, and an unarmed watcher has nothing to wait for. The marker is
-    /// expected only during the wait, so the report of its removal leaves nothing behind.
+    /// The barrier of a write, before it takes the writer lock (`store.md`, §Cache). macOS delivers
+    /// late, so a drain taken at once misses an outside edit made just before the call. This waits
+    /// until the stream has reported a marker made now, and the stream delivers in order, so the
+    /// drain the write takes afterwards, on this same watcher, has every edit made before the call
+    /// began. A marker that cannot be made or was not reported in time is a [`Gap::Error`]: the
+    /// drain sends the write to the catch-up. Elsewhere the kernel queues an event with the
+    /// operation, and there is nothing to wait for.
+    pub(crate) fn barrier(&mut self, root: &Path) {
+        #[cfg(target_os = "macos")]
+        if self.await_delivery(root).is_err() {
+            self.reported.gap(Gap::Error);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = root;
+    }
+
+    /// Creates a marker directory in the root of the campaign and waits until the stream has
+    /// reported it, so that every change made before it has been delivered too: a stream delivers
+    /// in order. The wait is a condition variable the stream's thread wakes, on the mutex it fills
+    /// the report under. Nothing a read has not taken is taken, and an unarmed watcher has nothing
+    /// to wait for. The marker is expected only during the wait, so the report of its removal leaves
+    /// nothing behind, and other handles ignore it (`Reported::entry` gaps only on the name of a
+    /// record directory).
     ///
     /// # Errors
     /// The marker cannot be created, or it was not reported within ten seconds.
-    #[cfg(feature = "delivery")]
+    #[cfg(target_os = "macos")]
     pub(crate) fn await_delivery(&mut self, root: &Path) -> Result<(), String> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let Some(backend) = self.backend.as_ref() else {
+            return Ok(());
+        };
+        let name = marker_name();
+        let marker = root.join(&name);
+        backend.expect(Some(&name));
+        let result = match std::fs::create_dir(&marker) {
+            Err(e) => Err(format!("{}: {e}", marker.display())),
+            Ok(()) => {
+                if backend.wait_delivered(self.delivery_timeout) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the watcher of {} did not report {name} within {:?}",
+                        root.display(),
+                        self.delivery_timeout
+                    ))
+                }
+            }
+        };
+        backend.expect(None);
+        let _ = std::fs::remove_dir(&marker);
+        result
+    }
+
+    /// As the macOS one, polled: Linux and Windows have no thread to wake us, and only the tests
+    /// and the bench ask.
+    ///
+    /// # Errors
+    /// The marker cannot be created, or it was not reported within ten seconds.
+    #[cfg(all(not(target_os = "macos"), feature = "delivery"))]
+    pub(crate) fn await_delivery(&mut self, root: &Path) -> Result<(), String> {
         if self.backend.is_none() {
             return Ok(());
         }
-        let name = format!(
-            ".delivery-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        self.expect(Some(&name));
+        let name = marker_name();
+        self.reported.expect(Some(&name));
         let marker = root.join(&name);
         let result = match std::fs::create_dir(&marker) {
             Err(e) => Err(format!("{}: {e}", marker.display())),
             Ok(()) => {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let deadline = std::time::Instant::now() + DELIVERY_TIMEOUT;
                 loop {
                     if let Some(backend) = self.backend.as_mut() {
                         backend.drain(&mut self.reported);
@@ -331,20 +378,15 @@ impl Watch {
                 }
             }
         };
-        self.expect(None);
+        self.reported.expect(None);
         let _ = std::fs::remove_dir(&marker);
         result
     }
 
-    /// Arms the wait for a marker on the stream's own side too (macOS: its events cross to the
-    /// reader through a [`Reported`] of their own).
-    #[cfg(feature = "delivery")]
-    fn expect(&mut self, name: Option<&str>) {
-        self.reported.expect(name);
-        #[cfg(target_os = "macos")]
-        if let Some(backend) = self.backend.as_ref() {
-            backend.expect(name);
-        }
+    /// Makes the barrier give up after `timeout` instead of ten seconds.
+    #[cfg(all(target_os = "macos", feature = "test-support"))]
+    pub(crate) fn set_delivery_timeout(&mut self, timeout: std::time::Duration) {
+        self.delivery_timeout = timeout;
     }
 
     #[cfg(feature = "test-support")]
@@ -353,6 +395,51 @@ impl Watch {
     }
 }
 
+/// How long a barrier waits for its marker.
+#[cfg(any(target_os = "macos", feature = "delivery"))]
+const DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A name for a marker no other handle or process makes.
+#[cfg(any(target_os = "macos", feature = "delivery"))]
+fn marker_name() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        ".delivery-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 /// The tests of the backends count the OS resources of the process, so they take turns.
 #[cfg(test)]
 pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(all(test, feature = "delivery"))]
+mod tests {
+    use super::*;
+
+    /// A marker another handle made and removed is no record file and no record directory: this
+    /// handle's reported set is as it was, whichever OS reports it. Seen red with the root's
+    /// directory arm of `Reported::entry` raising `Gap::Directory` for any directory name.
+    #[test]
+    fn another_handles_marker_leaves_the_reported_set_unchanged() {
+        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["nodes", "_comments", "_amendments"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        let mut mine = Watch::arm(dir.path());
+        let mut theirs = Watch::arm(dir.path());
+        // What the stream reports of the directories made a moment ago is not what is tested.
+        mine.await_delivery(dir.path()).unwrap();
+        let _ = mine.poll(dir.path());
+        for _ in 0..3 {
+            theirs.await_delivery(dir.path()).unwrap();
+        }
+        // Mine has delivered the markers when it has delivered one of its own, which comes after.
+        mine.await_delivery(dir.path()).unwrap();
+        let polled = mine.poll(dir.path());
+        assert!(!polled.lost, "another handle's marker raised a gap");
+        assert!(polled.names.is_empty(), "another handle's marker was reported as a record");
+    }
+}

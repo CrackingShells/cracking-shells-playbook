@@ -430,9 +430,9 @@ impl Store {
         self.rebuild_if_stale()
     }
 
-    /// The revalidation a write runs under the lock. On macOS, where FSEvents delivers
-    /// late, it is the node check, so the replay and stale checks see every change another process made;
-    /// elsewhere it is [`Store::refresh`], which is already exact.
+    /// The revalidation of the full snapshot publish: the node check on macOS, where FSEvents
+    /// delivers late, and [`Store::refresh`] elsewhere. A write does not run it: it drains its
+    /// watcher after the barrier (`Store::validate_reads`).
     ///
     /// # Errors
     /// As [`Store::refresh`].
