@@ -783,8 +783,10 @@ const RACY_WAIT: Duration = Duration::from_millis(2_100);
 
 impl Bench {
     fn settle(&mut self) {
-        self.store.read().unwrap();
+        // The delivery comes first: a platform that delivers late (Windows) has the events of the
+        // op before in the watcher only after it, and the read is what rereads them.
         after_delivery(&mut self.store);
+        self.store.read().unwrap();
     }
 }
 
