@@ -3501,8 +3501,14 @@ fn a_working_copy_that_is_not_the_master_is_made_again() {
 
 /// What a window of writer processes says of each write: its wait and hold for the lock, and how it
 /// ended. The 4-writer cell and the 1-writer-process cell leave one row each in `writes.csv`; an accepted
-/// write took the lock (a hold, and a wait and hold within the time of the call), a refused one took
-/// none, none of them presents `expected_tree_rev`, and every writer of the window is there.
+/// write took the lock (a hold, and a wait and hold within the time of the call), none of them presents
+/// `expected_tree_rev`, and every writer of the window is there. A refused write is a `Locked`, which has
+/// two sources. Either the wait for the lock ran out (no take, no hold). Or the write took the lock, found
+/// the journal unable to say what the other writers changed, caught up with the lock released and found it
+/// unable twice (`Store::catch_up`): it took the lock once and again after each catch-up, held it for its
+/// validations, and was refused with it held. That one is decided on the campaign's state, which is read
+/// under the lock, so it cannot be refused before it. A refusal that depends on no state would be refused
+/// before the lock, and the mix has none: every refusal of the window is a `Locked`.
 #[test]
 fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcome() {
     let home = Home::new();
@@ -3551,7 +3557,12 @@ fn every_write_of_a_window_of_writers_leaves_a_row_with_its_wait_hold_and_outcom
                     assert!(n("takes") >= 1 && n("hold_ns") > 0, "{r:?}");
                     assert!(n("hold_ns") + n("wait_ns") <= n("ask_ns"), "{r:?}");
                 }
-                "refused" => assert_eq!((n("takes"), n("hold_ns")), (0, 0), "{r:?}"),
+                "refused" => {
+                    // Took the lock (a hold), or never did (no hold): never one without the other.
+                    assert_eq!(n("takes") == 0, n("hold_ns") == 0, "{r:?}");
+                    // The first take and the two retakes of the catch-up, and no more.
+                    assert!(n("takes") <= 3, "{r:?}");
+                }
                 other => panic!("an unexpected outcome {other}: {r:?}"),
             }
         }
