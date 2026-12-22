@@ -145,6 +145,12 @@ fn counting_fs_counts_the_stores_calls_through_options_fs() {
         ..Options::default()
     };
 
+    // On NTFS the open pauses and stats the record directories again when one was modified less than
+    // 2 ms ago (`settled_dir_stats`): the campaign was made a moment ago, so the count below holds
+    // once the directories are older than that, as a campaign someone left is.
+    if cfg!(windows) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // Cold open of a campaign of one file: the root is listed once to check it is a directory, then
     // each of the three record directories is listed, and the one file is statted and read. Each
     // record directory is statted too, once, for the journal position the first write starts from.
@@ -2733,7 +2739,7 @@ fn matrix_here(home: &Path, grid: &Path, out: &Path, extra: &[&str]) -> Output {
         if !ran.status.success() {
             return ran;
         }
-        for name in ["runs", "stages", "throughput"] {
+        for name in ["runs", "stages", "throughput", "writes"] {
             let (header, rows) = read_table(&pass.join(format!("{name}.csv")));
             let entry = merged.entry(name).or_insert((header, Vec::new()));
             entry.1.extend(rows);

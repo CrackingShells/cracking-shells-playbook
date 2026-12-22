@@ -34,6 +34,12 @@ pub(super) const NODES_DIR: &str = "nodes";
 const SETTLE_TRIES: u32 = 10;
 const SETTLE_WAIT: Duration = Duration::from_millis(500);
 
+/// How long a cold open is held back on Windows, so that no record directory is within the 1 ms tick
+/// of NTFS (the engine's `TICK` is 2 ms) when the open stats them. A directory that fresh makes the
+/// open pause and stat the three again (`settled_dir_stats`): three more stats, and a pause, that
+/// the signature of `cold_open` does not hold and that depend on how fast the copy was made.
+const NTFS_TICK_SETTLE: Duration = Duration::from_millis(5);
+
 /// State of the cold cell: where to open, and the handle the last iteration opened.
 pub struct Cold {
     dir: PathBuf,
@@ -246,6 +252,9 @@ fn arm_cold(_: &PathDef, state: &mut State) -> io::Result<()> {
         return Err(wrong_state("cold open"));
     };
     cold.open = None;
+    if cfg!(windows) {
+        std::thread::sleep(NTFS_TICK_SETTLE);
+    }
     Ok(())
 }
 
