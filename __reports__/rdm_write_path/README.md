@@ -64,10 +64,14 @@ with one PR to `main` when phase B is done.
 - [12-knowledge_transfer_phase_a_engine_v0.md](12-knowledge_transfer_phase_a_engine_v0.md) (2026-12-22): why
   engine_write took 12 rounds and derived_views 4, the root causes, and the coordinator's pre-dispatch checklist
   and fleet-scale memory review that address them.
+- [13-observation_writer_commit_exhaustion_bicmsi_v0.md](13-observation_writer_commit_exhaustion_bicmsi_v0.md)
+  (2026-12-23): in the after-A battery, 30 writer processes at 16k exhausted bic-msi's commit memory (≈30 GB of
+  stores against a ≈37 GB limit), and one writer aborted, in 1 run of 4 of the C11 capacity cell. A capacity
+  result, not a flake. Confirmed; routed to `storefree_write` and judged in `findings_a`.
 
 ## Status
 
 Phase A's engine leaves are merged (`engine_write`, `derived_views`; local tag `rdm-write-path-after-a`). The
-after-A pilots are running on dlb2 and bic-msi; the battery follows Eliott's decision on runs per cell. The
-reader's kept store and full rebuild stay in phase A's code and are fixed in phase B (`snapshot_backing` Step 1b,
-report 11). The one PR to `main` lands after phase B.
+after-A battery has run on the Mac (n = 13), dlb2 (n = 9) and bic-msi (n = 4). All gates pass, and the CI run
+and `close_a` follow. The reader's kept store and full rebuild (reports 09–11), and the writers' store at fleet
+scale (report 13), stay in phase A's code and are fixed in phase B. The one PR to `main` lands after phase B.

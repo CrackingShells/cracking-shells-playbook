@@ -11,6 +11,7 @@
 - ⬜ [static] The leaf built only its rows of R01 §4; any other symbol is an entry of R01's deviation log, dated and agreed by the coordinator. The leaf report gives lines added and removed
 - ⬜ [run] The guards of R01 §8.2 listed as unchanged pass unmodified
 - ⬜ [run] Fleet memory (R10 §5, first row): at 16k × 10 with 30 processes of which 4 write, no process holds a `Store` between calls; the leaf report gives peak and resident memory per writer and summed over the 30, beside phase A's ≈856 MB per writer (≈26 GB for 30 writing agents)
+- ⬜ [run] Capacity on Windows (report 13): `conc_procs_c11_r30` at 16k × 10 on bic-msi completes every run with no lost writer, and committed memory stays under the commit limit, logged per run. Phase A lost a writer in 1 run of 4 to commit exhaustion
 - ⬜ [run] C7, write half: on random batches, a store-free write produces the same files and snapshot bytes as a store write; it went red against a mutant that skips one dirty owner in the overlay
 - ⬜ [run] O2 and the read-set guard pass through the store-free path
 - ⬜ [static] The fallback to a `Store` (`Mode::Fallback`) is counted, and its count is zero on the op-cost ops

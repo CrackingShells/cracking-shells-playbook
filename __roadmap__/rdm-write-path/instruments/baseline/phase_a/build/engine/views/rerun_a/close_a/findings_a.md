@@ -13,7 +13,7 @@
 ## Step 1: Write the after-A findings
 **Goal**: The phase A verdict is on record.
 **Implementation Logic**:
-Written by the coordinator with `writing-reports` (findings); verified by a fresh Sonnet verifier, which reruns `judge_write_path` and checks each number against the CSVs. Open with what it means for phase B. A contract that fails on a host is a finding with its stage profile, never argued away.
+Written by the coordinator with `writing-reports` (findings); verified by a fresh Sonnet verifier, which reruns `judge_write_path` and checks each number against the CSVs. Open with what it means for phase B. A contract that fails on a host is a finding with its stage profile, never argued away. C11 on bic-msi at 16k counts the run that lost a writer to commit exhaustion (report 13) as a failure, even though its rerun completes coverage.
 **Deliverables**: `__reports__/rdm_write_path/03-findings_after_a_v0.md`; `crates/rdm-bench/study/figures/write_path/after_a/`
 **Consistency Checks**: `uv run --project crates/rdm-bench/analysis python -m rdm_analysis.battery --judge crates/rdm-bench/study/data/write_path/after_a` (expected: PASS)
 **Commit**: `docs(reports): judge phase A against its contracts`
