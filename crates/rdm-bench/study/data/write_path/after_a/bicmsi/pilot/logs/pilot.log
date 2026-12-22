@@ -1,0 +1,11 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n1600-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 13.9 s
+projected 2h05 (4 cells, 20 runs; 0% of the seconds from E rows, 100% from A rows; 3 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 2m and checkpoints 4s (this host: walk 8.5 us a file, copy 670.1 us a file)
+  conc_procs_p30_w4 16000x10: 5 runs, 2h03
+  3 cells have no row in the table and are not in the figure
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n16000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 127.7 s
+jobs=20 sessions=10 host=bicmsi build_profile=off failures=0 checkpoints=2 checkpoint_s=1.60
+projected 2h05 against actual 2h27 (wall clock, ratio 1.17)
+  concurrency: projected 7385.1 s, actual 8666.2 s
