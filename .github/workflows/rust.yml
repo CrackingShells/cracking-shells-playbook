@@ -227,7 +227,10 @@ jobs:
   bench:
     name: bench (${{ matrix.host }}, r${{ matrix.rep }})
     needs: [build, masters]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.bench }}
+    # A host whose build did not finish (a hosted macOS runner that never came, dispatch 51105266690) must not
+    # skip the other hosts' benches: each job needs only its own host's binary, and fails at its download if
+    # that build is missing.
+    if: ${{ !cancelled() && needs.masters.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: ${{ fromJSON('{"ubuntu":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.host] }}
     # The cells step stops a little before the job, which leaves the upload its time; the upload runs on
     # failure. With the write-path grid, Linux measured 11 to 15 min with its own masters. A hosted macOS
