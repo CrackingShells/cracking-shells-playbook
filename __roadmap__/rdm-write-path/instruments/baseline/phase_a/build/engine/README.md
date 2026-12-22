@@ -17,7 +17,7 @@ A write costs O(t + k + d + r + c).
 ```mermaid
 graph TD
     engine_write[Engine write]:::done
-    views[Derived views]:::planned
+    views[Derived views]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -29,7 +29,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `engine_write.md` | 📄 Leaf Task | ✅ Done |
-| `views/` | 📁 Directory | ⬜ Planned |
+| `views/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

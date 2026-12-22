@@ -10,13 +10,13 @@ A read after an outside change costs the changes.
 - [ ] `../engine_write.md` is `done`
 
 ## Success Gates
-- ⬜ `derived_views.md` is `done`
+- ✅ `derived_views.md` is `done`
 - ⬜ `rerun_a/` is `done`
 
 ## Status
 ```mermaid
 graph TD
-    derived_views[Derived views]:::planned
+    derived_views[Derived views]:::done
     rerun_a[Rerun after A]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -28,7 +28,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `derived_views.md` | 📄 Leaf Task | ⬜ Planned |
+| `derived_views.md` | 📄 Leaf Task | ✅ Done |
 | `rerun_a/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
