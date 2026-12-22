@@ -1,0 +1,100 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C10",
+    "C12"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [
+    {
+      "date": "2026-12-22",
+      "stage": "after_a Step 1 pilot (E3; exploratory, never pooled with the confirmatory battery)",
+      "agreed_by": "the coordinator's brief of 2026-12-22; n is not agreed yet, Eliott's agreement on the margins is not recorded here",
+      "change": "margin:C10:bicmsi=0.0450 margin:C12:bicmsi=0.0388 (provisional at n = 16, the battery's current n; the larger of the 1.6k and 16k deltas). Recomputed from the same pilot spreads for the n that is agreed: delta by n (C10, C12): n=8: 0.0670, 0.0561; n=12: 0.0528, 0.0451; n=16: 0.0450, 0.0388. Ceilings 0.25 (C10) and 0.10 (C12). Per size and n: C10 1600x10 n=8: s4=0.0611 s1=0.0308 delta=0.0670 power@upper80=0.47 | C10 1600x10 n=12: s4=0.0611 s1=0.0308 delta=0.0528 power@upper80=0.47 | C10 1600x10 n=16: s4=0.0611 s1=0.0308 delta=0.0450 power@upper80=0.47 | C12 1600x10 n=8: s4=0.0355 s1=0.0222 delta=0.0386 power@upper80=0.47 | C12 1600x10 n=12: s4=0.0355 s1=0.0222 delta=0.0309 power@upper80=0.47 | C12 1600x10 n=16: s4=0.0355 s1=0.0222 delta=0.0265 power@upper80=0.48 | C10 16000x10 n=8: s4=0.0486 s1=0.0289 delta=0.0547 power@upper80=0.47 | C10 16000x10 n=12: s4=0.0486 s1=0.0289 delta=0.0433 power@upper80=0.47 | C10 16000x10 n=16: s4=0.0486 s1=0.0289 delta=0.0370 power@upper80=0.48 | C12 16000x10 n=8: s4=0.0472 s1=0.0402 delta=0.0561 power@upper80=0.47 | C12 16000x10 n=12: s4=0.0472 s1=0.0402 delta=0.0451 power@upper80=0.47 | C12 16000x10 n=16: s4=0.0472 s1=0.0402 delta=0.0388 power@upper80=0.48",
+      "reason": "E3 (R06 section 10): the smallest margin at which the test has 80 % power at ratio 1, from the point estimates of the two arms' spreads (sd of the log of the per-run median hold, and of reads/s) of 5 pilot runs per arm, by rdm_analysis.sizing.margin_delta; the power at the arms' upper 80 % spread limit is in the table. The pilot ran on the phase A engine (tag rdm-write-path-after-a).",
+      "effect_on_claim": "Sets this host's margins for C10 and C12 in the confirmatory battery; the confirmatory manifest cites this entry. "
+    }
+  ],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "dictionary.runs.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host bicmsi, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Windows 11 Pro, i7-12700H, NTFS, CrowdStrike Falcon active as a fixed condition, Defender real-time off (av_state off), rustc 1.100.1, CPU busy percent is a covariate. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host bicmsi, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Windows 11 Pro, i7-12700H, NTFS, CrowdStrike Falcon active as a fixed condition, Defender real-time off (av_state off), rustc 1.100.1, CPU busy percent is a covariate. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host bicmsi, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Windows 11 Pro, i7-12700H, NTFS, CrowdStrike Falcon active as a fixed condition, Defender real-time off (av_state off), rustc 1.100.1, CPU busy percent is a covariate. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "writes",
+      "path": "writes.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.writes.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host bicmsi, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Windows 11 Pro, i7-12700H, NTFS, CrowdStrike Falcon active as a fixed condition, Defender real-time off (av_state off), rustc 1.100.1, CPU busy percent is a covariate. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    }
+  ]
+}

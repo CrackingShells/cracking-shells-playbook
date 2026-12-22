@@ -1,0 +1,21 @@
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n160-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 1.4 s
+projected 42m (30 cells, 30 runs; 0% of the seconds from E rows, 100% from A rows; 4 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 1m and checkpoints 4s (this host: walk 7.5 us a file, copy 664.5 us a file)
+  write_replace_process 16000x10: 1 runs, 6m
+  project_outline 16000x10: 1 runs, 5m
+  write_delete_subtree_10_process 16000x10: 1 runs, 2m
+  write_batch_100_process 16000x10: 1 runs, 2m
+  write_batch_10_process 16000x10: 1 runs, 2m
+  4 cells have no row in the table and are not in the figure
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n500-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 3.7 s
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n16000-h1-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 20.3 s
+rdm-bench: working copy C:\Users\sshuser\wp-home\work\n5000-h10-s20261204-g1e2fdc9d80265a58 by copy_set_modified in 51.3 s
+jobs=30 sessions=8 host=bicmsi build_profile=off failures=0 checkpoints=5 checkpoint_s=11.61
+projected 42m against actual 49m (wall clock, ratio 1.19)
+  read: projected 337.5 s, actual 0.0 s
+  write: projected 2112.9 s, actual 1437.7 s

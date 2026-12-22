@@ -1,0 +1,373 @@
+11:15:54 matrix=1@10:39:26 reader=26@11:14:47 session=1@11:14:33 writer=4@11:14:49
+11:16:15 matrix=1@10:39:26 reader=26@11:14:47 session=1@11:14:33
+11:16:36 matrix=1@10:39:26 reader=26@11:14:47 session=1@11:14:33 writer=1@11:16:23
+11:16:58 matrix=1@10:39:26 reader=26@11:14:47 session=1@11:14:33 writer=1@11:16:23
+11:17:19 matrix=1@10:39:26 reader=26@11:14:47 session=1@11:14:33 writer=1@11:16:23
+11:17:40 matrix=1@10:39:26 reader=22@11:17:38 session=1@11:17:23
+11:18:01 matrix=1@10:39:26 reader=26@11:17:38 session=1@11:17:23 writer=4@11:17:39
+11:18:22 matrix=1@10:39:26 reader=26@11:17:38 session=1@11:17:23 writer=4@11:17:39
+11:18:43 matrix=1@10:39:26 reader=26@11:17:38 session=1@11:17:23 writer=4@11:17:39
+11:19:04 matrix=1@10:39:26 reader=26@11:17:38 session=1@11:17:23
+11:19:25 matrix=1@10:39:26 reader=26@11:17:38 session=1@11:17:23 writer=1@11:19:17
+11:19:46 matrix=1@10:39:26 reader=26@11:17:38 session=1@11:17:23 writer=1@11:19:17
+11:20:07 matrix=1@10:39:26 session=1@11:19:55
+11:20:28 matrix=1@10:39:26 session=1@11:19:55
+11:20:49 matrix=1@10:39:26 session=1@11:19:55
+11:21:10 matrix=1@10:39:26 session=1@11:19:55
+11:21:31 matrix=1@10:39:26 session=1@11:19:55
+11:21:52 matrix=1@10:39:26 session=1@11:19:55
+11:22:13 matrix=1@10:39:26 session=1@11:19:55
+11:22:34 matrix=1@10:39:26 session=1@11:19:55
+11:22:55 matrix=1@10:39:26 session=1@11:19:55
+11:23:16 matrix=1@10:39:26 session=1@11:19:55
+11:23:37 matrix=1@10:39:26 session=1@11:19:55
+11:23:58 matrix=1@10:39:26 session=1@11:19:55
+11:24:18 matrix=1@10:39:26 session=1@11:19:55
+11:24:39 matrix=1@10:39:26 session=1@11:19:55
+11:25:00 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:25:22 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:25:43 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:26:04 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:26:25 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:26:46 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:27:07 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:27:28 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:27:49 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:28:10 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:28:31 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:28:52 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:29:13 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:29:34 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:29:55 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:30:16 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:30:37 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:30:58 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:31:19 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:31:40 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:32:01 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:32:22 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:32:43 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:33:04 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=1@11:24:41
+11:33:25 matrix=2@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:33:46 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:34:07 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:34:28 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:34:49 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:35:10 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:35:31 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:35:52 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:36:13 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:36:34 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:36:55 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:37:16 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:37:37 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:37:58 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55
+11:38:19 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:38:40 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:39:01 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:39:22 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:39:43 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:40:05 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:40:26 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:40:47 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:41:08 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:41:29 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:41:50 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:42:11 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:42:32 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:42:53 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:43:14 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:43:35 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:43:56 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:44:17 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:44:38 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:44:59 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:45:20 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:45:41 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:46:02 matrix=1@10:39:26 reader=26@11:24:40 session=1@11:19:55 writer=4@11:38:13
+11:46:23 matrix=1@10:39:26 session=1@11:46:17
+11:46:44 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17 writer=1@11:46:37
+11:47:05 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17 writer=1@11:46:37
+11:47:26 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17 writer=1@11:46:37
+11:47:47 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17
+11:48:08 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17
+11:48:29 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17 writer=4@11:48:09
+11:48:51 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17 writer=4@11:48:09
+11:49:12 matrix=1@10:39:26 reader=26@11:46:35 session=1@11:46:17 writer=4@11:48:09
+11:49:33 matrix=1@10:39:26 session=1@11:49:13
+11:49:53 matrix=1@10:39:26 session=1@11:49:13
+11:50:14 matrix=1@10:39:26 session=1@11:49:13
+11:50:35 matrix=1@10:39:26 session=1@11:49:13
+11:50:56 matrix=1@10:39:26 session=1@11:49:13
+11:51:17 matrix=1@10:39:26 session=1@11:49:13
+11:51:38 matrix=1@10:39:26 session=1@11:49:13
+11:51:59 matrix=1@10:39:26 session=1@11:49:13
+11:52:20 matrix=1@10:39:26 session=1@11:49:13
+11:52:41 matrix=1@10:39:26 session=1@11:49:13
+11:53:02 matrix=1@10:39:26 session=1@11:49:13
+11:53:23 matrix=1@10:39:26 session=1@11:49:13
+11:53:44 matrix=1@10:39:26 session=1@11:49:13
+11:54:05 matrix=1@10:39:26 session=1@11:49:13
+11:54:26 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:54:47 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:55:08 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:55:29 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:55:50 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:56:11 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:56:32 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:56:53 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:57:14 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:57:35 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:57:56 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:58:17 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:58:38 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:58:59 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:59:20 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+11:59:41 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:00:02 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:00:23 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:00:44 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:01:05 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:01:26 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:01:47 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:02:08 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:02:29 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=1@11:54:16
+12:02:50 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:03:11 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:03:32 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:03:53 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:04:14 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:04:35 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:04:56 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:05:17 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:05:38 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:05:59 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:06:21 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:06:42 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:07:03 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:07:24 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13
+12:07:45 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:08:06 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:08:27 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:08:48 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:09:09 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:09:30 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:09:51 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:10:12 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:10:33 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:10:54 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:11:16 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:11:37 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:11:58 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:12:19 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:12:40 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:13:01 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:13:22 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:13:43 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:14:04 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:14:25 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:14:46 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:15:07 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:15:28 matrix=1@10:39:26 reader=26@11:54:15 session=1@11:49:13 writer=4@12:07:42
+12:15:49 matrix=1@10:39:26 session=1@12:15:44
+12:16:10 matrix=1@10:39:26 session=1@12:15:44
+12:16:31 matrix=1@10:39:26 session=1@12:15:44
+12:16:52 matrix=1@10:39:26 session=1@12:15:44
+12:17:13 matrix=1@10:39:26 session=1@12:15:44
+12:17:34 matrix=1@10:39:26 session=1@12:15:44
+12:17:55 matrix=1@10:39:26 session=1@12:15:44
+12:18:16 matrix=1@10:39:26 session=1@12:15:44
+12:18:37 matrix=1@10:39:26 session=1@12:15:44
+12:18:58 matrix=1@10:39:26 session=1@12:15:44
+12:19:19 matrix=1@10:39:26 session=1@12:15:44
+12:19:39 matrix=1@10:39:26 session=1@12:15:44
+12:20:00 matrix=1@10:39:26 session=1@12:15:44
+12:20:21 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:20:42 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:21:03 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:21:24 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:21:45 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:22:06 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:22:27 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:22:48 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:23:09 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:23:30 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:23:51 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:24:12 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:24:34 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:24:55 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:25:16 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:25:37 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:25:58 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:26:19 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:26:40 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:27:01 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:27:22 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:27:43 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:28:04 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:28:25 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:28:46 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=1@12:20:20
+12:29:07 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:29:28 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:29:49 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:30:10 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:30:31 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:30:52 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:31:13 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:31:34 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:31:55 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:32:16 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:32:37 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:32:58 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:33:19 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:33:40 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44
+12:34:01 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:34:22 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:34:44 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:35:05 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:35:26 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:35:47 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:36:08 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:36:29 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:36:50 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:37:11 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:37:32 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:37:53 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:38:14 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:38:35 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:38:56 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:39:18 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:39:39 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:40:00 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:40:21 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:40:42 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:41:03 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:41:24 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:41:45 matrix=1@10:39:26 reader=26@12:20:18 session=1@12:15:44 writer=4@12:33:46
+12:42:06 matrix=1@10:39:26 reader=20@12:42:04 session=1@12:41:48
+12:42:27 matrix=1@10:39:26 reader=26@12:42:04 session=1@12:41:48 writer=4@12:42:05
+12:42:48 matrix=1@10:39:26 reader=26@12:42:04 session=1@12:41:48 writer=4@12:42:05
+12:43:09 matrix=1@10:39:26 reader=26@12:42:04 session=1@12:41:48 writer=4@12:42:05
+12:43:30 matrix=1@10:39:26 reader=26@12:42:04 session=1@12:41:48
+12:43:51 matrix=1@10:39:26 reader=26@12:42:04 session=1@12:41:48 writer=1@12:43:42
+12:44:12 matrix=1@10:39:26 reader=26@12:42:04 session=1@12:41:48 writer=1@12:43:42
+12:44:33 matrix=1@10:39:26 session=1@12:44:21
+12:44:54 matrix=1@10:39:26 session=1@12:44:21
+12:45:15 matrix=1@10:39:26 session=1@12:44:21
+12:45:36 matrix=1@10:39:26 session=1@12:44:21
+12:45:57 matrix=1@10:39:26 session=1@12:44:21
+12:46:18 matrix=1@10:39:26 session=1@12:44:21
+12:46:39 matrix=1@10:39:26 session=1@12:44:21
+12:47:00 matrix=1@10:39:26 session=1@12:44:21
+12:47:21 matrix=1@10:39:26 session=1@12:44:21
+12:47:42 matrix=1@10:39:26 session=1@12:44:21
+12:48:02 matrix=1@10:39:26 session=1@12:44:21
+12:48:23 matrix=1@10:39:26 session=1@12:44:21
+12:48:44 matrix=1@10:39:26 session=1@12:44:21
+12:49:05 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:49:26 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:49:48 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:50:09 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:50:30 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:50:51 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:51:12 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:51:33 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:51:54 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:52:15 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:52:36 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:52:57 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:53:18 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:53:39 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:54:00 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:54:22 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:54:43 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:55:04 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:55:25 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:55:46 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:56:07 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:56:28 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:56:49 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:57:10 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:57:31 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=4@12:49:00
+12:57:52 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+12:58:13 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+12:58:34 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+12:58:55 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+12:59:16 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+12:59:37 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+12:59:58 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:00:19 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:00:40 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:01:01 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:01:22 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:01:43 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:02:04 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:02:25 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21
+13:02:46 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:03:08 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:03:28 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:03:50 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:04:10 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:04:32 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:04:53 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:05:14 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:05:35 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:05:56 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:06:17 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:06:38 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:06:59 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:07:20 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:07:41 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:08:02 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:08:23 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:08:44 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:09:05 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:09:26 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:09:47 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:10:08 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:10:29 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:10:50 matrix=1@10:39:26 reader=26@12:48:58 session=1@12:44:21 writer=1@13:02:32
+13:11:11 matrix=1@10:39:26
+13:11:33 matrix=1@13:11:12
+13:11:54 matrix=1@13:11:12
+13:12:15 matrix=1@13:11:12
+13:12:36 matrix=1@13:11:12
+13:12:57 matrix=1@13:11:12
+13:13:18 matrix=1@13:11:12
+13:13:39 matrix=1@13:11:12
+13:14:00 matrix=1@13:11:12
+13:14:21 matrix=1@13:11:12
+13:14:42 matrix=1@13:11:12
+13:15:03 matrix=1@13:11:12
+13:15:24 matrix=1@13:11:12
+13:15:45 matrix=1@13:11:12
+13:16:06 matrix=1@13:11:12
+13:16:27 matrix=1@13:11:12
+13:16:48 matrix=1@13:11:12
+13:17:09 matrix=1@13:11:12
+13:17:30 matrix=1@13:11:12
+13:17:51 matrix=1@13:11:12
+13:18:12 matrix=1@13:11:12
+13:18:33 matrix=1@13:11:12
+13:18:54 matrix=1@13:11:12
+13:19:15 matrix=1@13:11:12
+13:19:36 matrix=1@13:11:12
+13:19:57 matrix=1@13:11:12
+13:20:18 matrix=1@13:11:12 session=1@13:20:14
+13:20:39 matrix=1@13:11:12 session=1@13:20:14
+13:21:00 matrix=1@13:11:12 session=1@13:20:14
+13:21:21 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:21:42 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:22:03 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:22:24 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:22:46 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:23:06 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:23:28 matrix=1@13:11:12 reader=26@13:21:16 session=1@13:20:14 writer=4@13:21:18
+13:23:49 matrix=1@13:11:12 reader=26@13:23:43 session=1@13:23:41 writer=4@13:23:43
+13:24:10 matrix=1@13:11:12 reader=26@13:23:43 session=1@13:23:41 writer=4@13:23:43
+13:24:31 matrix=1@13:11:12 session=1@13:24:20
+13:24:52 matrix=1@13:11:12 session=1@13:24:20
+13:25:13 matrix=1@13:11:12 session=1@13:24:20
+13:25:34 matrix=1@13:11:12 session=1@13:24:20
+13:25:55 matrix=1@13:11:12 session=1@13:24:20
+13:26:16 matrix=1@13:11:12 session=1@13:24:20
