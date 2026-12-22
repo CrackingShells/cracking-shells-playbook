@@ -16,9 +16,9 @@ The `write_path/after_a` dataset exists on four hosts.
 ## Status
 ```mermaid
 graph TD
-    after_a_mac[After A run: Mac]:::planned
-    after_a_dlb2[After A run: dlb2]:::planned
-    after_a_bicmsi[After A run: bic-msi]:::planned
+    after_a_mac[After A run: Mac]:::done
+    after_a_dlb2[After A run: dlb2]:::done
+    after_a_bicmsi[After A run: bic-msi]:::done
     after_a_ci[After A run: CI]:::planned
     close_a[Close phase A]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -31,9 +31,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `after_a_mac.md` | 📄 Leaf Task | ⬜ Planned |
-| `after_a_dlb2.md` | 📄 Leaf Task | ⬜ Planned |
-| `after_a_bicmsi.md` | 📄 Leaf Task | ⬜ Planned |
+| `after_a_mac.md` | 📄 Leaf Task | ✅ Done |
+| `after_a_dlb2.md` | 📄 Leaf Task | ✅ Done |
+| `after_a_bicmsi.md` | 📄 Leaf Task | ✅ Done |
 | `after_a_ci.md` | 📄 Leaf Task | ⬜ Planned |
 | `close_a/` | 📁 Directory | ⬜ Planned |
 
@@ -44,3 +44,6 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `after_a_mac.md` | `task/rdm-write-path-after_a_mac` | merge 340cfa4c | n = 13, 2 h 04 under a 2 h 30 cap |
+| `after_a_dlb2.md` | `task/rdm-write-path-after_a_dlb2` | merge cc7e5127 | n = 9, 58 min |
+| `after_a_bicmsi.md` | `task/rdm-write-path-after_a_bicmsi` | merge f699638b | n = 4, 6 h 30; one C11 run lost a writer (report 13) |
