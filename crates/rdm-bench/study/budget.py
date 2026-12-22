@@ -209,25 +209,38 @@ def measured_table(groups):
             t[(p, n, h)] = st.median(float(r["median_ns"]) for r in rs) / 1e9
     return t
 
-def build_fraction_from(d):
-    """Share of a cold open that is `entries.build.*` (inclusive), from the profile-on stages of cold_open at 1.6k aged."""
-    d = Path(d)
-    with open(d / "runs.csv", newline="") as fh:
-        runs = {r["run_id"]: r for r in csv.DictReader(fh) if r["excluded"] == "0"}
-    wall = {k: float(r["wall_ns"]) for k, r in runs.items() if r["path"] == "cold_open" and r["nodes"] == "1600" and r["history"] == "10" and r["build_profile"] == "on"}
-    with open(d / "stages.csv", newline="") as fh:
-        inc = sum(float(s["inclusive_ns"]) for s in csv.DictReader(fh)
-                  if s["run_id"] in wall and s["kind"] == "span" and s["stage"].startswith("entries.build.") and s["inclusive_ns"] != "NA")
-    return inc / sum(wall.values())
+def build_fraction_from(dirs):
+    """Share of a cold open that is `entries.build.*` (inclusive), from the profile-on stages of cold_open at 1.6k aged
+    in the first directory that ran it; None when none did (a profile-off probe, such as the write path's)."""
+    for d in map(Path, dirs):
+        with open(d / "runs.csv", newline="") as fh:
+            runs = {r["run_id"]: r for r in csv.DictReader(fh) if r["excluded"] == "0"}
+        wall = {k: float(r["wall_ns"]) for k, r in runs.items() if r["path"] == "cold_open" and r["nodes"] == "1600" and r["history"] == "10" and r["build_profile"] == "on"}
+        if not wall or not (d / "stages.csv").exists():
+            continue
+        with open(d / "stages.csv", newline="") as fh:
+            inc = sum(float(s["inclusive_ns"]) for s in csv.DictReader(fh)
+                      if s["run_id"] in wall and s["kind"] == "span" and s["stage"].startswith("entries.build.") and s["inclusive_ns"] != "NA")
+        return inc / sum(wall.values())
+    return None
 
-def measure_from(dirs_by_host):
-    """The MEASURED structure from run directories; the first directory of a host holds its stages.csv."""
+def measure_from(dirs_by_host, current=None):
+    """The MEASURED structure from run directories. A host whose directories hold no profile-on cold open at 1.6k aged
+    keeps its current build_frac, and says so in `build_frac_kept`."""
+    current = MEASURED if current is None else current
     runs = load_runs(dirs_by_host)
-    return {h: {"build_frac": build_fraction_from(dirs_by_host[h][0]), "rows": measured_table(runs[h])} for h in dirs_by_host}
+    out = {}
+    for h, dirs in dirs_by_host.items():
+        frac = build_fraction_from(dirs)
+        out[h] = {"build_frac": current[h]["build_frac"] if frac is None else frac, "build_frac_kept": frac is None,
+                  "rows": measured_table(runs[h])}
+    return out
 
 def print_measured(meas):
     print("MEASURED = {")
-    for h in HOSTS:
+    for h in (h for h in HOSTS if h in meas):
+        if meas[h].get("build_frac_kept"):
+            print(f"    # {h}: build_frac kept, since no --runs-dir of {h} holds a profile-on cold_open at 1600x10")
         print(f'    "{h}": {{"build_frac": {meas[h]["build_frac"]!r}, "rows": {{')
         for k in sorted(meas[h]["rows"]): print(f"        ({k[0]!r}, {k[1]}, {k[2]}): {meas[h]['rows'][k]!r},")
         print("    }},")

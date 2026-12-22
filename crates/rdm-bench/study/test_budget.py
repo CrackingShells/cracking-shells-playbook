@@ -293,3 +293,17 @@ def test_probe_p1_runs_the_16k_cells_on_bicmsi_the_battery_grid_prices_per_host(
     args = budget.parse_args([])
     assert {r["nodes"] for r in budget.write_path_probe_p1_grid("bicmsi", args)} == {"1600", "16000"}
     assert len(budget.write_path_concurrency_grid("mac", args)) == 8 and {r["runs"] for r in budget.write_path_probe_p1_grid("mac", args)} == {3}
+
+
+def test_print_measured_keeps_build_frac_when_no_run_dir_holds_a_profiled_cold_open(tmp_path, capsys):
+    # A write-path probe is profile-off: it has no cold_open at 1600x10 with the profile on, and once divided by zero.
+    cols = ["run_id", "excluded", "path", "nodes", "history", "build_profile", "median_ns", "wall_ns"]
+    rows = [["r0", "0", "write_create_process", "160", "1", "off", "2000000", "9000000"],
+            ["r1", "0", "conc_procs_p30_w4", "16000", "10", "off", "NA", "31000000000"]]
+    (tmp_path / "runs.csv").write_text("\n".join(",".join(r) for r in [cols, *rows]) + "\n")
+    budget.main(["--print-measured", "--runs-dir", f"dlb2={tmp_path}"])
+    out = capsys.readouterr().out
+    assert "build_frac kept" in out
+    assert repr(budget.MEASURED["dlb2"]["build_frac"]) in out
+    assert "('write_create_process', 160, 1): 0.002," in out
+    assert '"mac"' not in out
