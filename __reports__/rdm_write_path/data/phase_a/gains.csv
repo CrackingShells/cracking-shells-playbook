@@ -1,0 +1,8 @@
+cost,host,before_ms,after_ms,source
+run.apply (16k),mac,178,0.25,leaves/engine_write/report.md
+run.commit replace (1.6k),mac,0.13,0.041,leaves/derived_views/report.md
+run.commit replace (16k),mac,1.32,0.044,leaves/derived_views/report.md
+macOS outside-edit check (16k),mac,146,11,05-findings_macos_delivery_barrier_v0.md
+hold after another writer (p50),mac,351,17,leaves/engine_write/report.md
+reader rebuild after a shape change (16k),mac,41500,1,derived_views 2.7: midpoint of 37 to 46 s; after = phase B target of at most 1 ms per changed file (not measured)
+reader rebuild after a shape change (16k),bicmsi,271500,1,derived_views 2.7: midpoint of 256 to 287 s; after = phase B target of at most 1 ms per changed file (not measured)

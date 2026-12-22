@@ -45,7 +45,29 @@ with one PR to `main` when phase B is done.
   bic-msi at 160 and 4 000 entries. The only miss is a writer still running with an unflushed open handle, which
   is concurrent by definition. Raw data in `data/windows_delivery/`.
 
+- [08-findings_phase_a_engine_v0.md](08-findings_phase_a_engine_v0.md) (latest, 2026-12-22): what a write costs
+  after phase A's engine leaves. The lock hold after another writer's write fell from 351 to 17 ms p50, `run.apply`
+  from 178 to 0.25 ms, there are no refusals under load and no build under the lock. Two reader-side costs remain and
+  go to phase B. Chart and data in `data/phase_a/`.
+- [09-observation_reader_kept_store_leak_v0.md](09-observation_reader_kept_store_leak_v0.md) (2026-12-22): since
+  derived_views, every reader that rebuilds keeps an 856 MB store until it exits, up to ≈25.7 GB over 30 agents.
+  It breaks the read path's "readers hold no store". Confirmed; routed to `snapshot_backing` Step 1b.
+- [10-observation_reader_rebuild_race_v0.md](10-observation_reader_rebuild_race_v0.md) (2026-12-22): a reader
+  decides "change of shape" before taking the lock, so it can see a writer's new node file before the writer's
+  snapshot patch lands, and start a needless full rebuild. Plausible; fixed ahead of the battery only if the
+  after-A pilot shows such rebuilds dominate a cell.
+- [11-architecture_self_maintainable_snapshot_v0.md](11-architecture_self_maintainable_snapshot_v0.md) (latest,
+  2026-12-22): phase B's answer to both. Layout 4's sections make the snapshot a self-maintainable view, so a
+  reader patches a change of shape by delta (each cross-file rule recomputed for the changed neighbourhood) with no
+  store and no rebuild. It compares kept store, transient store, leader lease, checkpoint plus log, and faster
+  rebuilds. It lands as `snapshot_backing` Step 1b.
+- [12-knowledge_transfer_phase_a_engine_v0.md](12-knowledge_transfer_phase_a_engine_v0.md) (2026-12-22): why
+  engine_write took 12 rounds and derived_views 4, the root causes, and the coordinator's pre-dispatch checklist
+  and fleet-scale memory review that address them.
+
 ## Status
 
-Approved (2026-12-17), amended by the concurrency model's decisions (2026-12-20). The roadmap is `__roadmap__/rdm-write-path/`; amendment A4 to
-`__roadmap__/roadmap-mcp-rework/core/engine/` points M2a at it. The instruments and the baseline (four hosts, report 03) are merged; phase A has not started.
+Phase A's engine leaves are merged (`engine_write`, `derived_views`; local tag `rdm-write-path-after-a`). The
+after-A pilots are running on dlb2 and bic-msi; the battery follows Eliott's decision on runs per cell. The
+reader's kept store and full rebuild stay in phase A's code and are fixed in phase B (`snapshot_backing` Step 1b,
+report 11). The one PR to `main` lands after phase B.
