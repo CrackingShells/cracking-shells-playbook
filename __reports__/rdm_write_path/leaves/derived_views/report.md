@@ -167,3 +167,57 @@ Also green: `cargo test -p rdm-bench --locked --no-fail-fast`, `test_budget.py` 
 
 ## 8. Made and removed
 Scratch in the session scratchpad (builds of the Vec and B-tree commits, run copies, CSVs, scripts), `dvhome` (clones of two shipped masters, made writable and removed), release builds in the worktree `target/`. dlb2: `~/dv2`. bic-msi: `C:\Users\sshuser\dv2` (its `home\masters` junction removed first). Deletions verified; see the final message.
+
+## 9. Round 3
+
+Head before the report: `6538816b`. Commits: `ce80baf1` (items 3, 5, 8), `24d9e134` (items 1, 2), `72449ec7` (item 6), `a4546ade` (item 7), `6538816b` (item 4).
+
+1. **macOS reader exactness.** The reader's catch-up (`drain_for_journal`) runs the marker barrier through the same `Delivered` token as a write (`barrier_for_write`, then `poll_delivered`) before it drains, and no node check came back. A barrier that gives up (`stall_delivery`) makes the drain a gap, so the catch-up is refused and the node check finds the edit. Guard: `a_reader_catch_up_whose_barrier_times_out_is_refused_so_the_node_check_finds_the_edit` (macOS), through the new `CachedCampaign::catch_up_for_test` seam (`test-support`).
+2. **Kept store.** `give_up_snapshot` sets `kept.store = None` before the reader goes to `Mode::Fallback`. Resident cost of one store at 16000 nodes, history 10 (master `n16000-h10`), measured with a counting global allocator around `CachedCampaign::open` plus `read` (release, Mac): **856 MB live in 8.12 million allocations** (53 KB and 508 allocations per node). A kept store is that much resident memory per reader process, for as long as the reader does not fall back. The temporary measuring test was deleted. The 16k `cold_open` cell peaks at 1.44 to 1.48 GB RSS (open plus its transient build). The number is large: the decoded records of the three tables dominate, and it is the first thing to look at if reader memory matters.
+3. **`commit`'s `State::apply`** is a `debug_assert!` that names why it cannot refuse (the records passed `check_node` when the ops were staged).
+4. **`sync_kind` is a cursor merge-join.** One cursor over the sorted listing and one over the table's ordered iterator, advanced in lockstep: O(listed + held), no `get` and no `take_between` per name (`take_between` is deleted). The decisions (puts, restats, gone names) are collected and applied after the walk; on an error the walk's result up to it is applied first, as before. `Check::Name` keeps its early return, and the cold open keeps `put_sorted`.
+
+   16k cold open (`cell --cell cold_open --warmup 1 --k 5`, one `cp -c` clone, binaries alternated, Mac, load average 4.6 to 5.5 from other work):
+
+   | Run | Before (`a4546ade`) | After (`6538816b`) |
+   |:--|--:|--:|
+   | 1 | 6.810 s | 6.748 s |
+   | 2 | 6.661 s | 6.670 s |
+   | 3 | 6.677 s | 6.728 s |
+   | mean | 6.716 s | 6.715 s |
+
+   Unchanged within noise. The cold open takes the empty-table path, so it does not exercise the merge itself; the merge matters on a warm table, where the per-name `get` and range scan were the cost, and the `op_cost` rows (all pass, no visit count moved) show the visits did not grow.
+5. **`VisitKind::Shift` deleted**, with `Visits.shift`, its `op_cost` rows and `EXPECTED_SHIFT`.
+6. **Every build under the writer lock is counted.** `Store::refresh_locked` and `refresh_for_write(locked)` end in `settle_views_locked`, the one place that counts `Event::LockedBuild`, so `Store::recover` and `publish_snapshot` (through `publish_snapshot_to(.., locked = true)`) count. The snapshot rebuilder, which holds no lock, passes `locked = false`. The `read_set` guards keep asserting 0 on the write paths. New guard `a_recovery_that_redoes_a_write_applies_it_and_builds_nothing_under_the_lock`.
+   `publish_snapshot` under the lock: it runs only when `CachedCampaign::publish_snapshot` is called (a full publish by hand, not after a write, and not by the rebuilder). Its cost in practice is the revalidation, O(n) stats (the node check on macOS, the directory listing elsewhere), not a build: the views are applied from the named changes, and a build happens only for a change set nobody named (an overflowed watcher, a gap), which is now counted.
+7. **One marks implementation.** The writer's snapshot patch reads `State.marks` (`Marks::of`, `Store::node_marks`). The reader, which holds no state, still derives a node's marks from its bundle, by the same `marks_of_node` that `Marks` uses; `mark_diagnostics_of` and `removed_items` therefore keep one caller (the reader) and stay. Found by the guard: a node and an amendment of one plan each added the node's marks, so the diagnostic was published twice (before this change too); the edit's additions are now sorted and deduplicated. Guard: `a_writer_patching_the_snapshot_publishes_the_marks_its_state_holds`. Snapshot tests (9) and the `cache.rs` oracle, which compares the reader's bytes' answers with a cold open on every row, pass.
+8. **Cleanups.** The doc at the old `cache.rs:617` names `Store::apply_pending`; `Store::reverse` is `test-support` only; the ignored scale test `the_rebuilding_readers_longest_call_at_scale` is deleted.
+
+### 9.1 New mutants, each seen red
+
+| Mutant | Failing test |
+|:--|:--|
+| J: reader catch-up drains with no barrier (bare `poll_gap`) | `a_reader_catch_up_whose_barrier_times_out_is_refused_so_the_node_check_finds_the_edit` |
+| K: the writer's snapshot patch publishes no marks (`node_marks` returns empty) | `a_writer_patching_the_snapshot_publishes_the_marks_its_state_holds` |
+| K2: no dedup of the edit's additions | same test (duplicate diagnostic) |
+| L: the merge-join never drops the held rows after the last listed name | `cached_read_equals_cold_read`, `a_write_recovers_an_interrupted_operation_and_the_cache_follows` |
+| M: the recovery's refresh always builds under the lock | `a_recovery_that_redoes_a_write_applies_it_and_builds_nothing_under_the_lock` |
+
+### 9.2 Gates (head `6538816b`, report excluded)
+
+| Gate | Mac | dlb2 |
+|:--|:--|:--|
+| `cargo test --workspace --locked --no-fail-fast` | pass (426 passed, 0 failed) | n/a |
+| `--features rdm-engine/profile` | pass | n/a |
+| engine tests `--features test-support` | in the workspace run | pass (190 passed, 0 failed) |
+| lock-trace `read_set` | pass (31) | pass (28; the macOS-only guard is not built) |
+| `cargo +1.88 check --workspace --locked` | pass | n/a |
+| clippy `-D warnings`, workspace all targets, and `rdm-engine` for `x86_64-pc-windows-msvc` | pass | n/a |
+| `cargo fmt --all --check` | pass | n/a |
+| `check_default_build.py` | pass | n/a |
+| `hygiene.py derived_views --base feat/rdm-write-path` | pass (clean) | n/a |
+
+dlb2 ran the tarball made with `COPYFILE_DISABLE=1` on the tar side. bic-msi was not used this round.
+
+### 9.3 Made and removed
+Scratch in the session scratchpad (two release binaries, a clone of the 16k master, scripts, outputs) and the worktree's `target/release`; dlb2 `~/dv2`. Deleted and verified.
