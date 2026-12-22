@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use rdm_schema::campaign::{Campaign, Diagnostic};
+use rdm_schema::campaign::{Campaign, Diagnostic, node_file};
 use rdm_schema::error::{Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, Rev, SubtreeRev, TreeRev};
 use rdm_schema::stored::{Amendment, ChangeOp, Comment, Node};
@@ -22,7 +22,8 @@ use crate::ids::{IdRng, OsRng, UlidMint};
 use crate::journal::Journal;
 use crate::layout::RecordKind;
 use crate::rev::Revisions;
-use rdm_schema::links::ReverseIndex;
+use rdm_schema::links::{Record, RecordRef, Referrer, ReverseIndex};
+use rdm_schema::validate::check_node;
 
 /// The file system of one handle, which makes each directory once: a write calls `create_dir_all`
 /// for the directories it publishes into (the record directories, the temporary and intent
@@ -158,8 +159,10 @@ pub(crate) struct State {
     pub(crate) revisions: Revisions,
     /// The warnings of each file the codec read (`unknown_key`), by file.
     pub(crate) file_diags: BTreeMap<String, Vec<Diagnostic>>,
+    /// The references of the comments and the amendments; those of the nodes are the campaign's.
     pub(crate) reverse: ReverseIndex,
     pub(crate) ops: OpIndex,
+    pub(crate) marks: Marks,
 }
 
 /// A record that carries an `op_id`.
@@ -203,6 +206,27 @@ impl OpIndex {
         }
     }
 
+    fn remove(&mut self, op: &OpId, r: &OpRef) {
+        if let Some(set) = self.by_op.get_mut(op) {
+            set.remove(r);
+            if set.is_empty() {
+                self.by_op.remove(op);
+            }
+        }
+    }
+
+    pub(crate) fn remove_amendment(&mut self, a: &Amendment) {
+        if let Some(op) = &a.op_id {
+            self.remove(op, &OpRef::Amendment(a.id.clone()));
+        }
+    }
+
+    pub(crate) fn remove_comment(&mut self, c: &Comment) {
+        if let Some(op) = &c.op_id {
+            self.remove(op, &OpRef::Comment(c.id.clone()));
+        }
+    }
+
     /// Replaces what the history of node `id` contributes; `None`: the node is gone.
     pub(crate) fn replace_node(&mut self, id: &NodeId, node: Option<&Node>) {
         for op in self.by_node.remove(id).unwrap_or_default() {
@@ -230,6 +254,222 @@ impl OpIndex {
     }
 }
 
+/// A node as a change leaves it: the record, its `rev`, and the warnings of its file.
+#[derive(Debug)]
+pub(crate) struct NodeAfter {
+    pub(crate) node: Node,
+    pub(crate) rev: Rev,
+    pub(crate) diags: Vec<Diagnostic>,
+}
+
+/// What a change did to the records, as they are after it: a record, with the warnings of its
+/// file, or `None` for one that is gone. What a write did and what another writer did are the same
+/// thing to [`State::apply`].
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    pub(crate) nodes: Vec<(NodeId, Option<NodeAfter>)>,
+    pub(crate) comments: Vec<(CommentId, Option<Warned<Comment>>)>,
+    pub(crate) amendments: Vec<(AmendmentId, Option<Warned<Amendment>>)>,
+}
+
+/// A history record with the warnings of its file.
+pub(crate) type Warned<T> = (T, Vec<Diagnostic>);
+
+/// The structure of a change, handed to the revisions with the before-images: the nodes that left,
+/// and those that changed parent or kind. Nothing to do for a change that only rewrote records in
+/// place. O(touched d), and no campaign is rebuilt. `before` holds what each node of `puts` and
+/// `deletes` was, `after` is the campaign with the change made.
+fn restructure<'a>(
+    revisions: &mut Revisions,
+    after: &'a Campaign,
+    before: &'a BTreeMap<NodeId, Option<Node>>,
+    deletes: &'a [NodeId],
+    puts: impl Iterator<Item = &'a Node> + Clone,
+) {
+    let moved = |n: &Node| {
+        before
+            .get(n.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|old| {
+                old.parent_id() != n.parent_id()
+                    || std::mem::discriminant(old) != std::mem::discriminant(n)
+            })
+    };
+    if deletes.is_empty() && !puts.clone().any(moved) {
+        return;
+    }
+    revisions.restructure(after, before, deletes, puts.map(Node::id));
+}
+
+impl State {
+    /// Every record that points at `target`: the nodes' references from the campaign, then the
+    /// comments' and the amendments' (`RecordRef` orders the nodes first, so the run stays sorted).
+    pub(crate) fn referrers(&self, target: &NodeId) -> impl Iterator<Item = &Referrer> {
+        self.campaign
+            .refs()
+            .referrers(target)
+            .iter()
+            .chain(self.reverse.referrers(target))
+    }
+
+    /// The one place the derived views follow a change: the campaign, the revisions, the reverse
+    /// index, the op index and the file diagnostics, in O(changes). `prior` is `Some` when the
+    /// caller has already put the change into the campaign (a write: its ops ran on it) and holds
+    /// the before-images of the nodes it changed; with `None` the change is another writer's, the
+    /// campaign is patched here and what the views already hold is skipped. A record that breaks a
+    /// rule of its own fails the call before anything is changed, as a build of the same files would.
+    ///
+    /// # Errors
+    /// `Invalid`, naming the node file, as [`Campaign::open`] would.
+    pub(crate) fn apply(
+        &mut self,
+        changes: Changes,
+        prior: Option<&BTreeMap<NodeId, Option<Node>>>,
+    ) -> Result<(), StoreError> {
+        crate::span!(crate::span::COMPUTE, "refresh.apply");
+        for a in changes.nodes.iter().filter_map(|(_, a)| a.as_ref()) {
+            check_node(&a.node)
+                .map_err(|f| StoreError::invalid(node_file(a.node.id()), f.rule, f.detail))?;
+        }
+        let outside = prior.is_none();
+        let mut puts: Vec<NodeAfter> = Vec::new();
+        let mut deletes: Vec<NodeId> = Vec::new();
+        for (id, after) in changes.nodes {
+            match after {
+                Some(a) => {
+                    let held = self
+                        .file_diags
+                        .get(&RecordKind::Node.logical(&id))
+                        .map_or(&[][..], Vec::as_slice);
+                    let same = self.campaign.get(&id) == Some(&a.node)
+                        && self.revisions.revs.get(&id) == Some(&a.rev)
+                        && held == a.diags;
+                    if !(outside && same) {
+                        puts.push(a);
+                    }
+                }
+                None => {
+                    if !outside || self.campaign.get(&id).is_some() {
+                        deletes.push(id);
+                    }
+                }
+            }
+        }
+        let own;
+        let before = match prior {
+            Some(before) => before,
+            None => {
+                let mut before = BTreeMap::new();
+                for id in puts.iter().map(|a| a.node.id()).chain(&deletes) {
+                    before.insert(id.clone(), self.campaign.get(id).cloned());
+                }
+                for a in &puts {
+                    self.campaign.insert(a.node.clone());
+                }
+                for id in &deletes {
+                    self.campaign.remove(id);
+                }
+                own = before;
+                &own
+            }
+        };
+        restructure(
+            &mut self.revisions,
+            &self.campaign,
+            before,
+            &deletes,
+            puts.iter().map(|a| &a.node),
+        );
+        for a in puts {
+            let id = a.node.id().clone();
+            self.revisions.set(&self.campaign, &id, a.rev);
+            self.ops.replace_node(&id, Some(&a.node));
+            self.marks.set_node(&a.node);
+            self.set_file_diags(RecordKind::Node.logical(&id), a.diags);
+        }
+        for id in &deletes {
+            self.ops.replace_node(id, None);
+            self.marks.by_node.remove(id);
+            self.file_diags.remove(&RecordKind::Node.logical(id));
+        }
+        for (id, after) in changes.comments {
+            let held = self.comments.get(&id);
+            if outside
+                && held == after.as_ref().map(|(c, _)| c)
+                && self.diags_of(RecordKind::Comment, &id)
+                    == after.as_ref().map_or(&[][..], |(_, d)| d)
+            {
+                continue;
+            }
+            if let Some(old) = self.comments.remove(&id) {
+                self.ops.remove_comment(&old);
+            }
+            let file = RecordKind::Comment.logical(&id);
+            match after {
+                Some((c, diags)) => {
+                    self.reverse
+                        .replace_record(RecordRef::Comment(id), Some(&Record::Comment(&c)));
+                    self.ops.add_comment(&c);
+                    self.comments.insert(c.id.clone(), c);
+                    self.set_file_diags(file, diags);
+                }
+                None => {
+                    self.reverse.replace_record(RecordRef::Comment(id), None);
+                    self.file_diags.remove(&file);
+                }
+            }
+        }
+        for (id, after) in changes.amendments {
+            let held = self.amendments.get(&id);
+            if outside
+                && held == after.as_ref().map(|(a, _)| a)
+                && self.diags_of(RecordKind::Amendment, &id)
+                    == after.as_ref().map_or(&[][..], |(_, d)| d)
+            {
+                continue;
+            }
+            let old = self.amendments.remove(&id);
+            if let Some(old) = &old {
+                self.ops.remove_amendment(old);
+            }
+            self.marks.replace_amendment(
+                &self.campaign,
+                old.as_ref(),
+                after.as_ref().map(|(a, _)| a),
+            );
+            let file = RecordKind::Amendment.logical(&id);
+            match after {
+                Some((a, diags)) => {
+                    self.reverse
+                        .replace_record(RecordRef::Amendment(id), Some(&Record::Amendment(&a)));
+                    self.ops.add_amendment(&a);
+                    self.amendments.insert(a.id.clone(), a);
+                    self.set_file_diags(file, diags);
+                }
+                None => {
+                    self.reverse.replace_record(RecordRef::Amendment(id), None);
+                    self.file_diags.remove(&file);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn diags_of(&self, kind: RecordKind, id: &impl std::fmt::Display) -> &[Diagnostic] {
+        self.file_diags
+            .get(&kind.logical(id))
+            .map_or(&[][..], Vec::as_slice)
+    }
+
+    fn set_file_diags(&mut self, file: String, diags: Vec<Diagnostic>) {
+        if diags.is_empty() {
+            self.file_diags.remove(&file);
+        } else {
+            self.file_diags.insert(file, diags);
+        }
+    }
+}
+
 /// The `(node id, item id)` pairs that `amendments` removed: a mark may still name one of them.
 pub(crate) fn removed_items<'a>(
     amendments: impl Iterator<Item = &'a Amendment>,
@@ -239,34 +479,40 @@ pub(crate) fn removed_items<'a>(
         .flat_map(|a| &a.changes)
         .filter(|c| c.op == ChangeOp::Remove)
         .filter_map(|c| {
-            let item = serde_json::to_value(c.item_id.as_ref()?).ok()?;
-            Some((c.node_id.to_string(), item.as_str()?.to_owned()))
+            Some((
+                c.node_id.to_string(),
+                c.item_id.as_ref()?.as_str().to_owned(),
+            ))
         })
         .collect()
 }
 
-/// The `mark_target` diagnostics of one node, given what the amendments removed. Depends on the node
-/// and on the amendments that name it, nothing else.
+/// The `mark_target` diagnostics of one node, given what the amendments removed, sorted. Depends
+/// on the node and on the amendments that name it, nothing else. Reads the typed record: a node
+/// with no marks costs nothing.
 pub(crate) fn mark_diagnostics_of(
     node: &Node,
     removed: &BTreeSet<(String, String)>,
 ) -> Vec<Diagnostic> {
-    let value = serde_json::to_value(node).unwrap_or(serde_json::Value::Null);
-    let held: BTreeSet<&str> = ["preconditions", "success_gates"]
-        .iter()
-        .filter_map(|k| value.get(*k).and_then(serde_json::Value::as_array))
-        .flatten()
-        .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
-        .collect();
-    let marks = value.get("marks").and_then(serde_json::Value::as_array);
+    let id = node.id().to_string();
+    marks_of_node(node, |target| {
+        removed.contains(&(id.clone(), target.to_owned()))
+    })
+}
+
+fn marks_of_node(node: &Node, removed: impl Fn(&str) -> bool) -> Vec<Diagnostic> {
+    let (preconditions, success_gates, marks) = match node {
+        Node::Directory(d) => (&d.preconditions, &d.success_gates, &d.marks),
+        Node::Leaf(l) => (&l.preconditions, &l.success_gates, &l.marks),
+    };
     let mut out = Vec::new();
-    for (i, mark) in marks.into_iter().flatten().enumerate() {
-        let target = mark
-            .get("criterion_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if !held.contains(target) && !removed.contains(&(node.id().to_string(), target.to_owned()))
-        {
+    for (i, mark) in marks.iter().enumerate() {
+        let target = mark.criterion_id.as_str();
+        let held = preconditions
+            .iter()
+            .chain(success_gates)
+            .any(|c| c.id.as_str() == target);
+        if !held && !removed(target) {
             out.push(Diagnostic {
                 file: RecordKind::Node.logical(&node.id()),
                 rule: Rule::MarkTarget,
@@ -276,7 +522,94 @@ pub(crate) fn mark_diagnostics_of(
             });
         }
     }
+    out.sort();
     out
+}
+
+/// The `mark_target` diagnostics of the campaign, kept per node and in step with the nodes and the
+/// amendments, so that [`Store::diagnostics`] reads them and computes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Marks {
+    /// The diagnostics of each node that has any, sorted.
+    by_node: BTreeMap<NodeId, Vec<Diagnostic>>,
+    /// How many amendments removed each `(node, item)`: a count, so that an amendment another
+    /// writer rewrites or removes undoes exactly what it did.
+    removed: BTreeMap<(NodeId, String), u32>,
+}
+
+impl Marks {
+    pub(crate) fn build<'a>(
+        campaign: &Campaign,
+        amendments: impl Iterator<Item = &'a Amendment>,
+    ) -> Self {
+        let mut me = Self::default();
+        for a in amendments {
+            me.count(a, true);
+        }
+        for node in campaign.nodes() {
+            me.set_node(node);
+        }
+        me
+    }
+
+    /// Adds (`up`) or takes away the removals `a` made.
+    fn count(&mut self, a: &Amendment, up: bool) {
+        for c in &a.changes {
+            let (ChangeOp::Remove, Some(item)) = (&c.op, &c.item_id) else {
+                continue;
+            };
+            let key = (c.node_id.clone(), item.as_str().to_owned());
+            if up {
+                *self.removed.entry(key).or_default() += 1;
+            } else if let Some(n) = self.removed.get_mut(&key) {
+                *n -= 1;
+                if *n == 0 {
+                    self.removed.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// The diagnostics of a node, sorted; empty when it has none.
+    pub(crate) fn of(&self, id: &NodeId) -> &[Diagnostic] {
+        self.by_node.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    fn set_node(&mut self, node: &Node) {
+        let id = node.id().clone();
+        let diags = marks_of_node(node, |t| {
+            self.removed.contains_key(&(id.clone(), t.to_owned()))
+        });
+        if diags.is_empty() {
+            self.by_node.remove(&id);
+        } else {
+            self.by_node.insert(id, diags);
+        }
+    }
+
+    /// Swaps the removals of `old` for those of `new`, and recomputes the nodes they name.
+    fn replace_amendment(
+        &mut self,
+        campaign: &Campaign,
+        old: Option<&Amendment>,
+        new: Option<&Amendment>,
+    ) {
+        let mut named: BTreeSet<NodeId> = BTreeSet::new();
+        for (a, up) in [(old, false), (new, true)] {
+            if let Some(a) = a {
+                self.count(a, up);
+                named.extend(a.changes.iter().map(|c| c.node_id.clone()));
+            }
+        }
+        for id in named {
+            match campaign.get(&id) {
+                Some(node) => self.set_node(node),
+                None => {
+                    self.by_node.remove(&id);
+                }
+            }
+        }
+    }
 }
 
 /// An open campaign.
@@ -449,19 +782,38 @@ impl Store {
         self.rebuild_if_stale()
     }
 
+    /// [`Store::refresh`] with the writer lock held: a build of the views is counted
+    /// ([`Store::settle_views_locked`]).
+    ///
+    /// # Errors
+    /// As [`Store::refresh`].
+    pub(crate) fn refresh_locked(&mut self) -> Result<(), StoreError> {
+        self.entries
+            .revalidate_notified(&*self.options.fs, &self.root)?;
+        self.settle_views_locked()
+    }
+
     /// The revalidation of the full snapshot publish: the node check on macOS, where FSEvents
     /// delivers late, and [`Store::refresh`] elsewhere. A write does not run it: it drains its
     /// watcher after the barrier (`Store::validate_reads`).
     ///
     /// # Errors
     /// As [`Store::refresh`].
-    pub(crate) fn refresh_for_write(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn refresh_for_write(&mut self, locked: bool) -> Result<(), StoreError> {
         if cfg!(target_os = "macos") {
             self.entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
-            return self.rebuild_if_stale();
+            return if locked {
+                self.settle_views_locked()
+            } else {
+                self.rebuild_if_stale()
+            };
         }
-        self.refresh()
+        if locked {
+            self.refresh_locked()
+        } else {
+            self.refresh()
+        }
     }
 
     /// [`Store::refresh`] with every file verified (`read_verified`).
@@ -473,12 +825,49 @@ impl Store {
         self.rebuild_if_stale()
     }
 
+    /// Brings the views up to the entries by applying what changed ([`State::apply`]), when the
+    /// change is known. `false`: it is not, and the views are untouched. Nothing here is O(n).
+    pub(crate) fn apply_pending(&mut self) -> Result<bool, StoreError> {
+        if !self.entries.is_stale() {
+            return Ok(true);
+        }
+        let Some(changes) = self.entries.changes() else {
+            return Ok(false);
+        };
+        self.state.apply(changes, None)?;
+        self.entries.applied();
+        Ok(true)
+    }
+
+    /// Off the writer lock: the views are applied, or built when the change is unknown.
     pub(crate) fn rebuild_if_stale(&mut self) -> Result<(), StoreError> {
-        if self.entries.is_stale() {
-            let slug = self.state.campaign.slug().clone();
-            self.state = self.entries.build(&slug)?;
+        if !self.apply_pending()? {
+            self.build_views()?;
         }
         Ok(())
+    }
+
+    /// Under the writer lock: the views are applied, and built only for a change nobody named (a
+    /// watcher that overflowed, a gap) that both catch-ups off the lock left. The build finishes
+    /// the write rather than refusing it, and is counted. Every build of the views while the lock
+    /// is held goes through here: a write's settle, the recovery, the full snapshot publish.
+    pub(crate) fn settle_views_locked(&mut self) -> Result<(), StoreError> {
+        if !self.apply_pending()? {
+            self.counts.event(crate::lock::observe::Event::LockedBuild);
+            self.build_views()?;
+        }
+        Ok(())
+    }
+
+    fn build_views(&mut self) -> Result<(), StoreError> {
+        let slug = self.state.campaign.slug().clone();
+        self.state = self.entries.build(&slug)?;
+        Ok(())
+    }
+
+    /// The `mark_target` diagnostics of a node, from the marks the state keeps.
+    pub(crate) fn node_marks(&self, id: &NodeId) -> &[Diagnostic] {
+        self.state.marks.of(id)
     }
 
     /// What this handle's writes did on the journal path (`lock-trace` only).
@@ -516,20 +905,10 @@ impl Store {
             .cloned()
             .collect();
         all.extend(self.state.campaign.diagnostics().cloned());
-        all.extend(self.mark_diagnostics());
+        all.extend(self.state.marks.by_node.values().flatten().cloned());
+        // Three sorted runs: the sort is a merge of them.
         all.sort();
         all
-    }
-
-    /// One `mark_target` per mark that names a criterion neither in its file nor in an amendment
-    /// that removed it: a mark is a declared id link like a reference.
-    fn mark_diagnostics(&self) -> Vec<Diagnostic> {
-        let removed = removed_items(self.state.amendments.values());
-        self.state
-            .campaign
-            .nodes()
-            .flat_map(|node| mark_diagnostics_of(node, &removed))
-            .collect()
     }
 
     /// The op index: which records carry each `op_id` (`store.md`, §Cache).
@@ -538,10 +917,23 @@ impl Store {
         &self.state.ops
     }
 
-    /// The reverse link index.
+    /// The reverse link index, built whole from the three kinds of record: O(n), for comparison.
+    /// The store keeps the references of the nodes in the campaign and those of the comments and
+    /// amendments in a [`State`] index of their own; [`Store::referrers`] reads both.
     #[must_use]
-    pub fn reverse(&self) -> &ReverseIndex {
-        &self.state.reverse
+    #[cfg(feature = "test-support")]
+    pub fn reverse(&self) -> ReverseIndex {
+        ReverseIndex::build(
+            &self.state.campaign,
+            &self.state.comments.values().cloned().collect::<Vec<_>>(),
+            &self.state.amendments.values().cloned().collect::<Vec<_>>(),
+        )
+    }
+
+    /// Every record that points at `target`, ordered by `(from, at)`: the nodes, then the comments,
+    /// then the amendments.
+    pub fn referrers(&self, target: &NodeId) -> impl Iterator<Item = &Referrer> {
+        self.state.referrers(target)
     }
 
     /// The comments read, by id.

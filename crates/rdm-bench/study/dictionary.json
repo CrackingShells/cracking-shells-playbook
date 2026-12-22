@@ -114,6 +114,8 @@
         "tree_rev",
         "project_outline",
         "write_create_process",
+        "write_create_tail_process",
+        "write_create_skew_process",
         "write_create_fsync",
         "write_replace_process",
         "write_replace_fsync",

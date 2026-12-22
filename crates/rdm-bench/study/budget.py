@@ -599,15 +599,20 @@ WARM_OPEN_16K_S = {"mac": 7.84679, "dlb2": 1.80434, "bicmsi": 198.531}
 # The cells of the write-path campaign (rdm-write-path, instruments/bench_cells): the write cells at the `Process` tier (today's six
 # kinds and the six that R01 section 9 asks for), the writers among readers, and the projection. A host runs them whether or not
 # the grid file already names them, so the file can be regenerated from nothing.
+# Report 06: a create whose id sorts past the master's newest ULID (tail) and one in the middle of its range (skew). The stage probe
+# prices them; the battery does not, since their question (does the cost of an id depend on where it sorts) is asked at two sizes.
+CLOCK_CELLS = ("write_create_tail_process", "write_create_skew_process")
 WRITE_PATH_WRITES = (
-    "write_create_process", "write_replace_process", "write_move_process", "write_comment_process",
+    "write_create_process",
+    *CLOCK_CELLS,
+    "write_replace_process", "write_move_process", "write_comment_process",
     "write_delete_subtree_10_process", "write_batch_10_process",
     "write_move_dir_process", "write_rename_dir_process", "write_batch_1_process", "write_batch_100_process",
     "write_refused_batch_10_process", "write_dryrun_batch_10_process",
 )
 WRITE_PATH_CONC = "conc_procs_p30_w4"   # C5 (peak RSS of 30 processes) and C8 (30 agents, 4 of them writing)
 WRITE_PATH_PROJECTION = "project_outline"   # C6; excluded at run time until GraphView exists
-WRITE_PATH_CELLS = tuple(WRITE_PATH_WRITES[6:]) + (WRITE_PATH_CONC, WRITE_PATH_PROJECTION)
+WRITE_PATH_CELLS = tuple(WRITE_PATH_WRITES[8:]) + CLOCK_CELLS + (WRITE_PATH_CONC, WRITE_PATH_PROJECTION)
 # Caps of the hours a grid may take on a host (campaign README, Runtime and spend).
 CAPS_H = {"mac": 1.0, "dlb2": 1.0, "bicmsi": 7.5}
 
@@ -662,7 +667,7 @@ def write_path_grid(host, args):
     def add(path, n, h):
         rows.append(dict(host=host, nodes=str(n), history=str(h), path=path, build_profile="off", runs=args.battery_runs, role="battery",
                          read_setting=ANY_SETTING, drift_control="0"))
-    for p in WRITE_PATH_WRITES:
+    for p in (w for w in WRITE_PATH_WRITES if w not in CLOCK_CELLS):
         for n in SIZES:
             for h in (1, 10):
                 add(p, n, h)

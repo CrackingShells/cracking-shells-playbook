@@ -13,7 +13,7 @@ use rdm_schema::campaign::{Campaign, Diagnostic, Inverse, TreeRead};
 use rdm_schema::diff::{diff, is_state};
 use rdm_schema::error::{Current, Rule, StoreError};
 use rdm_schema::ids::{AmendmentId, CommentId, Name, NodeId, OpId, OrderKey, Rev};
-use rdm_schema::links::{LINKS, OnDelete, Record, RecordRef};
+use rdm_schema::links::{LINKS, OnDelete, RecordRef};
 use rdm_schema::ops::{
     BatchOp, CommentOp, Commented, CreateOp, DeleteOp, Deleted, Header, Op, OpResult, Position,
     Receipt, RelocateOp, ReplaceOp, Request, Written,
@@ -35,8 +35,10 @@ use crate::layout::{self, RecordKind};
 use crate::lock::{Lock, Role, take};
 use crate::order::{MAX_KEY_LEN, between, spread};
 use crate::publish;
-use crate::rev::{self, Revisions};
-use crate::store::{Baseline, OpRef, State, Store, dir_stats, io_error, settled_dir_stats};
+use crate::rev;
+use crate::store::{
+    Baseline, Changes, NodeAfter, OpRef, Store, dir_stats, io_error, settled_dir_stats,
+};
 use crate::watch::Delivered;
 use std::sync::Arc;
 
@@ -333,20 +335,91 @@ impl Store {
         self.publish_snapshot_to(
             &layout::snapshot_path(&self.root),
             crate::clock::unix_ms(SystemTime::now()),
+            false,
+            true,
         )
     }
 
     /// Revalidates the store against the files and publishes all of it to `path`. The caller holds
     /// the writer lock when `path` is the live snapshot; a rebuild writes a side file with none.
     /// `at_ms` is when the store began to be brought up to the files, which the snapshot records
-    /// as its sweep.
+    /// as its sweep. `locked` is whether the caller holds the writer lock (a build of the views is
+    /// then counted).
     pub(crate) fn publish_snapshot_to(
         &mut self,
         path: &std::path::Path,
         at_ms: u64,
+        caught_up: bool,
+        locked: bool,
     ) -> Result<(), StoreError> {
-        self.refresh_for_write()?;
+        // A store that the journal brought up to date needs no node check (O(n) stats).
+        if !caught_up {
+            self.refresh_for_write(locked)?;
+        }
         crate::snapshot::publish_full(self, at_ms, path)
+    }
+
+    /// Brings the views up to the files by what the journal records since the position the store
+    /// holds (`Journal::since`), the files the watcher reported, and the three directory stats
+    /// against the journal's header, then applies it ([`Store::apply_pending`]): O(changes), for a
+    /// reader that holds its store across snapshot rebuilds. `false` when nothing here can vouch
+    /// (no position, a journal recreated or wrapped, a watcher that lost events, a directory that
+    /// moved, a name that is not a record file): the views are untouched beyond what was read, and
+    /// the caller runs the node check.
+    pub(crate) fn catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
+        // The position and the stats the node check that follows a refusal starts from, taken
+        // before it, so a write that lands during it is named by the journal next time.
+        let next = Baseline {
+            seq: self.journal.position().map(|p| p.seq),
+            dirs: settled_dir_stats(&*self.options.fs, &self.root),
+        };
+        let caught = self.try_catch_up_from_journal()?;
+        if !caught {
+            self.baseline = Some(next);
+        }
+        Ok(caught)
+    }
+
+    fn try_catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
+        let Some(base) = self.baseline else {
+            return Ok(false);
+        };
+        let head = self.journal.position();
+        let (from, expected) = match (base.seq, head) {
+            (Some(seq), Some(head)) => (Some(seq), head.dir_stats),
+            (None, None) => (None, base.dirs),
+            (None, Some(head)) if head.generation == 0 => (None, head.dir_stats),
+            _ => return Ok(false),
+        };
+        if !self
+            .entries
+            .drain_for_journal(&*self.options.fs, &self.root)?
+        {
+            return Ok(false);
+        }
+        let dirs = settled_dir_stats(&*self.options.fs, &self.root);
+        if dirs != expected {
+            return Ok(false);
+        }
+        if let Some(head) = head {
+            let since =
+                from.map_or_else(|| self.journal.since_start(), |seq| self.journal.since(seq));
+            match since {
+                Since::Gap => return Ok(false),
+                Since::Changes(files) if !files.is_empty() => {
+                    let Some(named) = named_files(&files) else {
+                        return Ok(false);
+                    };
+                    self.entries.reread(&*self.options.fs, &self.root, &named)?;
+                }
+                Since::Changes(_) => {}
+            }
+            self.baseline = Some(Baseline {
+                seq: Some(head.seq),
+                dirs,
+            });
+        }
+        self.apply_pending()
     }
 
     /// Makes sure `.rdm/.gitignore` holds `*`, so the repository needs no entry of its own.
@@ -570,9 +643,8 @@ impl Store {
             // files the first drain named and the read set, which an edit completed before the
             // call may have changed in place (a comment is checked by name only).
             if passes.locked {
-                let exact = !self.entries.is_stale();
                 let unvouched = self.entries.unvouched();
-                self.read_reported(ops, BTreeSet::new(), exact, unvouched, true)?;
+                self.read_reported(ops, unvouched, true)?;
                 break began;
             }
         };
@@ -800,10 +872,6 @@ impl Store {
         if dirs != expected {
             return Ok(outside_gap);
         }
-        // The views are exact until the rereads below: only then can they be brought up to the
-        // files read, in O(changes), instead of rebuilt.
-        let exact = !self.entries.is_stale();
-        let mut read = BTreeSet::new();
         if let Some((seq, head_seq)) = since {
             match seq.map_or_else(|| self.journal.since_start(), |seq| self.journal.since(seq)) {
                 Since::Gap => {
@@ -814,7 +882,6 @@ impl Store {
                         return Ok(journal_gap);
                     };
                     self.entries.reread(&*self.options.fs, &self.root, &named)?;
-                    read = named;
                 }
                 Since::Changes(_) => {}
             }
@@ -829,35 +896,30 @@ impl Store {
                 dirs,
             });
         }
-        self.read_reported(ops, read, exact, unvouched, false)
+        self.read_reported(ops, unvouched, false)
     }
 
     /// What the drain of the write named, read again, and, when the watcher could not vouch, the
-    /// read set from the disk; the views brought up to it. `read` is what the caller already read
-    /// again and applied to the entries, `exact` whether the views were exact before those rereads.
-    /// Off the lock a stale view is the answer [`Validated::Stale`], for the caller to catch up
-    /// from; under it (`locked`, after [`Store::catch_up_locked`]) the views are rebuilt here, since
-    /// no pass follows.
+    /// read set from the disk; the views brought up to it by applying what changed
+    /// ([`Store::apply_pending`]), in O(changes). Off the lock a change nobody named is the answer
+    /// [`Validated::Stale`], for the caller to catch up from; under it (`locked`, after
+    /// [`Store::catch_up_locked`]) the views are built here, counted, since no pass follows.
     fn read_reported(
         &mut self,
         ops: &[Op],
-        mut read: BTreeSet<(RecordKind, String)>,
-        exact: bool,
         unvouched: bool,
         locked: bool,
     ) -> Result<Validated, StoreError> {
         // The files the drain named are read again, and nothing else: O(changes), whatever the
         // width of the parent a node is placed in.
-        read.extend(
-            self.entries
-                .reread_reported(&*self.options.fs, &self.root)?,
-        );
+        self.entries
+            .reread_reported(&*self.options.fs, &self.root)?;
         if !unvouched {
-            if self.entries.is_stale() && !(exact && self.apply_files(&read)) {
+            if !self.apply_pending()? {
                 if !locked {
                     return Ok(Validated::Stale);
                 }
-                self.rebuild_if_stale()?;
+                self.settle_views_locked()?;
             }
             return Ok(Validated::Valid);
         }
@@ -867,11 +929,11 @@ impl Store {
         let mut reread = BTreeSet::new();
         loop {
             // The read set is computed from the views: they must hold what was read.
-            if self.entries.is_stale() {
+            if !self.apply_pending()? {
                 if !locked {
                     return Ok(Validated::Stale);
                 }
-                self.rebuild_if_stale()?;
+                self.settle_views_locked()?;
             }
             let wanted: BTreeSet<NodeId> =
                 self.read_set(ops).difference(&reread).cloned().collect();
@@ -943,7 +1005,7 @@ impl Store {
             self.entries
                 .revalidate_nodes(&*self.options.fs, &self.root)?;
         }
-        self.rebuild_if_stale()?;
+        self.settle_views_locked()?;
         // No writer appends while the lock is held, so the position is the one the views now
         // hold; an outside edit has the hold's length to land unseen in, as at the first pass.
         passes.baseline = Some(Baseline {
@@ -952,115 +1014,6 @@ impl Store {
         });
         crate::lock::caught_up_locked();
         Ok(())
-    }
-
-    /// Brings the derived views up to the files `files` that were read again, with the views exact
-    /// before the rereads, in O(changes): what another writer changed is applied as a write applies
-    /// its own (`commit`) and not rebuilt (R2), so a retake that finds writes the journal recorded
-    /// meanwhile finds nothing it must catch up with off the lock again. The campaign, the
-    /// revisions, the reverse index, the op index and the file diagnostics follow the entries; a
-    /// write-through of the entries brings them to the generation. Answers `false`, with the views
-    /// as they were, for a change it does not apply (a comment or an amendment rewritten or removed,
-    /// a record that breaks a rule of its own, a file that is not named after its id), and the
-    /// caller rebuilds.
-    fn apply_files(&mut self, files: &BTreeSet<(RecordKind, String)>) -> bool {
-        crate::span!(crate::span::COMPUTE, "run.apply_files");
-        let st = &self.state;
-        let mut puts: Vec<(Node, Rev, Vec<Diagnostic>)> = Vec::new();
-        let mut deletes: Vec<NodeId> = Vec::new();
-        let mut comments: Vec<Comment> = Vec::new();
-        let mut amendments: Vec<Amendment> = Vec::new();
-        for (record, name) in files {
-            let Some(stem) = RecordKind::id_of_file(name) else {
-                return false;
-            };
-            match record {
-                RecordKind::Node => {
-                    let Ok(id) = NodeId::parse(stem) else {
-                        return false;
-                    };
-                    let Some((node, rev, diags)) = self.entries.node_entry(name) else {
-                        if st.campaign.get(&id).is_some() {
-                            deletes.push(id);
-                        }
-                        continue;
-                    };
-                    if node.id() != &id || check_node(node).is_err() {
-                        return false;
-                    }
-                    let held = st
-                        .file_diags
-                        .get(&RecordKind::Node.logical(&id))
-                        .map_or(&[][..], Vec::as_slice);
-                    if st.campaign.get(&id) != Some(node)
-                        || st.revisions.revs.get(&id) != Some(rev)
-                        || held != diags
-                    {
-                        puts.push((node.clone(), rev.clone(), diags.to_vec()));
-                    }
-                }
-                RecordKind::Comment => {
-                    let Ok(id) = CommentId::parse(stem) else {
-                        return false;
-                    };
-                    match (self.entries.comment_entry(name), st.comments.get(&id)) {
-                        (None, None) => {}
-                        (Some((c, diags)), held) if c.id == id && diags.is_empty() => match held {
-                            None => comments.push(c.clone()),
-                            Some(old) if old == c => {}
-                            Some(_) => return false,
-                        },
-                        _ => return false,
-                    }
-                }
-                RecordKind::Amendment => {
-                    let Ok(id) = AmendmentId::parse(stem) else {
-                        return false;
-                    };
-                    match (self.entries.amendment_entry(name), st.amendments.get(&id)) {
-                        (None, None) => {}
-                        (Some((a, diags)), held) if a.id == id && diags.is_empty() => match held {
-                            None => amendments.push(a.clone()),
-                            Some(old) if old == a => {}
-                            Some(_) => return false,
-                        },
-                        _ => return false,
-                    }
-                }
-            }
-        }
-        let st = &mut self.state;
-        let mut before: BTreeMap<NodeId, Option<Node>> = BTreeMap::new();
-        for id in puts.iter().map(|(n, ..)| n.id()).chain(&deletes) {
-            before.insert(id.clone(), st.campaign.get(id).cloned());
-        }
-        for (node, ..) in &puts {
-            st.campaign.insert(node.clone());
-        }
-        for id in &deletes {
-            st.campaign.remove(id);
-        }
-        restructure(
-            &mut st.revisions,
-            &st.campaign,
-            &before,
-            &deletes,
-            puts.iter().map(|(n, ..)| n),
-        );
-        for (n, rev, diags) in puts {
-            put_node_views(st, &n, rev, diags);
-        }
-        for id in &deletes {
-            delete_node_views(st, id);
-        }
-        for c in comments {
-            add_comment_views(st, c);
-        }
-        for a in amendments {
-            add_amendment_views(st, a);
-        }
-        self.entries.settle(true);
-        true
     }
 
     /// Records the files a write changed in the journal, then the stats of the three record
@@ -1258,7 +1211,7 @@ impl Store {
         let inside: BTreeSet<&NodeId> = removed.iter().collect();
         let mut out = Vec::new();
         for id in removed {
-            for r in self.state.reverse.referrers(id) {
+            for r in self.state.referrers(id) {
                 let outside = !matches!(&r.from, RecordRef::Node(n) if inside.contains(n));
                 if outside && LINKS[r.link].on_delete == OnDelete::Report {
                     out.push(r.clone());
@@ -1627,36 +1580,48 @@ impl Store {
             root: &self.root,
             began,
         };
-        let (st, entries) = (&mut self.state, &mut self.entries);
+        let entries = &mut self.entries;
         let mut in_step = true;
-        restructure(
-            &mut st.revisions,
-            &st.campaign,
-            &w.before,
-            &plan.deletes,
-            plan.puts.iter(),
-        );
+        let mut changes = Changes::default();
         for n in plan.creates.iter().chain(&plan.puts) {
             let rev = rev::rev(n);
             let text = encode(n);
             let diags = decode::<Node>(&RecordKind::Node.logical(n.id()), text.as_bytes())
                 .map(|d| d.diagnostics)
                 .unwrap_or_default();
-            put_node_views(st, n, rev.clone(), diags.clone());
-            in_step &= entries.wrote_node(&at, n, &text, rev, diags);
+            in_step &= entries.wrote_node(&at, n, &text, rev.clone(), diags.clone());
+            changes.nodes.push((
+                n.id().clone(),
+                Some(NodeAfter {
+                    node: n.clone(),
+                    rev,
+                    diags,
+                }),
+            ));
         }
         for id in &plan.deletes {
-            delete_node_views(st, id);
             entries.deleted_node(id);
+            changes.nodes.push((id.clone(), None));
         }
         for c in &plan.comments {
-            add_comment_views(st, c.clone());
             in_step &= entries.wrote_comment(&at, c, &encode(c));
+            changes
+                .comments
+                .push((c.id.clone(), Some((c.clone(), Vec::new()))));
         }
         if let Some(a) = &plan.amendment {
-            add_amendment_views(st, a.clone());
             in_step &= entries.wrote_amendment(&at, a, &encode(a));
+            changes
+                .amendments
+                .push((a.id.clone(), Some((a.clone(), Vec::new()))));
         }
+        // The ops ran on the campaign already: `w.before` is what the nodes were. The records
+        // passed `check_node` when the ops were staged, so this cannot fail.
+        let applied = self.state.apply(changes, Some(&w.before));
+        debug_assert!(
+            applied.is_ok(),
+            "the records of a commit passed check_node when the ops were staged, so State::apply cannot refuse them: {applied:?}"
+        );
         entries.settle(in_step);
     }
 
@@ -1677,7 +1642,7 @@ impl Store {
         if !report.redone.is_empty() {
             self.entries.changed_unreported();
         }
-        self.refresh()?;
+        self.refresh_locked()?;
         self.last_recovered = Some(report.clone());
         Ok(report)
     }
@@ -2483,77 +2448,6 @@ fn added_defect(campaign: &Campaign, root_before: bool) -> Option<&Diagnostic> {
 #[must_use]
 pub fn scoped_defect(campaign: &Campaign, root_before: bool) -> Option<(String, Rule)> {
     added_defect(campaign, root_before).map(|d| (d.file.clone(), d.rule))
-}
-
-/// The structure of a change, handed to the revisions with the before-images the batch kept: the
-/// nodes that left, and those that changed parent or kind. Nothing to do for a change that only
-/// rewrote records in place. O(touched d), and no campaign is rebuilt. `before` holds what each
-/// node of `puts` and `deletes` was, `after` is the campaign with the change made. The one test
-/// both `commit` (a write's own change) and `apply_files` (another writer's) apply, so they
-/// cannot differ on what a move is.
-fn restructure<'a>(
-    revisions: &mut Revisions,
-    after: &'a Campaign,
-    before: &'a BTreeMap<NodeId, Option<Node>>,
-    deletes: &'a [NodeId],
-    puts: impl Iterator<Item = &'a Node> + Clone,
-) {
-    let moved = |n: &Node| {
-        before
-            .get(n.id())
-            .and_then(Option::as_ref)
-            .is_some_and(|old| {
-                old.parent_id() != n.parent_id()
-                    || std::mem::discriminant(old) != std::mem::discriminant(n)
-            })
-    };
-    if deletes.is_empty() && !puts.clone().any(moved) {
-        return;
-    }
-    revisions.restructure(after, before, deletes, puts.map(Node::id));
-}
-
-/// The derived views of a node record that was written or read again, with the `rev` and the
-/// warnings of its file: the revisions, the reverse index, the op index and the file diagnostics.
-/// `commit` takes `rev` and `diags` from the bytes it wrote, `apply_files` from the entry it read;
-/// the update is this one.
-fn put_node_views(st: &mut State, n: &Node, rev: Rev, diags: Vec<Diagnostic>) {
-    let id = n.id().clone();
-    st.revisions.set(&st.campaign, &id, rev);
-    st.reverse
-        .replace_record(RecordRef::Node(id.clone()), Some(&Record::Node(n)));
-    st.ops.replace_node(&id, Some(n));
-    let file = RecordKind::Node.logical(&id);
-    if diags.is_empty() {
-        st.file_diags.remove(&file);
-    } else {
-        st.file_diags.insert(file, diags);
-    }
-}
-
-/// The derived views of a node record that is gone.
-fn delete_node_views(st: &mut State, id: &NodeId) {
-    st.reverse.replace_record(RecordRef::Node(id.clone()), None);
-    st.ops.replace_node(id, None);
-    st.file_diags.remove(&RecordKind::Node.logical(id));
-}
-
-/// The derived views of a comment that was added.
-fn add_comment_views(st: &mut State, c: Comment) {
-    st.reverse
-        .replace_record(RecordRef::Comment(c.id.clone()), Some(&Record::Comment(&c)));
-    st.ops.add_comment(&c);
-    st.comments.insert(c.id.clone(), c);
-}
-
-/// The derived views of an amendment that was added.
-fn add_amendment_views(st: &mut State, a: Amendment) {
-    st.reverse.replace_record(
-        RecordRef::Amendment(a.id.clone()),
-        Some(&Record::Amendment(&a)),
-    );
-    st.ops.add_amendment(&a);
-    st.amendments.insert(a.id.clone(), a);
 }
 
 #[cfg(test)]

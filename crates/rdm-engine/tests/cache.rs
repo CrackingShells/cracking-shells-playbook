@@ -23,6 +23,7 @@ use rdm_engine::fs::{Effect, RecordingFs};
 use rdm_engine::rev::rev;
 use rdm_engine::snapshot::{Answer, SnapshotReader, publishes};
 use rdm_engine::store::{Options, Store};
+use rdm_schema::error::Rule;
 use rdm_schema::ids::*;
 use rdm_schema::ops::{
     BatchOp, CommentOp, CreateOp, DeleteOp, Op, Position, RelocateOp, ReplaceOp,
@@ -67,6 +68,12 @@ fn assert_same_as_cold(row: &str, warm: &Store, root: &Path) {
     assert_eq!(warm.comments(), cold.comments(), "{row}: comments");
     assert_eq!(warm.amendments(), cold.amendments(), "{row}: amendments");
     assert_eq!(warm.reverse(), cold.reverse(), "{row}: reverse index");
+    // The warm store answers from the campaign's references and its own for the comments and
+    // the amendments: a node's links counted in both would show here as a referrer twice.
+    for (target, want) in cold.reverse().entries() {
+        let got: Vec<_> = warm.referrers(target).collect();
+        assert_eq!(got, want.iter().collect::<Vec<_>>(), "{row}: referrers");
+    }
     assert_eq!(warm.ops(), cold.ops(), "{row}: op index");
     assert_eq!(warm.tree_rev(), cold.tree_rev(), "{row}: tree_rev");
     for node in cold.campaign().nodes() {
@@ -309,6 +316,161 @@ fn sound_aged() -> Disk {
 }
 
 #[test]
+fn a_writer_patching_the_snapshot_publishes_the_marks_its_state_holds() {
+    // Bug caught: the writer's patch of the snapshot taking the node's mark diagnostics from
+    // anywhere but the marks of its state (a second implementation, or none): after a write to a
+    // node that carries a mark naming a missing criterion, the snapshot's diagnostics lose it and
+    // differ from a cold open's. Seen red with the writer publishing no marks.
+    let disk = sound();
+    let Node::Leaf(mut leaf) = leaf_n(3, "alpha", 2, "V") else {
+        unreachable!()
+    };
+    leaf.marks.push(Mark {
+        ts: "2026-01-01T00:00:00Z".into(),
+        actor: actor(),
+        criterion_id: cid(39),
+        met: true,
+        evidence: None,
+        reason: None,
+        correction: None,
+        extra: Default::default(),
+    });
+    disk.write(&Node::Leaf(leaf));
+    let mut cache = opened(&disk);
+    cache.publish_snapshot().unwrap();
+    assert_reader_same_as_cold("the snapshot with the mark", &disk.root);
+    let op = edit_goal(cache.read().unwrap(), 3, "patched");
+    cache.replace(req(Some("e"), None, op)).unwrap();
+    assert_reader_same_as_cold("after the writer's patch", &disk.root);
+    let held = READERS.with_borrow_mut(|r| {
+        let reader = r.get_mut(&disk.root).unwrap();
+        exact("the mark", reader.diagnostics().unwrap())
+            .iter()
+            .any(|d| d.rule == Rule::MarkTarget)
+    });
+    assert!(held, "the diagnostic of the mark is in the snapshot");
+}
+
+#[test]
+fn a_writer_that_removes_a_criterion_in_the_plan_of_a_node_edit_publishes_what_a_cold_publish_would()
+ {
+    // Bug caught: the marks of the snapshot's patch taken before the plan's amendment counts: a
+    // mark that names the criterion the same plan removes is then published as a diagnostic, or
+    // published twice (the node and its amendment each add the node's marks). The patch must
+    // equal a cold open, which counts what the amendments removed.
+    let disk = sound();
+    let Node::Leaf(mut leaf) = leaf_n(3, "alpha", 2, "V") else {
+        unreachable!()
+    };
+    leaf.preconditions.push(extra_criterion(9));
+    let held = leaf.preconditions[0].id.clone();
+    leaf.marks.push(Mark {
+        ts: "2026-01-01T00:00:00Z".into(),
+        actor: actor(),
+        criterion_id: held,
+        met: false,
+        evidence: None,
+        reason: None,
+        correction: None,
+        extra: Default::default(),
+    });
+    disk.write(&Node::Leaf(leaf));
+    let mut cache = opened(&disk);
+    cache.publish_snapshot().unwrap();
+    assert_reader_same_as_cold("the mark names a held criterion", &disk.root);
+    let mut next = leaf_in(cache.read().unwrap(), 3);
+    next.preconditions.remove(0);
+    next.goal = "edited".into();
+    let op = rdm_schema::ops::ReplaceOp {
+        expected_rev: cache.read().unwrap().rev(&nid(3)).cloned(),
+        node: Node::Leaf(next),
+    };
+    cache.replace(req(Some("r"), None, op)).unwrap();
+    assert_reader_same_as_cold("the plan removed the criterion", &disk.root);
+    assert_same_as_files(
+        "the plan removed the criterion",
+        cache.read().unwrap(),
+        &disk.root,
+    );
+}
+
+/// Bug caught: the merge of A's check that stops advancing over the held rows at a row that is no
+/// longer listed: every name after it then looks new and its file is read again, though its
+/// listing metadata vouches for it. The values come out the same, so only the reads show it. With
+/// the node files `n_00000001` to `n_00000005` held and the third deleted, the check reads none of
+/// the files that stay. Seen red with the drain of the rows before the listed name skipped: 2 reads.
+#[test]
+fn a_node_file_gone_from_the_middle_costs_no_read_of_the_names_after_it() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let disk = sound_aged();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let options = common::hooked::options_with(common::hooked::observing(move |at, p| {
+        if at == common::hooked::At::Read && p.parent().is_some_and(|d| d.ends_with("nodes")) {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    cache.read().unwrap();
+    reads.store(0, Ordering::SeqCst);
+    std::fs::remove_file(disk.path(&format!("nodes/{}.json", nid(3)))).unwrap();
+    // A gap on the watcher: the read runs A's check, which lists and merges.
+    cache.inject_gap(rdm_engine::Gap::Overflow);
+    let warm = cache.read().unwrap();
+    assert_same_as_cold("a node file gone from the middle", warm, &disk.root);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "the names that stay are vouched for by their listing, not read again"
+    );
+}
+
+#[test]
+fn marks_that_name_a_missing_criterion_follow_the_files() {
+    // Bug caught: diagnostics kept per node that an applied change leaves as they were, so a mark
+    // another writer added (or took away) shows only after a rebuild.
+    let disk = sound();
+    let mut cache = opened(&disk);
+    let Node::Leaf(mut leaf) = leaf_n(3, "alpha", 2, "V") else {
+        unreachable!()
+    };
+    leaf.marks.push(Mark {
+        ts: "2026-01-01T00:00:00Z".into(),
+        actor: actor(),
+        criterion_id: cid(39),
+        met: true,
+        evidence: None,
+        reason: None,
+        correction: None,
+        extra: Default::default(),
+    });
+    disk.write(&Node::Leaf(leaf.clone()));
+    read_same("a mark naming a missing criterion", &mut cache, &disk.root);
+    assert!(
+        cache
+            .read()
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|d| d.rule == Rule::MarkTarget),
+        "the diagnostic of the mark"
+    );
+    leaf.marks.clear();
+    disk.write(&Node::Leaf(leaf));
+    read_same("the mark taken away", &mut cache, &disk.root);
+    assert!(
+        !cache
+            .read()
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|d| d.rule == Rule::MarkTarget),
+        "and its diagnostic"
+    );
+}
+
+#[test]
 fn cached_read_equals_cold_read() {
     if let Some((_, root)) = child_role() {
         return child_job(&root);
@@ -442,6 +604,49 @@ fn cached_read_equals_cold_read() {
     copied.iter().for_each(|f| std::fs::remove_file(f).unwrap());
     read_same("a comment and an amendment removed", &mut cache, &disk.root);
     assert!(cache.read().unwrap().comments().is_empty());
+    // Bug caught: a view that is applied for a history file that came or went but keeps what a
+    // file rewritten in place said (its op id in the op index, its links in the reverse index).
+    for to in &copied {
+        let from = other.path(&format!(
+            "{}/{}",
+            to.parent().unwrap().file_name().unwrap().to_str().unwrap(),
+            to.file_name().unwrap().to_str().unwrap()
+        ));
+        std::fs::copy(from, to).unwrap();
+    }
+    read_same("history files copied in again", &mut cache, &disk.root);
+    for to in &copied {
+        let mut v: Value = serde_json::from_slice(&std::fs::read(to).unwrap()).unwrap();
+        if v.get("op_id").is_some() {
+            v["op_id"] = serde_json::json!("rewritten-op");
+        }
+        std::fs::write(to, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    }
+    read_same("history files rewritten in place", &mut cache, &disk.root);
+    assert!(
+        cache
+            .read()
+            .unwrap()
+            .ops()
+            .records(&OpId::parse("rewritten-op").unwrap())
+            .is_some(),
+        "the op index holds the op id the rewrite gave"
+    );
+    assert!(
+        cache
+            .read()
+            .unwrap()
+            .ops()
+            .records(&OpId::parse("elsewhere-2").unwrap())
+            .is_none(),
+        "and not the one it replaced"
+    );
+    copied.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    read_same(
+        "history files removed after a rewrite",
+        &mut cache,
+        &disk.root,
+    );
 
     // Bug caught: a failed write that drops the entry of a node it touched and does not have it
     // read again. An external writer takes the name of the batch's create, which fails; the
@@ -600,12 +805,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     read_same("a node created with a link", &mut cache, &root);
     in_place("a node created with a link", &mut cache, &mut seen, 0);
     assert!(
-        !cache
-            .read()
-            .unwrap()
-            .reverse()
-            .referrers(&nid(4))
-            .is_empty(),
+        cache.read().unwrap().referrers(&nid(4)).next().is_some(),
         "the reverse index holds the new link"
     );
 
@@ -625,12 +825,7 @@ fn a_write_by_this_process_then_a_read_equals_a_cold_read() {
     read_same("a node deleted", &mut cache, &root);
     in_place("a node deleted", &mut cache, &mut seen, 0);
     assert!(
-        cache
-            .read()
-            .unwrap()
-            .reverse()
-            .referrers(&nid(4))
-            .is_empty(),
+        cache.read().unwrap().referrers(&nid(4)).next().is_none(),
         "the link of the deleted node is gone from the reverse index"
     );
 

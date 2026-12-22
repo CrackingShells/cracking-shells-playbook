@@ -21,6 +21,9 @@ pub(crate) enum Event {
     JournalFallback,
     /// A write used up its catch-ups off the lock and made the next under it.
     JournalRetry,
+    /// A write finished under the writer lock with `Entries::build`, for a change nothing named
+    /// (the only build left under the lock).
+    LockedBuild,
 }
 
 #[cfg(not(feature = "lock-trace"))]
@@ -64,7 +67,7 @@ mod on {
             hold_max_ns: AtomicU64::new(0),
         }
     }; 4];
-    static EVENTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    static EVENTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
     fn ns(d: Duration) -> u64 {
         u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
@@ -157,6 +160,7 @@ mod on {
     pub struct Counts {
         pub journal_fallbacks: u64,
         pub journal_retries: u64,
+        pub locked_builds: u64,
     }
 
     impl Counts {
@@ -164,6 +168,7 @@ mod on {
             match e {
                 Event::JournalFallback => self.journal_fallbacks += 1,
                 Event::JournalRetry => self.journal_retries += 1,
+                Event::LockedBuild => self.locked_builds += 1,
                 _ => {}
             }
             event(e);
@@ -191,6 +196,7 @@ mod on {
         pub builds_busy: u64,
         pub journal_fallbacks: u64,
         pub journal_retries: u64,
+        pub locked_builds: u64,
     }
 
     /// Starts the counts again from zero: a run reports its own window, not the process's life.
@@ -226,6 +232,7 @@ mod on {
             builds_busy: get(Event::BuildBusy),
             journal_fallbacks: get(Event::JournalFallback),
             journal_retries: get(Event::JournalRetry),
+            locked_builds: get(Event::LockedBuild),
         }
     }
 }

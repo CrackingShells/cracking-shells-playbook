@@ -45,6 +45,17 @@ enum Replaced {
     Missing,
 }
 
+/// What the rebuilds of one reader cost it, by how it got its store up to the files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RebuildStats {
+    /// The campaign was opened whole: the first rebuild this reader made.
+    pub opens: u64,
+    /// The store was brought up through the journal and the watcher: only changed files read.
+    pub journal: u64,
+    /// The journal could not say (a gap): the node check, reading only what differs.
+    pub node_checks: u64,
+}
+
 enum Mode {
     Snapshot(Box<Live>),
     Fallback(Box<CachedCampaign>),
@@ -102,6 +113,9 @@ pub struct SnapshotReader {
     held_off_until: Option<Instant>,
     /// Why the snapshot was last given up for a store of the reader's own.
     why: Option<&'static str>,
+    /// The store this reader rebuilds from, kept between its rebuilds so that a stale snapshot is
+    /// brought up through the journal and not by opening the campaign again.
+    kept: Kept,
 }
 
 impl SnapshotReader {
@@ -147,6 +161,7 @@ impl SnapshotReader {
             drops: 0,
             opened: 0,
             why: None,
+            kept: Kept::default(),
         };
         reader.stats.full_publishes += u64::from(built);
         reader.resume()?;
@@ -236,6 +251,17 @@ impl SnapshotReader {
             self.mark_unknown();
         }
         moved
+    }
+
+    /// How this reader's rebuilds got their store: opened whole (the first), brought up through
+    /// the journal (O(changes)), or by the node check after a gap.
+    #[must_use]
+    pub fn rebuild_stats(&self) -> RebuildStats {
+        RebuildStats {
+            opens: self.kept.opens,
+            journal: self.kept.journal,
+            node_checks: self.kept.node_checks,
+        }
     }
 
     /// What this reader did so far.
@@ -455,6 +481,9 @@ impl SnapshotReader {
         };
         self.stats.stamp_retries += own.stamp_retries;
         self.stats.checksum_failures += own.checksum_failures;
+        // The fallback holds a store and a watcher of its own: the one this reader kept between
+        // rebuilds goes, so a reader never holds two of each.
+        self.kept.store = None;
         self.mode = Mode::Fallback(Box::new(CachedCampaign::open(
             &self.root,
             &self.slug,
@@ -838,7 +867,7 @@ impl SnapshotReader {
     /// Rebuilds the snapshot off the lock and opens the file installed. `false` when another
     /// process is rebuilding or the rebuild was dropped.
     fn rebuild_and_follow(&mut self) -> Result<bool, Fault> {
-        let from = Supply::Open(&self.slug, Self::store_options(&self.cfg));
+        let from = Supply::Keep(&mut self.kept, &self.slug, Self::store_options(&self.cfg));
         match rebuild(&self.root, self.cfg.lock_timeout, from)? {
             Built::Swapped => {
                 self.stats.full_publishes += 1;

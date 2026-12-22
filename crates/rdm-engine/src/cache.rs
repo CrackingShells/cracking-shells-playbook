@@ -29,10 +29,10 @@ use crate::fs::{FileStat, Fs};
 use crate::gitstamp::GitStamp;
 use crate::layout::{RecordKind, check_stem};
 use crate::rev::{self, Revisions};
-use crate::store::{OpIndex, Options, State, Store, io_error};
+use crate::store::{Changes, Marks, NodeAfter, OpIndex, Options, State, Store, io_error};
 use crate::watch::{Delivered, Watch};
 use crate::write::Recovered;
-use rdm_schema::links::ReverseIndex;
+use rdm_schema::links::{Record, ReverseIndex};
 
 /// A file whose modification time is not older than this when it was read is read again on every
 /// validation until a read finds it old enough (git's racily-clean rule). It covers FAT (2 s) and
@@ -85,11 +85,21 @@ pub(crate) struct Entry<T, A = ()> {
     diags: Vec<Diagnostic>,
 }
 
-/// The entries of one directory, sorted by file name, as the listing is: a revalidation walks the
-/// listing and the table together in one pass.
+/// The entries of one directory by file name, which sort as the listing does: a revalidation walks
+/// the listing and the table together in one ordered pass. A B-tree, so that an entry lands at the
+/// same cost wherever its name sorts (a sorted `Vec` shifts every row after it).
+///
+/// It remembers the names whose entry was put or taken since the views last settled
+/// ([`Entries::changes`]).
 #[derive(Debug)]
 struct Table<T, A = ()> {
-    rows: Vec<(String, Entry<T, A>)>,
+    rows: BTreeMap<String, Entry<T, A>>,
+    touched: BTreeSet<String>,
+    /// Whether a put or take is recorded in `touched`. Off until the derived views are first built
+    /// ([`Entries::applied`]): the open's walk puts every file of the campaign, and nobody applies
+    /// what it names (the views are built whole), so recording it would be a second index of the
+    /// whole campaign.
+    tracking: bool,
 }
 
 /// Calls `f` for each row of `t`, in name order, counting each as a visit.
@@ -102,44 +112,53 @@ fn walk_rows<T, A>(t: &Table<T, A>, f: &mut impl FnMut(&str, &FileStat, bool, u6
 
 impl<T, A> Default for Table<T, A> {
     fn default() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: BTreeMap::new(),
+            touched: BTreeSet::new(),
+            tracking: false,
+        }
     }
 }
 
 impl<T, A> Table<T, A> {
-    fn find(&self, name: &str) -> Result<usize, usize> {
-        self.rows.binary_search_by(|(n, _)| n.as_str().cmp(name))
-    }
-
     fn get(&self, name: &str) -> Option<&Entry<T, A>> {
-        self.find(name).ok().map(|i| &self.rows[i].1)
+        self.rows.get(name)
     }
 
     fn put(&mut self, name: String, entry: Entry<T, A>) {
-        match self.find(&name) {
-            Ok(i) => self.rows[i].1 = entry,
-            Err(i) => {
-                // The insert shifts every row after `i`: a memmove that allocates nothing.
-                visit_n(VisitKind::Shift, self.rows.len() - i);
-                self.rows.insert(i, (name, entry));
-            }
+        if self.tracking {
+            self.touched.insert(name.clone());
         }
+        self.rows.insert(name, entry);
+    }
+
+    /// Puts rows already in name order into a table that holds none.
+    fn put_sorted(&mut self, rows: Vec<(String, Entry<T, A>)>) {
+        if self.tracking {
+            self.touched.extend(rows.iter().map(|(n, _)| n.clone()));
+        }
+        self.rows = rows.into_iter().collect();
     }
 
     fn take(&mut self, name: &str) -> bool {
-        self.find(name)
-            .map(|i| {
-                visit_n(VisitKind::Shift, self.rows.len() - i);
-                self.rows.remove(i)
-            })
-            .is_ok()
+        let gone = self.rows.remove(name).is_some();
+        if gone && self.tracking {
+            self.touched.insert(name.to_owned());
+        }
+        gone
+    }
+
+    /// A re-read that found the bytes the entry holds: only its signature moves, and nothing
+    /// changed for the views.
+    fn restat(&mut self, name: &str, stat: FileStat, racy: bool) {
+        if let Some(e) = self.rows.get_mut(name) {
+            e.stat = stat;
+            e.racy = racy;
+        }
     }
 
     fn values(&self) -> impl Iterator<Item = &Entry<T, A>> {
-        self.rows.iter().map(|(_, e)| {
-            visit(VisitKind::State);
-            e
-        })
+        self.rows.values().inspect(|_| visit(VisitKind::State))
     }
 }
 
@@ -153,6 +172,10 @@ pub(crate) struct Entries {
     generation: u64,
     /// The generation the derived views of the store were built from.
     built: u64,
+    /// The names of the entries are in `touched` of each table since the views last settled; this
+    /// says that the set is not the whole of what changed (a write-through that could not stat its
+    /// file): the views are built, not applied ([`Entries::changes`]).
+    unknown: bool,
     /// The git stamp of the campaign's repository; `None` when the campaign is in no repository.
     git: Option<GitStamp>,
     /// A git operation was seen and its full verification of the history has not completed.
@@ -370,7 +393,7 @@ fn sync_kind<T: Stored, A>(
             // and a stray one (a `.DS_Store`, another writer's temp file) is passed over, so it costs
             // one test and does not send the read through the filter and the merge.
             visit_n(VisitKind::State, names.len() + table.rows.len());
-            let mut held = table.rows.iter().map(|(h, _)| h).peekable();
+            let mut held = table.rows.keys().peekable();
             let unchanged = names.iter().all(|n| {
                 if held.peek() == Some(&n) {
                     held.next();
@@ -388,80 +411,83 @@ fn sync_kind<T: Stored, A>(
         Check::Stat => (listed(fs, root, kind.record)?, Vec::new()),
     };
     let mut path = kind.record.dir_path(root);
-    let mut changed = false;
-    let mut i = 0;
-    for (at, name) in names.iter().enumerate() {
-        visit(VisitKind::State);
-        // Entries sorted before this name are no longer listed.
-        let gone = table.rows[i..].partition_point(|(n, _)| n.as_str() < name.as_str());
-        if gone > 0 {
-            visit_n(VisitKind::Shift, table.rows.len() - i);
-            table.rows.drain(i..i + gone);
-            changed = true;
+    // The merge-join of the sorted listing with the table's ordered iterator: one cursor over
+    // each, advanced in lockstep, so the walk is O(listed + held). What it decides is collected
+    // and applied after the walk, which holds the table borrowed.
+    let cold = table.rows.is_empty();
+    let mut puts: Vec<(String, Entry<T, A>)> = Vec::new();
+    let mut restats: Vec<(&str, FileStat, bool)> = Vec::new();
+    let mut gone: Vec<String> = Vec::new();
+    let mut failed: Option<(&str, StoreError)> = None;
+    {
+        let mut held = table.rows.iter().peekable();
+        'listed: for (at, name) in names.iter().enumerate() {
+            visit(VisitKind::State);
+            // The rows held before this name are no longer listed.
+            while let Some((n, _)) = held.next_if(|(n, _)| n.as_str() < name.as_str()) {
+                visit(VisitKind::State);
+                gone.push(n.clone());
+            }
+            let entry = held
+                .next_if(|(n, _)| n.as_str() == name.as_str())
+                .map(|(_, e)| e);
+            let trusted = entry.is_some()
+                && match check {
+                    Check::Stat => false,
+                    Check::Name => true,
+                    Check::Listing => entry.is_some_and(|e| {
+                        listed_stats
+                            .get(at)
+                            .is_some_and(|l| kept(&e.stat, e.racy, l))
+                    }),
+                };
+            if trusted {
+                continue 'listed;
+            }
+            path.push(name);
+            let loaded = load_file(fs, &path, kind, name, entry, read_at, false);
+            path.pop();
+            match loaded {
+                Err(e) => {
+                    failed = Some((name, e));
+                    break 'listed;
+                }
+                Ok(Loaded::Gone) => {
+                    if entry.is_some() {
+                        gone.push(name.clone());
+                    }
+                }
+                Ok(Loaded::Kept) => {}
+                Ok(Loaded::Same(stat, racy)) => restats.push((name, stat, racy)),
+                Ok(Loaded::New(e)) => puts.push((name.clone(), e)),
+            }
         }
-        let have = table.rows.get(i).is_some_and(|(n, _)| n == name);
-        let trusted = have
-            && match check {
-                Check::Stat => false,
-                Check::Name => true,
-                Check::Listing => table.rows.get(i).is_some_and(|(_, e)| {
-                    listed_stats
-                        .get(at)
-                        .is_some_and(|l| kept(&e.stat, e.racy, l))
-                }),
-            };
-        if trusted {
-            i += 1;
-            continue;
-        }
-        path.push(name);
-        let loaded = load_file(
-            fs,
-            &path,
-            kind,
-            name,
-            have.then(|| &table.rows[i].1),
-            read_at,
-            false,
-        );
-        path.pop();
-        match loaded {
-            Err(e) => {
-                if have {
-                    visit_n(VisitKind::Shift, table.rows.len() - i);
-                    table.rows.remove(i);
-                }
-                return Err(e);
-            }
-            Ok(Loaded::Gone) => {
-                if have {
-                    visit_n(VisitKind::Shift, table.rows.len() - i);
-                    table.rows.remove(i);
-                    changed = true;
-                }
-            }
-            Ok(Loaded::Kept) => i += 1,
-            Ok(Loaded::Same(stat, racy)) => {
-                let e = &mut table.rows[i].1;
-                e.stat = stat;
-                e.racy = racy;
-                i += 1;
-            }
-            Ok(Loaded::New(entry)) => {
-                if have {
-                    table.rows[i].1 = entry;
-                } else {
-                    visit_n(VisitKind::Shift, table.rows.len() - i);
-                    table.rows.insert(i, (name.clone(), entry));
-                }
-                i += 1;
-                changed = true;
+        if failed.is_none() {
+            for (n, _) in held {
+                visit(VisitKind::State);
+                gone.push(n.clone());
             }
         }
     }
-    if i < table.rows.len() {
-        table.rows.truncate(i);
-        changed = true;
+    let changed = !gone.is_empty() || !puts.is_empty();
+    for name in &gone {
+        table.take(name);
+    }
+    for (name, stat, racy) in restats {
+        table.restat(name, stat, racy);
+    }
+    // A table that held nothing (the open's walk) is built in one pass from the sorted names: a
+    // B-tree built from sorted rows costs far less than the same rows put one by one.
+    if cold {
+        table.put_sorted(puts);
+    } else {
+        for (name, entry) in puts {
+            table.put(name, entry);
+        }
+    }
+    if let Some((name, e)) = failed {
+        table.take(name);
+        return Err(e);
     }
     Ok(changed)
 }
@@ -488,10 +514,7 @@ fn reread_file<T: Stored, A>(
         Ok(Loaded::Gone) => Ok(table.take(name)),
         Ok(Loaded::Kept) => Ok(false),
         Ok(Loaded::Same(stat, racy)) => {
-            if let Ok(i) = table.find(name) {
-                table.rows[i].1.stat = stat;
-                table.rows[i].1.racy = racy;
-            }
+            table.restat(name, stat, racy);
             Ok(false)
         }
         Ok(Loaded::New(entry)) => {
@@ -583,12 +606,32 @@ impl Entries {
         result
     }
 
+    /// The drain of a catch-up that has the journal to name what the watcher missed: the files the
+    /// watcher reported are read again, and `false` says it cannot vouch (a gap, an unarmed
+    /// watcher, a moved git stamp), so the caller does the node check instead.
+    pub(crate) fn drain_for_journal(
+        &mut self,
+        fs: &dyn Fs,
+        root: &Path,
+    ) -> Result<bool, StoreError> {
+        // The barrier of a write, not the read's bare poll: on macOS the stream delivers late, and
+        // an in-place edit by another process that it has not reported yet is in neither the journal
+        // nor `reported`, which the node check this catch-up replaces would have found. After the
+        // barrier the drain has every edit made before the call; a marker that cannot be made or
+        // was not reported in time is a gap, and the caller does the node check. Elsewhere the
+        // barrier waits for nothing.
+        let proof = self.barrier_for_write(root);
+        let gap = self.drain(root, |watch, root| watch.poll_delivered(root, proof));
+        self.reread_reported(fs, root)?;
+        Ok(!gap)
+    }
+
     /// Reads again the files the last drain kept from the watcher, and forgets them. A read
     /// that fails leaves the next read to run the node check, so a file that does not decode keeps
     /// failing it.
     ///
     /// Answers the files it read again, for the caller that brings the derived views up to them
-    /// ([`Entries::node_entry`]).
+    /// (`Store::apply_pending`).
     pub(crate) fn reread_reported(
         &mut self,
         fs: &dyn Fs,
@@ -605,24 +648,6 @@ impl Entries {
             watch.unsettled();
         }
         result.map(|()| names)
-    }
-
-    /// The entry of the node file `name`: the record, its `rev` and the warnings its file made.
-    pub(crate) fn node_entry(&self, name: &str) -> Option<(&Node, &Rev, &[Diagnostic])> {
-        let e = self.nodes.get(name)?;
-        Some((&e.record, &e.aux, &e.diags))
-    }
-
-    /// The entry of the comment file `name`: the record and the warnings its file made.
-    pub(crate) fn comment_entry(&self, name: &str) -> Option<(&Comment, &[Diagnostic])> {
-        let e = self.comments.get(name)?;
-        Some((&e.record, &e.diags))
-    }
-
-    /// The entry of the amendment file `name`: the record and the warnings its file made.
-    pub(crate) fn amendment_entry(&self, name: &str) -> Option<(&Amendment, &[Diagnostic])> {
-        let e = self.amendments.get(name)?;
-        Some((&e.record, &e.diags))
     }
 
     /// The barrier of a write, run before it takes the writer lock (`store.md`, §Cache): the
@@ -876,10 +901,13 @@ impl Entries {
         };
         let reverse = {
             crate::span!(crate::span::COMPUTE, "entries.build.reverse");
-            ReverseIndex::build(
-                &campaign,
-                &comments.values().cloned().collect::<Vec<_>>(),
-                &amendments.values().cloned().collect::<Vec<_>>(),
+            // The references of the nodes are the campaign's own (`Campaign::refs`): this index
+            // holds those of the comments and the amendments.
+            ReverseIndex::from_records(
+                comments
+                    .values()
+                    .map(Record::Comment)
+                    .chain(amendments.values().map(Record::Amendment)),
             )
         };
         let ops = {
@@ -892,8 +920,9 @@ impl Entries {
                 .for_each(|n| ops.replace_node(n.id(), Some(n)));
             ops
         };
-        self.built = self.generation;
+        self.applied();
         let revisions = Revisions::build(revs, &campaign);
+        let marks = Marks::build(&campaign, amendments.values());
         Ok(State {
             campaign,
             comments,
@@ -902,6 +931,7 @@ impl Entries {
             file_diags,
             reverse,
             ops,
+            marks,
         })
     }
 
@@ -1001,8 +1031,67 @@ impl Entries {
     pub(crate) fn settle(&mut self, in_step: bool) {
         self.generation += 1;
         if in_step {
-            self.built = self.generation;
+            self.applied();
+        } else {
+            self.unknown = true;
         }
+    }
+
+    /// The derived views hold the entries as they are: nothing is left to apply.
+    pub(crate) fn applied(&mut self) {
+        self.nodes.touched.clear();
+        self.comments.touched.clear();
+        self.amendments.touched.clear();
+        self.nodes.tracking = true;
+        self.comments.tracking = true;
+        self.amendments.tracking = true;
+        self.unknown = false;
+        self.built = self.generation;
+    }
+
+    /// What changed in the entries since the views last settled, as the records now are: the
+    /// after-image of each name touched, `None` for a name whose file is gone. `None` for a change
+    /// that cannot be named (a write-through that failed to stat its file, a file not named after
+    /// its record): the caller builds the views. Takes nothing, so a failed apply leaves the names
+    /// for the next try.
+    pub(crate) fn changes(&self) -> Option<Changes> {
+        if self.unknown {
+            return None;
+        }
+        let stem = RecordKind::id_of_file;
+        let mut ch = Changes::default();
+        for name in &self.nodes.touched {
+            let id = NodeId::parse(stem(name)?).ok()?;
+            let after = match self.nodes.get(name) {
+                None => None,
+                Some(e) if e.record.id() == &id => Some(NodeAfter {
+                    node: e.record.clone(),
+                    rev: e.aux.clone(),
+                    diags: e.diags.clone(),
+                }),
+                Some(_) => return None,
+            };
+            ch.nodes.push((id, after));
+        }
+        for name in &self.comments.touched {
+            let id = CommentId::parse(stem(name)?).ok()?;
+            let after = match self.comments.get(name) {
+                None => None,
+                Some(e) if e.record.id == id => Some((e.record.clone(), e.diags.clone())),
+                Some(_) => return None,
+            };
+            ch.comments.push((id, after));
+        }
+        for name in &self.amendments.touched {
+            let id = AmendmentId::parse(stem(name)?).ok()?;
+            let after = match self.amendments.get(name) {
+                None => None,
+                Some(e) if e.record.id == id => Some((e.record.clone(), e.diags.clone())),
+                Some(_) => return None,
+            };
+            ch.amendments.push((id, after));
+        }
+        Some(ch)
     }
 }
 
@@ -1164,8 +1253,30 @@ impl CachedCampaign {
         &mut self,
         path: &Path,
         at_ms: u64,
+        caught_up: bool,
     ) -> Result<(), StoreError> {
-        self.store.publish_snapshot_to(path, at_ms)
+        self.store
+            .publish_snapshot_to(path, at_ms, caught_up, false)
+    }
+
+    /// Brings the store up to the files by what the journal and the watcher name, in O(changes):
+    /// `false` when they cannot say (a gap, a journal that wrapped or was recreated, no position,
+    /// a directory that moved), and the caller does the node check. The reader that holds this
+    /// store across rebuilds ([`crate::snapshot`]) calls it before it publishes.
+    ///
+    /// # Errors
+    /// `Io`, `Invalid` as a read.
+    pub(crate) fn catch_up_from_journal(&mut self) -> Result<bool, StoreError> {
+        self.store.catch_up_from_journal()
+    }
+
+    /// [`CachedCampaign::catch_up_from_journal`] for a test that stalls the barrier.
+    ///
+    /// # Errors
+    /// As the catch-up.
+    #[cfg(feature = "test-support")]
+    pub fn catch_up_for_test(&mut self) -> Result<bool, StoreError> {
+        self.catch_up_from_journal()
     }
 
     /// What the last recovery did.
@@ -1256,8 +1367,6 @@ impl CachedCampaign {
     }
 }
 
-/// The sites of the sorted tables: a memmove allocates nothing and yields no element, so only its
-/// `visit_n` shows that an insert at the front of a table costs the table.
 #[cfg(all(test, feature = "test-support"))]
 mod sites {
     use std::time::UNIX_EPOCH;
@@ -1291,33 +1400,24 @@ mod sites {
     }
 
     #[test]
-    fn an_insert_and_a_remove_at_the_front_count_the_rows_they_shift() {
-        let mut t = table(500);
-        let _ = visits_taken();
-        t.put("a-first".to_owned(), entry());
-        assert_eq!(
-            visits_taken().shift,
-            500,
-            "an insert at the front shifts every row"
-        );
-        t.put("z-last".to_owned(), entry());
-        assert_eq!(visits_taken().shift, 0, "an insert at the back shifts none");
-        assert!(t.take("a-first"));
-        assert_eq!(
-            visits_taken().shift,
-            502,
-            "a remove at the front shifts the others"
-        );
-        assert!(!t.take("absent"));
-        assert_eq!(visits_taken().state, 0);
-    }
-
-    #[test]
     fn each_file_counts_the_rows_it_walks() {
         let t = table(40);
         let _ = visits_taken();
         let mut seen = 0;
         super::walk_rows(&t, &mut |_, _, _, _| seen += 1);
         assert_eq!((seen, visits_taken().state), (40, 40));
+    }
+
+    #[test]
+    fn an_insert_and_a_remove_anywhere_cost_no_walk_of_the_table() {
+        // Bug caught: a table that keeps its rows in one sorted array shifts every row after an
+        // insert at the front, which a state visit would count.
+        let mut t = table(500);
+        let _ = visits_taken();
+        t.put("a-first".to_owned(), entry());
+        assert!(t.take("a-first"));
+        assert!(!t.take("absent"));
+        let seen = visits_taken();
+        assert_eq!(seen.state, 0);
     }
 }

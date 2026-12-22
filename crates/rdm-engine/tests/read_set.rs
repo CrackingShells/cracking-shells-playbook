@@ -85,6 +85,20 @@ fn stale_replace_is_refused(label: &str, change: impl FnOnce(&Disk, &mut CachedC
     );
 }
 
+/// How many times this handle's writes finished under the writer lock with `Entries::build`
+/// (`Event::LockedBuild`): the one build left under it, for a change nobody named. Every engine-only
+/// path of this file names its changes (the watcher, the journal or the node check), so it is 0.
+#[cfg(feature = "lock-trace")]
+fn locked_builds(c: &mut CachedCampaign) -> u64 {
+    c.read().unwrap().journal_counts().locked_builds
+}
+
+/// Without the trace there is nothing to read: the guard is the lock-trace run's.
+#[cfg(not(feature = "lock-trace"))]
+fn locked_builds(_: &mut CachedCampaign) -> u64 {
+    0
+}
+
 fn journal_file(root: &Path) -> std::path::PathBuf {
     root.join(".rdm").join("journal")
 }
@@ -287,6 +301,35 @@ fn a_barrier_that_times_out_sends_the_write_through_the_catch_up_and_it_still_se
     assert_eq!(after, before + 1, "the write did not take the catch-up");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_reader_catch_up_whose_barrier_times_out_is_refused_so_the_node_check_finds_the_edit() {
+    // Bug caught: the reader that holds its store across snapshot rebuilds catches up by the
+    // journal and the watcher, and skips the node check. On macOS the stream delivers late, so an
+    // in-place edit by another process that it has not reported is in neither: without the
+    // barrier the catch-up vouches for a store that is stale. The barrier that gives up is a gap,
+    // and the catch-up refuses (the caller runs the node check). Seen red with the catch-up's
+    // drain taken without the barrier (a bare `poll_gap`): it answers true.
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair_with(&disk, false);
+    // Nothing has changed yet: the first catch-up vouches, and sets the position the second one
+    // starts from.
+    assert!(a.catch_up_for_test().unwrap(), "the first catch-up vouches");
+    rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
+    a.stall_delivery();
+    assert!(
+        !a.catch_up_for_test().unwrap(),
+        "a catch-up that could not wait for the stream must not vouch"
+    );
+    // What follows a refusal is a read of the files themselves, not of the stream: it sees the
+    // edit the stream has not delivered.
+    assert_eq!(
+        leaf_in(a.read_verified().unwrap(), 4).goal,
+        "b goal",
+        "the read of the files after the refusal finds the edit"
+    );
+}
+
 /// The real file system, telling `seen` about each stat before it is made.
 struct Spy {
     seen: Box<dyn Fn(&Path) + Send + Sync>,
@@ -418,6 +461,38 @@ fn a_recovery_appends_what_it_redid_so_that_others_take_no_fallback() {
     assert_eq!(
         t, before,
         "a catch-up was taken for a change the journal could have named"
+    );
+}
+
+#[cfg(feature = "lock-trace")]
+#[test]
+fn a_recovery_that_redoes_a_write_applies_it_and_builds_nothing_under_the_lock() {
+    // Bug caught: a recovery that builds the views (O(n)) while it holds the writer lock. It reads
+    // the files it redid by the node check and applies them; the count of builds under the lock
+    // is the one that every locked path goes through (`settle_views_locked`). Seen red with the
+    // recovery's refresh always building: the count is 1.
+    use rdm_engine::intent::{self, Intent, IntentEffect};
+    let disk = Disk::with(&base());
+    let (mut a, _b) = pair(&disk);
+    let planted = leaf_n(71, "planted", 2, "W");
+    intent::begin(
+        &RealFs,
+        &disk.root,
+        "01M88Y1HSKTXC19PQH7AQK75A4",
+        &Intent::new(vec![IntentEffect::Create {
+            path: node_file(planted.id()),
+            bytes: encode(&planted),
+        }]),
+        Durability::default(),
+    )
+    .unwrap();
+    let before = locked_builds(&mut a);
+    a.recover().unwrap();
+    assert!(disk.root.join(node_file(planted.id())).exists(), "redone");
+    assert_eq!(
+        locked_builds(&mut a),
+        before,
+        "the recovery built the views under the lock"
     );
 }
 
@@ -594,6 +669,12 @@ fn a_ring_that_wraps_during_both_catch_ups_has_the_write_catch_up_under_the_lock
     armed.store(false, std::sync::atomic::Ordering::SeqCst);
     a.comment(req(None, None, comment(3))).unwrap();
     assert_eq!(comments(), before + 2, "one comment, not two");
+    #[cfg(feature = "lock-trace")]
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "the catch-up under the lock applied what it found, and built nothing"
+    );
 }
 
 #[test]
@@ -684,7 +765,6 @@ fn visits_under_the_lock(write: impl FnOnce()) -> u64 {
     let seen = Rc::clone(&held);
     hold_probe(Some(Box::new(move |edge| match edge {
         HoldEdge::Taken => drop(rdm_schema::visits::take()),
-        // The memmoves of the sorted tables (`shift`) are `derived_views`'.
         HoldEdge::Released => {
             let v = rdm_schema::visits::take();
             seen.set(v.campaign + v.state);
@@ -724,6 +804,11 @@ fn the_views_are_not_rebuilt_under_the_writer_lock_after_another_writers_write()
         a.comment(req(None, None, comment(3))).unwrap();
     });
     assert!(visits < 100, "the lock was held over {visits} visits");
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "a write built the views under the lock"
+    );
 }
 
 #[test]
@@ -781,6 +866,11 @@ fn journaled_writes_landing_between_each_catch_up_and_its_retake_never_refuse_th
         "the lock was held over {} visits",
         held.get()
     );
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "a retake built the views under the lock"
+    );
 }
 
 #[test]
@@ -808,6 +898,11 @@ fn the_views_are_not_rebuilt_under_the_writer_lock_after_a_write_that_failed() {
     });
     assert!(failed, "the write was to fail");
     assert!(visits < 100, "the lock was held over {visits} visits");
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "the failure built the views under the lock"
+    );
 }
 
 #[cfg(unix)]
@@ -1298,6 +1393,12 @@ fn a_handles_first_write_runs_no_node_check_when_another_writer_made_the_journal
         "the first write ran a node check"
     );
     assert!(visits < 100, "the lock was held over {visits} visits");
+    #[cfg(feature = "lock-trace")]
+    assert_eq!(
+        locked_builds(&mut a),
+        0,
+        "the first write built the views under the lock"
+    );
     // The write's own result is the campaign as a cold reader finds it: B's node and A's comment.
     let mut cold =
         CachedCampaign::open(&disk.root, &name("demo"), seeded_options(9, None)).unwrap();
