@@ -343,6 +343,17 @@ globs = [
     "__reports__/rdm_write_path/leaves/after_a_bicmsi/**",
 ]
 
+# The four rdm-bench tests that failed on Windows in CI dispatch 51105266690 (two stat-count races
+# with the NTFS tick, the capacity cell's leaf bound, the Windows passes' writes.csv merge).
+[owner.win_tests]
+kind = "leaf"
+level = 7
+globs = [
+    "crates/rdm-bench/src/cells/concurrency.rs",
+    "crates/rdm-bench/src/cells/read.rs",
+    "crates/rdm-bench/tests/cells.rs",
+]
+
 [owner.after_a_ci]
 kind = "leaf"
 level = 7
