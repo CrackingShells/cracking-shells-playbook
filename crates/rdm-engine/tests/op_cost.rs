@@ -1064,7 +1064,7 @@ fn the_counters_see_what_the_accessors_and_loops_walk() {
 
 #[test]
 fn a_create_no_longer_clones_or_walks_the_campaign_and_the_counters_say_so() {
-    // The clones and the memmoves of the sorted tables are counted by `visit_n`, by length.
+    // The clones of the campaign and the walks of its tables are counted by `visit_n`, by length.
     let disk = Disk::with(&sized(SMALL));
     let mut store =
         CachedCampaign::open(&disk.root, &name("demo"), seeded_options(7, None)).unwrap();

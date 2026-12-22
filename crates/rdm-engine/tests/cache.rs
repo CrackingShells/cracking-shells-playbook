@@ -352,6 +352,49 @@ fn a_writer_patching_the_snapshot_publishes_the_marks_its_state_holds() {
 }
 
 #[test]
+fn a_writer_that_removes_a_criterion_in_the_plan_of_a_node_edit_publishes_what_a_cold_publish_would()
+ {
+    // Bug caught: the marks of the snapshot's patch taken before the plan's amendment counts: a
+    // mark that names the criterion the same plan removes is then published as a diagnostic, or
+    // published twice (the node and its amendment each add the node's marks). The patch must
+    // equal a cold open, which counts what the amendments removed.
+    let disk = sound();
+    let Node::Leaf(mut leaf) = leaf_n(3, "alpha", 2, "V") else {
+        unreachable!()
+    };
+    leaf.preconditions.push(extra_criterion(9));
+    let held = leaf.preconditions[0].id.clone();
+    leaf.marks.push(Mark {
+        ts: "2026-01-01T00:00:00Z".into(),
+        actor: actor(),
+        criterion_id: held,
+        met: false,
+        evidence: None,
+        reason: None,
+        correction: None,
+        extra: Default::default(),
+    });
+    disk.write(&Node::Leaf(leaf));
+    let mut cache = opened(&disk);
+    cache.publish_snapshot().unwrap();
+    assert_reader_same_as_cold("the mark names a held criterion", &disk.root);
+    let mut next = leaf_in(cache.read().unwrap(), 3);
+    next.preconditions.remove(0);
+    next.goal = "edited".into();
+    let op = rdm_schema::ops::ReplaceOp {
+        expected_rev: cache.read().unwrap().rev(&nid(3)).cloned(),
+        node: Node::Leaf(next),
+    };
+    cache.replace(req(Some("r"), None, op)).unwrap();
+    assert_reader_same_as_cold("the plan removed the criterion", &disk.root);
+    assert_same_as_files(
+        "the plan removed the criterion",
+        cache.read().unwrap(),
+        &disk.root,
+    );
+}
+
+#[test]
 fn marks_that_name_a_missing_criterion_follow_the_files() {
     // Bug caught: diagnostics kept per node that an applied change leaves as they were, so a mark
     // another writer added (or took away) shows only after a rebuild.

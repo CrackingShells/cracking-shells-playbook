@@ -485,3 +485,34 @@ fn node_files_replaced_by_rename_are_seen_straight_after() {
         assert_eq!(leaf_in(checked(&mut cache), 4).goal, to, "replacement {i}");
     }
 }
+
+/// Bug caught: the merge of A's check that stops advancing over the held rows at a row that is no
+/// longer listed: every name after it then looks new and its file is read again, though its
+/// listing metadata vouches for it. The values come out the same, so only the reads show it. With
+/// the node files `n_00000001` to `n_00000005` held and the third deleted, the check reads none of
+/// the files that stay.
+#[test]
+fn a_node_file_gone_from_the_middle_costs_no_read_of_the_names_after_it() {
+    let disk = world();
+    let root = &disk.root;
+    // Aged files: a file written in the last instants is read again whatever its listing says.
+    age(root);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let options = options_with(common::hooked::observing(move |at, p| {
+        if at == common::hooked::At::Read && p.parent().is_some_and(|d| d.ends_with("nodes")) {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let mut cache = CachedCampaign::open(root, &name("demo"), options).unwrap();
+    cache.read().unwrap();
+    reads.store(0, Ordering::SeqCst);
+    std::fs::remove_file(root.join(format!("nodes/{}.json", nid(3)))).unwrap();
+    let warm = checked(&mut cache);
+    same_as_cold("a node file gone from the middle", warm, root);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "the names that stay are vouched for by their listing, not read again"
+    );
+}

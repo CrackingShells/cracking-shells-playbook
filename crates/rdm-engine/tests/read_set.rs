@@ -312,13 +312,21 @@ fn a_reader_catch_up_whose_barrier_times_out_is_refused_so_the_node_check_finds_
     // drain taken without the barrier (a bare `poll_gap`): it answers true.
     let disk = Disk::with(&base());
     let (mut a, _b) = pair_with(&disk, false);
-    // No position to start from yet: the first catch-up refuses and takes one.
-    let _ = a.catch_up_for_test().unwrap();
+    // Nothing has changed yet: the first catch-up vouches, and sets the position the second one
+    // starts from.
+    assert!(a.catch_up_for_test().unwrap(), "the first catch-up vouches");
     rewrite_in_place(&disk.path(&file(4)), "a goal", "b goal");
     a.stall_delivery();
     assert!(
         !a.catch_up_for_test().unwrap(),
         "a catch-up that could not wait for the stream must not vouch"
+    );
+    // What follows a refusal is a read of the files themselves, not of the stream: it sees the
+    // edit the stream has not delivered.
+    assert_eq!(
+        leaf_in(a.read_verified().unwrap(), 4).goal,
+        "b goal",
+        "the read of the files after the refusal finds the edit"
     );
 }
 
