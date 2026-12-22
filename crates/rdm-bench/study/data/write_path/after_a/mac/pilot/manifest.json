@@ -1,0 +1,100 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C10",
+    "C12"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [
+    {
+      "date": "2026-12-22",
+      "stage": "after_a Step 1 pilot (E3; exploratory, never pooled with the confirmatory battery)",
+      "agreed_by": "the coordinator's brief of 2026-12-22; n is not agreed yet, Eliott's agreement on the margins is not recorded here",
+      "change": "margin:C10:mac=0.2188 margin:C12:mac=0.0635 (provisional at n = 16, the battery's current n; the larger of the 1.6k and 16k deltas). Recomputed from the same pilot spreads for the n that is agreed: delta by n (C10, C12): n=8: 0.3374, 0.0915; n=12: 0.2602, 0.0737; n=16: 0.2188, 0.0635. Ceilings 0.25 (C10) and 0.10 (C12). Per size and n: C10 1600x10 n=8: s4=0.0675 s1=0.2094 delta=0.2369 power@upper80=0.46 | C10 1600x10 n=12: s4=0.0675 s1=0.2094 delta=0.1824 power@upper80=0.47 | C10 1600x10 n=16: s4=0.0675 s1=0.2094 delta=0.1534 power@upper80=0.47 | C12 1600x10 n=8: s4=0.0840 s1=0.0589 delta=0.0915 power@upper80=0.47 | C12 1600x10 n=12: s4=0.0840 s1=0.0589 delta=0.0737 power@upper80=0.47 | C12 1600x10 n=16: s4=0.0840 s1=0.0589 delta=0.0635 power@upper80=0.48 | C10 16000x10 n=8: s4=0.2670 s1=0.1541 delta=0.3374 power@upper80=0.47 OVER CEILING | C10 16000x10 n=12: s4=0.2670 s1=0.1541 delta=0.2602 power@upper80=0.47 OVER CEILING | C10 16000x10 n=16: s4=0.2670 s1=0.1541 delta=0.2188 power@upper80=0.48 | C12 16000x10 n=8: s4=0.0246 s1=0.0395 delta=0.0428 power@upper80=0.47 | C12 16000x10 n=12: s4=0.0246 s1=0.0395 delta=0.0343 power@upper80=0.47 | C12 16000x10 n=16: s4=0.0246 s1=0.0395 delta=0.0294 power@upper80=0.48",
+      "reason": "E3 (R06 section 10): the smallest margin at which the test has 80 % power at ratio 1, from the point estimates of the two arms' spreads (sd of the log of the per-run median hold, and of reads/s) of 5 pilot runs per arm, by rdm_analysis.sizing.margin_delta; the power at the arms' upper 80 % spread limit is in the table. The pilot ran on the phase A engine (tag rdm-write-path-after-a).",
+      "effect_on_claim": "Sets this host's margins for C10 and C12 in the confirmatory battery; the confirmatory manifest cites this entry. The pilot ran at load 20 to 30 (its own 30 processes) on a Mac that also ran the other hosts' ssh and builds."
+    }
+  ],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "dictionary.runs.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Mac: Apple M3 Pro, APFS, macOS (Darwin 25.6.0), working copies by clonefile; rustc 1.100.1. The run was started with --av-state default (a flag value the dictionary does not allow); runs.csv av_state was relabelled na, the baseline's value for the Mac, after the run (20 rows), nothing else was changed. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Mac: Apple M3 Pro, APFS, macOS (Darwin 25.6.0), working copies by clonefile; rustc 1.100.1. The run was started with --av-state default (a flag value the dictionary does not allow); runs.csv av_state was relabelled na, the baseline's value for the Mac, after the run (20 rows), nothing else was changed. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Mac: Apple M3 Pro, APFS, macOS (Darwin 25.6.0), working copies by clonefile; rustc 1.100.1. The run was started with --av-state default (a flag value the dictionary does not allow); runs.csv av_state was relabelled na, the baseline's value for the Mac, after the run (20 rows), nothing else was changed. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "writes",
+      "path": "writes.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.writes.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binary (profile off, default features) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = the four lock-hold cells conc_procs_p27_wp1 (one writer, 26 readers) and conc_procs_p30_w4 (four writers, 26 readers) at 1600 and 16000 x 10, 5 runs each, --accept-projection (the 1600 cells have no row in the cost table). Exploratory pilot of E3 (R06 section 10): never pooled with the confirmatory battery. Masters are those of baseline/ (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Mac: Apple M3 Pro, APFS, macOS (Darwin 25.6.0), working copies by clonefile; rustc 1.100.1. The run was started with --av-state default (a flag value the dictionary does not allow); runs.csv av_state was relabelled na, the baseline's value for the Mac, after the run (20 rows), nothing else was changed. Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    }
+  ]
+}

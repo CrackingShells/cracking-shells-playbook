@@ -1,0 +1,12 @@
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/aa/machome/work/n1600-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 1.3 s
+projected 10m (4 cells, 20 runs; 0% of the seconds from E rows, 100% from A rows; 2 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 13s and checkpoints 1s (this host: walk 2.9 us a file, copy 62.3 us a file)
+  conc_procs_p30_w4 16000x10: 5 runs, 5m
+  conc_procs_p27_wp1 16000x10: 5 runs, 5m
+  2 cells have no row in the table and are not in the figure
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/aa/machome/work/n16000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 17.0 s
+jobs=20 sessions=10 host=mac build_profile=off failures=0 checkpoints=2 checkpoint_s=10.64
+projected 10m against actual 17m (wall clock, ratio 1.64)
+  concurrency: projected 632.2 s, actual 1026.6 s
