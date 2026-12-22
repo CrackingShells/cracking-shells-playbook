@@ -1,0 +1,29 @@
+load_avg_1m=3.71240234375
+calibration control_overhead at 500x1: 10 pairs, off 36.68 ns, on 73.81 ns per read, 1.00 span per read: span cost 37.1 ns (not gated; the cross-check models a span at 44 ns)
+negative control: write_replace_process at 500x1, 12 pairs in randomized order (seed 0, off first 5, on first 7), k=20
+  load_avg_1m at the start of each pair: min 7.26 median 7.61 max 7.84
+  median_ns on/off per pair: 0.9923 1.0216 1.0277 1.0012 1.0067 1.0216 1.0156 1.0047 0.9811 1.0302 0.9950 0.9883
+  overhead of the cell's median_ns: measured median +0.57%, 95% interval [-0.63%, +2.16%], line +3.00%
+  modelled overhead: 38.0 spans per op x 37.1 ns / off median 11401323 ns = +0.01%
+  whole-process wall (secondary, no line): median +0.37%
+    load_file.stat               track 1         8.0 per op           297 ns    0.00% of the off median
+    load_file                    track 0         2.0 per op            74 ns    0.00% of the off median
+    load_file.read               track 1         2.0 per op            74 ns    0.00% of the off median
+    load_file.digest             track 2         2.0 per op            74 ns    0.00% of the off median
+    apply_plan.intent            track 1         2.0 per op            74 ns    0.00% of the off median
+    store.run                    track 0         1.0 per op            37 ns    0.00% of the off median
+  write_replace_process: pass
+negative control: write_batch_10_process at 500x1, 12 pairs in randomized order (seed 0, off first 7, on first 5), k=20
+  load_avg_1m at the start of each pair: min 6.34 median 7.09 max 7.26
+  median_ns on/off per pair: 1.0052 1.0129 0.9809 1.0121 1.0099 1.0107 1.0125 1.0142 1.0246 0.9881 1.0005 1.0140
+  overhead of the cell's median_ns: measured median +1.14%, 95% interval [+0.28%, +1.34%], line +3.00%
+  modelled overhead: 92.1 spans per op x 37.1 ns / off median 11345782 ns = +0.03%
+  whole-process wall (secondary, no line): median +0.29%
+    load_file.stat               track 1        17.0 per op           631 ns    0.01% of the off median
+    load_file                    track 0        11.0 per op           408 ns    0.00% of the off median
+    load_file.read               track 1        11.0 per op           408 ns    0.00% of the off median
+    load_file.digest             track 2        11.0 per op           408 ns    0.00% of the off median
+    campaign.insert              track 2        10.0 per op           371 ns    0.00% of the off median
+    rev.delta                    track 2        10.0 per op           371 ns    0.00% of the off median
+  write_batch_10_process: pass
+RESULT pass

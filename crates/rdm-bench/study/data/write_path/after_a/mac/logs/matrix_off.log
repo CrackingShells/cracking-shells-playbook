@@ -1,0 +1,31 @@
+rdm-bench: master of 500 nodes, history 1
+rdm-bench: master of 16000 nodes, history 10
+rdm-bench: master of 5000 nodes, history 10
+rdm-bench: master of 500 nodes, history 10
+rdm-bench: master of 160 nodes, history 10
+rdm-bench: master of 160 nodes, history 1
+rdm-bench: master of 16000 nodes, history 1
+rdm-bench: master of 1600 nodes, history 1
+rdm-bench: master of 1600 nodes, history 10
+rdm-bench: master of 5000 nodes, history 1
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n160-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.0 s
+projected 1h50 (130 cells, 1696 runs; 0% of the seconds from E rows, 100% from A rows; 5 cells with no price; model of 2026-12-07 pilot)
+  of which working copies 8s and checkpoints 1m (this host: walk 25.0 us a file, copy 64.7 us a file)
+  conc_procs_c11_r30 16000x10: 13 runs, 26m
+  conc_procs_p30_w4 16000x10: 13 runs, 14m
+  conc_procs_p27_wp1 16000x10: 13 runs, 13m
+  project_outline 16000x10: 16 runs, 10m
+  write_replace_process 16000x10: 13 runs, 8m
+  5 cells have no row in the table and are not in the figure
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n500-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.1 s
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n160-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.1 s
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n1600-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.2 s
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n500-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 0.5 s
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n5000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 0.8 s
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n16000-h1-s20261204-g1e2fdc9d80265a58 by clonefile in 2.4 s
+rdm-bench: working copy /private/tmp/claude-501/s/333355683001/scratchpad/s2/machome/work/n5000-h10-s20261204-g1e2fdc9d80265a58 by clonefile in 5.0 s
+jobs=1696 sessions=227 host=mac build_profile=off failures=0 checkpoints=60 checkpoint_s=14.65
+projected 1h50 against actual 1h59 (wall clock, ratio 1.08)
+  concurrency: projected 3223.4 s, actual 5361.3 s
+  read: projected 640.6 s, actual 0.0 s
+  write: projected 2697.7 s, actual 1743.8 s

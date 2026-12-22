@@ -1,0 +1,104 @@
+{
+  "contract_version": 1,
+  "study": "rdm-write-path",
+  "research_questions": [
+    "RQ"
+  ],
+  "statistical_questions": [
+    "C1",
+    "C2",
+    "C9",
+    "C10",
+    "C11",
+    "C12"
+  ],
+  "protocol_version": "R01-v0-write-path",
+  "evolution_log": [
+    {
+      "date": "2026-12-22",
+      "stage": "after_a Step 2: margins from the Step 1 pilot, n agreed",
+      "agreed_by": "Eliott, R01 (1b52ba49 on feat/rdm-write-path): n = 13 on mac",
+      "reason": "E3 (R06 section 10): the margins are those of the Step 1 pilot (pilot/manifest.json), recomputed at the agreed n.",
+      "effect_on_claim": "Sets this host margins for C10 and C12 in this confirmatory battery.",
+      "change": "margin:C10:mac=0.2477 margin:C12:mac=0.0707 at n = 13 (from pilot/manifest.json, spreads of the exploratory pilot; both under the ceilings 0.25 and 0.10)"
+    }
+  ],
+  "datasets": [
+    {
+      "id": "runs",
+      "path": "runs.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.concurrency.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries (profile off: default features; profile on: --features profile) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = write_path (120 write cells, project_outline skipped: needs GraphView) plus write_path_concurrency (w4 at 160/500/1600/5000/16000, wp1 at 1600/16000, c11_r30 at 16000), profile off at n = 13 runs per cell, plus the baseline's profile-on stage grid at 3 runs (logs/grid_mac.csv). Two matrices (--run-id on, then --run-id off), their CSVs concatenated by header in that order. --accept-projection (1.6k concurrency cells have no price row). Masters: baseline's (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Projected duration printed before the run: 2 h 14 (Mac cap raised to 2 h 30 by Eliott) (measured-actual projection of the Step 1 cost probe; the matrix's own model projection is in logs/matrix_*.log); actual: 2 h 04 (15:36 to 17:39 JST; model 1 h 50; no Sleep/Wake in pmset over the span; caffeinate -dims). Mac: Apple M3 Pro, APFS, working copies by clonefile; rustc 1.100.1; av_state na (the baseline's value). Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "stages",
+      "path": "stages.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.stages.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries (profile off: default features; profile on: --features profile) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = write_path (120 write cells, project_outline skipped: needs GraphView) plus write_path_concurrency (w4 at 160/500/1600/5000/16000, wp1 at 1600/16000, c11_r30 at 16000), profile off at n = 13 runs per cell, plus the baseline's profile-on stage grid at 3 runs (logs/grid_mac.csv). Two matrices (--run-id on, then --run-id off), their CSVs concatenated by header in that order. --accept-projection (1.6k concurrency cells have no price row). Masters: baseline's (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Projected duration printed before the run: 2 h 14 (Mac cap raised to 2 h 30 by Eliott) (measured-actual projection of the Step 1 cost probe; the matrix's own model projection is in logs/matrix_*.log); actual: 2 h 04 (15:36 to 17:39 JST; model 1 h 50; no Sleep/Wake in pmset over the span; caffeinate -dims). Mac: Apple M3 Pro, APFS, working copies by clonefile; rustc 1.100.1; av_state na (the baseline's value). Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "throughput",
+      "path": "throughput.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../../dictionary.throughput.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries (profile off: default features; profile on: --features profile) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = write_path (120 write cells, project_outline skipped: needs GraphView) plus write_path_concurrency (w4 at 160/500/1600/5000/16000, wp1 at 1600/16000, c11_r30 at 16000), profile off at n = 13 runs per cell, plus the baseline's profile-on stage grid at 3 runs (logs/grid_mac.csv). Two matrices (--run-id on, then --run-id off), their CSVs concatenated by header in that order. --accept-projection (1.6k concurrency cells have no price row). Masters: baseline's (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Projected duration printed before the run: 2 h 14 (Mac cap raised to 2 h 30 by Eliott) (measured-actual projection of the Step 1 cost probe; the matrix's own model projection is in logs/matrix_*.log); actual: 2 h 04 (15:36 to 17:39 JST; model 1 h 50; no Sleep/Wake in pmset over the span; caffeinate -dims). Mac: Apple M3 Pro, APFS, working copies by clonefile; rustc 1.100.1; av_state na (the baseline's value). Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "writes",
+      "path": "writes.csv",
+      "format": "csv",
+      "origin": "real",
+      "dictionary": "../../../dictionary.writes.json",
+      "unit": "run_id",
+      "provenance": {
+        "code_commit": "1d11e782953f",
+        "seeds": [
+          20261204
+        ],
+        "instrument": "rdm-bench matrix, release binaries (profile off: default features; profile on: --features profile) built from the tag rdm-write-path-after-a (1d11e782953fbbd19cb9a922a190c7ccd1b5ea94), origin real, --host mac, grid = write_path (120 write cells, project_outline skipped: needs GraphView) plus write_path_concurrency (w4 at 160/500/1600/5000/16000, wp1 at 1600/16000, c11_r30 at 16000), profile off at n = 13 runs per cell, plus the baseline's profile-on stage grid at 3 runs (logs/grid_mac.csv). Two matrices (--run-id on, then --run-id off), their CSVs concatenated by header in that order. --accept-projection (1.6k concurrency cells have no price row). Masters: baseline's (generator_sha 1e2fdc9d80265a58, seed 20261204), clock-skew preflight passed. Projected duration printed before the run: 2 h 14 (Mac cap raised to 2 h 30 by Eliott) (measured-actual projection of the Step 1 cost probe; the matrix's own model projection is in logs/matrix_*.log); actual: 2 h 04 (15:36 to 17:39 JST; model 1 h 50; no Sleep/Wake in pmset over the span; caffeinate -dims). Mac: Apple M3 Pro, APFS, working copies by clonefile; rustc 1.100.1; av_state na (the baseline's value). Load is a covariate; no idle gate.",
+        "dates": {
+          "start": "2026-12-22",
+          "end": "2026-12-22"
+        }
+      }
+    }
+  ]
+}
