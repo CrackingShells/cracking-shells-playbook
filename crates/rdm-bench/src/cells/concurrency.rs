@@ -863,17 +863,25 @@ fn procs_window(def: &PathDef, state: &mut State) -> io::Result<()> {
             u64::try_from(leaves / WRITER_LEAVES).unwrap_or(u64::MAX)
         });
     let handles = u64::from(writer_procs.max(u32::from(def.writer)));
-    if let (Some(rss), Some(available)) = (host::max_rss_bytes(), host::available_memory_bytes()) {
-        let room = available / 100 * MEMORY_SHARE_PERCENT;
-        if def.offered_per_s > 0 {
-            // A window that asks for a rate runs the most writers that fit; the rate is the same.
-            writer_procs = writers_for(def, (room / rss.max(1)).min(leaf_fit));
-            if writer_procs == 0 {
-                return Err(memory_error(1, rss, available));
-            }
-        } else if rss.saturating_mul(handles) > room {
-            return Err(memory_error(handles, rss, available));
+    let memory = host::max_rss_bytes().zip(host::available_memory_bytes());
+    if def.offered_per_s > 0 {
+        // A window that asks for a rate runs the most writers that fit; the rate is the same. The
+        // leaves bound them on every host, the memory only where the host says what is available
+        // (Windows does not, finding B1).
+        let fit = memory.map_or(leaf_fit, |(rss, available)| {
+            (available / 100 * MEMORY_SHARE_PERCENT / rss.max(1)).min(leaf_fit)
+        });
+        writer_procs = writers_for(def, fit);
+        if writer_procs == 0 {
+            return Err(match memory {
+                Some((rss, available)) => memory_error(1, rss, available),
+                None => io::Error::other("the campaign has too few leaves for the writers"),
+            });
         }
+    } else if let Some((rss, available)) = memory
+        && rss.saturating_mul(handles) > available / 100 * MEMORY_SHARE_PERCENT
+    {
+        return Err(memory_error(handles, rss, available));
     }
     let mut writer_handle = window.handle.take();
     // The readers find the snapshot already there: thirty that found none would each build a store.
