@@ -23,6 +23,18 @@
 **Consistency Checks**: `cargo test -p rdm-engine --test graph_view --locked` (expected: PASS)
 **Commit**: `feat(rdm-engine): serve GraphView from the snapshot`
 
+## Step 1b: Patch a change of shape, and drop the kept store
+**Goal**: A reader never rebuilds the snapshot for a change a delta can carry, and never keeps a store between calls.
+**Implementation Logic**:
+1. Phase A left two stopgaps here (R01 deviation log, 2026-12-22). derived_views made each rebuilding reader keep its `CachedCampaign` between rebuilds (`snapshot/rebuild.rs::Kept`, `Supply::Keep`, the reader's `catch_up_from_journal` and its macOS marker barrier). That holds 856 MB per reader at 16k × 10, kept until the process exits, so up to ≈25.7 GB over 30 agents: a fleet-scale leak against R10 §5's first rule. Without it, a reader that finds a change of shape reopens every file: 37 to 46 s on the Mac, 256 to 287 s on bic-msi.
+2. The full rebuild exists only because a reader cannot recompute the cross-file rules without a campaign (`publish.rs::commit_outcome`, `refresh_node`'s `reshaped && !writer`, the reader's created-node `NeedFull`). With layout 4's sections each rule is local to the changed nodes: `DuplicateId`, `ParentMissing` and `ParentNotDirectory` by id lookup plus the children of a deleted node; `NameCollision` from the parent's names; `Cycle` by a walk up the parent chain; `RootCount` and `RootNameMismatch` from the parentless count; `DanglingReference` from the reverse section. Apply them by delta under the patch lock. That makes the snapshot a self-maintainable view in Quass, Gupta, Mumick and Widom's sense (PDIS 1996).
+3. Then delete `Kept`, `Supply::Keep` and the reader's journal catch-up and barrier. Writers keep theirs. A rebuild, when one is still needed, opens a transient store and drops it, and the builder lock keeps it to one at a time.
+4. A reader checks a change of shape before it takes any lock (`reader.rs::republish` → `shape_changed`), so it can see a writer's new node file before that writer's snapshot patch lands, and start a needless rebuild. Check again under the patch lock before acting.
+5. A full build is left only for no usable snapshot (a fresh clone, `.rdm` deleted) and a layout change. Compaction and running out of node slack copy the snapshot into a new file instead of reopening the campaign.
+**Deliverables**: `crates/rdm-engine/src/snapshot/{reader.rs,rebuild.rs,publish.rs}`. Tests in `crates/rdm-engine/tests/snapshot.rs`: an outside create, delete and move are each patched with no store opened and equal a cold publish, red against a mutant that returns `NeedFull`. A reader that sees a writer's new file before its patch builds nothing. No reader holds a store after a call.
+**Consistency Checks**: `cargo test -p rdm-engine --features test-support --test snapshot --locked` (expected: PASS)
+**Commit**: `perf(rdm-engine): patch a change of shape into the snapshot instead of rebuilding`
+
 ## Step 2: Per-leaf probe and leaf report
 **Goal**: The coordinator sees whether this leaf's stages dropped as R01 §4 says.
 **Implementation Logic**:
