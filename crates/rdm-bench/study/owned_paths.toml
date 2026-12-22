@@ -238,8 +238,8 @@ globs = [
     # rebuilt before-campaign, so it has no failure mode to skip silently.
     "crates/rdm-engine/src/rev.rs",
     "crates/rdm-engine/tests/revisions.rs",
-    # Coordinator ruling 2026-12-20: `VisitKind::Shift` for the cache tables' sorted-insert memmove,
-    # so the op-cost rows split engine_write's growth from derived_views'.
+    # Coordinator ruling 2026-12-20: `VisitKind::Shift` counted the cache tables' sorted-insert
+    # memmove; derived_views' B-tree removed the memmove and the counter (2026-12-22).
     "crates/rdm-schema/src/visits.rs",
     # Coordinator ruling 2026-12-20, after verification and the step 5 probe: the journal's
     # append cost and logical names, the cache's off-lock rebuild and its visit sites, the old
