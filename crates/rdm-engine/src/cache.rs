@@ -11,7 +11,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 use std::io;
-use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -147,25 +146,6 @@ impl<T, A> Table<T, A> {
             self.touched.insert(name.to_owned());
         }
         gone
-    }
-
-    /// Takes every row whose name sorts strictly between `after` and `before`, and says whether
-    /// there was one.
-    fn take_between(&mut self, after: Option<&str>, before: Option<&str>) -> bool {
-        fn bound(b: Option<&str>) -> Bound<&str> {
-            b.map_or(Bound::Unbounded, Bound::Excluded)
-        }
-        let names: Vec<String> = self
-            .rows
-            .range::<str, _>((bound(after), bound(before)))
-            .map(|(n, _)| n.clone())
-            .collect();
-        let any = !names.is_empty();
-        for name in names {
-            visit(VisitKind::State);
-            self.take(&name);
-        }
-        any
     }
 
     /// A re-read that found the bytes the entry holds: only its signature moves, and nothing
@@ -431,54 +411,84 @@ fn sync_kind<T: Stored, A>(
         Check::Stat => (listed(fs, root, kind.record)?, Vec::new()),
     };
     let mut path = kind.record.dir_path(root);
-    let mut changed = false;
-    // A table that holds nothing (the open's walk) is built in one pass from the sorted names: a
-    // B-tree built from sorted rows costs far less than the same rows put one by one.
-    let mut fresh: Option<Vec<(String, Entry<T, A>)>> = table.rows.is_empty().then(Vec::new);
-    // The last listed name: the rows between it and the next listed name are no longer listed.
-    let mut prev: Option<&str> = None;
-    for (at, name) in names.iter().enumerate() {
-        visit(VisitKind::State);
-        changed |= table.take_between(prev, Some(name));
-        prev = Some(name);
-        let held = table.rows.get(name);
-        let trusted = held.is_some()
-            && match check {
-                Check::Stat => false,
-                Check::Name => true,
-                Check::Listing => held.is_some_and(|e| {
-                    listed_stats
-                        .get(at)
-                        .is_some_and(|l| kept(&e.stat, e.racy, l))
-                }),
-            };
-        if trusted {
-            continue;
-        }
-        path.push(name);
-        let loaded = load_file(fs, &path, kind, name, held, read_at, false);
-        path.pop();
-        match loaded {
-            Err(e) => {
-                table.take(name);
-                return Err(e);
+    // The merge-join of the sorted listing with the table's ordered iterator: one cursor over
+    // each, advanced in lockstep, so the walk is O(listed + held). What it decides is collected
+    // and applied after the walk, which holds the table borrowed.
+    let cold = table.rows.is_empty();
+    let mut puts: Vec<(String, Entry<T, A>)> = Vec::new();
+    let mut restats: Vec<(&str, FileStat, bool)> = Vec::new();
+    let mut gone: Vec<String> = Vec::new();
+    let mut failed: Option<(&str, StoreError)> = None;
+    {
+        let mut held = table.rows.iter().peekable();
+        'listed: for (at, name) in names.iter().enumerate() {
+            visit(VisitKind::State);
+            // The rows held before this name are no longer listed.
+            while let Some((n, _)) = held.next_if(|(n, _)| n.as_str() < name.as_str()) {
+                visit(VisitKind::State);
+                gone.push(n.clone());
             }
-            Ok(Loaded::Gone) => changed |= table.take(name),
-            Ok(Loaded::Kept) => {}
-            Ok(Loaded::Same(stat, racy)) => table.restat(name, stat, racy),
-            Ok(Loaded::New(entry)) => {
-                match fresh.as_mut() {
-                    Some(rows) => rows.push((name.clone(), entry)),
-                    None => table.put(name.clone(), entry),
+            let entry = held
+                .next_if(|(n, _)| n.as_str() == name.as_str())
+                .map(|(_, e)| e);
+            let trusted = entry.is_some()
+                && match check {
+                    Check::Stat => false,
+                    Check::Name => true,
+                    Check::Listing => entry.is_some_and(|e| {
+                        listed_stats
+                            .get(at)
+                            .is_some_and(|l| kept(&e.stat, e.racy, l))
+                    }),
+                };
+            if trusted {
+                continue 'listed;
+            }
+            path.push(name);
+            let loaded = load_file(fs, &path, kind, name, entry, read_at, false);
+            path.pop();
+            match loaded {
+                Err(e) => {
+                    failed = Some((name, e));
+                    break 'listed;
                 }
-                changed = true;
+                Ok(Loaded::Gone) => {
+                    if entry.is_some() {
+                        gone.push(name.clone());
+                    }
+                }
+                Ok(Loaded::Kept) => {}
+                Ok(Loaded::Same(stat, racy)) => restats.push((name, stat, racy)),
+                Ok(Loaded::New(e)) => puts.push((name.clone(), e)),
+            }
+        }
+        if failed.is_none() {
+            for (n, _) in held {
+                visit(VisitKind::State);
+                gone.push(n.clone());
             }
         }
     }
-    if let Some(rows) = fresh {
-        table.put_sorted(rows);
+    let changed = !gone.is_empty() || !puts.is_empty();
+    for name in &gone {
+        table.take(name);
     }
-    changed |= table.take_between(prev, None);
+    for (name, stat, racy) in restats {
+        table.restat(name, stat, racy);
+    }
+    // A table that held nothing (the open's walk) is built in one pass from the sorted names: a
+    // B-tree built from sorted rows costs far less than the same rows put one by one.
+    if cold {
+        table.put_sorted(puts);
+    } else {
+        for (name, entry) in puts {
+            table.put(name, entry);
+        }
+    }
+    if let Some((name, e)) = failed {
+        table.take(name);
+        return Err(e);
+    }
     Ok(changed)
 }
 
