@@ -394,6 +394,38 @@ fn a_writer_that_removes_a_criterion_in_the_plan_of_a_node_edit_publishes_what_a
     );
 }
 
+/// Bug caught: the merge of A's check that stops advancing over the held rows at a row that is no
+/// longer listed: every name after it then looks new and its file is read again, though its
+/// listing metadata vouches for it. The values come out the same, so only the reads show it. With
+/// the node files `n_00000001` to `n_00000005` held and the third deleted, the check reads none of
+/// the files that stay. Seen red with the drain of the rows before the listed name skipped: 2 reads.
+#[test]
+fn a_node_file_gone_from_the_middle_costs_no_read_of_the_names_after_it() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let disk = sound_aged();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let options = common::hooked::options_with(common::hooked::observing(move |at, p| {
+        if at == common::hooked::At::Read && p.parent().is_some_and(|d| d.ends_with("nodes")) {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let mut cache = CachedCampaign::open(&disk.root, &name("demo"), options).unwrap();
+    cache.read().unwrap();
+    reads.store(0, Ordering::SeqCst);
+    std::fs::remove_file(disk.path(&format!("nodes/{}.json", nid(3)))).unwrap();
+    // A gap on the watcher: the read runs A's check, which lists and merges.
+    cache.inject_gap(rdm_engine::Gap::Overflow);
+    let warm = cache.read().unwrap();
+    assert_same_as_cold("a node file gone from the middle", warm, &disk.root);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "the names that stay are vouched for by their listing, not read again"
+    );
+}
+
 #[test]
 fn marks_that_name_a_missing_criterion_follow_the_files() {
     // Bug caught: diagnostics kept per node that an applied change leaves as they were, so a mark
