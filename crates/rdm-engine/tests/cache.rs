@@ -316,6 +316,42 @@ fn sound_aged() -> Disk {
 }
 
 #[test]
+fn a_writer_patching_the_snapshot_publishes_the_marks_its_state_holds() {
+    // Bug caught: the writer's patch of the snapshot taking the node's mark diagnostics from
+    // anywhere but the marks of its state (a second implementation, or none): after a write to a
+    // node that carries a mark naming a missing criterion, the snapshot's diagnostics lose it and
+    // differ from a cold open's. Seen red with the writer publishing no marks.
+    let disk = sound();
+    let Node::Leaf(mut leaf) = leaf_n(3, "alpha", 2, "V") else {
+        unreachable!()
+    };
+    leaf.marks.push(Mark {
+        ts: "2026-01-01T00:00:00Z".into(),
+        actor: actor(),
+        criterion_id: cid(39),
+        met: true,
+        evidence: None,
+        reason: None,
+        correction: None,
+        extra: Default::default(),
+    });
+    disk.write(&Node::Leaf(leaf));
+    let mut cache = opened(&disk);
+    cache.publish_snapshot().unwrap();
+    assert_reader_same_as_cold("the snapshot with the mark", &disk.root);
+    let op = edit_goal(cache.read().unwrap(), 3, "patched");
+    cache.replace(req(Some("e"), None, op)).unwrap();
+    assert_reader_same_as_cold("after the writer's patch", &disk.root);
+    let held = READERS.with_borrow_mut(|r| {
+        let reader = r.get_mut(&disk.root).unwrap();
+        exact("the mark", reader.diagnostics().unwrap())
+            .iter()
+            .any(|d| d.rule == Rule::MarkTarget)
+    });
+    assert!(held, "the diagnostic of the mark is in the snapshot");
+}
+
+#[test]
 fn marks_that_name_a_missing_criterion_follow_the_files() {
     // Bug caught: diagnostics kept per node that an applied change leaves as they were, so a mark
     // another writer added (or took away) shows only after a rebuild.

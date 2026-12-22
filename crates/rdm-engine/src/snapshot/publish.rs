@@ -284,7 +284,10 @@ fn refresh_files(
             }
             (RecordKind::Node, _) => {
                 let d = decode::<Node>(&logical, &bytes)?;
-                let writer = matches!(source, Source::Writer(_));
+                let store = match source {
+                    Source::Writer(store) => Some(store),
+                    Source::Reader => None,
+                };
                 refresh_node(
                     txn,
                     d.value,
@@ -292,7 +295,7 @@ fn refresh_files(
                     &logical,
                     d.diagnostics,
                     &mut edit,
-                    writer,
+                    store,
                 )?
             }
             (RecordKind::Comment, _) => {
@@ -301,7 +304,19 @@ fn refresh_files(
             }
             (RecordKind::Amendment, _) => {
                 let d = decode::<Amendment>(&logical, &bytes)?;
-                refresh_amendment(txn, d.value, stem, &logical, d.diagnostics, &mut edit)?
+                let store = match source {
+                    Source::Writer(store) => Some(store),
+                    Source::Reader => None,
+                };
+                refresh_amendment(
+                    txn,
+                    d.value,
+                    stem,
+                    &logical,
+                    d.diagnostics,
+                    &mut edit,
+                    store,
+                )?
             }
         };
         let Some((changed_rev, reshaped)) = refreshed else {
@@ -345,7 +360,11 @@ fn refresh_files(
             list.extend(campaign);
         }
         list.retain(|d| !edit.drop.iter().any(|(f, r)| *f == d.file && *r == d.rule));
-        list.extend(edit.add);
+        // A node and an amendment of one plan each add the node's marks: once is enough.
+        let mut added = edit.add;
+        added.sort();
+        added.dedup();
+        list.extend(added);
         list.sort();
         if list != before {
             txn.put_diagnostics(&list)?;
@@ -425,7 +444,7 @@ fn create_node(
     rec.cap = cap;
     rec.len = u32::try_from(bytes.len()).map_err(|_| Fault::Invalid("a bundle is too large"))?;
     adds.push(rec);
-    file_diagnostics(&node, &bundle, logical, warnings, edit)?;
+    file_diagnostics(&node, &bundle, logical, warnings, edit, Some(store))?;
     Ok(Some((true, true)))
 }
 
@@ -439,8 +458,9 @@ fn refresh_node(
     logical: &str,
     warnings: Vec<Diagnostic>,
     edit: &mut DiagEdit,
-    writer: bool,
+    store: Option<&Store>,
 ) -> Result<Option<(bool, bool)>, Fault> {
+    let writer = store.is_some();
     check_node_file(&node, stem, logical)?;
     let Some((idx, mut rec)) = find_node(txn, node.id().as_str())? else {
         return Ok(None);
@@ -459,7 +479,7 @@ fn refresh_node(
     (rec.parent, rec.order, rec.is_dir, rec.rev) =
         (fresh.parent, fresh.order, fresh.is_dir, fresh.rev);
     txn.put_node(idx, &mut rec, &bundle)?;
-    file_diagnostics(&node, &bundle, logical, warnings, edit)?;
+    file_diagnostics(&node, &bundle, logical, warnings, edit, store)?;
     Ok(Some((changed, reshaped)))
 }
 
@@ -483,21 +503,33 @@ fn file_diagnostics(
     logical: &str,
     warnings: Vec<Diagnostic>,
     edit: &mut DiagEdit,
+    store: Option<&Store>,
 ) -> Result<(), Fault> {
     edit.drop.push((logical.to_owned(), Rule::UnknownKey));
     edit.add.extend(warnings);
-    marks_of(node, bundle, edit)
+    marks_of(node, bundle, edit, store)
 }
 
-/// The `mark_target` diagnostics of a node, from the node and the amendments in its bundle.
-fn marks_of(node: &Node, bundle: &Bundle, edit: &mut DiagEdit) -> Result<(), Fault> {
+/// The `mark_target` diagnostics of a node. The writer reads them from the marks its state keeps
+/// ([`Store::node_marks`]); a reader holds no state and derives them, by the same function, from
+/// the node and the amendments in its bundle.
+fn marks_of(
+    node: &Node,
+    bundle: &Bundle,
+    edit: &mut DiagEdit,
+    store: Option<&Store>,
+) -> Result<(), Fault> {
+    let file = RecordKind::Node.logical(node.id());
+    edit.drop.push((file.clone(), Rule::MarkTarget));
+    if let Some(store) = store {
+        edit.add.extend(store.node_marks(node.id()).iter().cloned());
+        return Ok(());
+    }
     let amendments = bundle
         .amendments
         .iter()
         .map(|(id, text)| from_text::<Amendment>(&RecordKind::Amendment.logical(id), text))
         .collect::<Result<Vec<_>, _>>()?;
-    let file = RecordKind::Node.logical(node.id());
-    edit.drop.push((file, Rule::MarkTarget));
     edit.add
         .extend(mark_diagnostics_of(node, &removed_items(amendments.iter())));
     Ok(())
@@ -533,6 +565,7 @@ fn refresh_amendment(
     logical: &str,
     warnings: Vec<Diagnostic>,
     edit: &mut DiagEdit,
+    store: Option<&Store>,
 ) -> Result<Option<(bool, bool)>, Fault> {
     check_stem(logical, stem, amendment.id.as_str())?;
     edit.drop.push((logical.to_owned(), Rule::UnknownKey));
@@ -550,7 +583,7 @@ fn refresh_amendment(
         );
         txn.put_node(idx, &mut rec, &bundle)?;
         let node = from_text::<Node>(&RecordKind::Node.logical(id), &bundle.node)?;
-        marks_of(&node, &bundle, edit)?;
+        marks_of(&node, &bundle, edit, store)?;
     }
     Ok(Some((false, false)))
 }

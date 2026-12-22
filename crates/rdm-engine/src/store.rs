@@ -570,6 +570,11 @@ impl Marks {
         }
     }
 
+    /// The diagnostics of a node, sorted; empty when it has none.
+    pub(crate) fn of(&self, id: &NodeId) -> &[Diagnostic] {
+        self.by_node.get(id).map_or(&[], Vec::as_slice)
+    }
+
     fn set_node(&mut self, node: &Node) {
         let id = node.id().clone();
         let diags = marks_of_node(node, |t| {
@@ -858,6 +863,11 @@ impl Store {
         let slug = self.state.campaign.slug().clone();
         self.state = self.entries.build(&slug)?;
         Ok(())
+    }
+
+    /// The `mark_target` diagnostics of a node, from the marks the state keeps.
+    pub(crate) fn node_marks(&self, id: &NodeId) -> &[Diagnostic] {
+        self.state.marks.of(id)
     }
 
     /// What this handle's writes did on the journal path (`lock-trace` only).
