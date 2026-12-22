@@ -98,3 +98,7 @@ dlb2: probe write actual 62s over 120 cells; probe conc actual 156s over 4 cells
 
 1. `data/dictionary.concurrency.json` allows `processes` 1, 4, 16, 30 but the one-writer arm runs 27 (26 readers and one writer): the pilot ships `dictionary.runs.json`, a copy with 27 added. The shared dictionary needs the value before the confirmatory manifest.
 2. The matrix refuses a 1600-node concurrency pilot without `--accept-projection` (no price rows for it), as the probe P1 grids did.
+
+## Step 2: the confirmatory run
+
+Scope A at n = 9 (Eliott, R01 1b52ba49), 15:32 to 16:30 JST on 2026-12-22. Projected 56 min (measured-actual), the matrix model said 32 min; actual 58 min wall clock, 1184 profile-off runs and 72 profile-on runs, 0 failures. Gates: `study_contract.py check` RESULT=OK, `check_coverage.py --runs 9` finds all 131 expected cells (0 problems), `seams.py --negative-control` pass (on the host), hygiene ok. The margins fixed by the pilot are in the manifest's evolution log (C10 0.2446, C12 0.0217 at n = 9).
