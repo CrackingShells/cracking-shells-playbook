@@ -97,3 +97,7 @@ Per run index: F = copies and checkpoints (231 s), write cells (16k measured 143
 | C = B with 15 s windows (delta unknown, not run) | 16/4/3 | 10 h 52 | 7 h 30 | 145 % |
 
 First-open share: a 16k run index opens the 26-reader pool once for both arms already (about 12.6 min, plus about 4 min session open). Each cell's writers then open stores for about 4.7 min, which is the 240 s overrun on each 16k concurrency cell. Window shortening therefore saves almost nothing on this host.
+
+## Step 2: the confirmatory run
+
+Scope A at n = 4 (Eliott, R01 1b52ba49), 15:33 to 22:25 JST on 2026-12-22 for the matrices: profile-on 7 min (36 runs), profile-off 6 h 30 (544 runs). Projected 5 h 29 (measured-actual), the matrix model said 7 h 29; actual 6 h 30 plus a 28 min rerun, 87 % of the 7 h 30 cap (the projection was 18 % low, mostly concurrency: 13368 s against 5908 s modelled, offset by write 9312 s against 15298 s). One run of `conc_procs_c11_r30` (off-00087-01) failed with "a writer did not get ready" and is an excluded row; the matrix carried on, and that run was rerun alone (`--run-id rerun`, `logs/matrix_rerun.log`), its row kept in its place. The failure is a flaky defect of a read-only cell starting a writer; it is reported, not fixed. Gates: `study_contract.py check` RESULT=OK, `check_coverage.py --runs 4` all 131 expected cells (0 problems), `seams.py --negative-control` pass (on the host), hygiene ok. Margins from the pilot (C10 0.1082, C12 0.0848 at n = 4) are in the manifest's evolution log.

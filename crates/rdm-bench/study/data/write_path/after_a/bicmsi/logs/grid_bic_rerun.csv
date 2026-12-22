@@ -1,0 +1,2 @@
+host,nodes,history,path,build_profile,role,runs,read_setting,drift_control,skip_reason
+bicmsi,16000,10,conc_procs_c11_r30,off,battery,1,any,0,
